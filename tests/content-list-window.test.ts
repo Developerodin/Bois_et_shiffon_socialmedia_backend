@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-type Row = { id: string; workspaceId: string; brandId: string; status: string; channel: string; scheduledFor: Date | null; ownerId?: string | null; campaign?: { id: string; name: string } | null; publications?: { status: string; error: string | null; connectionId: string }[]; createdAt: Date; updatedAt: Date };
+type Row = { id: string; workspaceId: string; brandId: string; status: string; channel: string; productIds: string[]; scheduledFor: Date | null; ownerId?: string | null; campaign?: { id: string; name: string } | null; publications?: { status: string; error: string | null; connectionId: string }[]; createdAt: Date; updatedAt: Date };
 const db = vi.hoisted(() => ({ perms: new Set<string>(["brand.read"]), rows: [] as Row[], contentItem: { findMany: vi.fn() }, users: [] as { id: string; name: string | null; email: string }[], user: { findMany: vi.fn() }, publicationAttempt: { findMany: vi.fn(async () => []) }, job: { findMany: vi.fn(async () => []) } }));
 
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
@@ -31,7 +31,7 @@ const time = (r: Row) => r.scheduledFor?.getTime() ?? -Infinity; // nulls first
 
 const DAY = 86_400_000;
 const now = Date.now();
-const row = (id: string, status: string, over: Partial<Row> = {}): Row => ({ id, workspaceId: "w1", brandId: "b1", status, channel: "INSTAGRAM_POST", scheduledFor: null, createdAt: new Date(now - DAY), updatedAt: new Date(now - DAY), ...over });
+const row = (id: string, status: string, over: Partial<Row> = {}): Row => ({ id, workspaceId: "w1", brandId: "b1", status, channel: "INSTAGRAM_POST", productIds: [], scheduledFor: null, createdAt: new Date(now - DAY), updatedAt: new Date(now - DAY), ...over });
 const call = (qs = "") => GET(new Request(`http://x/content${qs}`), { params: Promise.resolve({ workspaceId: "w1", brandId: "b1" }) });
 
 beforeEach(() => {

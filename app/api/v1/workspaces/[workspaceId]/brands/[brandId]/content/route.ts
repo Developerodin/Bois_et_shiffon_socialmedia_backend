@@ -10,6 +10,7 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { CONTENT_GOALS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
+import { MAX_FILTER_PRODUCTS, namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { personName } from "@/server/content/person-name";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
 import { coverUrl, createStory, failStoryStart, itemForRequest, STORY_RENDER_JOB, STORY_START_NOTE, storyTab } from "@/server/stories/service";
@@ -25,8 +26,14 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const id = q.get("id");
     const range = id ? null : contentRange(q.get("from"), q.get("to"));
     if (typeof range === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: range });
+    // ?product=a,b (the calendar's product filter): posts naming any of them (any variant of each). Ids that aren't the
+    // brand's products are dropped; none left is an empty list, never the unfiltered one.
+    const picked = id ? null : parseProductParam(q.get("product"));
+    if (picked === "invalid") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: `product: up to ${MAX_FILTER_PRODUCTS} product ids, comma-separated` });
+    const byProduct = picked ? await productFilter(prisma, scope, picked) : null;
+    if (byProduct && !byProduct.ids.length) return Response.json({ items: [], filterProducts: [] });
     // Spreading `open` after `base` replaces base.status safely (open never holds CANCELLED); ?id= of a cancelled post is a 404 on purpose.
-    const base = { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" as const } };
+    const base = { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" as const }, ...(byProduct ? { productIds: { hasSome: byProduct.ids } } : {}) };
     const [open, recent] = contentWindow(new Date()).OR;
     // The owner joins the item read: a separate read after the rows would add a round trip for a brand with posts and no stories.
     const include = {
@@ -71,13 +78,15 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // Stories whose frames are being prepared (a first save has no version until its render ends). One read of the
     // brand's in-flight renders, matched here. ponytail: fine while renders in flight are few; filter by item in SQL if not.
     // The two reads are independent: run them together.
-    const [openAttempts, renders] = await Promise.all([
+    const [openAttempts, renders, names] = await Promise.all([
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
         : [],
       storyIds.length
         ? prisma.job.findMany({ where: { type: STORY_RENDER_JOB, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: ["PENDING", "RUNNING"] } }, select: { payload: true } })
         : [],
+      // The cards' product names: the brand's own products only (one read, none when no post names a product).
+      productNames(prisma, scope, rows.flatMap((r) => r.productIds)),
     ]);
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
     const story = async (r: (typeof rows)[number]) => {
@@ -99,11 +108,14 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     };
     return Response.json({
       ...(range && openRows.length === RANGE_TAKE ? { truncated: true } : {}),
+      // The filter's products by name, so the calendar can name them after a reload.
+      ...(byProduct ? { filterProducts: byProduct.chosen } : {}),
       items: rows.map(({ versions, decisions, publications, owner, ...i }, n) => ({
         ...i,
         // Named as the owners list names them, never the email itself.
         owner: owner ? { id: owner.id, name: personName(owner, { reveal }) } : null,
         ...stories[n],
+        products: namedProducts(i.productIds, names),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publications[0]?.status === "PENDING_VERIFY" ? "CHECK" : publications[0]?.status === "FAILED" && i.status === "APPROVED" ? "FAILED" : null,
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publications[0].error : null,

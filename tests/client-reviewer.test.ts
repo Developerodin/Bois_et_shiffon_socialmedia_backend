@@ -466,7 +466,7 @@ describe("story rights never expose an email", () => {
   const note = "Frame 1: Confirmed by zoe.private@x.com; Frame 2: Brand's own; Frame 3: Confirmed by Yan Named";
   let body = storyBody();
   const row = () => ({
-    id: "i1", workspaceId: "w1", brandId: "b1", title: "Story", channel: "INSTAGRAM_STORY", status: "APPROVED", scheduledFor: null, createdAt: new Date(), updatedAt: new Date(),
+    id: "i1", workspaceId: "w1", brandId: "b1", title: "Story", channel: "INSTAGRAM_STORY", status: "APPROVED", productIds: [], scheduledFor: null, createdAt: new Date(), updatedAt: new Date(),
     ownerId: "o1", owner: { id: "o1", name: null, email: "zoe.private@x.com" }, opportunity: null, publications: [], decisions: [{ verdict: "APPROVED", note: null, contentVersionId: "v2" }],
     versions: [{ id: "v2", version: 2, body, createdAt: new Date(), createdBy: "u7", checks: [{ id: "q1", overall: "PASS", results: [{ check: "Frames", status: "pass", note: "3 frames, all rendered." }, { check: "Asset rights", status: "pass", note }] }] }],
   });
