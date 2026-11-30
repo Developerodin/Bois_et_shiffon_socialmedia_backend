@@ -14,6 +14,7 @@ import { scoutAgent } from "@/server/agents/definitions/scout";
 import { NothingToDoError } from "@/server/agents/engine";
 import { creditBalance } from "@/server/services/credits";
 import { workflowStatus } from "@/server/content/workflow";
+import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
 
 /**
  * Phase 3 on a real database: a workflow that starts with Scout, Scout's products per idea (only ones it was offered),
@@ -271,6 +272,26 @@ describe("approving the ideas", () => {
     expect(await creditBalance(ws)).toBe(balance);
     expect(await runsOf(workflow.id)).toEqual(["scout", "planner"]);
     expect(await statusOf(workflow.id)).toBe("PLANNING");
+    await finish(workflow.id);
+  });
+
+  it("a repeat of a start or of the ideas' approval gets its answer back after the plan lapsed; new work needs the plan", async () => {
+    const lapsed = () => vi.mocked(requirePlan).mockRejectedValue(new PlanRequiredError());
+    const body = request({ productMode: "none" });
+    const { workflow } = (await (await post(body)).json()) as { workflow: View };
+    await scoutAgent.run(scoutSays([idea("Lapsed plan")]), { workflowId: workflow.id });
+    await finish(workflow.id);
+    const kept = await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id } });
+    const approve = { action: "approve", stage: "ideas", ideas: [{ id: kept.id }] };
+    expect((await act(workflow.id, approve)).status).toBe(202);
+    lapsed();
+    try {
+      expect((await post(body)).status).toBe(200);
+      expect((await act(workflow.id, approve)).status).toBe(200);
+      expect((await post(request({ productMode: "none" }))).status).toBe(402);
+    } finally {
+      vi.mocked(requirePlan).mockResolvedValue(undefined);
+    }
     await finish(workflow.id);
   });
 

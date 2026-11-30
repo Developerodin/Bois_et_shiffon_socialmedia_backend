@@ -30,14 +30,14 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const requestId = (body as { requestId?: unknown } | null)?.requestId;
     return paidStart(request, { feature: "content-workflow", workspaceId: scope.workspaceId, refId: typeof requestId === "string" ? requestId : null }, async () => {
       try {
-        await requirePlan(scope.workspaceId);
+        // The plan is checked once the request is known not to be a repeat (a repeat gets its workflow back).
+        const { workflow, repeated } = await startWorkflow(scope, scope.userId, body, () => requirePlan(scope.workspaceId));
+        if (!repeated) kickRunner();
+        return Response.json({ workflow, repeated }, { status: repeated ? 200 : 201 });
       } catch (e) {
         if (e instanceof PlanRequiredError) return Response.json({ planRequired: true, title: e.message }, { status: 402 });
         throw e;
       }
-      const { workflow, repeated } = await startWorkflow(scope, scope.userId, body);
-      if (!repeated) kickRunner();
-      return Response.json({ workflow, repeated }, { status: repeated ? 200 : 201 });
     }, workflowProblem);
   } catch (error) {
     return workflowProblem(error);

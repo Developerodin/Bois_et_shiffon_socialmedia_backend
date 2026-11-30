@@ -250,9 +250,10 @@ const releasePosts = (scope: Scope, workflowId: string) =>
 /**
  * Starts a workflow: checks the request, stores it, pays for and starts its first stage (Scout, the Planner, or for a
  * "brief" start the Brief writer, after claiming the waiting posts). A repeat of a requestId returns the workflow it
- * made (repeated: true) without charging or starting anything.
+ * made (repeated: true) without charging or starting anything. `beforeNew`: the route's plan check, made only once the
+ * request is known not to be a repeat (a repeat gets its answer back even after the plan lapsed).
  */
-export async function startWorkflow(scope: Scope, userId: string | undefined, raw: unknown): Promise<{ workflow: WorkflowView; repeated: boolean }> {
+export async function startWorkflow(scope: Scope, userId: string | undefined, raw: unknown, beforeNew?: () => Promise<void>): Promise<{ workflow: WorkflowView; repeated: boolean }> {
   const parsed = StartWorkflowBody.safeParse(raw);
   if (!parsed.success) throw new WorkflowError(parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "), 422);
   const body = parsed.data;
@@ -263,6 +264,7 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
   };
   const before = await repeat(await existing());
   if (before) return before;
+  await beforeNew?.();
 
   const input = await validate(scope, body);
   let row: { id: string; toBrief?: boolean };
@@ -566,7 +568,7 @@ async function keepIdeas(scope: Scope, workflowId: string, input: WorkflowInput,
  * approving the plan or briefs again folds into the run (same input, free).
  */
 export async function approveStage(
-  scope: Scope, userId: string | undefined, workflowId: string, gate: WorkflowGate, ideas?: ApprovedIdea[],
+  scope: Scope, userId: string | undefined, workflowId: string, gate: WorkflowGate, ideas?: ApprovedIdea[], beforePaid?: () => Promise<void>,
 ): Promise<{ workflow: WorkflowView; runId: string | null; repeated: boolean }> {
   const { waits, next, then } = GATES[gate];
   const result = await withWorkflowLock(workflowId, async (tx) => {
@@ -588,6 +590,8 @@ export async function approveStage(
         return { runId: going.id, repeated: true };
       }
       if (!ideas?.length) throw new WorkflowError("Keep at least one idea", 422);
+      // The route's plan check, only now that this isn't a repeat (which gets its answer back even after the plan lapsed).
+      await beforePaid?.();
       await keepIdeas(scope, workflowId, wf.input as WorkflowInput, ideas);
       runId = (await startPaid(scope, userId, workflowId, "planner")).id;
       // Paid and started: the ideas left out go back to the brand's list (with the status move, on the lock's transaction).
