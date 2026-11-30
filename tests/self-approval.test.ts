@@ -72,6 +72,16 @@ describe("approving your own draft", () => {
     expect(other).not.toHaveBeenCalled();
   });
 
+  it("reads the members only where Approve shows: awaiting approval, or approved (approve anyway)", async () => {
+    for (const status of ["DRAFT_REVIEW", "SCHEDULED", "PUBLISHING", "PUBLISHED"]) {
+      db.contentItem.findFirst.mockResolvedValue(item("ana", { status }));
+      expect((await view("ana")).approveRefusal, status).toBeNull();
+    }
+    expect(other).not.toHaveBeenCalled();
+    db.contentItem.findFirst.mockResolvedValue(item("ana", { status: "APPROVED" }));
+    expect((await view("ana")).approveRefusal).toBe(OWN_DRAFT_REFUSAL);
+  });
+
   it("a post with no draft yet has nothing to refuse", async () => {
     db.contentItem.findFirst.mockResolvedValue(item("ana", { versions: [], status: "PLANNED" }));
     expect((await view("ana")).approveRefusal).toBeNull();

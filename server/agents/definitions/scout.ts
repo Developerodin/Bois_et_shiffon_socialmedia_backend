@@ -8,6 +8,7 @@ import { brandKnowledge } from "@/server/content/knowledge";
 import { offerState, wallTime } from "@/server/content/offer-checks";
 import { RANK_SELECT, scoutCandidates } from "@/server/content/product-checks";
 import { activeWorkflow, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { releaseIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { MAX_IDEA_PRODUCTS, safeHttpUrl } from "@/shared";
 
@@ -124,9 +125,11 @@ export const scoutAgent: AgentDefinition = {
     await ctx.log("SUCCESS", `${created} new idea(s), ${refreshed} refreshed`);
     if (wf) {
       if (!created && !refreshed) throw new NothingToDoError("Scout found no new ideas for this workflow: everything it found is on the list already");
-      // Cancelled while scouting: the ideas stay in the brand's list and the workflow doesn't move. Only from
-      // SCOUTING, so a job retry after the person approved the ideas never pulls the workflow back to review.
-      if (!(await workflowCancelled(brand, wf.id))) await prisma.contentWorkflow.updateMany({ where: { id: wf.id, status: "SCOUTING" }, data: { status: "REVIEW_IDEAS" } });
+      // Cancelled while scouting: the ideas stay in the brand's list, as anyone's (the cancel released those made
+      // before it), and the workflow doesn't move. Only from SCOUTING, so a job retry after the person approved the
+      // ideas never pulls the workflow back to review.
+      if (await workflowCancelled(brand, wf.id)) await releaseIdeas(prisma, brand, wf.id);
+      else await prisma.contentWorkflow.updateMany({ where: { id: wf.id, status: "SCOUTING" }, data: { status: "REVIEW_IDEAS" } });
     }
     return { created, refreshed };
   },

@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { groupKey, handleOf, productName } from "@/shared";
+import { groupKey, handleOf, MAX_FILTER_PRODUCTS, productName } from "@/shared";
 
 /**
  * The calendar's product filter (GET content?product=a,b) and the product names on its posts. Product ids are read in the
@@ -9,8 +9,6 @@ import { groupKey, handleOf, productName } from "@/shared";
 type Scope = { workspaceId: string; brandId: string };
 type Db = Pick<PrismaClient, "product"> | Prisma.TransactionClient;
 
-/** The most products one filter takes. */
-export const MAX_FILTER_PRODUCTS = 10;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 /** ?product= → the ids (trimmed, repeats dropped, in order), null for none, or "invalid" (not id-shaped, or too many). */

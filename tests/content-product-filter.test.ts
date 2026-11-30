@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_FILTER_PRODUCTS, parseProductParam } from "@/server/content/product-filter";
+import { parseProductParam } from "@/server/content/product-filter";
+import { MAX_FILTER_PRODUCTS } from "@/shared";
 
 describe("parseProductParam (GET content?product=)", () => {
   it("absent or blank is no filter", () => {

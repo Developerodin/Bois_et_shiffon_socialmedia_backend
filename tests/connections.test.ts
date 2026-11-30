@@ -57,6 +57,14 @@ describe("accessToken refresh", () => {
     expect(db.integrationConnection.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "c1", status: "ACTIVE" } }));
   });
 
+  it("force: refreshes a token that isn't near its expiry (one a platform refused before it was due)", async () => {
+    refresh.mockResolvedValue({ credentials: { accessToken: "new", refreshToken: "r2" }, tokenExpiresAt: new Date(Date.now() + 60 * 86_400_000) });
+    const later = { ...conn, tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000) };
+    await expect(accessToken(later)).resolves.toBe("old");
+    await expect(accessToken(later, { force: true })).resolves.toBe("new");
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("disconnected during the refresh: nothing written back, and no token handed out", async () => {
     refresh.mockResolvedValue({ credentials: { accessToken: "new", refreshToken: "r2" }, tokenExpiresAt: new Date(Date.now() + 60 * 86_400_000) });
     db.integrationConnection.updateMany.mockResolvedValue({ count: 0 });

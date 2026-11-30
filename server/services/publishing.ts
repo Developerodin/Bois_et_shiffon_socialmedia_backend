@@ -3,7 +3,7 @@ import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
-import type { YouTubeUpload } from "@/server/integrations/youtube";
+import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
@@ -93,6 +93,20 @@ export const youtubeProgressOf = (t: unknown): YouTubeProgress | null => {
 /** How many times one YouTube upload is picked up again after its job is lost, before a person is asked to check. */
 export const YOUTUBE_RESUMES = 3;
 
+/**
+ * The channel's access while its upload runs: read again before each chunk (accessToken refreshes it 30 minutes before
+ * it expires, so an upload longer than that keeps going) and refreshed whatever its expiry after a 401. A refresh
+ * Google refuses marks the account for reconnect (accessToken); a disconnect midway stops the upload.
+ */
+const youtubeAccess = (connectionId: string): YouTubeAccess => {
+  const fresh = async (force: boolean) => {
+    const conn = await prisma.integrationConnection.findFirst({ where: { id: connectionId, status: "ACTIVE" } });
+    if (!conn?.encryptedCredentials) throw new ReconnectNeeded("The account was disconnected");
+    return accessToken(conn, { force });
+  };
+  return { current: () => fresh(false), renew: () => fresh(true) };
+};
+
 /** The YouTube upload of an approved body, its file read from storage in ranges; null when the file is missing. */
 async function youtubePayload(body: Body, target: Target): Promise<YouTubeUpload | null> {
   const b = body as Body & { youtube?: YouTubeSettings };
@@ -135,6 +149,9 @@ export async function loadItem(scope: { workspaceId: string; brandId: string }, 
   if (!item) throw new PublishingError("Post not found", 404);
   return { item, latest: item.versions[0] ?? null };
 }
+
+/** The statuses the post view offers Approve at (releaseState works out approveRefusal only there). */
+const APPROVABLE: readonly string[] = ["AWAITING_APPROVAL", "APPROVED"];
 
 /** decide's refusal of the four-eyes rule; the post view (releaseState's approveRefusal) shows it before anyone presses Approve. */
 export const OWN_DRAFT_REFUSAL = "You wrote this draft, so someone else has to approve it";
@@ -749,11 +766,18 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   if (claimed.count !== 1) return; // cancelled, or already handled
   const a = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } });
   let overrideUsed = false;
+  // A YouTube upload whose session is kept can be picked up again (youtubeJobLost moves target.youtube.resumes on).
+  // From then on the attempt is the pick-up's: every write of this runner also needs its own resume number still
+  // there (0 for the first run), so a runner that lost its job but is still going can't settle, save or post over it.
+  // Before the session is kept, nothing is picked up again (youtubeJobLost fails it), so the status alone decides.
+  let ytRun: number | null = resume ?? null;
+  const ours = (): Prisma.PublicationAttemptWhereInput =>
+    ({ id: a.id, status: "PUBLISHING", ...(ytRun === null ? {} : { target: { path: ["youtube", "resumes"], equals: ytRun } }) });
   type ItemStatus = "PUBLISHED" | "APPROVED" | "SCHEDULED" | "AWAITING_APPROVAL";
   // Only while still PUBLISHING: a slow worker must not overwrite PENDING_VERIFY or a person's settle (then reschedule).
   const finish = (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) =>
     prisma.$transaction(async (tx) => {
-      const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { status, ...data } });
+      const { count } = await tx.publicationAttempt.updateMany({ where: ours(), data: { status, ...data } });
       if (count !== 1) return;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: itemStatus } });
       await tx.auditEvent.create({
@@ -801,7 +825,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   // YouTube runs it before every chunk of its upload.
   const beforePublish = async () => {
     const live = await prisma.$transaction(async (tx) =>
-      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { updatedAt: new Date() } })).count === 1)
+      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: ours(), data: { updatedAt: new Date() } })).count === 1)
       .catch(() => false);
     if (!live) throw new PublishStopped();
   };
@@ -862,7 +886,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       await fail("The post's video couldn't be read from storage. Nothing was posted. Try again, or make the post again from its video.", "APPROVED");
       return;
     }
-    youtube = { ...y, session: { save: saveSession } };
+    youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id) };
   }
   await deliver(conn, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
@@ -896,8 +920,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   /** Keeps the YouTube upload session on the attempt (encrypted: it is a capability), before any byte is sent. */
   async function saveSession(url: string) {
     const target = { ...(a.target as object), youtube: { session: encryptCredentials(url), resumes: 0 } satisfies YouTubeProgress };
-    const { count } = await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { target } });
+    const { count } = await prisma.publicationAttempt.updateMany({ where: ours(), data: { target } });
     if (count !== 1) throw new PublishStopped();
+    ytRun = 0;
   }
 
   /**
@@ -925,7 +950,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     if (!y) return void (await unsure("the video couldn't be read from storage"));
     await deliver(conn, () =>
       PUBLISHERS.YOUTUBE!(
-        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom } } },
+        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom }, access: youtubeAccess(conn.id) } },
         { id: conn.externalAccountId, token },
       ),
     );
@@ -1267,7 +1292,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
-    perms.has("content.approve") && ownDraftNeedsOther(scope, item, latest, userId),
+    // Only where Approve shows (awaiting approval, or approved and stopped by an issue: approve anyway): the panel
+    // polls, and every other status would read every member for nothing.
+    perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take

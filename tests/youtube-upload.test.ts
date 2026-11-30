@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PUBLISHERS, PublishRefused, type PostPayload } from "@/server/integrations/publishers";
 import { ProviderError } from "@/server/integrations/providers";
 import { CHUNK_BYTES, RETRY, uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 
 RETRY.waitsMs = [0, 0, 0]; // no real waits between retries here
 afterEach(() => vi.unstubAllGlobals());
@@ -205,6 +206,72 @@ describe("YouTube upload: long files, blips and a job lost midway", () => {
     } };
     youtube([json({ id: "ok" })]);
     await expect(uploadVideo(upload({ video }), "tok")).resolves.toMatchObject({ externalId: "ok" });
+  });
+});
+
+describe("YouTube upload: the access running out midway", () => {
+  /** current: the token for the next call (a refresh near expiry happens behind it); renew: a forced refresh after a 401. */
+  const access = (current: string[], renew: () => Promise<string>) => {
+    const tokens = [...current];
+    return { current: vi.fn(async () => (tokens.length > 1 ? tokens.shift()! : tokens[0]!)), renew: vi.fn(renew) };
+  };
+  const bearer = (c: Call) => c.headers.get("authorization");
+
+  it("asks for the current token before each chunk, so a long upload outlives the one it started with", async () => {
+    const v = bytes(CHUNK_BYTES * 2);
+    const calls = youtube([incomplete(CHUNK_BYTES - 1), json({ id: "v" })]);
+    const a = access(["tok1", "tok2"], async () => "never");
+    await uploadVideo(upload({ video: v.video, access: a }), "tok1");
+    expect(calls.map(bearer)).toEqual(["Bearer tok1", "Bearer tok1", "Bearer tok2"]);
+    expect(a.renew).not.toHaveBeenCalled();
+  });
+
+  it("a pick-up asks its kept session with the token it was given: a refresh failing first can't call it 'nothing posted'", async () => {
+    youtube([json({ id: "done" })]);
+    const a = { current: vi.fn(async (): Promise<string> => { throw new Error("db down"); }), renew: vi.fn(async () => "x") };
+    await expect(uploadVideo(upload({ session: { resumeFrom: SESSION }, access: a }), "tok1")).resolves.toMatchObject({ externalId: "done" });
+    expect(a.current).not.toHaveBeenCalled();
+  });
+
+  it("a 401 on a chunk gets one fresh token and the same chunk again; the upload goes on", async () => {
+    const v = bytes(CHUNK_BYTES * 2);
+    const calls = youtube([incomplete(CHUNK_BYTES - 1), refusal(401, "authError"), json({ id: "v" })]);
+    const res = await uploadVideo(upload({ video: v.video, access: access(["tok1"], async () => "tok2") }), "tok1");
+    expect(res.externalId).toBe("v");
+    expect(calls.slice(1).map((c) => [bearer(c), c.headers.get("content-range")])).toEqual([
+      ["Bearer tok1", `bytes 0-${CHUNK_BYTES - 1}/${CHUNK_BYTES * 2}`],
+      ["Bearer tok1", `bytes ${CHUNK_BYTES}-${CHUNK_BYTES * 2 - 1}/${CHUNK_BYTES * 2}`],
+      ["Bearer tok2", `bytes ${CHUNK_BYTES}-${CHUNK_BYTES * 2 - 1}/${CHUNK_BYTES * 2}`],
+    ]);
+  });
+
+  it("a 401 the fresh token gets too is a 401 refusal (the account is marked for reconnect)", async () => {
+    youtube([refusal(401, "authError"), refusal(401, "authError")]);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => "tok2") }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).toMatch(/^401 /);
+  });
+
+  it("a refresh the platform refuses is a 401 refusal too", async () => {
+    youtube([refusal(401, "authError")]);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => { throw new ReconnectNeeded("refused"); }) }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).toMatch(/^401 /);
+  });
+
+  it("a refresh that fails for any other reason (a database blip) leaves the account alone", async () => {
+    youtube([refusal(401, "authError")]);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => { throw new Error("pool timeout"); }) }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).not.toMatch(/^401 |access token|OAuthException/i);
+  });
+
+  it("no fresh token to be had (the refresh couldn't be made): a plain refusal, nothing posted, the account left alone", async () => {
+    youtube([refusal(401, "authError")]);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => "tok1") }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).not.toMatch(/^401 |access token|OAuthException/i);
+    expect(e.message).toMatch(/Nothing was posted/);
   });
 });
 

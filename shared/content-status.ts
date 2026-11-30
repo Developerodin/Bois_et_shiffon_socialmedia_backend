@@ -20,3 +20,11 @@ export function inNextWeek(scheduledFor: string | Date | null, now: Date): boole
   const t = new Date(scheduledFor).getTime();
   return t >= now.getTime() && t < now.getTime() + WEEK_MS;
 }
+
+/**
+ * A paid "New story" (its brief carries the request it was paid by) not yet written: its own paid run writes it. The
+ * Creator's calendar runs and a workflow's "brief" start leave it alone (writing it there would give it away free, or
+ * race the paid run), and the apps don't count it as waiting for a draft.
+ */
+export const paidStoryUnwritten = (p: { channel: string; brief?: unknown; written: boolean }) =>
+  p.channel === "INSTAGRAM_STORY" && !p.written && typeof (p.brief as { requestId?: unknown } | null | undefined)?.requestId === "string";

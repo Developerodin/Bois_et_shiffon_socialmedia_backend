@@ -1,7 +1,7 @@
 import { problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { paidStart } from "@/server/api/client";
-import { approveStage, cancelWorkflow, PatchWorkflowBody, retryStage, workflowProblem, workflowReview, workflowStatus } from "@/server/content/workflow";
+import { approveStage, cancelWorkflow, PatchWorkflowBody, retryIsPaid, retryStage, workflowProblem, workflowReview, workflowStatus } from "@/server/content/workflow";
 import { kickIfDue, kickRunner } from "@/server/jobs/runner";
 import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
 
@@ -35,7 +35,8 @@ export async function GET(request: Request, context: { params: Promise<Params> }
  *   repeated on a double click, nothing started twice).
  * { action: "approve", stage: "ideas", ideas: [{ id, productIds? }] }: the ideas kept (and their products) start the
  *   Planner, paid like a Planner run (plan required).
- * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying Scout or the Planner is paid again.
+ * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying Scout or the Planner is paid again,
+ *   and so is a "brief" start's Brief writer until one of its runs succeeded (retryIsPaid).
  */
 export async function PATCH(request: Request, context: { params: Promise<Params> }) {
   try {
@@ -47,21 +48,21 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
     const body = parsed.data;
     if (body.action === "cancel") return Response.json({ workflow: await cancelWorkflow(scope, workflowId) });
     if (body.action === "approve") {
-      const approve = async () => {
-        const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage, "ideas" in body ? body.ideas : undefined);
+      const approve = async (beforePaid?: () => Promise<void>) => {
+        const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage, "ideas" in body ? body.ideas : undefined, beforePaid);
         if (!repeated) kickRunner();
         return Response.json({ workflow, runId, repeated }, { status: repeated ? 200 : 202 });
       };
       if (body.stage !== "ideas") return await approve();
-      // Approving the ideas starts the Planner: paid, so it needs a plan, as starting one does.
+      // Approving the ideas starts the Planner: paid, so it needs a plan, as starting one does; checked once the
+      // approval is known not to be a repeat (a double click after the plan lapsed still gets its answer).
       return paidStart(request, { feature: "content-workflow:ideas", workspaceId: scope.workspaceId, refId: workflowId }, async () => {
         try {
-          await requirePlan(scope.workspaceId);
+          return await approve(() => requirePlan(scope.workspaceId));
         } catch (e) {
           if (e instanceof PlanRequiredError) return Response.json({ planRequired: true, title: e.message }, { status: 402 });
           throw e;
         }
-        return approve();
       }, workflowProblem);
     }
     const retry = async () => {
@@ -69,8 +70,8 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
       kickRunner();
       return Response.json({ workflow, runId }, { status: 202 });
     };
-    // Scout and the Planner are paid: a plan is required, as starting them is.
-    if (body.stage !== "planner" && body.stage !== "scout") return await retry();
+    // Scout, the Planner and a "brief" start's Brief writer not yet done are paid: a plan is required, as starting them is.
+    if (!(await retryIsPaid(scope, workflowId, body.stage))) return await retry();
     return paidStart(request, { feature: `content-workflow:${body.stage}`, workspaceId: scope.workspaceId, refId: workflowId }, async () => {
       try {
         await requirePlan(scope.workspaceId);

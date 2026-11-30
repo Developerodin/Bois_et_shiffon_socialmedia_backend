@@ -1,5 +1,6 @@
 import { ProviderError } from "@/server/integrations/providers";
 import { PublishRefused, type Published } from "@/server/integrations/publishers"; // used only inside calls: the import cycle is safe
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { YOUTUBE_LIMITS, type YouTubePrivacy } from "@/shared";
 
 /**
@@ -47,7 +48,14 @@ export type YouTubeUpload = {
    * `resumeFrom` goes on with a kept one instead of starting a new upload (so it can only make the one video).
    */
   session?: { save?: (url: string) => Promise<void>; resumeFrom?: string };
+  /**
+   * The account's access while the upload runs (executePublication's): `current` is asked before every chunk (it
+   * refreshes a token near its expiry, so a long upload outlives the one it began with); `renew` forces a refresh
+   * after a 401. Without it, the token given is used throughout and a 401 is final.
+   */
+  access?: YouTubeAccess;
 };
+export type YouTubeAccess = { current(): Promise<string>; renew(): Promise<string> };
 
 type ApiError = { error?: { code?: number; message?: string; errors?: { reason?: string; message?: string }[] } };
 
@@ -106,12 +114,43 @@ const done = async (res: Response, short: boolean): Promise<Published> => {
 export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: () => Promise<void>): Promise<Published> {
   const total = u.video.bytes;
   if (!(total > 0)) throw new PublishRefused(`The video file is empty. ${NOTHING}`);
-  const auth = { authorization: `Bearer ${token}` };
+  // The token given (the caller has just read it) starts the upload, or asks a kept session how far it got; `current`
+  // is asked before each chunk and `renew` after a 401. A failure to get one before a chunk is before that chunk's
+  // bytes, so the video isn't complete: nothing was posted. (Never before a kept session is asked: it may be done.)
+  let bearer = token;
+  const refreshAccess = async () => {
+    if (!u.access) return;
+    try {
+      bearer = await u.access.current();
+    } catch {
+      throw new PublishRefused(`Couldn't refresh the channel's access. ${NOTHING} Try again.`);
+    }
+  };
+  /**
+   * A call with the current token. A 401 gets one forced refresh and the same call again (a chunk is resent at the same
+   * offset, which the protocol allows); a refresh the platform refuses (ReconnectNeeded), or a 401 to the fresh token,
+   * is a 401 refusal (the account then needs reconnecting). No fresh token to be had (the refresh couldn't be made just
+   * now, or failed some other way) proves nothing about the access: a plain refusal, the account left alone.
+   */
+  const authed = async (call: (auth: { authorization: string }) => Promise<Response>) => {
+    const res = await call({ authorization: `Bearer ${bearer}` });
+    if (res.status !== 401 || !u.access) return res;
+    const old = bearer;
+    try {
+      bearer = await u.access.renew();
+    } catch (e) {
+      // Only a refresh Google refused means the access is gone; anything else (a database blip) proves nothing.
+      if (e instanceof ReconnectNeeded) throw new PublishRefused(`401 YouTube rejected the access and it couldn't be renewed. ${NOTHING}`);
+      bearer = old;
+    }
+    if (bearer === old) throw new PublishRefused(`YouTube turned the upload away and its access couldn't be refreshed just now. ${NOTHING} Try again.`);
+    return call({ authorization: `Bearer ${bearer}` });
+  };
 
   /** How far the session got: a finished upload's answer, or the next offset; null when it can't say. */
   const status = async (session: string): Promise<Response | number | null> => {
     try {
-      const r = await fetch(session, { method: "PUT", headers: { ...auth, "content-range": `bytes */${total}`, "content-length": "0" }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+      const r = await authed((auth) => fetch(session, { method: "PUT", headers: { ...auth, "content-range": `bytes */${total}`, "content-length": "0" }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }));
       if (r.status === 200 || r.status === 201) return r;
       if (r.status === 308) return nextOffset(r);
       return null;
@@ -150,6 +189,7 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
   let stalls = 0;
   while (offset < total) {
     await keepGoing?.();
+    await refreshAccess();
     const end = Math.min(offset + CHUNK_BYTES, total);
     const last = end === total;
     let chunk: Uint8Array<ArrayBuffer> | null = null;
@@ -161,13 +201,14 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
     if (!chunk) throw new PublishRefused(`Couldn't read the video from storage. ${NOTHING} Try again.`);
     let res: Response | null = null;
     try {
-      res = await fetch(session, {
+      res = await authed((auth) => fetch(session, {
         method: "PUT",
-        headers: { ...auth, "content-type": u.video.contentType, "content-range": `bytes ${offset}-${end - 1}/${total}`, "content-length": String(chunk.length) },
+        headers: { ...auth, "content-type": u.video.contentType, "content-range": `bytes ${offset}-${end - 1}/${total}`, "content-length": String(chunk!.length) },
         body: chunk,
         signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS),
-      });
-    } catch {
+      }));
+    } catch (e) {
+      if (e instanceof PublishRefused) throw e; // the access, refused or not refreshable: nothing more is sent
       res = null; // no answer: asked below
     }
     if (res && (res.status === 200 || res.status === 201)) return done(res, u.short);
@@ -197,7 +238,7 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
   async function begin(): Promise<string> {
     let start: Response;
     try {
-      start = await fetch(`${START}?${new URLSearchParams({ uploadType: "resumable", part: "snippet,status" })}`, {
+      start = await authed((auth) => fetch(`${START}?${new URLSearchParams({ uploadType: "resumable", part: "snippet,status" })}`, {
         method: "POST",
         headers: { ...auth, "content-type": "application/json; charset=UTF-8", "x-upload-content-length": String(total), "x-upload-content-type": u.video.contentType },
         body: JSON.stringify({
@@ -205,8 +246,9 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
           status: { privacyStatus: u.privacy, selfDeclaredMadeForKids: u.madeForKids, containsSyntheticMedia: u.syntheticMedia },
         }),
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-      });
+      }));
     } catch (e) {
+      if (e instanceof PublishRefused) throw e;
       throw new PublishRefused(`Couldn't reach YouTube (${e instanceof Error ? e.message : "network error"}). ${NOTHING} Try again.`);
     }
     if (start.status >= 400 && start.status < 500) throw await refusal(start);

@@ -18,7 +18,7 @@ import { storeImage } from "@/server/research/brand-assets";
 import { lock, postAiAllowed, TX } from "@/server/services/publishing";
 import { isStoryBody } from "@/server/stories/body";
 import { changeRequest, onlyMediaBlockers, writeStory } from "@/server/stories/writer";
-import { CHANNEL_IMAGES } from "@/shared";
+import { CHANNEL_IMAGES, paidStoryUnwritten } from "@/shared";
 
 export const Draft = z.object({
   hook: z.string(),
@@ -81,8 +81,7 @@ export const creatorAgent: AgentDefinition = {
     // New briefs first, so drafts the check keeps blocking can't take every slot and starve the new posts.
     // A paid "New story" not yet written is its own paid run's to write: a calendar run (no itemId) writing it would
     // give it away free (or race the paid run, which then refunds).
-    const paidUnwritten = (i: (typeof items)[number]) =>
-      !itemId && i.channel === "INSTAGRAM_STORY" && !i.versions.length && typeof (i.brief as { requestId?: unknown } | null)?.requestId === "string";
+    const paidUnwritten = (i: (typeof items)[number]) => !itemId && paidStoryUnwritten({ channel: i.channel, brief: i.brief, written: i.versions.length > 0 });
     const todo = items
       .filter((i) => !paidUnwritten(i))
       .filter((i) => i.status === "BRIEF_READY" || (i.versions[0]?.checks[0]?.overall === "BLOCKER" && !storyMediaOnly(i)) || sentBack(i))

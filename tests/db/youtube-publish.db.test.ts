@@ -85,6 +85,32 @@ describe("publishing a YouTube post", () => {
     expect(store.reads).toEqual([[0, 20]]);
   });
 
+  it("a token turned away midway is refreshed and the upload goes on; the account isn't flagged", async () => {
+    vi.stubEnv("GOOGLE_CLIENT_ID", "id");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "s");
+    const itemId = await approvedPost();
+    const a = await schedule(itemId);
+    const bearers: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url.startsWith("https://oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "fresh-token", expires_in: 3599 }), { status: 200 });
+      if (init.method === "POST") return new Response("{}", { status: 200, headers: { location: SESSION } });
+      const auth = new Headers(init.headers).get("authorization");
+      bearers.push(auth);
+      return auth === "Bearer fresh-token" ? new Response(JSON.stringify({ id: "vid-fresh" }), { status: 200 }) : new Response(JSON.stringify({ error: { code: 401, message: "Invalid Credentials" } }), { status: 401 });
+    }));
+    try {
+      await executePublication({ attemptId: a.id });
+      expect(bearers).toEqual(["Bearer yt-token", "Bearer fresh-token"]);
+      expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "PUBLISHED", externalId: "vid-fresh" });
+      expect(await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).toMatchObject({ status: "ACTIVE" });
+    } finally {
+      // The account as the other tests expect it (the refresh wrote the fresh token onto it).
+      await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "ACTIVE", lastError: null, encryptedCredentials: encryptCredentials({ accessToken: "yt-token", refreshToken: "rt" }, 1), tokenExpiresAt: new Date(Date.now() + 3_600_000) } });
+      vi.unstubAllEnvs();
+      vi.stubEnv("CREDENTIALS_ENCRYPTION_KEY", Buffer.alloc(32, 9).toString("base64"));
+    }
+  });
+
   it("takes nothing but the approved video", async () => {
     const itemId = await approvedPost();
     await expect(schedule(itemId, { videoUrl: "https://x.example/v.mp4" })).rejects.toThrow(PublishingError);
@@ -184,6 +210,30 @@ describe("a YouTube upload whose job is lost midway", () => {
     // A stale pick-up of the same loss does nothing.
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("must not be called"); }));
     await executePublication({ attemptId, resume: 1 });
+  });
+
+  it("the runner it was taken from can't settle it: its stop is a no-op and the pick-up's PUBLISHED sticks", async () => {
+    const itemId = await approvedPost();
+    const a = await schedule(itemId);
+    const job = await prisma.job.create({ data: { type: "content.publish", payload: { attemptId: a.id }, status: "RUNNING", leasedBy: "w0", leasedUntil: new Date(Date.now() + 600_000) } });
+    // The first runner's chunk gets no answer; meanwhile its lease is lost and the upload is picked up again (resume 1).
+    // Asked, the session says half is in, so the old runner goes round again, finds its lease gone and stops.
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") return new Response("{}", { status: 200, headers: { location: SESSION } });
+      if (new Headers(init.headers).get("content-range") === "bytes */20") return new Response(null, { status: 308, headers: { range: "bytes=0-9" } });
+      await prisma.job.update({ where: { id: job.id }, data: { leasedBy: "w1" } });
+      await onPublishJobLost({ attemptId: a.id });
+      throw new Error("socket hang up");
+    }));
+    await executePublication({ attemptId: a.id }, { jobId: job.id, leasedBy: "w0" });
+    const mid = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+    expect(mid).toMatchObject({ status: "PUBLISHING", target: { youtube: { resumes: 1 } } });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("SCHEDULED");
+    // The pick-up finishes the upload.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ id: "resumed" }), { status: 200 })));
+    await executePublication({ attemptId: a.id, resume: 1 });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "PUBLISHED", externalId: "resumed" });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("PUBLISHED");
   });
 
   it("whose session can't be asked is left for a person to check", async () => {
