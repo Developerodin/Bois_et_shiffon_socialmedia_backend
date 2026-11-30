@@ -48,9 +48,9 @@ export type YouTubeUpload = {
    */
   session?: { save?: (url: string) => Promise<void>; resumeFrom?: string };
   /**
-   * The account's access while the upload runs (executePublication's): `current` is asked before the start and before
-   * every chunk (it refreshes a token near its expiry, so a long upload outlives the one it began with); `renew` forces
-   * a refresh after a 401. Without it, the token given is used throughout and a 401 is final.
+   * The account's access while the upload runs (executePublication's): `current` is asked before every chunk (it
+   * refreshes a token near its expiry, so a long upload outlives the one it began with); `renew` forces a refresh
+   * after a 401. Without it, the token given is used throughout and a 401 is final.
    */
   access?: YouTubeAccess;
 };
@@ -113,8 +113,9 @@ const done = async (res: Response, short: boolean): Promise<Published> => {
 export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: () => Promise<void>): Promise<Published> {
   const total = u.video.bytes;
   if (!(total > 0)) throw new PublishRefused(`The video file is empty. ${NOTHING}`);
-  // Every call reads the token afresh: `current` before the start and each chunk, `renew` after a 401. A failure to get
-  // one happens before that call's bytes, so the video isn't complete: nothing was posted.
+  // The token given (the caller has just read it) starts the upload, or asks a kept session how far it got; `current`
+  // is asked before each chunk and `renew` after a 401. A failure to get one before a chunk is before that chunk's
+  // bytes, so the video isn't complete: nothing was posted. (Never before a kept session is asked: it may be done.)
   let bearer = token;
   const refreshAccess = async () => {
     if (!u.access) return;
@@ -142,7 +143,6 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
     if (bearer === old) throw new PublishRefused(`YouTube turned the upload away and its access couldn't be refreshed just now. ${NOTHING} Try again.`);
     return call({ authorization: `Bearer ${bearer}` });
   };
-  await refreshAccess();
 
   /** How far the session got: a finished upload's answer, or the next offset; null when it can't say. */
   const status = async (session: string): Promise<Response | number | null> => {

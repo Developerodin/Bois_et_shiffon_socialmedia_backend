@@ -219,10 +219,17 @@ describe("YouTube upload: the access running out midway", () => {
   it("asks for the current token before each chunk, so a long upload outlives the one it started with", async () => {
     const v = bytes(CHUNK_BYTES * 2);
     const calls = youtube([incomplete(CHUNK_BYTES - 1), json({ id: "v" })]);
-    const a = access(["tok1", "tok1", "tok2"], async () => "never");
+    const a = access(["tok1", "tok2"], async () => "never");
     await uploadVideo(upload({ video: v.video, access: a }), "tok1");
     expect(calls.map(bearer)).toEqual(["Bearer tok1", "Bearer tok1", "Bearer tok2"]);
     expect(a.renew).not.toHaveBeenCalled();
+  });
+
+  it("a pick-up asks its kept session with the token it was given: a refresh failing first can't call it 'nothing posted'", async () => {
+    youtube([json({ id: "done" })]);
+    const a = { current: vi.fn(async (): Promise<string> => { throw new Error("db down"); }), renew: vi.fn(async () => "x") };
+    await expect(uploadVideo(upload({ session: { resumeFrom: SESSION }, access: a }), "tok1")).resolves.toMatchObject({ externalId: "done" });
+    expect(a.current).not.toHaveBeenCalled();
   });
 
   it("a 401 on a chunk gets one fresh token and the same chunk again; the upload goes on", async () => {
