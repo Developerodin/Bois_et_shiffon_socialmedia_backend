@@ -151,6 +151,9 @@ describe("Scout in a workflow", () => {
     const second = ((await (await post(request())).json()) as { workflow: View }).workflow;
     await expect(scoutAgent.run(scoutSays([idea("Shared title")]), { workflowId: second.id })).rejects.toThrow(NothingToDoError);
     expect((await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Shared title" } })).workflowId).toBe(first.id);
+    // Nor does the daily (plain) Scout rewrite it while a person may be reviewing it.
+    await scoutAgent.run(scoutSays([idea("Shared title", { summary: "rewritten" })]), {});
+    expect((await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Shared title" } })).summary).toBe("s");
     // What the engine does with a NothingToDo run: FAILED, its last event INFO.
     const run = await prisma.agentRun.findFirstOrThrow({ where: { workflowId: second.id } });
     await prisma.agentRun.update({ where: { id: run.id }, data: { status: "FAILED" } });
