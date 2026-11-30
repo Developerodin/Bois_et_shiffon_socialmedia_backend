@@ -123,6 +123,24 @@ describe("a workflow that starts at the Brief writer", () => {
     expect(await runsOf(workflow.id)).toEqual(["creator"]);
   });
 
+  it("leaves a paid story not yet written to its own paid run; a story written or not paid is claimed", async () => {
+    const brand = await newBrand();
+    const paid = await item(brand, { channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { keyMessage: "k", requestId: "story-req-1" } });
+    const unpaid = await item(brand, { channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { keyMessage: "k" } });
+    const post_ = await item(brand, { status: "BRIEF_READY", brief: { keyMessage: "k", requestId: "post-req-1" } });
+    const res = await post(brand, request());
+    expect(res.status, await res.clone().text()).toBe(201);
+    const { workflow } = (await res.json()) as { workflow: View };
+    const claimed = await prisma.contentItem.findMany({ where: { workflowId: workflow.id }, select: { id: true } });
+    expect(claimed.map((c) => c.id).sort()).toEqual([unpaid.id, post_.id].sort());
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: paid.id } })).workflowId).toBeNull();
+
+    // Only a paid story waiting: nothing to carry on.
+    const alone = await newBrand();
+    await item(alone, { channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { requestId: "story-req-2" } });
+    expect((await post(alone, request())).status).toBe(409);
+  });
+
   it("refuses what it doesn't use, an empty queue, and a plain Brief writer or Creator still going", async () => {
     const brand = await newBrand();
     const idea = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "i", title: "i", summary: "s", angle: "a", channels: [], decision: "RECOMMEND", reason: "r", score: 1 } })).id;

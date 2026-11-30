@@ -11,7 +11,7 @@ import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
   MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type WorkflowGate, type WorkflowIdeaView,
-  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView,
+  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
 } from "@/shared";
 
 /**
@@ -195,7 +195,10 @@ async function startPaid(scope: Scope, userId: string | undefined, workflowId: s
   }
 }
 
-/** The posts a "brief" start carries on: waiting for a brief (no version yet) or a draft, in no workflow, not a studio reel. */
+/**
+ * The posts a "brief" start carries on: waiting for a brief (no version yet) or a draft, in no workflow, not a studio
+ * reel. A paid story not yet written is also left out (paidStoryUnwritten, checked on the rows: its brief is JSON).
+ */
 const continuable = (scope: Scope): Prisma.ContentItemWhereInput => ({
   workspaceId: scope.workspaceId, brandId: scope.brandId, workflowId: null, studio: false,
   OR: [{ status: "PLANNED", versions: { none: {} } }, { status: "BRIEF_READY" }],
@@ -216,7 +219,10 @@ async function claimWaiting(scope: Scope, userId: string | undefined, body: z.in
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`content-workflow-claim:${scope.brandId}`}))`;
     const order = [{ scheduledFor: "asc" as const }, { createdAt: "asc" as const }];
-    const ids = (await tx.contentItem.findMany({ where: continuable(scope), orderBy: order, take: MAX_WORKFLOW_POSTS, select: { id: true } })).map((i) => i.id);
+    // Every waiting post's id, channel and brief, then the paid stories dropped, then the first MAX_WORKFLOW_POSTS.
+    // ponytail: reads all of a brand's waiting posts (small rows); past a few thousand, move the story test into SQL.
+    const waiting = await tx.contentItem.findMany({ where: continuable(scope), orderBy: order, select: { id: true, channel: true, brief: true, versions: { select: { id: true }, take: 1 } } });
+    const ids = waiting.filter((i) => !paidStoryUnwritten({ channel: i.channel, brief: i.brief, written: i.versions.length > 0 })).slice(0, MAX_WORKFLOW_POSTS).map((i) => i.id);
     if (!ids.length) throw new WorkflowError("No posts are waiting for a brief or a draft", 409);
     const row = await tx.contentWorkflow.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, requestId: body.requestId, source: body.source, status: "RUNNING", input: input as Prisma.InputJsonValue, createdByUserId: userId ?? null },
