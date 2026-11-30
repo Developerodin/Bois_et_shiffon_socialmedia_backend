@@ -25,6 +25,14 @@ export const MAX_WORKFLOW_POSTS = 30;
 /** How far ahead a workflow's plan may start (days from today). */
 export const MAX_WORKFLOW_START_DAYS = 60;
 
+/**
+ * What a WORKFLOW notice in the bell is about (server/notifications/workflow.ts): a review gate reached (ideas, plan,
+ * briefs), the drafts checked and waiting for approval (drafts: the workflow finished), some drafts blocked by Quality,
+ * a stage failed, stopped short for another reason (attention), or cancelled by someone else. A start is no notice.
+ */
+export const WORKFLOW_NOTICE_EVENTS = ["ideas", "plan", "briefs", "drafts", "blocked", "failed", "attention", "cancelled"] as const;
+export type WorkflowNoticeEvent = (typeof WORKFLOW_NOTICE_EVENTS)[number];
+
 export type WorkflowSource = (typeof WORKFLOW_SOURCES)[number];
 export type WorkflowProductMode = (typeof WORKFLOW_PRODUCT_MODES)[number];
 export type WorkflowStage = (typeof WORKFLOW_STAGES)[number];

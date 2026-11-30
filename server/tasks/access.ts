@@ -1,7 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { AD_ALERT_KEYS, SEO_ALERT_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
+import { AD_ALERT_KEYS, SEO_ALERT_KEYS, WORKFLOW_NOTICE_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
 import { CLIENT_REVIEWER, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { CRM_TASK_KEYS } from "@/shared";
 import { lockRow } from "@/server/services/publishing";
@@ -174,7 +174,8 @@ function alertBrandsSql(own: string[] | null, access: MemberAccess, keys: readon
  * Which notifications a person sees in one workspace, as a SQL condition on Notification `n` LEFT JOIN Task `t`, from
  * one memberAccess: a task notice while they can still see its task (tasksAcrossSql's rule), an AD_ALERT notice
  * while they hold brand.read and ads.read on its brand, a SEO_ALERT notice while they hold brand.read and
- * analytics.read on it (role ∪ grant, workspace role required, holdsAll), the brand not archived.
+ * analytics.read on it, a WORKFLOW notice while they hold brand.read and agents.read on it (role ∪ grant, workspace
+ * role required, holdsAll), the brand not archived.
  */
 export async function visibleNotificationsSql(userId: string, workspaceId: string): Promise<Prisma.Sql> {
   const access = await memberAccess(workspaceId, userId);
@@ -184,7 +185,8 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   // The alert branches are on n: t is NULL for these rows under the LEFT JOIN.
   const ads = Prisma.sql`(n.kind = 'AD_ALERT' AND n."adAlertId" IS NOT NULL AND ${alertBrandsSql(own, access, AD_ALERT_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   const seo = Prisma.sql`(n.kind = 'SEO_ALERT' AND n."seoAlertId" IS NOT NULL AND ${alertBrandsSql(own, access, SEO_ALERT_KEYS)} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo})`;
+  const workflow = Prisma.sql`(n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND ${alertBrandsSql(own, access, WORKFLOW_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow})`;
 }
 
 /**

@@ -9,6 +9,7 @@ import { prisma } from "@/server/db/prisma";
 import { CREDIT_COSTS, FREE_MANUAL_AGENTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { validateAiWorkflowPayload } from "@/server/jobs/claim";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
+import { notifyWorkflowSettled } from "@/server/notifications/workflow";
 
 export const AGENT_RUN_JOB = "agent.run";
 
@@ -153,8 +154,12 @@ export async function executeAgentRun(rawPayload: unknown, lease?: Lease) {
   const run = await prisma.agentRun.findFirstOrThrow({
     where: { id: payload.runId, brandId: payload.brandId, workspaceId: payload.workspaceId },
   });
-  // Idempotent: a duplicate delivery of a finished run is a no-op.
-  if (run.status === "SUCCEEDED" || run.status === "FAILED") return;
+  // Idempotent: a duplicate delivery of a finished run is a no-op, but for its workflow's notice (deduped), which a
+  // crash between the run's end and the notice would otherwise lose.
+  if (run.status === "SUCCEEDED" || run.status === "FAILED") {
+    if (run.workflowId) await notifyWorkflowSettled(run, run.workflowId);
+    return;
+  }
   const agent = getAgent(run.agentKey);
   if (!agent) throw new Error(`Agent ${run.agentKey} no longer registered`);
 
@@ -222,6 +227,8 @@ export async function executeAgentRun(rawPayload: unknown, lease?: Lease) {
     (await tx.agentRun.updateMany({ where: { id: run.id, status: "RUNNING" }, data: { status: "SUCCEEDED", finishedAt: new Date(), output: output ?? undefined } })).count === 1);
   if (!finished) throw new Error("This run's result wasn't saved: its job was taken over or the run ended meanwhile");
   await log("SUCCESS", `${agent.name} finished`);
+  // A workflow's stage: tell its people what the workflow now waits for, once it has settled (never throws).
+  if (run.workflowId) await notifyWorkflowSettled(run, run.workflowId);
 }
 
 /**
@@ -247,7 +254,12 @@ export async function onAgentRunFailure(rawPayload: unknown, error: unknown, exh
   // A run that finished (its job died before being marked done, then was re-run or reclaimed) stays finished and paid.
   // A run that already ended (FAILED by an earlier call of this hook) is left as it is: no second write, no event.
   const run = await prisma.agentRun.findUnique({ where: { id: runId } });
-  if (!run || run.status === "SUCCEEDED" || run.status === "FAILED") return;
+  if (!run) return;
+  if (run.status === "SUCCEEDED" || run.status === "FAILED") {
+    // Its workflow's notice again (deduped), in case a crash came between the end below and the notice.
+    if (exhausted && run.workflowId) await notifyWorkflowSettled(run, run.workflowId);
+    return;
+  }
   // Paid runs (e.g. competitor site audits) get their credits back when they finally fail, unless they already
   // delivered: a re-run of a paid story finds nothing left to do, but the story it wrote is there.
   const chargeId = (run.input as { chargeId?: string } | null)?.chargeId;
@@ -281,4 +293,7 @@ export async function onAgentRunFailure(rawPayload: unknown, error: unknown, exh
         : `Attempt failed, will retry: ${text.slice(0, 300)}`,
     },
   });
+  // Ended for good: its workflow's notice, after the event above (workflowStatus tells "nothing to do" from a failure
+  // by the run's last event). A run going back to the queue tells nobody.
+  if (exhausted && run.workflowId) await notifyWorkflowSettled(run, run.workflowId);
 }
