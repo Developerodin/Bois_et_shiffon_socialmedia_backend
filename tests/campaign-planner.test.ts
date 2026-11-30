@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   opportunity: { findMany: vi.fn(), updateMany: vi.fn() },
+  contentWorkflow: { findMany: vi.fn(async () => []) },
   contentItem: { findMany: vi.fn(), create: vi.fn() },
   brandProfile: { findFirst: vi.fn(async () => null) },
   $executeRaw: vi.fn(async () => 0),

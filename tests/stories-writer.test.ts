@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   brandProfile: { findFirst: vi.fn(async () => null) },
   opportunity: { findMany: vi.fn(async () => [] as unknown[]), updateMany: vi.fn() },
+  contentWorkflow: { findMany: vi.fn(async () => []) },
   $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(),
 }));

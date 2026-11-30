@@ -249,6 +249,26 @@ describe("approving the ideas", () => {
     await finish(((await planned.json()) as { workflow: View }).workflow.id);
   });
 
+  it("a plain Planner run leaves a shortlisted idea a workflow holds for review; one naming a workflow past that is planned", async () => {
+    const b2 = (await prisma.brand.create({ data: { workspaceId: ws, slug: `held-${Date.now()}`, displayName: "Held & Co" } })).id;
+    await prisma.integrationConnection.create({
+      data: { workspaceId: ws, brandId: b2, provider: "INSTAGRAM", externalAccountId: `ig-held-${Date.now()}`, displayName: "@held", scopes: [], credentialKeyVersion: 1, connectedByUserId: owner.id },
+    });
+    const wfRow = (status: "REVIEW_IDEAS" | "REVIEW_PLAN") =>
+      prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: b2, requestId: `${status}-${Date.now()}`, source: "web-wizard", status, input: {} } });
+    const shortlisted = (key: string, workflowId: string | null) =>
+      prisma.opportunity.create({ data: { workspaceId: ws, brandId: b2, dedupeKey: key, title: key, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status: "SHORTLISTED", workflowId } });
+    const held = await shortlisted("held", (await wfRow("REVIEW_IDEAS")).id);
+    const stale = await shortlisted("stale", (await wfRow("REVIEW_PLAN")).id);
+    const free = await shortlisted("free", null);
+    const plainCtx = { runId: "test-run", userId: owner.id, brand: { workspaceId: ws, brandId: b2, displayName: "Held & Co" }, log: vi.fn(async () => {}), ai: { generateObject: async ({ mock }: { mock: unknown }) => mock } } as never;
+    await plannerAgent.run(plainCtx, {});
+    const planned = new Set((await prisma.contentItem.findMany({ where: { brandId: b2 } })).map((i) => i.opportunityId));
+    expect(planned.has(held.id)).toBe(false);
+    expect(planned.has(stale.id) && planned.has(free.id)).toBe(true);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: held.id } })).status).toBe("SHORTLISTED");
+  });
+
   it("an idea still naming a workflow that has moved past its ideas (left from before) is free to plan", async () => {
     const past = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: `past-${Date.now()}`, source: "web-wizard", status: "REVIEW_PLAN", input: {} } });
     const stranded = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `stranded-${Date.now()}`, title: "Stranded", summary: "s", angle: "a", channels: [], decision: "RECOMMEND", reason: "r", score: 1, workflowId: past.id } });

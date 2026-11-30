@@ -10,7 +10,7 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { brandKnowledge } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
-import { releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
+import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
@@ -95,8 +95,11 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const wanted = campaigns.filter((c) => needs.get(c.id)! > 0);
     const ideaIds = wf?.input.ideaIds;
     let opps = await prisma.opportunity.findMany({
-      // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out).
-      where: ideaIds?.length ? { brandId: brand.brandId, id: { in: ideaIds }, status: { not: "DISMISSED" } } : { brandId: brand.brandId, status: "SHORTLISTED" },
+      // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out). Else the
+      // shortlist, but not ideas another workflow holds for review (notHeldIdeas).
+      where: ideaIds?.length
+        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { not: "DISMISSED" } }
+        : { brandId: brand.brandId, status: "SHORTLISTED", ...(await notHeldIdeas(brand)) },
       orderBy: { score: "desc" },
       take: MAX_OPPORTUNITIES,
     });
