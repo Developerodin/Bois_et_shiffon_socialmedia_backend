@@ -15,11 +15,12 @@ import { GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId
 const params = { params: Promise.resolve({ workspaceId: "w1", brandId: "b1", contentId: "c1" }) };
 
 describe("content detail", () => {
+  // The viewer too, for approveRefusal (the four-eyes rule on their own draft).
   it("detail and actions don't re-read permissions", async () => {
     await GET(new Request("http://x"), params);
-    expect(m.state).toHaveBeenLastCalledWith(expect.anything(), "c1", m.perms);
+    expect(m.state).toHaveBeenLastCalledWith(expect.anything(), "c1", m.perms, "u1");
     await POST(new Request("http://x", { method: "POST", body: JSON.stringify({ action: "edit", version: 1, body: { caption: "c" } }) }), params);
     expect(m.effective).not.toHaveBeenCalled();
-    expect(m.state).toHaveBeenLastCalledWith(expect.anything(), "c1", m.perms);
+    expect(m.state).toHaveBeenLastCalledWith(expect.anything(), "c1", m.perms, "u1");
   });
 });

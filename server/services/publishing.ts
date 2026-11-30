@@ -136,6 +136,19 @@ export async function loadItem(scope: { workspaceId: string; brandId: string }, 
   return { item, latest: item.versions[0] ?? null };
 }
 
+/** decide's refusal of the four-eyes rule; the post view (releaseState's approveRefusal) shows it before anyone presses Approve. */
+export const OWN_DRAFT_REFUSAL = "You wrote this draft, so someone else has to approve it";
+
+/**
+ * The four-eyes rule: `userId` wrote `latest` and someone else could approve it. Studio reels are made and sent by the
+ * same person (owner's call, 2026-10-30); a one-person business has nobody else (owner's call, 2026-11-02). A client
+ * reviewer's approval doesn't count as someone else (hasOtherApprover). Reads every member only for the author's own draft.
+ */
+async function ownDraftNeedsOther(scope: { workspaceId: string; brandId: string }, item: { studio: boolean }, latest: { createdBy: string } | null, userId: string | undefined) {
+  if (!userId || !latest || latest.createdBy !== userId || item.studio) return false;
+  return hasOtherApprover(scope.workspaceId, scope.brandId, userId);
+}
+
 /** The approval that currently lets this post go out, or null. */
 export async function currentApproval(itemId: string, latest: { id: string; body: unknown } | null, channel: string, db: Prisma.TransactionClient = prisma) {
   if (!latest) return null;
@@ -523,8 +536,7 @@ export async function decide(input: {
   // Whether someone else could approve, for self-approval below: read outside the transaction (it reads every member),
   // and only when it matters, someone approving their own draft. The version number is checked again inside, so the
   // draft (and its author) is the same one.
-  const ownDraft = input.verdict === "APPROVED" && preLatest.createdBy === input.userId && !pre.item.studio;
-  const otherApprover = ownDraft ? await hasOtherApprover(input.workspaceId, input.brandId, input.userId) : false;
+  const otherApprover = input.verdict === "APPROVED" && (await ownDraftNeedsOther(input, pre.item, preLatest, input.userId));
   // Each send-back starts a free rewrite: capped per brand for its clients (so they can't use up the workspace's post-AI
   // allowance), then per person, so one reviewer can't loop the writer. One after the other: a send-back refused by the
   // first cap spends nothing from the second.
@@ -545,10 +557,9 @@ export async function decide(input: {
     let productOverride: ProductOverride | undefined;
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
-      // Studio reels are made and sent by the same person (owner's call, 2026-10-30). Other posts need a second
-      // person, unless there is nobody else who can approve (a one-person business, owner's call 2026-11-02).
+      // The four-eyes rule (ownDraftNeedsOther), judged above on the same version.
       if (latest.createdBy === input.userId && !item.studio && otherApprover) {
-        throw new PublishingError("You wrote this draft, so someone else has to approve it", 403);
+        throw new PublishingError(OWN_DRAFT_REFUSAL, 403);
       }
       // Judged as if there were no override: only the latest decision counts, so an override lists every
       // overridable issue there is now (already covered or new) at its current state. At the post's own time: an
@@ -1249,12 +1260,14 @@ async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, 
  * `perms`: the caller's brand permissions. Someone without a name shows as their email's local part to people who
  * manage the project, else as "A team member"; the accounts to publish to go only to people who publish.
  */
-export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>) {
+/** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). */
+export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
+    perms.has("content.approve") && ownDraftNeedsOther(scope, item, latest, userId),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
@@ -1313,6 +1326,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     scheduledFor: item.scheduledFor,
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
+    // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server
+    // still refuses on its own; this only lets the app say so before Approve is pressed.
+    approveRefusal: ownDraft ? OWN_DRAFT_REFUSAL : null,
     requirements: { ...req, studio: item.studio },
     // A YouTube post's video, so the approver watches what goes out (signed for an hour, like the reel page's).
     ...(item.channel === "YOUTUBE_VIDEO" ? { videoUrl: await youtubeVideoUrl(scope, latest?.body) } : {}),

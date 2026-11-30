@@ -7,7 +7,7 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { CONTENT_GOALS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS, YOUTUBE_PRIVACY } from "@/shared";
+import { CONTENT_GOALS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { personName } from "@/server/content/person-name";
@@ -132,50 +132,78 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
 
+// Refusals are shown to people as written (the route sends the first issue's message), so every field says in a
+// sentence what to fix rather than Zod's own wording. Shared by the four inputs below.
+const ASK = {
+  channel: "Choose a channel this app can post to.",
+  goal: "Choose the post's goal: a new arrival, a product feature or a special offer.",
+  requestId: "This request couldn't be matched. Reload the page and try again.",
+  scheduledFor: "Choose a valid date and time.",
+  photos: "Attach 10 images at most.",
+} as const;
+const requestId = z.string({ error: ASK.requestId }).uuid({ error: ASK.requestId });
+const scheduledFor = z.string({ error: ASK.scheduledFor }).datetime({ offset: true, error: ASK.scheduledFor });
+const goal = z.enum(CONTENT_GOALS, { error: ASK.goal });
+
 const NewPostInput = z.object({
-  channel: z.enum(["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"]),
-  goal: z.enum(CONTENT_GOALS),
-  product: z.object({ title: z.string().trim().min(1).max(200), photoKey: z.string().min(1).max(300) }),
-  direction: z.string().max(500).optional(),
-  requestId: z.string().uuid().optional(),
+  channel: z.enum(["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"], { error: ASK.channel }),
+  goal,
+  product: z.object(
+    { title: z.string({ error: "Choose a product for the post." }).trim().min(1, { error: "Choose a product for the post." }).max(200, { error: "The product's name takes 200 characters at most." }), photoKey: z.string({ error: "Choose a photo of the product." }).min(1, { error: "Choose a photo of the product." }).max(300, { error: "Choose a photo of the product." }) },
+    { error: "Choose a product for the post." },
+  ),
+  direction: z.string({ error: "Write the direction as text." }).max(500, { error: "The direction takes 500 characters at most." }).optional(),
+  requestId: requestId.optional(),
   // An instant with its offset, as a scheduled publish's runAt: the web sends the browser's local time as ISO.
-  scheduledFor: z.string().datetime({ offset: true }).optional(),
-});
+  scheduledFor: scheduledFor.optional(),
+}, { error: "Send the post's details." });
 
 // A post the person writes (Facebook, Pinterest, Threads, LinkedIn, X): its limits are checked by createWrittenPost
 // (writtenPostProblem, the web's own check); these bounds only keep the request small.
 const WrittenPostInput = z.object({
-  channel: z.enum(WRITTEN_POST_CHANNELS),
-  text: z.string().max(5000),
-  pinTitle: z.string().max(200).optional(),
-  pinLink: z.string().max(2000).optional(),
-  photoKeys: z.array(z.string().min(1).max(300)).max(10).default([]),
-  requestId: z.string().uuid().optional(),
-  scheduledFor: z.string().datetime({ offset: true }).optional(),
+  channel: z.enum(WRITTEN_POST_CHANNELS, { error: ASK.channel }),
+  text: z.string({ error: "Write the post first." }).max(5000, { error: "The text takes 5000 characters at most." }),
+  pinTitle: z.string({ error: "Give the pin a title." }).max(200, { error: "The pin title takes 200 characters at most." }).optional(),
+  pinLink: z.string({ error: "The pin's link must be a full https:// address." }).max(2000, { error: "The pin's link takes 2000 characters at most." }).optional(),
+  photoKeys: z.array(z.string({ error: "One of the images couldn't be read. Choose it again." }).min(1, { error: "One of the images couldn't be read. Choose it again." }).max(300, { error: "One of the images couldn't be read. Choose it again." }), { error: ASK.photos }).max(10, { error: ASK.photos }).default([]),
+  requestId: requestId.optional(),
+  scheduledFor: scheduledFor.optional(),
 });
 const isWritten = (channel: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel);
 
 // A YouTube post: its video from the brand's storage (a Studio reel or a verified upload), its settings checked by
 // createYouTubePost (youtubeProblem, the web's own check); these bounds only keep the request small.
+const YOUTUBE_ASK = {
+  // youtubeProblem's own sentences (a title over 300 is over YouTube's 100 too).
+  title: `The title takes ${YOUTUBE_LIMITS.titleMax} characters at most.`,
+  description: "The description is too long for YouTube (5000 bytes; accented letters and emoji count double or more).",
+  privacy: "Choose who can watch it: public, unlisted or private.",
+  madeForKids: "Say whether the video is made for kids (YouTube requires it).",
+  tags: `The tags take ${YOUTUBE_LIMITS.tagsCharsMax} characters at most together.`,
+  source: "Choose the video: a Studio reel or a video you upload.",
+} as const;
 const YouTubePostInput = z.object({
   channel: z.literal("YOUTUBE_VIDEO"),
-  title: z.string().max(300),
-  description: z.string().max(10_000),
-  privacy: z.enum(YOUTUBE_PRIVACY),
-  madeForKids: z.boolean(),
-  tags: z.array(z.string().max(100)).max(50).default([]),
-  source: z.object({ kind: z.enum(["reel", "upload"]), id: z.string().min(1).max(100) }),
-  requestId: z.string().uuid().optional(),
-  scheduledFor: z.string().datetime({ offset: true }).optional(),
+  title: z.string({ error: "Give the video a title." }).max(300, { error: YOUTUBE_ASK.title }),
+  description: z.string({ error: "Write the video's description." }).max(10_000, { error: YOUTUBE_ASK.description }),
+  privacy: z.enum(YOUTUBE_PRIVACY, { error: YOUTUBE_ASK.privacy }),
+  madeForKids: z.boolean({ error: YOUTUBE_ASK.madeForKids }),
+  tags: z.array(z.string({ error: YOUTUBE_ASK.tags }).max(100, { error: YOUTUBE_ASK.tags }), { error: YOUTUBE_ASK.tags }).max(50, { error: YOUTUBE_ASK.tags }).default([]),
+  source: z.object(
+    { kind: z.enum(["reel", "upload"], { error: YOUTUBE_ASK.source }), id: z.string({ error: YOUTUBE_ASK.source }).min(1, { error: YOUTUBE_ASK.source }).max(100, { error: YOUTUBE_ASK.source }) },
+    { error: YOUTUBE_ASK.source },
+  ),
+  requestId: requestId.optional(),
+  scheduledFor: scheduledFor.optional(),
 });
 
 // A new story (P07): paid, once per requestId (a uuid the app makes when the person taps).
 const NewStoryInput = z.object({
   channel: z.literal("INSTAGRAM_STORY"),
-  goal: z.enum(CONTENT_GOALS),
-  productId: z.string().min(1).max(100),
-  direction: z.string().max(500).optional(),
-  requestId: z.string().uuid(),
+  goal,
+  productId: z.string({ error: "Choose a product for the story." }).min(1, { error: "Choose a product for the story." }).max(100, { error: "Choose a product for the story." }),
+  direction: z.string({ error: "Write the direction as text." }).max(500, { error: "The direction takes 500 characters at most." }).optional(),
+  requestId,
 });
 
 /** A new post or story from the app (P06/P07): the Creator writes it now, then Quality checks it. A written post (WrittenPostInput) goes straight to the check. */

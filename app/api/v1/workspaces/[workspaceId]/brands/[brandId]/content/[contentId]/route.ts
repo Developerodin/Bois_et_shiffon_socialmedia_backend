@@ -77,7 +77,7 @@ export async function GET(request: Request, context: Params) {
     if (scope instanceof Response) return scope;
     const { contentId } = await context.params;
     const perms = scope.perms;
-    const state = await releaseState(scope, contentId, perms);
+    const state = await releaseState(scope, contentId, perms, scope.userId);
     const boards: Record<string, { id: string; name: string }[] | null> = {};
     // Boards are for scheduling: only people who publish make the Pinterest calls.
     if (state.requirements.needsBoard && perms.has("publish.execute")) {
@@ -118,7 +118,7 @@ export async function POST(request: Request, context: Params) {
     }
     if (body.action === "planBoard") {
       await setPlannedBoard(scope, itemId, body.board);
-      return Response.json(await releaseState(scope, itemId, scope.perms));
+      return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
     }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);
@@ -135,7 +135,7 @@ export async function POST(request: Request, context: Params) {
         await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
       }
       kickRunner();
-      const state = await releaseState(scope, itemId, scope.perms);
+      const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, saved: saved.status, ...(await storyExtras(scope, itemId, state.requirements)) });
     } else if (body.action === "edit") {
       const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body });
@@ -203,7 +203,7 @@ export async function POST(request: Request, context: Params) {
     } else {
       await settlePublication({ ...scope, itemId, attemptId: body.attemptId, action: body.action, url: body.url });
     }
-    return Response.json(await releaseState(scope, itemId, scope.perms));
+    return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
   } catch (error) {
     return toProblem(error);
   }
