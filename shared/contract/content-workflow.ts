@@ -83,6 +83,8 @@ export type WorkflowStageView = {
   stage: WorkflowStage;
   state: "idle" | "queued" | "running" | "completed" | "nothing-to-do" | "failed";
   runId: string | null;
+  /** A failed run that was paid for and whose credits went back (a free run, or one that delivered work, has none). */
+  refunded?: boolean;
 };
 
 /** A product as a review lists it. state: stockState ("in", "out", "low", "unknown", "gone"…). */

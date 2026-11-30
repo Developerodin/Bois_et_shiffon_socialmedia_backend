@@ -7,8 +7,12 @@ vi.mock("@/server/services/subscriptions", async (orig) => ({ ...(await orig<obj
 
 import { prisma } from "@/server/db/prisma";
 import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/route";
+import { listWorkflows, workflowStatus } from "@/server/content/workflow";
 
-/** A workflow target's draftOnly flag as the start stores it (auto-publish reads it: automations.autoPublish). */
+/**
+ * A workflow target's draftOnly flag as the start stores it (auto-publish reads it: automations.autoPublish), and the
+ * past workflows list's live statuses.
+ */
 let ws: string;
 let brand: string;
 let ig: string;
@@ -58,5 +62,40 @@ describe("a workflow target's draftOnly", () => {
   it("refuses draft only on a target with an account", async () => {
     const res = await post([{ channel: "INSTAGRAM_POST", connectionId: ig, draftOnly: true }]);
     expect(res.status).toBe(422);
+  });
+});
+
+describe("the past workflows list", () => {
+  it("shows each workflow's live status and post counts, as reading it alone does", async () => {
+    const scope = { workspaceId: ws, brandId: brand };
+    await prisma.contentWorkflow.deleteMany({ where: { brandId: brand } });
+    const input = { requestId: "r", source: "web-wizard", start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: ig }], productMode: "none", productIds: [] };
+    const wf = async (requestId: string, status: "PLANNING" | "RUNNING" | "REVIEW_PLAN", runs: { agentKey: string; status: "SUCCEEDED" | "FAILED"; chargeId?: string; quiet?: boolean }[], posts: string[]) => {
+      const w = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId, source: "web-wizard", status, input: { ...input, requestId } } });
+      for (const r of runs) {
+        const run = await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: r.agentKey, trigger: "manual", status: r.status, workflowId: w.id, input: r.chargeId ? { chargeId: r.chargeId } : {} } });
+        await prisma.agentEvent.create({ data: { workspaceId: ws, brandId: brand, runId: run.id, agentKey: r.agentKey, level: r.quiet ? "INFO" : "ERROR", message: "end" } });
+      }
+      for (const status of posts) await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "t", channel: "INSTAGRAM_POST", status: status as never, workflowId: w.id } });
+      return w.id;
+    };
+    await prisma.creditEntry.createMany({ data: [{ workspaceId: ws, delta: -5, reason: "agent-run:planner", refId: "charge-a" }, { workspaceId: ws, delta: 5, reason: "refund", refId: "charge-a" }] });
+    const failed = await wf("a", "PLANNING", [{ agentKey: "planner", status: "FAILED", chargeId: "charge-a" }], []);
+    const done = await wf("b", "RUNNING", [{ agentKey: "planner", status: "SUCCEEDED" }, { agentKey: "brief", status: "SUCCEEDED" }, { agentKey: "creator", status: "SUCCEEDED" }, { agentKey: "quality", status: "SUCCEEDED" }], ["AWAITING_APPROVAL", "AWAITING_APPROVAL"]);
+    const stuck = await wf("c", "RUNNING", [{ agentKey: "planner", status: "SUCCEEDED" }, { agentKey: "brief", status: "SUCCEEDED" }, { agentKey: "creator", status: "FAILED" }], ["BRIEF_READY"]);
+    const gate = await wf("d", "REVIEW_PLAN", [{ agentKey: "planner", status: "SUCCEEDED" }], ["PLANNED"]);
+    const nothing = await wf("e", "PLANNING", [{ agentKey: "planner", status: "FAILED", quiet: true }], []);
+
+    const list = await listWorkflows(scope);
+    const byId = new Map(list.map((w) => [w.id, w]));
+    expect(Object.fromEntries([failed, done, stuck, gate, nothing].map((id) => [id, byId.get(id)!.status]))).toEqual({
+      [failed]: "FAILED", [done]: "DONE", [stuck]: "NEEDS_ATTENTION", [gate]: "REVIEW_PLAN", [nothing]: "NEEDS_ATTENTION",
+    });
+    expect(byId.get(done)!.posts).toEqual({ AWAITING_APPROVAL: 2 });
+    expect(byId.get(failed)!.posts).toEqual({});
+    for (const id of [failed, done, stuck, gate, nothing]) expect(byId.get(id)!.status).toBe((await workflowStatus(scope, id)).status);
+    // A paid run that failed and was refunded says so; a free one doesn't.
+    expect((await workflowStatus(scope, failed)).stages.find((x) => x.stage === "planner")).toMatchObject({ state: "failed", refunded: true });
+    expect((await workflowStatus(scope, stuck)).stages.find((x) => x.stage === "creator")).not.toHaveProperty("refunded");
   });
 });
