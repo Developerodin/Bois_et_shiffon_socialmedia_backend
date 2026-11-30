@@ -73,3 +73,27 @@ brief §7.1–7.2. Branches: `calendar-phase-6` in server and web (worktrees `De
 **Maintainability**
 - One stage function, one preset helper, one picker (made to take the few fields it shows), the route edit a few lines
   (parsing and reads in their own file: the fix branch edits the same route's Zod messages).
+
+## Split (2026-11-30, coordinator)
+This branch does items 1–8 (server filter, GIN index, labels, the web filters and the cards). Items 9–11 (the wizard's
+presets, the day action and the /social row action) moved to `calendar-presets` (`Desktop\sma-cal2`).
+
+## Four-lens review of the finished diff
+**Correctness**
+- Found and fixed: while a product filter's list loaded, the panel fell back to its skeleton, which unmounted the
+  product dialog mid-pick; and the dialog sat at a different place in the list, "no match" and Month trees, so it
+  remounted (closed) when the results went empty. Now the window's posts are filtered on the client until the
+  server's list arrives (also the fallback if that read fails), and the dialog lives in the toolbar all views share.
+- With a product filter on, Month's channel counts count that month's matching posts (Month reads the filtered range);
+  the list's counts stay unfiltered. Left as is: the header says what it counts over.
+- The month card's visible line shows the product, not the stage hint (no room in a 34 px card); the hint is in its
+  tooltip and accessible name, the day popover's and agenda's rows, and the list rows. The tone edge carries the status.
+**Security / tenant isolation**
+- Every product id read is scoped by workspace + brand (picked rows, siblings, names). A foreign id gives an empty
+  list. Names go only to roles that read the list (brand.read), who can read the catalogue anyway.
+**Performance**
+- `&&` uses the GIN index (EXPLAIN on a 100k-row sample: Bitmap Index Scan on the GIN index). The names read is one
+  primary-key `IN` per list answer, skipped when no post names a product. The shared poll's URL is unchanged.
+**Maintainability**
+- One `postStage`/`stageHint`, one picker (now generic over the fields its chips show), parsing and reads in
+  `server/content/product-filter.ts`; the route change is a few lines.
