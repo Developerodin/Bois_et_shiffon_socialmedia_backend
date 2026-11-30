@@ -70,11 +70,12 @@ class Reject extends Error {
 export async function verifyUpload(scope: Scope, uploadId: string): Promise<Verified | Rejected> {
   const { workspaceId, brandId } = scope;
   const claimed = await prisma.mediaUpload.updateMany({
-    where: { id: uploadId, workspaceId, brandId, status: "PENDING" },
+    // Photos and clips only: a YouTube upload (up to 2 GB) has its own check, which never reads it whole.
+    where: { id: uploadId, workspaceId, brandId, status: "PENDING", kind: { in: ["photo", "video"] } },
     data: { status: "REJECTED", reason: "checking" },
   });
   if (claimed.count !== 1) {
-    const exists = await prisma.mediaUpload.findFirst({ where: { id: uploadId, workspaceId, brandId }, select: { id: true } });
+    const exists = await prisma.mediaUpload.findFirst({ where: { id: uploadId, workspaceId, brandId, kind: { in: ["photo", "video"] } }, select: { id: true } });
     if (!exists) throw new PublishingError("Upload not found.", 404, "story.upload");
     throw new PublishingError("That upload was already used.", 409, "story.uploadState");
   }

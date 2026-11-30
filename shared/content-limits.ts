@@ -77,7 +77,12 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
  * and a tag with a space counting its quotes. A Short is vertical or square and at most 3 minutes: YouTube decides that
  * from the file, so we derive it (youtubeShort) rather than ask.
  */
-export const YOUTUBE_LIMITS = { titleMax: 100, descriptionBytesMax: 5000, tagsCharsMax: 500, tagsMax: 30, shortSecondsMax: 180 } as const;
+export const YOUTUBE_LIMITS = {
+  titleMax: 100, descriptionBytesMax: 5000, tagsCharsMax: 500, tagsMax: 30, shortSecondsMax: 180,
+  // A clip uploaded for YouTube (its own upload path, server/youtube/uploads.ts): 2 GB and 60 minutes. Story clips keep
+  // their 100 MB / 3 minutes. Decimal GB: MediaUpload.bytes is a 32-bit Int, whose ceiling (2,147,483,647) 2 GiB passes.
+  uploadBytesMax: 2_000_000_000, uploadSecondsMax: 3600, sideMin: 240, sideMax: 7680,
+} as const;
 export const YOUTUBE_PRIVACY = ["public", "unlisted", "private"] as const;
 export type YouTubePrivacy = (typeof YOUTUBE_PRIVACY)[number];
 /** A YouTube post's settings, in its body as `youtube` (sealed by the approval with the rest). */
@@ -107,5 +112,16 @@ export function youtubeProblem(p: { title: string; description: string; privacy:
   if (typeof p.madeForKids !== "boolean") return "Say whether the video is made for kids (YouTube requires it).";
   if (p.tags.length > YOUTUBE_LIMITS.tagsMax || youtubeTagsLength(p.tags) > YOUTUBE_LIMITS.tagsCharsMax) return `The tags take ${YOUTUBE_LIMITS.tagsCharsMax} characters at most together.`;
   if (p.tags.some((t) => !t.trim() || /[<>,]/.test(t))) return "A tag can't be empty or hold a comma, < or >.";
+  return null;
+}
+
+/** What a clip uploaded for YouTube must be, as measured from its container (server/youtube/mp4-probe.ts), or null. */
+export function youtubeClipProblem(m: { durationSec: number; width: number; height: number; videoTracks: number; audioTracks: number }): string | null {
+  if (m.videoTracks !== 1) return "The video needs exactly one video track.";
+  if (m.audioTracks > 1) return "The video can have at most one audio track.";
+  if (!(m.durationSec > 0)) return "That video's length couldn't be read.";
+  if (m.durationSec > YOUTUBE_LIMITS.uploadSecondsMax) return "Videos can be up to 60 minutes.";
+  if (Math.min(m.width, m.height) < YOUTUBE_LIMITS.sideMin) return `The video is too small (at least ${YOUTUBE_LIMITS.sideMin} pixels on each side).`;
+  if (Math.max(m.width, m.height) > YOUTUBE_LIMITS.sideMax) return `The video is bigger than ${YOUTUBE_LIMITS.sideMax} pixels on a side.`;
   return null;
 }

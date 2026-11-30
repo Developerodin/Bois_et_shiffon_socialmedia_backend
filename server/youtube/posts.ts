@@ -37,7 +37,8 @@ export async function youtubeVideo(scope: Omit<Scope, "userId">, source: YouTube
     // Always a Short: rendered 1080×1920 (render.ts), at most REEL_SCENES.max scenes of 15 s (plan.ts clipSeconds) = 90 s.
     return { key: body.videoKey, short: true, productIds: reel.productIds, aiDisclosure: needsAiDisclosure(body), ...(body.language ? { language: body.language } : {}) };
   }
-  const up = await prisma.mediaUpload.findFirst({ where: { id: source.id, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: "video" } });
+  // A YouTube upload (up to 2 GB / 60 min, youtube/uploads.ts) or a story clip (100 MB / 3 min).
+  const up = await prisma.mediaUpload.findFirst({ where: { id: source.id, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: { in: ["video", "youtube"] } } });
   if (!up || !ownVideoKey(scope, up.key)) throw new PublishingError("Upload not found", 404, "youtube.source");
   return { key: up.key, short: youtubeShort({ width: up.width ?? 0, height: up.height ?? 0, seconds: up.durationSec ?? 0 }), productIds: [], aiDisclosure: false };
 }
