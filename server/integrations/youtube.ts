@@ -1,5 +1,6 @@
 import { ProviderError } from "@/server/integrations/providers";
 import { PublishRefused, type Published } from "@/server/integrations/publishers"; // used only inside calls: the import cycle is safe
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { YOUTUBE_LIMITS, type YouTubePrivacy } from "@/shared";
 
 /**
@@ -127,9 +128,9 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
   };
   /**
    * A call with the current token. A 401 gets one forced refresh and the same call again (a chunk is resent at the same
-   * offset, which the protocol allows); a refresh the platform refuses, or a 401 to the fresh token, is a 401 refusal
-   * (the account then needs reconnecting). No fresh token to be had (the refresh couldn't be made just now) proves
-   * nothing about the access: a plain refusal, the account left alone.
+   * offset, which the protocol allows); a refresh the platform refuses (ReconnectNeeded), or a 401 to the fresh token,
+   * is a 401 refusal (the account then needs reconnecting). No fresh token to be had (the refresh couldn't be made just
+   * now, or failed some other way) proves nothing about the access: a plain refusal, the account left alone.
    */
   const authed = async (call: (auth: { authorization: string }) => Promise<Response>) => {
     const res = await call({ authorization: `Bearer ${bearer}` });
@@ -137,8 +138,10 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
     const old = bearer;
     try {
       bearer = await u.access.renew();
-    } catch {
-      throw new PublishRefused(`401 YouTube rejected the access and it couldn't be renewed. ${NOTHING}`);
+    } catch (e) {
+      // Only a refresh Google refused means the access is gone; anything else (a database blip) proves nothing.
+      if (e instanceof ReconnectNeeded) throw new PublishRefused(`401 YouTube rejected the access and it couldn't be renewed. ${NOTHING}`);
+      bearer = old;
     }
     if (bearer === old) throw new PublishRefused(`YouTube turned the upload away and its access couldn't be refreshed just now. ${NOTHING} Try again.`);
     return call({ authorization: `Bearer ${bearer}` });

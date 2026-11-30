@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PUBLISHERS, PublishRefused, type PostPayload } from "@/server/integrations/publishers";
 import { ProviderError } from "@/server/integrations/providers";
 import { CHUNK_BYTES, RETRY, uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 
 RETRY.waitsMs = [0, 0, 0]; // no real waits between retries here
 afterEach(() => vi.unstubAllGlobals());
@@ -253,9 +254,16 @@ describe("YouTube upload: the access running out midway", () => {
 
   it("a refresh the platform refuses is a 401 refusal too", async () => {
     youtube([refusal(401, "authError")]);
-    const e = await uploadVideo(upload({ access: access(["tok1"], async () => { throw new Error("refused"); }) }), "tok1").catch((x) => x);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => { throw new ReconnectNeeded("refused"); }) }), "tok1").catch((x) => x);
     expect(e).toBeInstanceOf(PublishRefused);
     expect(e.message).toMatch(/^401 /);
+  });
+
+  it("a refresh that fails for any other reason (a database blip) leaves the account alone", async () => {
+    youtube([refusal(401, "authError")]);
+    const e = await uploadVideo(upload({ access: access(["tok1"], async () => { throw new Error("pool timeout"); }) }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).not.toMatch(/^401 |access token|OAuthException/i);
   });
 
   it("no fresh token to be had (the refresh couldn't be made): a plain refusal, nothing posted, the account left alone", async () => {
