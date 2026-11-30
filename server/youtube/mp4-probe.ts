@@ -72,9 +72,10 @@ export async function probeMp4(size: number, read: RangeReader): Promise<Mp4Meta
     if (n === 0 && !FIRST.has(box.type)) refuse("That isn't an MP4 or MOV video.");
     if (box.type === "moov") {
       if (box.size > MOOV_MAX) refuse();
-      if (moov) refuse(); // two indexes: which one is real?
       moov = await read(at, at + box.size);
       if (moov.length !== box.size) refuse();
+      // Done: the first index is the one players read. Walking on would cost a read per box of a fragmented file.
+      break;
     }
     at += box.size;
   }
