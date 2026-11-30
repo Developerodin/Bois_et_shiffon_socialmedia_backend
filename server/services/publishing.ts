@@ -1350,6 +1350,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     postUrl: item.postUrl,
     // A Pinterest Pin's planned board (the schedule step starts on it); null when none is planned or for other channels.
     plannedBoard: item.plannedBoardId && item.plannedBoardName ? { id: item.plannedBoardId, name: item.plannedBoardName } : null,
+    // The account a workflow planned the post for (the schedule step starts on it while it's listed); null otherwise.
+    // Scheduling still checks whichever account is chosen.
+    plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),

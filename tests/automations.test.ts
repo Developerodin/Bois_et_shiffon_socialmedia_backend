@@ -4,6 +4,7 @@ const db = vi.hoisted(() => ({
   brandProfile: { findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
   contentItem: { findFirst: vi.fn() },
   integrationConnection: { findFirst: vi.fn() },
+  contentWorkflow: { findFirst: vi.fn() },
   agentRun: { count: vi.fn(async () => 0) },
 }));
 const spend = vi.hoisted(() => vi.fn());
@@ -31,7 +32,7 @@ import { AutomationsChange, autoPublish, runMonthlyPlans } from "@/server/servic
 const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
 const later = new Date(Date.now() + 86_400_000);
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => vi.resetAllMocks());
 
 describe("monthly content plan", () => {
   it("runs only on the 1st, charges once per brand and month, and starts the chain with that charge", async () => {
@@ -109,5 +110,59 @@ describe("auto-publish", () => {
     db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
     schedule.mockRejectedValue(new Error("nope"));
     await expect(autoPublish(scope, "i1")).resolves.toBeUndefined();
+  });
+  describe("a post planned for an account", () => {
+    beforeEach(() => db.brandProfile.findFirst.mockResolvedValue({ automations: { autoPublish: true } }));
+
+    it("goes out on exactly the planned account, checked as this brand's, this network's and active", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: "planned" }));
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "planned" });
+      await autoPublish(scope, "i1");
+      expect(db.integrationConnection.findFirst).toHaveBeenCalledTimes(1);
+      expect(db.integrationConnection.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: "planned", workspaceId: "w1", brandId: "b1", provider: "INSTAGRAM", status: "ACTIVE" },
+      }));
+      expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ itemId: "i1", connectionId: "planned" }));
+    });
+
+    it("is skipped when the planned account isn't active, with no other account tried", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: "planned" }));
+      db.integrationConnection.findFirst.mockImplementation(async ({ where }: { where: { id?: string } }) => (where.id ? null : { id: "other" }));
+      await autoPublish(scope, "i1");
+      expect(db.integrationConnection.findFirst).toHaveBeenCalledTimes(1);
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it("never auto-publishes a workflow post planned draft-only, even with an account connected now", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
+      db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: null }] } });
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      await autoPublish(scope, "i1");
+      expect(schedule).not.toHaveBeenCalled();
+      // A workflow stored before "start" was recorded was a Planner start: draft-only too; and one that can't be read.
+      db.contentWorkflow.findFirst.mockResolvedValue({ input: { targets: [] } });
+      await autoPublish(scope, "i1");
+      db.contentWorkflow.findFirst.mockResolvedValue(null);
+      await autoPublish(scope, "i1");
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it("a post planned outside a workflow and carried on by a brief start keeps the first active account", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
+      db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "brief", targets: [] } });
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      await autoPublish(scope, "i1");
+      expect(db.contentWorkflow.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "wf1", workspaceId: "w1", brandId: "b1" } }));
+      expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c1" }));
+    });
+
+    it("a post in no workflow is unchanged: the brand's first active account", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: null, connectionId: null }));
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      await autoPublish(scope, "i1");
+      expect(db.contentWorkflow.findFirst).not.toHaveBeenCalled();
+      expect(db.integrationConnection.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { brandId: "b1", provider: "INSTAGRAM", status: "ACTIVE" } }));
+      expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c1" }));
+    });
   });
 });

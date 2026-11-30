@@ -5,7 +5,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 
 import { prisma } from "@/server/db/prisma";
 import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
-import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 
 /** A Pinterest Pin's planned board through the real brand guard: who may set it, what is stored, and what GET content sends. */
 let ws: string;
@@ -68,5 +68,16 @@ describe("planBoard", () => {
     expect((await plan(pin, { id: "bd1", name: "  " })).status).toBe(400);
     expect((await plan(pin, { id: "", name: "Living room" })).status).toBe(400);
     expect((await plan(pin, { id: "bd1" })).status).toBe(400);
+  });
+});
+
+describe("planned account", () => {
+  it("the post view sends the account a workflow planned the post for, so the schedule step starts on it", async () => {
+    as("viewer");
+    const ig = (await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Oak photo", channel: "INSTAGRAM_POST", status: "APPROVED", connectionId: "conn-planned" } })).id;
+    const state = async (id: string) =>
+      (await (await view(new Request(`${base()}/content/${id}`), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) })).json()) as { plannedConnectionId?: string | null };
+    expect((await state(ig)).plannedConnectionId).toBe("conn-planned");
+    expect((await state(fb)).plannedConnectionId).toBeNull();
   });
 });

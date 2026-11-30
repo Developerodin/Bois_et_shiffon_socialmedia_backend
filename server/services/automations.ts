@@ -67,8 +67,8 @@ export async function runMonthlyPlans(now = new Date()) {
 }
 
 /**
- * After an approval: with auto-publish on, schedule the post for its planned date on the brand's first connected
- * account for that channel, with the approved draft's photos. Never throws: anything missing (no account, the date
+ * After an approval: with auto-publish on, schedule the post for its planned date on its planned account (a workflow
+ * target), else the brand's first connected account for that channel, with the approved draft's photos. Never throws: anything missing (no account, the date
  * has passed, a Pinterest board to choose) leaves the post approved for the person to schedule. A studio reel is never
  * booked: its approval (Download, or Publish's approve-first) is not a schedule, and a date left from a cancelled
  * schedule would post it on its own. The clients also send noAutoPublish; this holds for any client.
@@ -78,7 +78,7 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (!(await readAutomations(scope)).autoPublish) return;
     const item = await prisma.contentItem.findFirst({
       where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "APPROVED" },
-      select: { channel: true, studio: true, scheduledFor: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
+      select: { channel: true, studio: true, scheduledFor: true, workflowId: true, connectionId: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
     });
     const latest = item?.versions[0];
     if (!item || !latest || !item.scheduledFor || item.scheduledFor.getTime() < Date.now() + 5 * 60_000) return;
@@ -86,7 +86,16 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (item.studio) return; // reels made in the studio are published from the reel page or the phone
     const req = publishRequirements(item.channel);
     if (!req.provider || req.needsBoard) return;
-    const account = await prisma.integrationConnection.findFirst({ where: { brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true } });
+    // A post planned for an account goes out on that account or not at all (never another one of the brand's).
+    // A workflow post with none was planned draft-only (its account was disconnected or in error): a person
+    // schedules it. A "brief" start carries on posts planned outside a workflow, so those keep the first active one.
+    if (!item.connectionId && item.workflowId) {
+      const wf = await prisma.contentWorkflow.findFirst({ where: { id: item.workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { input: true } });
+      if ((wf?.input as { start?: string } | null)?.start !== "brief") return;
+    }
+    const account = item.connectionId
+      ? await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, select: { id: true } })
+      : await prisma.integrationConnection.findFirst({ where: { brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true } });
     if (!account) return;
     const photoKeys = (latest.body as { photoKeys?: string[] }).photoKeys;
     await schedulePublication({ ...scope, itemId, version: latest.version, connectionId: account.id, mediaKeys: photoKeys?.length ? photoKeys : undefined, runAt: item.scheduledFor });
