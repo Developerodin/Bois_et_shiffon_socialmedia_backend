@@ -194,3 +194,33 @@ Maintainability
 - The uploader lives in its own module (`server/integrations/youtube.ts`); `PUBLISHERS.YOUTUBE` is a thin call.
 - After the enum change, `tsc` lists every exhaustive per-channel and per-provider map; the rest (zod enums, the web's
   string-keyed maps, data-sources.ts, analytics-channels.ts) are grepped by hand.
+
+## Review of the finished diff (four lenses, 2026-11-30)
+
+Correctness
+- The Creator's rewrite rebuilds a body from its own fields and would have dropped `youtube` and `videoKey`: so beyond
+  skipping YouTube in its query, a send-back no longer starts it for a YouTube post, and the post's "Fix it" (rewrite)
+  only re-asks a missing check. Both covered.
+- `ownMediaKey` only takes .jpg/.png, so a video key needs its own check (`ownVideoKey`, .mp4/.mov in the brand's
+  folder), used at creation, at scheduling and for the approver's player.
+- Agents can't reach YouTube by another door: the Planner, a scoped Plan and a content workflow all go through
+  `plannableChannels()`, which doesn't list it; the Brief writer only takes BRIEF_READY posts, and YouTube posts start at
+  DRAFT_REVIEW.
+- `#Shorts` is added to a Short's description at upload time when it isn't there and still fits: the one place the
+  posted text differs from the approved text (said in the New post help line).
+
+Security
+- The video key comes only from the approved body (set at creation from this brand's reel or VERIFIED upload) and is
+  re-checked against the brand's folder when scheduling. No URL from a client is ever fetched.
+- The resumable session URL goes only to `*.googleapis.com` over https, and appears in no error, log or row.
+- A 401 from YouTube keeps its "401 " prefix, so the account is marked Needs reconnect as for the other platforms.
+
+Performance
+- Upload memory is one 8 MiB chunk (ranged reads), whatever the file; `verifyUpload` still reads the whole clip (≤ 100 MB),
+  as it already did for story clips. The approver's player link is a local presign, no storage call.
+
+Maintainability
+- `postText` and the AI disclosure line moved to `server/content/post-text.ts` (re-exported where they were), so the
+  rules count exactly what is posted without loading the database.
+- Left as is (pre-existing, not ours): `tests/content-owner.test.ts` "planner posts take the user…" fails on `main` too
+  (its campaign ends 2026-11-30 19:00 UTC, so it depends on today's date).
