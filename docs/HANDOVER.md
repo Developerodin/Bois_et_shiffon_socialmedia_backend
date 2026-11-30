@@ -2416,3 +2416,65 @@ preferred days/times; per-post timeline; Phase 8 Analyst notes; the activity pan
 
 **Known test quirk:** `tests/content-owner.test.ts` "planner posts take the user who started the run" is date-bound
 (fixture campaign ends 2026-11-30 19:00 UTC) — fix its fixture to a relative date.
+
+## What is still remaining: content calendar and CRM (written 2026-11-30 ~18:00 IST)
+
+### Content calendar and the agent workflow
+Plan: `docs/superpowers/plans/2026-11-27-product-aware-content-workflow.md` (owner answers at its end). Phases 1–3 and
+Phase 6's calendar items are DONE. Left, in suggested order:
+1. **Edit the plan at REVIEW_PLAN (Phase 4, M):** today a person can only approve or cancel the whole batch. Wanted:
+   remove a row, change a row's product or account. Needs a PATCH contract action and the review UI.
+2. **Phase 4 rest (S–M):** per-channel variants from one idea (one product × several destinations, each with its own
+   checks and approval), a per-plan cap and a preview count before Start.
+3. **Phase 5, product-aware Quality (M):** checks for the right product, the product named, a working product link and
+   "needs confirmation"; `productFacts` gains url and description; the content prompt bumps a version; **owner answer
+   4**: at most 2 automatic rewrites after a Quality blocker, then "Needs attention" with the findings, the suggested fix
+   and a Rewrite button (today only `CHAIN_ROUNDS` bounds rewrites).
+4. **Owner answer 6 (M):** a post planned for a disconnected channel with a future date → a notification plus an
+   attention badge on that channel's /social row (nothing for past dates).
+5. **Calendar leftovers (S):** campaign preset only partly followed (the Planner uses it only for live campaigns in its
+   30-day window and adds at most 2 campaign posts; Scout ignores it); preferred posting days/times in the wizard; a
+   campaign picker in the wizard; start day in the brand's time zone instead of UTC (owner decision; it also changes
+   when the Planner places posts, today 09:00 UTC); 6-week months at 1440 px stay below the 85 px cell target; with a
+   long filter value chosen the filter row still wraps at 1440.
+6. **Phase 7, monitoring (L, migration):** a per-post timeline (idea → planned → brief → draft → checked → approved →
+   published) needing an `AgentEvent @@index([entityType, entityId])`; the activity panel's per-row agent and "Stage n
+   of m" (the list needs to send stages).
+7. **Phase 8 (S):** the Analyst's learning notes fed into Scout's and the Planner's prompts.
+8. **Workflow dialog polish:** headline crossfade; Planner and Brief writer step events (+ server tests for the step
+   events); the feed's fixed row height unverified; "workflow started"/"finished" notices; browser push (optional); the
+   390 px header has one tool too many when the activity indicator shows.
+9. **Reviewer LATER items:** bell unread groups now one per workflow (update the comment in `notifications/list.ts`, cap if
+   it grows); `notifyWorkflowSettled` costs 4–8 queries per run end; a possible wrong "failed" notice with parallel
+   Creator rounds; `lib/workflow-progress.ts WAITING_FOR` mirrors the server mapping by hand; the feed reads the whole
+   run log per poll (upgrade: latest events inside the workflow view).
+10. **Open owner decisions:** double credits (single Planner run 5 + Write the briefs 5 vs Create with agents 5); a
+    Pinterest post's planned board following the board it's scheduled on.
+
+### CRM
+Plan: `docs/superpowers/plans/2026-11-27-crm.md`. **Phase A is merged** (customers, companies, logged conversations,
+follow-up tasks, deals pipeline New→Contacted→Proposal→Negotiation→Won/Lost, quotes, retention 13 / 24 months, erase and
+export for Owner/Admin, `/crm` with Follow-ups, Customers, Pipeline, Quotes and a Companies view). Its migrations are on
+the dev DB. Left:
+1. **Turn it on for B&C:** the `crm` web flag for B&C on the deployed app (owner decision O1: Phase A ships first).
+2. **Phase A small extras (S):** create or erase a company from the Companies view; a `?company=` deep link; a
+   conversation search endpoint.
+3. **Owner answers still open:** keep accepted quotes through retention (today: kept unless a person asks to be
+   erased); erase/export only for Owner/Admin (today); Approvers can't start conversations or use AI drafts (today).
+   Also: B&C's privacy notice must name this tool, OpenAI and Neon (check Neon's region).
+4. **Phase B: Instagram DMs and Messenger (7.5 d, not built):** a webhook writing `Conversation`/`ConversationMessage`
+   with channel INSTAGRAM/MESSENGER, Meta's conversation id as one new nullable column, linking to a customer by exact
+   identity, the Meta purge limited to that connection, the web inbox as the follow-up queue filtered to Meta channels,
+   and the 24-hour reply window (Human Agent tag up to 7 days, only after App Review). For B&C alone it needs no App
+   Review once B&C's Instagram/Page admins have a role on our Meta app; for other brands it needs App Review, Business
+   Verification and Tech Provider status (plan 2–4 weeks).
+5. **Phase C: customers from the store (4 d, not built):** `GET /api/partner/customers` from AskCart upserting customers
+   with SHOPIFY/EMAIL/PHONE identities (merge suggestion on a matching email), compliance webhooks, order references on
+   the customer page; fallback: a custom Shopify app on B&C's store (protected customer data Level 2). Until then,
+   retention skips customers imported from Shopify (the privacy page says they're deleted on request).
+6. **Phase D: a Gmail inbox (4 d + Google's verification, not built):** a separate `GOOGLE_GMAIL` connection, history
+   polling or Pub/Sub into conversations (channel GMAIL, one enum value), plain text capped at 4,000 characters. Only
+   cheap if B&C is on Google Workspace (Internal app); otherwise restricted-scope verification plus a yearly CASA, or the
+   simpler forwarding/BCC address.
+7. **Questions for B&C / AskCart (they unlock B–D):** is B&C's Meta business verified and who admins their Page and
+   Instagram; will AskCart send customer records; is B&C's email on Google Workspace.
