@@ -7,7 +7,12 @@ const Body = z.union([
   z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(100) }),
   z.object({ all: z.literal(true) }),
   // A bell group: one kind on one business (a WORKFLOW group: on one workflow), up to (and including) its newest notice the bell showed.
-  z.object({ group: z.object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime(), workflowId: z.string().min(1).max(100).optional() }) }),
+  // A WORKFLOW group must name its workflow: without it the read would clear every workflow notice on the business.
+  z.object({
+    group: z
+      .object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime(), workflowId: z.string().min(1).max(100).optional() })
+      .refine((g) => g.kind !== "WORKFLOW" || g.workflowId !== undefined, { message: "Name the workflow whose notices to mark read." }),
+  }),
 ]);
 
 /** Mark some (`ids`), a bell group (`group`) or all of the caller's notifications in the current workspace read. */
