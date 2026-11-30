@@ -123,7 +123,8 @@ const youtube: Adapter = {
   refresh: googleRefresh,
 };
 
-const PINTEREST_SCOPES = ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"];
+// The *_secret scopes let a secret board be created, listed and pinned to; they take effect on reconnect.
+const PINTEREST_SCOPES = ["user_accounts:read", "boards:read", "boards:write", "boards:read_secret", "boards:write_secret", "pins:read", "pins:write", "pins:write_secret"];
 
 const pinterest: Adapter = {
   label: "Pinterest",
