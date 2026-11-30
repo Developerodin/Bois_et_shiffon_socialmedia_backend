@@ -2388,3 +2388,31 @@ server 2419/2420 (date-bound test). Not pushed: server and web are well over 100
 
 Still open: headline crossfade; Planner and Brief writer step events; server tests for the new step events; the feed's
 fixed row height (4.75rem) is unverified in a browser and stays blank when a run logs nothing yet.
+
+## Next session: start here (written 2026-11-30 ~17:55 IST)
+
+**Pushed:** server and web `main` were pushed to GitHub at the end of 2026-11-30 (check `git log origin/main -1`).
+
+**Deploy (EC2, owner):** apply all four new migrations before the server starts — `20261130300000_youtube`,
+`20261130500000_content_product_ids_gin` (CREATE INDEX CONCURRENTLY, alone in its file),
+`20261130600000_notification_workflow_kind`, `20261130600100_notification_workflow` — then `prisma generate`, start the
+server, then web. Set `LEGAL_CONTACT_EMAIL`. Leave `PINTEREST_API_BASE` unset in production (sandbox only on dev).
+Older steps still owed: `crm` flag on for B&C, `npm run reset:shopify-orders -- <brandId>`.
+
+**Owner to-dos outside the code:** Google Cloud for YouTube (enable YouTube Data API v3, add `youtube.upload` +
+`youtube.readonly`, redirect `<API origin>/api/v1/integrations/youtube/callback`, test users, verification); Pinterest
+Standard access (Pin creation + Reporting); Meta app roles/Page for Facebook; PC crashes → BIOS update then CPU warranty.
+
+**First things to check in a browser** (nobody has seen them on screen): the Create with agents dialog while a workflow
+runs (AI core, pipeline, feed, DONE summary), the header activity indicator, workflow notices in the bell, Month view
+cards at 1440, the Pinterest publish panel's New board.
+
+**Open decisions:** start day in the brand's time zone vs UTC; double credits (single Planner run + Write the briefs vs
+Create with agents); Pinterest planned board following the scheduled board.
+
+**Next work (in order):** headline crossfade + Planner/Brief step events + server tests for step events; edit rows at
+REVIEW_PLAN; Phase 5 product checks + 2-rewrite cap; owner answer 6 (disconnected channel badge/notification);
+preferred days/times; per-post timeline; Phase 8 Analyst notes; the activity panel's per-row stage; 390 px header fit.
+
+**Known test quirk:** `tests/content-owner.test.ts` "planner posts take the user who started the run" is date-bound
+(fixture campaign ends 2026-11-30 19:00 UTC) — fix its fixture to a relative date.
