@@ -119,6 +119,8 @@ describe("a workflow that starts at the Brief writer", () => {
     expect(workflow.status).toBe("REVIEW_BRIEFS");
     expect(await runsOf(workflow.id)).toEqual([]);
     expect(await creditBalance(ws)).toBe(balance);
+    // No run ends to tell anyone the briefs wait: the start does (a WORKFLOW notice to whoever started it).
+    expect((await prisma.notification.findMany({ where: { workflowId: workflow.id } })).map((n) => [n.userId, n.data])).toEqual([[owner.id, { event: "briefs", count: 1 }]]);
     expect((await act(brand, workflow.id, { action: "approve", stage: "briefs" })).status).toBe(202);
     expect(await runsOf(workflow.id)).toEqual(["creator"]);
   });

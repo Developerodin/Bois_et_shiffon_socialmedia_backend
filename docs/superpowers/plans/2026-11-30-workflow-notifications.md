@@ -34,7 +34,7 @@ Precedence when the run ends in NEEDS_ATTENTION: failed > blocked > attention. D
 Each line also has a title (web): Ideas ready / Plan ready / Briefs ready / Drafts ready / Drafts need attention /
 Workflow needs attention / Workflow step failed / Workflow cancelled.
 
-Every notice links to `/social?workflow=<id>` (stream B opens WorkflowDialog from `workflow`), switching business first
+Every notice links to `/calendar?workflow=<id>` (stream B opens WorkflowDialog from `workflow`), switching business first
 when needed, and shows the workflow's scope line (lib/workflow `scopeLine` from its stored input) and its time.
 
 ## Where it is emitted

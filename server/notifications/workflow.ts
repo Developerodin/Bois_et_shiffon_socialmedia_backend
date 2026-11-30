@@ -26,14 +26,14 @@ export type WorkflowNotice = { event: WorkflowNoticeEvent; stage?: WorkflowStage
 export type WorkflowNoticeData = { event: WorkflowNoticeEvent; count: number; ready?: number; stage?: WorkflowStage };
 
 const GATES = { REVIEW_IDEAS: "ideas", REVIEW_PLAN: "plan", REVIEW_BRIEFS: "briefs" } as const;
-/** Who is told, beyond whoever started it: people who can approve the gate (agents.run), or the drafts (content.approve). */
-const ACTORS: Partial<Record<WorkflowNoticeEvent, readonly PermissionKey[]>> = {
-  ideas: [...WORKFLOW_NOTICE_KEYS, "agents.run"],
-  plan: [...WORKFLOW_NOTICE_KEYS, "agents.run"],
-  briefs: [...WORKFLOW_NOTICE_KEYS, "agents.run"],
-  drafts: [...WORKFLOW_NOTICE_KEYS, "content.approve"],
-  blocked: [...WORKFLOW_NOTICE_KEYS, "content.approve"],
-};
+/**
+ * Who is told, beyond whoever started it: people who can approve the gate (agents.run), or the drafts (content.approve).
+ * A function, not a constant: read when a notice is written, so a module that mocks the permissions can still load this.
+ */
+const actingKeys = (event: WorkflowNoticeEvent): readonly PermissionKey[] | null =>
+  event === "ideas" || event === "plan" || event === "briefs" ? [...WORKFLOW_NOTICE_KEYS, "agents.run"]
+  : event === "drafts" || event === "blocked" ? [...WORKFLOW_NOTICE_KEYS, "content.approve"]
+  : null;
 
 /**
  * Which notice a workflow's state calls for, or null: nothing while any stage is queued or running (only a settled
@@ -60,11 +60,11 @@ const blockedDrafts = (scope: Scope, workflowId: string) =>
 
 /**
  * Who hears about it: whoever started it while they can still open it, and for the gates and the drafts everyone who
- * can act on them (ACTORS). keyHolders on a live brand (alertRecipients: active people, role ∪ grant, workspace role
+ * can act on them (actingKeys). keyHolders on a live brand (alertRecipients: active people, role ∪ grant, workspace role
  * required), the bell's read rule's keys. `actorId` (who caused it) is left out.
  */
 async function recipients(scope: Scope, event: WorkflowNoticeEvent, creatorId: string | null, actorId?: string) {
-  const keys = ACTORS[event];
+  const keys = actingKeys(event);
   const [readers, acting] = await Promise.all([
     creatorId ? alertRecipients(scope, WORKFLOW_NOTICE_KEYS) : Promise.resolve([]),
     keys ? alertRecipients(scope, keys) : Promise.resolve([]),
