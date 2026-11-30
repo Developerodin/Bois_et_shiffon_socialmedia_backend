@@ -440,11 +440,24 @@ const WAITING_FOR: Record<"brief" | "creator" | "quality", Prisma.ContentItemWhe
 };
 
 /**
+ * Whether retrying this stage charges again (the route then needs a plan): Scout and the Planner always; the Brief
+ * writer of a "brief" start until one of its runs has succeeded, since that start paid for it and a failed run was
+ * refunded (a free retry would give it away). Read again by retryStage under the workflow's lock.
+ */
+export async function retryIsPaid(scope: Scope, workflowId: string, stage: WorkflowStage) {
+  if (stage === "scout" || stage === "planner") return true;
+  if (stage !== "brief") return false;
+  return briefUnpaid(scope, workflowId, (await load(scope, workflowId)).input as WorkflowInput);
+}
+const briefUnpaid = async (scope: Scope, workflowId: string, input: WorkflowInput) =>
+  input.start === "brief" && !(await prisma.agentRun.count({ where: { workflowId, brandId: scope.brandId, agentKey: "brief", status: "SUCCEEDED" } }));
+
+/**
  * Restarts one stage of a workflow, chain on, so the stages after it follow; upstream work is never redone. Refused
  * while any of its runs is going or once it is cancelled. Scout and the Planner are retried only after they failed (or
  * never started) and are charged again (startPaid): Scout only before its ideas were approved, the Planner of a Scout
- * workflow only after. The other stages are free event runs, needing posts waiting for them and the workspace's daily
- * AI allowance (postAiAllowed).
+ * workflow only after. So is a "brief" start's Brief writer until one of its runs succeeded (retryIsPaid). The other
+ * stages are free event runs, needing posts waiting for them and the workspace's daily AI allowance (postAiAllowed).
  */
 export async function retryStage(scope: Scope, userId: string | undefined, workflowId: string, stage: WorkflowStage): Promise<{ workflow: WorkflowView; runId: string }> {
   const wf = await load(scope, workflowId);
@@ -478,6 +491,14 @@ export async function retryStage(scope: Scope, userId: string | undefined, workf
     }
     if (!(await prisma.contentItem.count({ where: { workflowId, brandId: scope.brandId, studio: false, ...WAITING_FOR[stage] } }))) {
       throw new WorkflowError("No posts in this workflow are waiting for that step", 409);
+    }
+    if (stage === "brief" && (await briefUnpaid(scope, workflowId, input))) {
+      // Under the lock, as Scout's and the Planner's: a second retry at once finds this one's run going and stops.
+      runId = await withWorkflowLock(workflowId, async () => {
+        if (await running()) throw new WorkflowError("This workflow is still running", 409);
+        return (await startPaid(scope, userId, workflowId, "brief")).id;
+      });
+      return { workflow: await workflowStatus(scope, workflowId), runId };
     }
     if (!(await postAiAllowed(scope.workspaceId))) throw new WorkflowError("Today's AI allowance for posts is used up. Try again tomorrow.", 429);
     runId = (await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: stage, trigger: "event", userId, input: stage === "quality" ? { workflowId } : { chain: true, workflowId } })).id;

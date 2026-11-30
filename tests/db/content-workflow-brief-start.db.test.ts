@@ -9,7 +9,7 @@ import { prisma } from "@/server/db/prisma";
 import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/route";
 import { PATCH as patch } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/[workflowId]/route";
 import { briefAgent } from "@/server/agents/definitions/brief";
-import { creditBalance } from "@/server/services/credits";
+import { creditBalance, refundCharge } from "@/server/services/credits";
 
 /**
  * A workflow that starts at the Brief writer (the web's "Run the chain" on posts already planned or briefed, now with
@@ -139,6 +139,31 @@ describe("a workflow that starts at the Brief writer", () => {
     const alone = await newBrand();
     await item(alone, { channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { requestId: "story-req-2" } });
     expect((await post(alone, request())).status).toBe(409);
+  });
+
+  it("a Brief writer retry after its paid run failed (refunded) is paid again, once; after one succeeded it is free", async () => {
+    const brand = await newBrand();
+    await item(brand, {});
+    const { workflow } = (await (await post(brand, request())).json()) as { workflow: View };
+    const [first] = await prisma.agentRun.findMany({ where: { workflowId: workflow.id } });
+    // The paid run fails: its charge is given back.
+    await prisma.agentRun.update({ where: { id: first!.id }, data: { status: "FAILED" } });
+    await refundCharge(ws, `workflow:${workflow.id}:brief`);
+    const balance = await creditBalance(ws);
+
+    const retried = await act(brand, workflow.id, { action: "retry", stage: "brief" });
+    expect(retried.status, await retried.clone().text()).toBe(202);
+    expect(await creditBalance(ws)).toBe(balance - 5);
+    const second = await prisma.agentRun.findFirstOrThrow({ where: { workflowId: workflow.id, id: { not: first!.id } } });
+    expect(second).toMatchObject({ agentKey: "brief", trigger: "manual" });
+    expect((await prisma.contentWorkflow.findUniqueOrThrow({ where: { id: workflow.id } })).chargeIds).toEqual([`workflow:${workflow.id}:brief`, `workflow:${workflow.id}:brief:2`]);
+
+    // That one succeeds; a later retry (posts still waiting for a brief) is a free event run.
+    await prisma.agentRun.update({ where: { id: second.id }, data: { status: "SUCCEEDED" } });
+    const free = await act(brand, workflow.id, { action: "retry", stage: "brief" });
+    expect(free.status, await free.clone().text()).toBe(202);
+    expect(await creditBalance(ws)).toBe(balance - 5);
+    expect(await prisma.agentRun.count({ where: { workflowId: workflow.id, agentKey: "brief", trigger: "event" } })).toBe(1);
   });
 
   it("refuses what it doesn't use, an empty queue, and a plain Brief writer or Creator still going", async () => {
