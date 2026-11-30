@@ -115,7 +115,7 @@ describe("starting a workflow", () => {
     expect(await creditBalance(ws)).toBe(before - 5);
     const stored = await prisma.contentWorkflow.findUniqueOrThrow({ where: { id: workflow.id } });
     expect(stored.chargeIds).toEqual([`workflow:${workflow.id}:planner`]);
-    expect(workflow.stages[0]).toMatchObject({ stage: "planner", state: "queued" });
+    expect(workflow.stages.find((s) => s.stage === "planner")).toMatchObject({ stage: "planner", state: "queued" });
     await prisma.agentRun.updateMany({ where: { workflowId: workflow.id }, data: { status: "FAILED" } }); // out of the way
   });
 
