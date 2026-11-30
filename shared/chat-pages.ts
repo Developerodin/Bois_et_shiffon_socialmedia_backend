@@ -40,6 +40,7 @@ export const CHAT_CHANNELS = {
   THREADS_POST: "Threads",
   LINKEDIN_POST: "LinkedIn",
   X_POST: "X",
+  YOUTUBE_VIDEO: "YouTube",
 } as const;
 export type ChatChannel = keyof typeof CHAT_CHANNELS;
 export const isChatChannel = (v: string | null | undefined): v is ChatChannel => !!v && Object.hasOwn(CHAT_CHANNELS, v);
