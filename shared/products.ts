@@ -97,3 +97,6 @@ export type ImportResultDto = {
   duplicates: number;
   problems: ImportProblem[];
 };
+
+/** The most products the calendar filters by at once (GET content?product=; the web's filter picks up to this many). */
+export const MAX_FILTER_PRODUCTS = 5;
