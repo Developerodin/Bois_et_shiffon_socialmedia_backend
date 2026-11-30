@@ -2375,3 +2375,16 @@ Left: the DONE output count + next action and the headline crossfade; feed row b
 optional upgrade: latest events inside the workflow view (one request, server-side sanitizing); no agent logs granular
 steps like "Reading product catalogue" — add real events to the agents if wanted. Lesson: after a CSS merge, parse it
 (`node -e "require('postcss').parse(...)"`) — a split block took the web dev server down for a few minutes today.
+
+## Final 2026-11-30 (~17:55 IST)
+
+Merged after the evening note: the DONE summary in the workflow dialog ("N drafts ready for approval · N need attention ·
+N approved", "No drafts were made"; primary "Review drafts"), the feed holding its last lines dimmed between runs (fixed
+row height, cleared when the workflow stops), and real step events from Scout ("Analysing business context", "Reading
+the product catalogue" in manual/scout product modes, "Evaluating content opportunities"), Creator ("Writing/Revising the
+<channel>: T") and Quality ("Checking product claims: T" / "Checking the draft: T"), mapped in `lib/workflow-events.ts`.
+Production builds of the final mains passed (web 5447581, server 0d0368e) in a clean temporary worktree; web 1080 tests,
+server 2419/2420 (date-bound test). Not pushed: server and web are well over 100 commits ahead.
+
+Still open: headline crossfade; Planner and Brief writer step events; server tests for the new step events; the feed's
+fixed row height (4.75rem) is unverified in a browser and stays blank when a run logs nothing yet.
