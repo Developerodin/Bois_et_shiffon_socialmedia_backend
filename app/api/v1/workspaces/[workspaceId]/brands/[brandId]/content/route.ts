@@ -240,7 +240,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       if (story.repeated) return Response.json({ id: story.id });
       try {
         await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId: story.id }, prepaidChargeId: story.chargeId });
-      } catch (e) {
+      } catch {
         await failStoryStart(scope, story.id, story.chargeId);
         throw new PublishingError(STORY_START_NOTE, 502, "story.writeStart");
       }
@@ -248,7 +248,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       return Response.json({ id: story.id }, { status: 201 });
     }
     if (parsed.data.channel === "YOUTUBE_VIDEO") {
-      const { scheduledFor, channel: _channel, ...yt } = parsed.data;
+      const { scheduledFor, ...yt } = parsed.data;
       const { item, version, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
       if (repeated) return Response.json({ id: item.id });
       await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId: item.id, version } }).catch(() => null);

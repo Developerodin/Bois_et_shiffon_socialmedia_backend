@@ -16,6 +16,7 @@ import { NothingToDoError } from "@/server/agents/engine";
 import { creditBalance } from "@/server/services/credits";
 import { linkedIds } from "@/server/content/product-checks";
 import { workflowStatus } from "@/server/content/workflow";
+import { ideasInWorkflow } from "@/server/content/workflow-ideas";
 
 /**
  * Content workflows on a real database: the API's checks, idempotency and charge, then the Planner → Brief writer →
@@ -245,6 +246,35 @@ describe("review findings", () => {
     await expect(briefAgent.run(ctx(async ({ mock }) => mock), { chain: true })).rejects.toThrow(NothingToDoError);
     expect(await prisma.contentItem.count({ where: { workflowId: workflow.id, status: { not: "PLANNED" } } })).toBe(0);
     expect((await act(workflow.id, { action: "approve", stage: "plan" })).status).toBe(202);
+  });
+
+  it("a cancel gives back the ideas it planned with nothing written; an idea with a draft stays planned", async () => {
+    const idea = (key: string) =>
+      prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: key, title: `Idea ${key}`, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED" } });
+    const plan = async (ideaId: string) => {
+      const { workflow } = (await (await post(request({ ideaIds: [ideaId], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
+      await plannerAgent.run(ctx(async ({ mock }) => mock), { chain: true, workflowId: workflow.id });
+      await finish(workflow.id);
+      expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: ideaId } })).status).toBe("PLANNED");
+      return workflow.id;
+    };
+
+    const unwritten = await idea("cancel-free");
+    const first = await plan(unwritten.id);
+    expect((await act(first, { action: "cancel" })).status).toBe(200);
+    const back = await prisma.opportunity.findUniqueOrThrow({ where: { id: unwritten.id } });
+    expect(back).toMatchObject({ status: "SHORTLISTED", workflowId: null });
+    // Offered again: no workflow holds it, and a new one can plan it.
+    expect((await ideasInWorkflow({ workspaceId: ws, brandId: brand }, [back])).size).toBe(0);
+    await plan(unwritten.id);
+
+    const drafted = await idea("cancel-drafted");
+    const second = await plan(drafted.id);
+    const post1 = await prisma.contentItem.findFirstOrThrow({ where: { workflowId: second, opportunityId: drafted.id } });
+    await prisma.contentItem.update({ where: { id: post1.id }, data: { status: "DRAFT_REVIEW", versions: { create: { version: 1, body: {}, createdBy: owner.id } } } });
+    expect((await act(second, { action: "cancel" })).status).toBe(200);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: drafted.id } })).status).toBe("PLANNED");
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: post1.id } })).status).toBe("DRAFT_REVIEW");
   });
 
   it("two Planner retries at once: one starts and is paid, the other is refused and refunds nothing", async () => {

@@ -28,8 +28,35 @@ export async function ideasInWorkflow(scope: Scope, ideas: readonly { id: string
 }
 
 /**
+ * The filter for ideas no workflow holds (ideasInWorkflow's sense): naming no workflow, or one past its ideas. A plain
+ * Planner run plans only these, so it never takes an idea waiting for its person's review in a workflow.
+ */
+export async function notHeldIdeas(scope: Scope) {
+  const holding = await prisma.contentWorkflow.findMany({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...HOLDS_IDEAS] } },
+    select: { id: true },
+  });
+  return { OR: [{ workflowId: null }, { workflowId: { notIn: holding.map((w) => w.id) } }] };
+}
+
+/**
  * A workflow's ideas still to plan go back to the brand's list, all but `keep`: the ones its approval left out, the
  * kept ones its Planner left unplanned, or all of them once it is cancelled.
  */
 export const releaseIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string, keep: string[] = []) =>
   db.opportunity.updateMany({ where: { workflowId, brandId: scope.brandId, status: { in: ["NEW", "SHORTLISTED"] }, ...(keep.length ? { id: { notIn: keep } } : {}) }, data: { workflowId: null } });
+
+/**
+ * Once a workflow is cancelled (after its unwritten posts were): the ideas it planned that have no post left but
+ * cancelled ones go back to the shortlist, free of any workflow, so "Use ideas you have" offers them again. An idea with
+ * a post still going (a draft or beyond, or one planned elsewhere) stays PLANNED. A "brief" start's posts left the
+ * workflow on cancel, so it finds none of its own and changes nothing.
+ */
+export const reopenIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string) =>
+  db.opportunity.updateMany({
+    where: {
+      workspaceId: scope.workspaceId, brandId: scope.brandId, status: "PLANNED",
+      AND: [{ items: { some: { workflowId, brandId: scope.brandId } } }, { items: { none: { status: { not: "CANCELLED" } } } }],
+    },
+    data: { status: "SHORTLISTED", workflowId: null },
+  });

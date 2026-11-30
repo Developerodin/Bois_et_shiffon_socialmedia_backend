@@ -10,7 +10,7 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { brandKnowledge } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
-import { releaseIdeas } from "@/server/content/workflow-ideas";
+import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
@@ -95,8 +95,11 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const wanted = campaigns.filter((c) => needs.get(c.id)! > 0);
     const ideaIds = wf?.input.ideaIds;
     let opps = await prisma.opportunity.findMany({
-      // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out).
-      where: ideaIds?.length ? { brandId: brand.brandId, id: { in: ideaIds }, status: { not: "DISMISSED" } } : { brandId: brand.brandId, status: "SHORTLISTED" },
+      // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out). Else the
+      // shortlist, but not ideas another workflow holds for review (notHeldIdeas).
+      where: ideaIds?.length
+        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { not: "DISMISSED" } }
+        : { brandId: brand.brandId, status: "SHORTLISTED", ...(await notHeldIdeas(brand)) },
       orderBy: { score: "desc" },
       take: MAX_OPPORTUNITIES,
     });
@@ -193,8 +196,9 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       select: { channel: true, scheduledFor: true },
     });
     const taken = new Set(existing.map((e) => takenKey(e.channel, e.scheduledFor!)));
-    // A retried run (cut off after creating some posts) must not plan the same idea twice.
-    const done = await prisma.contentItem.findMany({ where: { brandId: brand.brandId, opportunityId: { in: opps.map((o) => o.id) } }, select: { opportunityId: true } });
+    // A retried run (cut off after creating some posts) must not plan the same idea twice. Cancelled posts don't count:
+    // a cancelled workflow gives back the ideas it planned with nothing written (reopenIdeas), to plan again.
+    const done = await prisma.contentItem.findMany({ where: { brandId: brand.brandId, opportunityId: { in: opps.map((o) => o.id) }, status: { not: "CANCELLED" } }, select: { opportunityId: true } });
     const already = new Set(done.map((d) => d.opportunityId));
     const valid = new Set(opps.map((o) => o.id).filter((id) => !already.has(id)));
     const byId = new Map(wanted.map((c) => [c.id, c]));
@@ -269,8 +273,10 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     if (unscheduled) await ctx.log("WARN", `${unscheduled} post(s) had no free slot in the next 30 days`);
     if (wf) {
       if (await workflowCancelled(brand, wf.id)) {
-        // Cancelled while planning: the posts just written go the way cancel sent the others, and nothing follows.
+        // Cancelled while planning: the posts just written, and the ideas just marked planned, go the way cancel sent the
+        // others, and nothing follows.
         if (created.length) await prisma.contentItem.updateMany({ where: { id: { in: created }, status: "PLANNED", versions: { none: {} } }, data: { status: "CANCELLED" } });
+        await reopenIdeas(prisma, brand, wf.id);
         await ctx.log("WARN", "The workflow was cancelled: the posts just planned are cancelled too");
         return { planned: 0, unscheduled };
       }

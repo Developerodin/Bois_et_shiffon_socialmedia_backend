@@ -8,6 +8,7 @@ const db = vi.hoisted(() => {
     product: { findFirst: vi.fn(async () => ({ id: "p1", title: "Milo Sofa" })) },
     creditEntry: { findFirst: vi.fn(async () => null) },
     opportunity: { findMany: vi.fn(async () => []), updateMany: vi.fn(), findFirst: vi.fn(async () => null) },
+    contentWorkflow: { findMany: vi.fn(async () => []) },
     brandProfile: { findFirst: vi.fn(async () => null) },
     workspaceMember: { findFirst: vi.fn(async (_a: { where: Record<string, unknown> }) => null as object | null) },
     brandMember: { findFirst: vi.fn(async (_a: { where: Record<string, unknown> }) => null as object | null) },
