@@ -3,7 +3,7 @@ import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
-import type { YouTubeUpload } from "@/server/integrations/youtube";
+import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
@@ -92,6 +92,20 @@ export const youtubeProgressOf = (t: unknown): YouTubeProgress | null => {
 };
 /** How many times one YouTube upload is picked up again after its job is lost, before a person is asked to check. */
 export const YOUTUBE_RESUMES = 3;
+
+/**
+ * The channel's access while its upload runs: read again before each chunk (accessToken refreshes it 30 minutes before
+ * it expires, so an upload longer than that keeps going) and refreshed whatever its expiry after a 401. A refresh
+ * Google refuses marks the account for reconnect (accessToken); a disconnect midway stops the upload.
+ */
+const youtubeAccess = (connectionId: string): YouTubeAccess => {
+  const fresh = async (force: boolean) => {
+    const conn = await prisma.integrationConnection.findFirst({ where: { id: connectionId, status: "ACTIVE" } });
+    if (!conn?.encryptedCredentials) throw new ReconnectNeeded("The account was disconnected");
+    return accessToken(conn, { force });
+  };
+  return { current: () => fresh(false), renew: () => fresh(true) };
+};
 
 /** The YouTube upload of an approved body, its file read from storage in ranges; null when the file is missing. */
 async function youtubePayload(body: Body, target: Target): Promise<YouTubeUpload | null> {
@@ -869,7 +883,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       await fail("The post's video couldn't be read from storage. Nothing was posted. Try again, or make the post again from its video.", "APPROVED");
       return;
     }
-    youtube = { ...y, session: { save: saveSession } };
+    youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id) };
   }
   await deliver(conn, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
@@ -933,7 +947,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     if (!y) return void (await unsure("the video couldn't be read from storage"));
     await deliver(conn, () =>
       PUBLISHERS.YOUTUBE!(
-        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom } } },
+        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom }, access: youtubeAccess(conn.id) } },
         { id: conn.externalAccountId, token },
       ),
     );

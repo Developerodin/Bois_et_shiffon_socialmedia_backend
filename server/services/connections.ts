@@ -31,9 +31,11 @@ export async function markReconnect(connectionId: string, reason: string) {
  * A usable access token for this account, refreshed first when it expires within 3 days.
  * A refresh the platform refuses (or an already-expired token) marks the account "Needs reconnect".
  * A network failure while the old token still works just uses the old one; the next call retries.
+ * `force` refreshes whatever the expiry (the platform refused a token before it was due); a network failure then
+ * still hands back the old one, which the caller can tell apart.
  * ponytail: two refreshes at once both succeed and the last write wins; the platforms allow it.
  */
-export async function accessToken(conn: IntegrationConnection): Promise<string> {
+export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean } = {}): Promise<string> {
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
   const creds = decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
@@ -41,16 +43,16 @@ export async function accessToken(conn: IntegrationConnection): Promise<string> 
   // YouTube token is only read to upload, which can take minutes: 30 minutes ahead, so an upload never outlives it.
   const ahead = conn.provider === "YOUTUBE" ? 30 * 60_000 : conn.provider === "GOOGLE" || conn.provider === "GOOGLE_BUSINESS" ? 5 * 60_000 : REFRESH_AHEAD_MS;
   // Shopify Admin tokens don't expire and have no refresh.
-  if (!expiresAt || expiresAt - Date.now() > ahead || conn.provider === "SHOPIFY") return creds.accessToken;
+  if (conn.provider === "SHOPIFY" || (!opts.force && (!expiresAt || expiresAt - Date.now() > ahead))) return creds.accessToken;
   const adapter = PROVIDERS[conn.provider];
   // Can't be refreshed (Meta Ads): used until it actually expires, then only a person reconnecting brings it back.
   if (adapter.noRefresh) {
-    if (expiresAt > Date.now()) return creds.accessToken;
+    if (!expiresAt || expiresAt > Date.now()) return creds.accessToken;
     await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
     throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
   }
   const cfg = providerConfig(conn.provider);
-  const expired = expiresAt <= Date.now();
+  const expired = !!expiresAt && expiresAt <= Date.now();
   try {
     if (!adapter.refresh || !cfg) throw new ProviderError("400 This account can't be refreshed automatically");
     const next = await adapter.refresh({ credentials: creds, ...cfg });

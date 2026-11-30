@@ -85,6 +85,32 @@ describe("publishing a YouTube post", () => {
     expect(store.reads).toEqual([[0, 20]]);
   });
 
+  it("a token turned away midway is refreshed and the upload goes on; the account isn't flagged", async () => {
+    vi.stubEnv("GOOGLE_CLIENT_ID", "id");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "s");
+    const itemId = await approvedPost();
+    const a = await schedule(itemId);
+    const bearers: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url.startsWith("https://oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "fresh-token", expires_in: 3599 }), { status: 200 });
+      if (init.method === "POST") return new Response("{}", { status: 200, headers: { location: SESSION } });
+      const auth = new Headers(init.headers).get("authorization");
+      bearers.push(auth);
+      return auth === "Bearer fresh-token" ? new Response(JSON.stringify({ id: "vid-fresh" }), { status: 200 }) : new Response(JSON.stringify({ error: { code: 401, message: "Invalid Credentials" } }), { status: 401 });
+    }));
+    try {
+      await executePublication({ attemptId: a.id });
+      expect(bearers).toEqual(["Bearer yt-token", "Bearer fresh-token"]);
+      expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "PUBLISHED", externalId: "vid-fresh" });
+      expect(await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).toMatchObject({ status: "ACTIVE" });
+    } finally {
+      // The account as the other tests expect it (the refresh wrote the fresh token onto it).
+      await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "ACTIVE", lastError: null, encryptedCredentials: encryptCredentials({ accessToken: "yt-token", refreshToken: "rt" }, 1), tokenExpiresAt: new Date(Date.now() + 3_600_000) } });
+      vi.unstubAllEnvs();
+      vi.stubEnv("CREDENTIALS_ENCRYPTION_KEY", Buffer.alloc(32, 9).toString("base64"));
+    }
+  });
+
   it("takes nothing but the approved video", async () => {
     const itemId = await approvedPost();
     await expect(schedule(itemId, { videoUrl: "https://x.example/v.mp4" })).rejects.toThrow(PublishingError);
