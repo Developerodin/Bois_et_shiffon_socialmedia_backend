@@ -223,10 +223,25 @@ describe("approving the ideas", () => {
     expect(planned.length).toBeGreaterThan(0);
     for (const item of planned) expect(item.productIds).toEqual(item.opportunityId === table.id ? [products[0]] : [products[1]]);
     expect(await statusOf(workflow.id)).toBe("REVIEW_PLAN");
-    // The idea left out stays a plain new idea; Scout moving the workflow back is refused (only from SCOUTING).
-    expect((await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id, title: "Not this one" } })).status).toBe("NEW");
+    // The idea left out goes back to the brand's list as a plain new idea (no longer this workflow's), so it can be
+    // planned later; Scout moving the workflow back is refused (only from SCOUTING).
+    expect(await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Not this one" } })).toMatchObject({ status: "NEW", workflowId: null });
     await scoutAgent.run(scoutSays([idea("A job retry")]), { workflowId: workflow.id }).catch(() => null);
     expect(await statusOf(workflow.id)).toBe("REVIEW_PLAN");
+  });
+
+  it("a cancel gives the workflow's waiting ideas back; until then another workflow can't plan them", async () => {
+    const { workflow } = (await (await post(request({ productMode: "none" }))).json()) as { workflow: View };
+    await scoutAgent.run(scoutSays([idea("Given back")]), { workflowId: workflow.id });
+    await finish(workflow.id);
+    const given = await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id } });
+    const planIt = () => post(request({ start: "planner", productMode: "none", ideaIds: [given.id] }));
+    expect((await planIt()).status).toBe(422);
+    await act(workflow.id, { action: "cancel" });
+    expect(await prisma.opportunity.findUniqueOrThrow({ where: { id: given.id } })).toMatchObject({ status: "NEW", workflowId: null });
+    const planned = await planIt();
+    expect(planned.status, await planned.clone().text()).toBe(201);
+    await finish(((await planned.json()) as { workflow: View }).workflow.id);
   });
 
   it("without credits the approval is refused and the ideas wait", async () => {

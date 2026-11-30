@@ -52,6 +52,13 @@ export async function workflowProductModes(scope: Scope, ids: (string | null)[])
   return new Map(rows.map((r) => [r.id, (r.input as WorkflowInput).productMode]));
 }
 
+/**
+ * A workflow's ideas still to plan go back to the brand's list (ideaInWorkflow), all but `keep`: the ones its approval
+ * left out, or all of them once it is cancelled.
+ */
+export const releaseIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string, keep: string[] = []) =>
+  db.opportunity.updateMany({ where: { workflowId, brandId: scope.brandId, status: { in: ["NEW", "SHORTLISTED"] }, ...(keep.length ? { id: { notIn: keep } } : {}) }, data: { workflowId: null } });
+
 /** Checked before each paid step and before chaining: a cancel stops the workflow's next AI call. */
 export async function workflowCancelled(scope: Scope, id: string) {
   return (await workflowContext(scope, id))?.status === "CANCELLED";
