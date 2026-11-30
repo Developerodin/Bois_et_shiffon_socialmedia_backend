@@ -19,10 +19,12 @@ import {
  * ([Scout →] Planner → Brief writer → Creator → Quality), each carrying the workflow's id. A workflow waits after Scout
  * (REVIEW_IDEAS: the person keeps some ideas and their products), after the Planner (REVIEW_PLAN) and after the Brief
  * writer (REVIEW_BRIEFS) for one approval of that stage's output (approveStage); the Creator then runs through Quality
- * to the usual approval of each post. Paths without a workflow (the phone's Generate calendar, the monthly plan, Plan
- * posts) chain straight through as before. Resuming is restarting a stage: work already done has moved on in status,
+ * to the usual approval of each post. A "brief" start carries on posts planned outside a workflow from the Brief writer
+ * (the web's Run the chain). Paths without a workflow (the phone's Generate calendar, the monthly plan) chain straight
+ * through as before. Resuming is restarting a stage: work already done has moved on in status,
  * so it is never redone.
- * Charging: Scout and the Planner are the paid stages (flat, whatever the post count); the chained stages are free
+ * Charging: the first stage is paid: Scout, the Planner, or a "brief" start's Brief writer (flat, whatever the post
+ * count); the stages after a gate or a chained round are free
  * event runs, capped by postAiAllowed and CHAIN_ROUNDS as today. Each paid start has its own refId
  * (workflow:<id>:<stage>, then :<n> for later starts), so a repeated request can't charge twice and a start after a
  * refund isn't handed the refunded charge back (credits.ts chargeRefunded).
@@ -51,8 +53,9 @@ export const StartWorkflowBody = z
   .object({
     requestId: z.string().trim().min(8).max(100),
     source: z.enum(WORKFLOW_SOURCES),
-    start: z.enum(["planner", "scout"]).default("planner"),
-    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable() }).strict()).min(1).max(MAX_WORKFLOW_TARGETS),
+    start: z.enum(["planner", "scout", "brief"]).default("planner"),
+    // At least one for Scout and the Planner (validate); none for "brief", whose targets come from its posts.
+    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable() }).strict()).max(MAX_WORKFLOW_TARGETS),
     productMode: z.enum(WORKFLOW_PRODUCT_MODES),
     productIds: z.array(id).max(MAX_WORKFLOW_PRODUCTS).default([]),
     campaignId: id.optional(),
@@ -93,6 +96,15 @@ async function storedProductIds(scope: Scope, ids: string[]): Promise<string[]> 
  * dropped (see storedProductIds).
  */
 async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, now = new Date()): Promise<WorkflowInput> {
+  if (body.start === "brief") {
+    // The posts already carry their channel, account, idea and products; the Brief writer picks from the catalogue
+    // for a post with none, as the plain chain did ("none"/"scout" would make them brand posts).
+    if (body.targets.length || body.productMode !== "catalogue" || body.productIds.length || body.campaignId || body.ideaIds || body.schedule) {
+      throw new WorkflowError("Carrying on waiting posts takes no destinations, products, ideas or schedule: the posts have them", 422);
+    }
+    return { requestId: body.requestId, source: body.source, start: "brief", targets: [], productMode: "catalogue", productIds: [] };
+  }
+  if (!body.targets.length) throw new WorkflowError("Choose where to post", 422);
   const channels = body.targets.map((t) => t.channel);
   if (new Set(channels).size !== channels.length) throw new WorkflowError("One destination per channel for now", 422);
   const plannable = plannableChannels();
@@ -146,11 +158,13 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   };
 }
 
-type PaidStage = "scout" | "planner";
+/** The stage a workflow starts with is paid: Scout, the Planner, or the Brief writer of a "brief" start (after a gate,
+ * or retried, the Brief writer is a free event run). */
+type PaidStage = "scout" | "planner" | "brief";
 const stageRef = (workflowId: string, stage: PaidStage, attempt?: number) => `workflow:${workflowId}:${stage}${attempt ? `:${attempt}` : ""}`;
 
 /**
- * Pays for and starts a workflow's Scout or Planner (the workflow's id only; the Planner with chain on). trigger
+ * Pays for and starts a workflow's first stage (the workflow's id only; the Planner and Brief writer with chain on). trigger
  * "manual" keeps the daily run limit; the charge is prepaid so the engine doesn't charge again. Every earlier charge
  * for this stage belongs to a failed run or a start that died, so any still held goes back first (refunds are
  * idempotent), and the new charge's refId is one more than every charge so far, never a refunded one's. Folded into
@@ -170,7 +184,7 @@ async function startPaid(scope: Scope, userId: string | undefined, workflowId: s
     throw e;
   }
   try {
-    const input = stage === "planner" ? { chain: true, workflowId } : { workflowId };
+    const input = stage === "scout" ? { workflowId } : { chain: true, workflowId };
     const run = await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: stage, trigger: "manual", userId, input, prepaidChargeId: chargeId });
     if ((run.input as { chargeId?: string } | null)?.chargeId !== chargeId) await refundCharge(scope.workspaceId, chargeId);
     else await prisma.contentWorkflow.update({ where: { id: workflowId }, data: { chargeIds: { push: chargeId } } });
@@ -181,9 +195,55 @@ async function startPaid(scope: Scope, userId: string | undefined, workflowId: s
   }
 }
 
+/** The posts a "brief" start carries on: waiting for a brief (no version yet) or a draft, in no workflow, not a studio reel. */
+const continuable = (scope: Scope): Prisma.ContentItemWhereInput => ({
+  workspaceId: scope.workspaceId, brandId: scope.brandId, workflowId: null, studio: false,
+  OR: [{ status: "PLANNED", versions: { none: {} } }, { status: "BRIEF_READY" }],
+});
+
 /**
- * Starts a workflow: checks the request, stores it, pays for and starts its first stage (Scout or the Planner). A
- * repeat of a requestId returns the workflow it made (repeated: true) without charging or starting anything.
+ * A "brief" start's row, with the brand's waiting posts claimed for it (oldest date first, at most MAX_WORKFLOW_POSTS)
+ * and its targets taken from them (the scope line; only Scout and the Planner read targets, and neither runs here).
+ * Under a per-brand lock, so two starts at once never claim the same post: the second finds none left (409, no row).
+ * Refused while a plain Brief writer or Creator is going: its last write doesn't check workflowId, so it could brief or
+ * write a claimed post behind the workflow's back.
+ * ponytail: a plain run starting between that check and the claim still can; the workflow then shows Needs attention
+ * (cancel gives its posts back). A brand with more waiting posts carries on the rest with the next start.
+ */
+async function claimWaiting(scope: Scope, userId: string | undefined, body: z.infer<typeof StartWorkflowBody>, input: WorkflowInput): Promise<{ id: string; toBrief: boolean }> {
+  const plain = await prisma.agentRun.count({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: { in: ["brief", "creator"] }, workflowId: null, status: { in: ACTIVE } } });
+  if (plain) throw new WorkflowError("The agents are writing briefs or drafts now. Try again when they finish.", 409);
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`content-workflow-claim:${scope.brandId}`}))`;
+    const order = [{ scheduledFor: "asc" as const }, { createdAt: "asc" as const }];
+    const ids = (await tx.contentItem.findMany({ where: continuable(scope), orderBy: order, take: MAX_WORKFLOW_POSTS, select: { id: true } })).map((i) => i.id);
+    if (!ids.length) throw new WorkflowError("No posts are waiting for a brief or a draft", 409);
+    const row = await tx.contentWorkflow.create({
+      data: { workspaceId: scope.workspaceId, brandId: scope.brandId, requestId: body.requestId, source: body.source, status: "RUNNING", input: input as Prisma.InputJsonValue, createdByUserId: userId ?? null },
+      select: { id: true },
+    });
+    await tx.contentItem.updateMany({ where: { id: { in: ids }, ...continuable(scope) }, data: { workflowId: row.id } });
+    const claimed = await tx.contentItem.findMany({ where: { workflowId: row.id, brandId: scope.brandId }, orderBy: order, select: { channel: true, connectionId: true, status: true } });
+    if (!claimed.length) throw new WorkflowError("No posts are waiting for a brief or a draft", 409);
+    // One target per channel: the first account a post names on it.
+    const accounts = new Map<ContentChannel, string | null>();
+    for (const c of claimed) if (!accounts.get(c.channel)) accounts.set(c.channel, c.connectionId);
+    const targets = [...accounts].map(([channel, connectionId]) => ({ channel, connectionId }));
+    const toBrief = claimed.some((c) => c.status === "PLANNED");
+    // Only briefed posts: nothing to run, so the briefs wait for approval at once (the Brief writer would find nothing).
+    await tx.contentWorkflow.update({ where: { id: row.id }, data: { status: toBrief ? "RUNNING" : "REVIEW_BRIEFS", input: { ...input, targets } as Prisma.InputJsonValue } });
+    return { id: row.id, toBrief };
+  });
+}
+
+/** A "brief" start's posts not yet written go back to the calendar as they were: they existed before the workflow. */
+const releasePosts = (scope: Scope, workflowId: string) =>
+  prisma.contentItem.updateMany({ where: { workflowId, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: { workflowId: null } });
+
+/**
+ * Starts a workflow: checks the request, stores it, pays for and starts its first stage (Scout, the Planner, or for a
+ * "brief" start the Brief writer, after claiming the waiting posts). A repeat of a requestId returns the workflow it
+ * made (repeated: true) without charging or starting anything.
  */
 export async function startWorkflow(scope: Scope, userId: string | undefined, raw: unknown): Promise<{ workflow: WorkflowView; repeated: boolean }> {
   const parsed = StartWorkflowBody.safeParse(raw);
@@ -198,9 +258,9 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
   if (before) return before;
 
   const input = await validate(scope, body);
-  let row: { id: string };
+  let row: { id: string; toBrief?: boolean };
   try {
-    row = await prisma.contentWorkflow.create({
+    row = body.start === "brief" ? await claimWaiting(scope, userId, body, input) : await prisma.contentWorkflow.create({
       data: {
         workspaceId: scope.workspaceId, brandId: scope.brandId, requestId: body.requestId, source: body.source, status: body.start === "scout" ? "SCOUTING" : "PLANNING",
         input: input as Prisma.InputJsonValue, createdByUserId: userId ?? null,
@@ -215,10 +275,13 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
     }
     throw e;
   }
+  if (body.start === "brief" && !row.toBrief) return { workflow: await workflowStatus(scope, row.id), repeated: false };
   try {
     await startPaid(scope, userId, row.id, body.start);
   } catch (e) {
-    // Not started (refunded already): no workflow, so the same requestId can try again.
+    // Not started (refunded already): no workflow, so the same requestId can try again. ContentItem.workflowId has no
+    // relation, so a "brief" start's posts are released first.
+    if (body.start === "brief") await releasePosts(scope, row.id).catch(() => null);
     await prisma.contentWorkflow.delete({ where: { id: row.id } }).catch(() => null);
     throw e;
   }
@@ -347,22 +410,24 @@ export async function listWorkflows(scope: Scope, take = 20) {
 
 /**
  * Cancels a workflow: its posts not yet written (planned or briefed, no version) are cancelled, drafts already written
- * stay, and so do the ideas Scout found (in the brand's ideas). Its running stages stop before their next AI call and
- * chain nothing (they read the workflow's status). Idempotent.
+ * stay, and so do the ideas Scout found (in the brand's ideas). A "brief" start's unwritten posts existed before it,
+ * so they go back to the calendar as they were instead. Its running stages stop before their next AI call and chain
+ * nothing (they read the workflow's status). Idempotent.
  */
 export async function cancelWorkflow(scope: Scope, workflowId: string): Promise<WorkflowView> {
   const wf = await load(scope, workflowId);
   if (wf.status !== "CANCELLED") {
+    const release = (wf.input as WorkflowInput).start === "brief";
     await prisma.$transaction([
       prisma.contentWorkflow.update({ where: { id: wf.id }, data: { status: "CANCELLED" } }),
-      prisma.contentItem.updateMany({ where: { workflowId: wf.id, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: { status: "CANCELLED" } }),
+      prisma.contentItem.updateMany({ where: { workflowId: wf.id, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: release ? { workflowId: null } : { status: "CANCELLED" } }),
     ]);
   }
   return workflowStatus(scope, workflowId);
 }
 
 /** What each free stage needs waiting in the workflow before a retry can do anything. */
-const WAITING_FOR: Record<Exclude<WorkflowStage, PaidStage>, Prisma.ContentItemWhereInput> = {
+const WAITING_FOR: Record<"brief" | "creator" | "quality", Prisma.ContentItemWhereInput> = {
   brief: { status: "PLANNED", versions: { none: {} } },
   creator: { status: { in: ["BRIEF_READY", "DRAFT_REVIEW"] } },
   quality: { status: "DRAFT_REVIEW" },
@@ -385,6 +450,7 @@ export async function retryStage(scope: Scope, userId: string | undefined, workf
   let runId: string;
   if (stage === "scout" || stage === "planner") {
     if (stage === "scout" && input.start !== "scout") throw new WorkflowError("This workflow didn't start with Scout", 409);
+    if (stage === "planner" && input.start === "brief") throw new WorkflowError("This workflow carries on posts already planned: it has no plan to make", 409);
     if (stage === "planner" && input.start === "scout" && !input.ideaIds) throw new WorkflowError("Approve the ideas first", 409);
     // Under the workflow's lock, checked again inside it: a second retry at the same moment finds the first's run
     // going and stops, so it never refunds the first's fresh charge and leaves that run unpaid.
