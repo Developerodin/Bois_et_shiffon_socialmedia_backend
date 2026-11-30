@@ -43,7 +43,7 @@ empty only for `start: "brief"`.
 - IdeasPanel and ScoutOutputs: their Planner start, RunWatch and "Posts planned…" banners go; the button opens the
   wizard; copy says the plan waits for your review. `plannerChainBody` and its test go (no caller left).
 - Strip: "Write the briefs" (with the Brief writer's price) when posts wait for a brief, else "Review the briefs" (no
-  price); opens the new workflow's dialog. `NEXT_NOTE.chain` / `.plan` / `.working` describe the pauses.
+  price); opens the new workflow's dialog. `NEXT_NOTE.chain` / `.plan` describe the pauses.
 - Workflow panel: no Planner dot for a `brief` start; its cancelled note says the posts went back to the calendar.
 
 ## Tests
@@ -68,3 +68,17 @@ Web unit: `startRun` body for the Planner; wizard presets are thin props (tsc + 
 **Maintainability**
 - One more `start` value on the existing workflow path (no parallel endpoint); the wizard reused with two props; the
   only new copy is on the buttons that changed. Ceilings named where they live (30 posts, the check-then-claim gap).
+
+## Four-lens review of the finished diff
+**Correctness**
+- Fixed: the Ideas panel and Scout's drawer mounted the wizard only while ideas were shortlisted. The Planner marks its
+  ideas PLANNED, so the open workflow dialog would have unmounted just as the plan was ready. Both now keep it mounted
+  (button disabled when nothing is left to plan).
+- Nit (Phase 3, not changed): the card's own "Plan selected ideas" / "Create with agents" sit in the next-action
+  switch, so their dialog closes when the next action changes; the card then shows the gate's Review button.
+- Nit: retrying the Brief writer in a briefed-only "brief" start answers "Approve the plan first" (nothing to retry anyway).
+- Nit: `NextAction.chain.agent` is no longer read by the card (kept: pure, tested).
+**Security / tenant isolation**: claim, release and cancel are scoped by workspace + brand (+ workflowId); the client
+sends no post ids; routes and permissions unchanged.
+**Performance**: one capped claim per start, no new polling.
+**Maintainability**: one more `start` value on the existing path; the wizard reused with three optional props.
