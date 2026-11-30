@@ -1,4 +1,5 @@
 import type { IntegrationProvider } from "@prisma/client";
+import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
@@ -41,8 +42,6 @@ export type StoryPayload = {
 export type Published = { externalId: string; externalUrl: string | null };
 
 export class PublishRefused extends Error {}
-
-const PINTEREST = "https://api.pinterest.com/v5";
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
@@ -160,8 +159,15 @@ export const PUBLISHERS: Partial<
   },
 
   async PINTEREST(p, { token }) {
+    // Resolved before beforePublish: a bad PINTEREST_API_BASE is a refusal with nothing sent, never "unknown".
+    let api: string;
+    try {
+      api = pinterestApi();
+    } catch (e) {
+      throw new PublishRefused(`${e instanceof Error ? e.message : "Bad Pinterest setting"}. Nothing was posted.`);
+    }
     await p.beforePublish?.();
-    const res = await call<{ id: string }>(`${PINTEREST}/pins`, {
+    const res = await call<{ id: string }>(`${api}/pins`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -177,11 +183,33 @@ export const PUBLISHERS: Partial<
   },
 };
 
+/** At most this many pages of boards. Pinterest's sandbox can answer an empty page with a bookmark while boards exist. */
+const BOARD_PAGES = 5;
+
 export async function pinterestBoards(token: string) {
-  const res = await call<{ items: { id: string; name: string }[] }>(`${PINTEREST}/boards?page_size=100`, {
-    headers: { authorization: `Bearer ${token}` },
+  const api = pinterestApi();
+  const boards: { id: string; name: string }[] = [];
+  let bookmark: string | null | undefined;
+  for (let page = 0; page < BOARD_PAGES; page++) {
+    const q = new URLSearchParams({ page_size: "100", ...(bookmark ? { bookmark } : {}) });
+    const res = await call<{ items?: { id: string; name: string }[]; bookmark?: string | null }>(`${api}/boards?${q}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    boards.push(...(res.items ?? []).map((b) => ({ id: b.id, name: b.name })));
+    bookmark = res.bookmark;
+    if (!bookmark) break;
+  }
+  return boards;
+}
+
+/** A new board on the account (POST /boards). A 4xx is a PublishRefused carrying Pinterest's own message. */
+export async function createPinterestBoard(token: string, board: { name: string; privacy: "PUBLIC" | "SECRET" }) {
+  const res = await call<{ id: string; name?: string }>(`${pinterestApi()}/boards`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: board.name, privacy: board.privacy }),
   });
-  return res.items.map((b) => ({ id: b.id, name: b.name }));
+  return { id: res.id, name: res.name ?? board.name };
 }
 
 /** The account's rolling 24 h API publishing limit (stories count toward it). A 4xx is a PublishRefused. */

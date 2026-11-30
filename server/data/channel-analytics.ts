@@ -1,6 +1,7 @@
 import type { IntegrationConnection } from "@prisma/client";
 import type { AnalyticsChannel, ChannelAnalyticsDto, ChannelDayDto, ChannelPostDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
+import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { GRAPH, IG_GRAPH, THREADS_GRAPH } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { classify, insights, readPostMetrics, refusedMetric, send, type Answer } from "./post-metrics";
@@ -18,7 +19,7 @@ import { classify, insights, readPostMetrics, refusedMetric, send, type Answer }
  * A timeout (15 s per call) or rate limit → null and `partial`. 190 / 401 → the connection is marked "Needs reconnect".
  * Facebook per-post numbers need pages_read_user_content (app review), so only Instagram lists posts.
  *
- * Pinterest (api.pinterest.com/v5, user_accounts:read + pins:read) and Threads (graph.threads.net, threads_basic +
+ * Pinterest (PINTEREST_API_BASE, see pinterest-api.ts; user_accounts:read + pins:read) and Threads (graph.threads.net, threads_basic +
  * threads_manage_insights) follow the same rules: 401 → reconnect, 429 → partial, any other refusal → null. Pinterest's
  * errors are `{ code, message }` at the top level, so only the HTTP status classifies them.
  */
@@ -36,7 +37,6 @@ const IG_TOTALS: Record<string, string> = {
   comments: "comments", shares: "shares", saves: "saves", profile_links_taps: "linkTaps",
 };
 const FB_METRICS = ["page_media_view", "page_post_engagements", "page_daily_follows_unique", "page_views_total"];
-export const PINTEREST_API = "https://api.pinterest.com/v5";
 const PIN_TOTALS: Record<string, string> = { IMPRESSION: "impressions", SAVE: "saves", PIN_CLICK: "pinClicks", OUTBOUND_CLICK: "outboundClicks", ENGAGEMENT: "engagements" };
 /** Pinterest's top pins asked for: the most seen over the period. */
 const TOP_PINS = 5;
@@ -91,7 +91,7 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
   let partial = false;
   let reconnect = false;
   const headers = { authorization: `Bearer ${input.token}` };
-  const host = { instagram: IG_GRAPH, facebook: GRAPH, pinterest: PINTEREST_API, threads: THREADS_GRAPH }[input.channel];
+  const host = input.channel === "pinterest" ? pinterestApi() : { instagram: IG_GRAPH, facebook: GRAPH, threads: THREADS_GRAPH }[input.channel];
 
   /** Notes how a failed answer counts: a timeout or rate limit makes the answer partial; 190 / 401 needs reconnect. */
   const note = (a: Answer) => {
