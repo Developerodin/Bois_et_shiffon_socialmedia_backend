@@ -251,10 +251,11 @@ const MIN_SCORED = 5;
  * in stock first, then score. With fewer than 5 scored, one in-stock product per category (largest first) fills.
  * ponytail: words + categories, not embeddings.
  */
-export function rankCandidates(rows: RankRow[], postText: string, now: Date): Candidate[] {
+/** Every variant group in stock or unknown, as its representative, scored against the text. */
+function sellable(rows: RankRow[], text: string, now: Date): Candidate[] {
   const groups = new Map<string, RankRow[]>();
   for (const r of rows) groups.set(groupKey(r), [...(groups.get(groupKey(r)) ?? []), r]);
-  const post = words(postText);
+  const post = words(text);
   const all: Candidate[] = [];
   for (const group of groups.values()) {
     const state = stockState(group, now);
@@ -263,6 +264,11 @@ export function rankCandidates(rows: RankRow[], postText: string, now: Date): Ca
     const name = productName(rep.title);
     all.push({ id: rep.id, name, category: rep.category, state, score: overlap(words(`${name} ${rep.category ?? ""}`), post) });
   }
+  return all;
+}
+
+export function rankCandidates(rows: RankRow[], postText: string, now: Date): Candidate[] {
+  const all = sellable(rows, postText, now);
   const chosen = all
     .filter((c) => c.score >= 1)
     .sort((a, b) => Number(b.state === "in") - Number(a.state === "in") || b.score - a.score)
@@ -277,4 +283,20 @@ export function rankCandidates(rows: RankRow[], postText: string, now: Date): Ca
     if (pick) chosen.push(pick);
   }
   return chosen;
+}
+
+/**
+ * scoutCandidates(active rows, brand text, now) → the products Scout may recommend in a workflow: rankCandidates'
+ * choice against the brand's own words, then the other sellable products (in stock first, by name) up to the same
+ * cap. Scout has no post yet to rank against, and a small or uncategorised catalogue would otherwise give it nothing.
+ * ponytail: 15 products a run; a bigger catalogue is sampled by these words, not searched. Upgrade: let the person
+ * narrow it (a category or collection) or rank by sales once the Analyst learns them.
+ */
+export function scoutCandidates(rows: RankRow[], brandText: string, now: Date): Candidate[] {
+  const ranked = rankCandidates(rows, brandText, now);
+  const taken = new Set(ranked.map((c) => c.id));
+  const rest = sellable(rows, brandText, now)
+    .filter((c) => !taken.has(c.id))
+    .sort((a, b) => Number(b.state === "in") - Number(a.state === "in") || a.name.localeCompare(b.name));
+  return [...ranked, ...rest].slice(0, MAX_CANDIDATES);
 }

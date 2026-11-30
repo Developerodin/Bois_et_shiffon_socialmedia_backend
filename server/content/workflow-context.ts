@@ -1,8 +1,10 @@
 import type { ContentChannel, ContentWorkflowStatus } from "@prisma/client";
 import { z } from "zod";
 import { NothingToDoError } from "@/server/agents/engine";
+import { byExternalId, type LinkedProduct } from "@/server/content/product-checks";
 import { prisma } from "@/server/db/prisma";
-import type { WorkflowProductMode, WorkflowSource } from "@/shared";
+import { CHANNEL_PROVIDER } from "@/server/services/publishing";
+import type { WorkflowProductMode, WorkflowSchedule, WorkflowSource } from "@/shared";
 
 /**
  * What the agents read of a content workflow. Its stored input was checked against the workspace and brand when the
@@ -12,12 +14,15 @@ import type { WorkflowProductMode, WorkflowSource } from "@/shared";
 export type WorkflowInput = {
   requestId: string;
   source: WorkflowSource;
-  start: "planner";
+  /** Absent on workflows stored before Scout could start one: "planner". */
+  start?: "planner" | "scout";
   targets: { channel: ContentChannel; connectionId: string | null }[];
   productMode: WorkflowProductMode;
   productIds: string[];
   campaignId?: string;
+  /** A Scout workflow's are written when the person approves its ideas. */
   ideaIds?: string[];
+  schedule?: WorkflowSchedule;
 };
 export type WorkflowContext = { id: string; status: ContentWorkflowStatus; input: WorkflowInput };
 type Scope = { workspaceId: string; brandId: string };
@@ -50,3 +55,15 @@ export async function workflowProductModes(scope: Scope, ids: (string | null)[])
 export async function workflowCancelled(scope: Scope, id: string) {
   return (await workflowContext(scope, id))?.status === "CANCELLED";
 }
+
+/**
+ * A target's destination: the account posted from, else the channel's network, else the channel (by hand). A
+ * schedule's posts-per-destination counts by it, so Instagram's formats on one account count together.
+ */
+export const destinationOf = (t: { channel: ContentChannel; connectionId: string | null }): string => t.connectionId ?? CHANNEL_PROVIDER[t.channel] ?? t.channel;
+
+/**
+ * The id a post stores for a linked product: its variant group's first row (by externalId), as the campaign picker
+ * stores it, so two variants of one product picked from the paged list are one product. null: no live row.
+ */
+export const representativeId = (l: LinkedProduct): string | null => (l.row ? ([...l.group].sort(byExternalId)[0] ?? l.row).id : null);

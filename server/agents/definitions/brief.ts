@@ -70,7 +70,8 @@ export const briefAgent: AgentDefinition = {
     const live = [...campaigns.values()].filter((c) => !isWithdrawn(c));
     // The campaigns' products (for names) and the posts' own linked products, in one read.
     const linked = new Map((await linkedProducts(prisma, brand, [...live.flatMap((c) => c.productIds), ...items.flatMap((i) => i.productIds)])).map((l) => [l.id, l]));
-    // A workflow's posts (only its own run takes them): a brand-only workflow ("none") links no product.
+    // A workflow's posts (only its own run takes them): a brand-only workflow ("none") links no product, nor does a Scout
+    // workflow's post whose idea kept none ("scout": the person chose its products at REVIEW_IDEAS).
     const modes = await workflowProductModes(brand, items.map((i) => i.workflowId));
     let cancelled = false;
 
@@ -91,7 +92,9 @@ export const briefAgent: AgentDefinition = {
       // whose products are all gone is briefed with none rather than given a substitute.
       const isLocked = item.productIds.length > 0;
       const locked = item.productIds.flatMap((id) => { const l = linked.get(id); return l?.row ? [l] : []; });
-      const brandOnly = (isLocked && !locked.length) || (!isLocked && !!item.workflowId && modes.get(item.workflowId) === "none");
+      // A brand-only workflow ("none"), or a Scout one whose idea the person left without products ("scout").
+      const mode = item.workflowId ? modes.get(item.workflowId) : undefined;
+      const brandOnly = (isLocked && !locked.length) || (!isLocked && (mode === "none" || mode === "scout"));
       // A live campaign's product names, categories and name count towards the ranking, so its products rank higher.
       const pushed = campaign && !isWithdrawn(campaign) ? ` ${campaign.name} ${names.join(" ")} ${campaign.categories.join(" ")}` : "";
       const candidates = isLocked || brandOnly ? [] : rankCandidates(catalogue, `${item.title} ${String(prior.angle ?? "")} ${idea}${pushed}`, now);

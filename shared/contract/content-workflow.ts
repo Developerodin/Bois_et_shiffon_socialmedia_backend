@@ -1,21 +1,28 @@
 /**
  * Content workflows ("create posts with agents"): POST/GET .../content-workflows and GET/PATCH .../content-workflows/[id].
  * The client sends ids only; the server checks every one against the workspace and brand (server/content/workflow.ts).
- * Every field beyond these is refused, so a later phase adds fields (schedule, reviewPlan, a Scout start) without
- * breaking older clients.
+ * Every field beyond these is refused, so a later phase adds fields without breaking older clients; the fields added
+ * since are optional.
  */
 export const WORKFLOW_SOURCES = ["web-ideas", "web-wizard", "mobile", "automation"] as const;
 /** manual: the posts feature only the chosen products. catalogue: the Brief writer picks from the catalogue, as today.
- * none: brand posts with no product. ("scout", products recommended by Scout, comes with the Scout step.) */
-export const WORKFLOW_PRODUCT_MODES = ["manual", "catalogue", "none"] as const;
-/** The stages a workflow runs, in order. Only the Planner is paid. A workflow stops after the Planner and after the Brief
- * writer for one approval of that stage's output (the batch, not each post); the Creator and Quality then run through to
- * the usual approval of each post. */
-export const WORKFLOW_STAGES = ["planner", "brief", "creator", "quality"] as const;
+ * none: brand posts with no product. scout: Scout recommends products from the catalogue for each idea (an idea may
+ * have none: brand first), and the person keeps, removes or replaces them when approving the ideas. */
+export const WORKFLOW_PRODUCT_MODES = ["manual", "catalogue", "none", "scout"] as const;
+/** The stages a workflow runs, in order. Scout runs only in a workflow that starts with it. Scout and the Planner are
+ * paid; the rest are free. A workflow stops after Scout, the Planner and the Brief writer for one approval of that
+ * stage's output (the batch, not each item); the Creator and Quality then run through to the usual approval of each post. */
+export const WORKFLOW_STAGES = ["scout", "planner", "brief", "creator", "quality"] as const;
 export const WORKFLOW_STATUSES = ["DRAFT", "SCOUTING", "REVIEW_IDEAS", "PLANNING", "REVIEW_PLAN", "REVIEW_BRIEFS", "RUNNING", "DONE", "NEEDS_ATTENTION", "FAILED", "CANCELLED"] as const;
 export const MAX_WORKFLOW_IDEAS = 5;
 export const MAX_WORKFLOW_PRODUCTS = 10;
 export const MAX_WORKFLOW_TARGETS = 9;
+/** Products on one idea or post at most. */
+export const MAX_IDEA_PRODUCTS = 3;
+/** The most posts one workflow may plan: destinations × posts per destination (schedule). */
+export const MAX_WORKFLOW_POSTS = 30;
+/** How far ahead a workflow's plan may start (days from today). */
+export const MAX_WORKFLOW_START_DAYS = 60;
 
 export type WorkflowSource = (typeof WORKFLOW_SOURCES)[number];
 export type WorkflowProductMode = (typeof WORKFLOW_PRODUCT_MODES)[number];
@@ -26,12 +33,17 @@ export type WorkflowStatus = (typeof WORKFLOW_STATUSES)[number];
  * One target per channel for now. */
 export type WorkflowTarget = { channel: string; connectionId: string | null };
 
+/** When the plan starts and how many posts each destination gets at most. A destination is the account posted from
+ * (else the channel's network, else the channel): Instagram's formats on one account count together. */
+export type WorkflowSchedule = { from: string; postsPerDestination: number };
+
 export type StartWorkflowRequest = {
   /** A fresh id per press of Start: a repeat of the same id gets the same workflow back (200), never a second charge. */
   requestId: string;
   source: WorkflowSource;
-  /** Only "planner" for now. */
-  start?: "planner";
+  /** "planner" (default): plan the shortlisted or chosen ideas. "scout": Scout finds ideas first, which a person
+   * approves (REVIEW_IDEAS) before the Planner runs; no ideaIds then. productMode "scout" needs it. */
+  start?: "planner" | "scout";
   targets: WorkflowTarget[];
   productMode: WorkflowProductMode;
   /** Required (at least one) in manual mode; refused in the other modes. */
@@ -39,13 +51,25 @@ export type StartWorkflowRequest = {
   campaignId?: string;
   /** Ideas to plan; absent = the shortlisted ideas, as the Planner always did. */
   ideaIds?: string[];
+  /** from: YYYY-MM-DD (UTC day), from today to MAX_WORKFLOW_START_DAYS ahead; posts are never dated before tomorrow.
+   * Absent: from tomorrow, no per-destination limit (as before). */
+  schedule?: WorkflowSchedule;
 };
 
-/** The review gates: "plan" (REVIEW_PLAN, approving starts the Brief writer), "briefs" (REVIEW_BRIEFS, the Creator). */
-export const WORKFLOW_GATES = ["plan", "briefs"] as const;
+/** The review gates: "ideas" (REVIEW_IDEAS, approving starts the Planner, paid), "plan" (REVIEW_PLAN, the Brief writer),
+ * "briefs" (REVIEW_BRIEFS, the Creator). */
+export const WORKFLOW_GATES = ["ideas", "plan", "briefs"] as const;
 export type WorkflowGate = (typeof WORKFLOW_GATES)[number];
 
-export type PatchWorkflowRequest = { action: "cancel" } | { action: "retry"; stage: WorkflowStage } | { action: "approve"; stage: WorkflowGate };
+/** An idea kept when approving REVIEW_IDEAS; productIds (absent = as Scout left them) replaces its products: in manual
+ * mode only the workflow's products, in "none" mode none. */
+export type ApprovedIdea = { id: string; productIds?: string[] };
+
+export type PatchWorkflowRequest =
+  | { action: "cancel" }
+  | { action: "retry"; stage: WorkflowStage }
+  | { action: "approve"; stage: "plan" | "briefs" }
+  | { action: "approve"; stage: "ideas"; ideas: ApprovedIdea[] };
 
 /** A stage's latest run in the workflow. nothing-to-do: it ended with no work (not a failure). */
 export type WorkflowStageView = {
@@ -53,6 +77,24 @@ export type WorkflowStageView = {
   state: "idle" | "queued" | "running" | "completed" | "nothing-to-do" | "failed";
   runId: string | null;
 };
+
+/** A product as a review lists it. state: stockState ("in", "out", "low", "unknown", "gone"…). */
+export type WorkflowProductView = { id: string; name: string; imageUrl: string | null; sku: string | null; price: string | null; currency: string | null; state: string };
+export type WorkflowIdeaView = {
+  id: string; title: string; summary: string; angle: string; channels: string[]; decision: "RECOMMEND" | "HOLD" | "REJECT";
+  reason: string; score: number; timing: string | null; status: string; productIds: string[];
+  /** Scout's reason per product id. */
+  productReasons: Record<string, string>;
+};
+export type WorkflowPostView = {
+  id: string; title: string; channel: string; status: string; scheduledFor: string | null; connectionId: string | null;
+  ideaTitle: string | null; productIds: string[];
+  /** The brief's main lines, once written. */
+  brief: { goal?: string; keyMessage?: string; cta?: string; angle?: string } | null;
+};
+/** What a gate asks a person to approve: the workflow's ideas, or its posts (the plan, the briefs). Sent only at a gate
+ * and only to a role that may read the brand's ideas, posts and products. */
+export type WorkflowReview = { gate: WorkflowGate; ideas: WorkflowIdeaView[]; posts: WorkflowPostView[]; products: WorkflowProductView[] };
 
 export type WorkflowView = {
   id: string;
@@ -63,4 +105,6 @@ export type WorkflowView = {
   stages: WorkflowStageView[];
   /** The workflow's posts, counted per ContentStatus. */
   posts: Record<string, number>;
+  /** At a gate (REVIEW_IDEAS, REVIEW_PLAN, REVIEW_BRIEFS), from GET .../content-workflows/[id] only. */
+  review?: WorkflowReview;
 };

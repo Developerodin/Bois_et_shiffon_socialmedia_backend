@@ -1,7 +1,7 @@
 import { problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { paidStart } from "@/server/api/client";
-import { approveStage, cancelWorkflow, PatchWorkflowBody, retryStage, workflowProblem, workflowStatus } from "@/server/content/workflow";
+import { approveStage, cancelWorkflow, PatchWorkflowBody, retryStage, workflowProblem, workflowReview, workflowStatus } from "@/server/content/workflow";
 import { kickIfDue, kickRunner } from "@/server/jobs/runner";
 import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
 
@@ -9,7 +9,11 @@ export const maxDuration = 300;
 
 type Params = BrandRouteParams & { workflowId: string };
 
-/** One workflow: its status, each stage's latest run and its posts per status. Polled while it runs. */
+/**
+ * One workflow: its status, each stage's latest run and its posts per status. Polled while it runs. At a gate it also
+ * carries what the gate asks to approve (`review`: ideas or posts, and their products): what the ideas, posts and
+ * products routes show, all on brand.read, which every brand route requires (brandAccess).
+ */
 export async function GET(request: Request, context: { params: Promise<Params> }) {
   try {
     const scope = await authorizeBrandRoute(request, context.params, "agents.read");
@@ -18,7 +22,8 @@ export async function GET(request: Request, context: { params: Promise<Params> }
     const workflow = await workflowStatus(scope, workflowId);
     // Polled while it waits: start the queue if it stalled (as the runs route does).
     if (workflow.stages.some((s) => s.state === "queued" || s.state === "running")) await kickIfDue().catch(() => {});
-    return Response.json({ workflow });
+    const review = await workflowReview(scope, workflow);
+    return Response.json({ workflow: review ? { ...workflow, review } : workflow });
   } catch (error) {
     return workflowProblem(error);
   }
@@ -28,6 +33,8 @@ export async function GET(request: Request, context: { params: Promise<Params> }
  * { action: "cancel" }: its posts not yet written are cancelled and its stages stop chaining.
  * { action: "approve", stage: "plan" | "briefs" }: one approval of the plan or the briefs starts the next agent (200
  *   repeated on a double click, nothing started twice).
+ * { action: "approve", stage: "ideas", ideas: [{ id, productIds? }] }: the ideas kept (and their products) start the
+ *   Planner, paid like a Planner run (plan required).
  * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying the Planner is paid again.
  */
 export async function PATCH(request: Request, context: { params: Promise<Params> }) {
@@ -40,9 +47,22 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
     const body = parsed.data;
     if (body.action === "cancel") return Response.json({ workflow: await cancelWorkflow(scope, workflowId) });
     if (body.action === "approve") {
-      const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage);
-      if (!repeated) kickRunner();
-      return Response.json({ workflow, runId, repeated }, { status: repeated ? 200 : 202 });
+      const approve = async () => {
+        const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage, "ideas" in body ? body.ideas : undefined);
+        if (!repeated) kickRunner();
+        return Response.json({ workflow, runId, repeated }, { status: repeated ? 200 : 202 });
+      };
+      if (body.stage !== "ideas") return await approve();
+      // Approving the ideas starts the Planner: paid, so it needs a plan, as starting one does.
+      return paidStart(request, { feature: "content-workflow:ideas", workspaceId: scope.workspaceId, refId: workflowId }, async () => {
+        try {
+          await requirePlan(scope.workspaceId);
+        } catch (e) {
+          if (e instanceof PlanRequiredError) return Response.json({ planRequired: true, title: e.message }, { status: 402 });
+          throw e;
+        }
+        return approve();
+      }, workflowProblem);
     }
     const retry = async () => {
       const { workflow, runId } = await retryStage(scope, scope.userId, workflowId, body.stage);

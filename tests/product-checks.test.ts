@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  gateIssues, pricesIn, productName, productRows, rankCandidates, snapshotOf, stillPriced, stockState, type LinkedProduct, type ProductRow, type Snapshot,
+  gateIssues, pricesIn, productName, productRows, rankCandidates, scoutCandidates, snapshotOf, stillPriced, stockState, type LinkedProduct, type ProductRow, type Snapshot,
 } from "@/server/content/product-checks";
 
 const now = new Date("2026-11-05T12:00:00Z");
@@ -271,5 +271,30 @@ describe("rankCandidates", () => {
   it("caps at 15", () => {
     const rows = Array.from({ length: 30 }, (_, i) => cand(`Chair ${i}`, `chair-${i}`, "Chairs"));
     expect(rankCandidates(rows, "chair", now)).toHaveLength(15);
+  });
+});
+
+describe("scoutCandidates", () => {
+  const cand = (title: string, handle: string, category: string | null, over: Partial<ProductRow> = {}) =>
+    row({ title, url: `https://shop.example/products/${handle}`, category, ...over });
+
+  it("ranks like the Brief writer, then fills with the other sellable products (in stock first) up to the cap", () => {
+    const rows = [
+      cand("Oak table", "oak-table", null), cand("Walnut shelf", "shelf", null, { inStock: null }), cand("Linen cushion", "cushion", null),
+      cand("Old lamp", "lamp", null, { inStock: false }),
+    ];
+    // Only "Oak table" shares a word with the text and nothing has a category: the others still come, sold-out never.
+    expect(scoutCandidates(rows, "Oak & Co: solid oak furniture", now).map((c) => c.name)).toEqual(["Oak table", "Linen cushion", "Walnut shelf"]);
+  });
+
+  it("one per variant group and at most the cap", () => {
+    const rows = [
+      cand("Chair — Oak", "chair", null, { externalId: "2" }), cand("Chair — Ash", "chair", null, { externalId: "1" }),
+      ...Array.from({ length: 30 }, (_, i) => cand(`Stool ${i}`, `stool-${i}`, null)),
+    ];
+    const out = scoutCandidates(rows, "nothing in common", now);
+    expect(out).toHaveLength(15);
+    expect(out.filter((c) => c.name === "Chair")).toHaveLength(1);
+    expect(out.find((c) => c.name === "Chair")!.id).toBe(rows[1]!.id);
   });
 });
