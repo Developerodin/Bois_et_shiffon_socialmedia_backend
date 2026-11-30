@@ -4,14 +4,14 @@ import { plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts } from "@/server/catalog/linked";
-import { destinationOf, releaseIdeas, representativeId, type WorkflowInput } from "@/server/content/workflow-context";
+import { destinationOf, ideasInWorkflow, releaseIdeas, representativeId, type WorkflowInput } from "@/server/content/workflow-context";
 import { prisma } from "@/server/db/prisma";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
   MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type WorkflowGate, type WorkflowIdeaView,
-  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, ideaInWorkflow, paidStoryUnwritten,
+  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
 } from "@/shared";
 
 /**
@@ -149,7 +149,7 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   if (ideaIds) {
     const ideas = await prisma.opportunity.findMany({ where: { id: { in: ideaIds }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "DISMISSED" } }, select: { id: true, status: true, workflowId: true } });
     if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or was dismissed)", 422);
-    if (ideas.some(ideaInWorkflow)) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
+    if ((await ideasInWorkflow(scope, ideas)).size) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
   }
   return {
     requestId: body.requestId, source: body.source, start: body.start, targets: body.targets, productMode: body.productMode, productIds,
@@ -587,6 +587,9 @@ export async function approveStage(
       const going = await tx.agentRun.findFirst({ where: { workflowId, brandId: scope.brandId, agentKey: "planner", status: { in: ACTIVE } }, select: { id: true } });
       if (going) {
         await tx.contentWorkflow.updateMany({ where: { id: workflowId, status: waits }, data: { status: then } });
+        // That approval's ideas are on the workflow (ideaIds): the rest go back, as they would have then.
+        const kept = (wf.input as WorkflowInput).ideaIds;
+        if (kept?.length) await releaseIdeas(tx, scope, workflowId, kept);
         return { runId: going.id, repeated: true };
       }
       if (!ideas?.length) throw new WorkflowError("Keep at least one idea", 422);

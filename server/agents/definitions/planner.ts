@@ -9,7 +9,7 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { nextSlot, takenKey } from "@/server/content/calendar";
 import { brandKnowledge } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
-import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { activeWorkflow, destinationOf, releaseIdeas, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
 import { prisma } from "@/server/db/prisma";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
@@ -279,6 +279,9 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       }
       // A workflow stops here for a person to approve the plan (approveStage starts the Brief writer); never chained.
       await prisma.contentWorkflow.updateMany({ where: { id: wf.id, status: { not: "CANCELLED" } }, data: { status: "REVIEW_PLAN" } });
+      // Kept ideas the plan left out (the posts-per-destination limit) go back to the brand's list. A retry of this
+      // Planner still reads them by the workflow's ideaIds.
+      await releaseIdeas(prisma, brand, wf.id);
       return { planned, unscheduled };
     }
     // A scoped chain stays on its channels: the Brief writer and Creator take only their posts.

@@ -20,12 +20,6 @@ export const MAX_WORKFLOW_PRODUCTS = 10;
 export const MAX_WORKFLOW_TARGETS = 9;
 /** Products on one idea or post at most. */
 export const MAX_IDEA_PRODUCTS = 3;
-/**
- * An idea waiting in a workflow: Scout found it for that workflow and it is still to plan (new or shortlisted). Another
- * workflow can't choose it; it goes back to the brand's list (workflowId cleared) when that workflow's approval leaves
- * it out or the workflow is cancelled.
- */
-export const ideaInWorkflow = (o: { workflowId?: string | null; status: string }) => !!o.workflowId && (o.status === "NEW" || o.status === "SHORTLISTED");
 /** The most posts one workflow may plan: destinations × posts per destination (schedule). */
 export const MAX_WORKFLOW_POSTS = 30;
 /** How far ahead a workflow's plan may start (days from today). */

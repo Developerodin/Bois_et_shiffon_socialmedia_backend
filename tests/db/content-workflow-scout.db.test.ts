@@ -14,6 +14,7 @@ import { scoutAgent } from "@/server/agents/definitions/scout";
 import { NothingToDoError } from "@/server/agents/engine";
 import { creditBalance } from "@/server/services/credits";
 import { workflowStatus } from "@/server/content/workflow";
+import { GET as ideasList } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
 
 /**
@@ -237,12 +238,23 @@ describe("approving the ideas", () => {
     await finish(workflow.id);
     const given = await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id } });
     const planIt = () => post(request({ start: "planner", productMode: "none", ideaIds: [given.id] }));
+    const held = async () => ((await (await ideasList(new Request(`${base()}/opportunities`), { params: Promise.resolve({ workspaceId: ws, brandId: brand }) })).json()) as { opportunities: { id: string; inWorkflow: boolean }[] }).opportunities.find((o) => o.id === given.id)!.inWorkflow;
     expect((await planIt()).status).toBe(422);
+    expect(await held()).toBe(true);
     await act(workflow.id, { action: "cancel" });
     expect(await prisma.opportunity.findUniqueOrThrow({ where: { id: given.id } })).toMatchObject({ status: "NEW", workflowId: null });
+    expect(await held()).toBe(false);
     const planned = await planIt();
     expect(planned.status, await planned.clone().text()).toBe(201);
     await finish(((await planned.json()) as { workflow: View }).workflow.id);
+  });
+
+  it("an idea still naming a workflow that has moved past its ideas (left from before) is free to plan", async () => {
+    const past = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: `past-${Date.now()}`, source: "web-wizard", status: "REVIEW_PLAN", input: {} } });
+    const stranded = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `stranded-${Date.now()}`, title: "Stranded", summary: "s", angle: "a", channels: [], decision: "RECOMMEND", reason: "r", score: 1, workflowId: past.id } });
+    const res = await post(request({ start: "planner", productMode: "none", ideaIds: [stranded.id] }));
+    expect(res.status, await res.clone().text()).toBe(201);
+    await finish(((await res.json()) as { workflow: View }).workflow.id);
   });
 
   it("without credits the approval is refused and the ideas wait", async () => {
@@ -384,8 +396,10 @@ describe("the schedule's limit with every channel chosen", () => {
     );
     const planned = await prisma.contentItem.findMany({ where: { workflowId: workflow.id } });
     expect(planned).toHaveLength(1);
-    const after = await prisma.opportunity.findMany({ where: { workflowId: workflow.id } });
+    const after = await prisma.opportunity.findMany({ where: { id: { in: ideas.map((i) => i.id) } } });
     expect(after.filter((o) => o.status === "PLANNED").map((o) => o.id)).toEqual([planned[0]!.opportunityId]);
+    // The ones left out go back to the brand's list: any plan can take them now.
+    for (const o of after.filter((x) => x.status !== "PLANNED")) expect(o).toMatchObject({ status: "NEW", workflowId: null });
   });
 });
 
