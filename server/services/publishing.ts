@@ -150,6 +150,9 @@ export async function loadItem(scope: { workspaceId: string; brandId: string }, 
   return { item, latest: item.versions[0] ?? null };
 }
 
+/** The statuses the post view offers Approve at (releaseState works out approveRefusal only there). */
+const APPROVABLE: readonly string[] = ["AWAITING_APPROVAL", "APPROVED"];
+
 /** decide's refusal of the four-eyes rule; the post view (releaseState's approveRefusal) shows it before anyone presses Approve. */
 export const OWN_DRAFT_REFUSAL = "You wrote this draft, so someone else has to approve it";
 
@@ -1289,7 +1292,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
-    perms.has("content.approve") && ownDraftNeedsOther(scope, item, latest, userId),
+    // Only where Approve shows (awaiting approval, or approved and stopped by an issue: approve anyway): the panel
+    // polls, and every other status would read every member for nothing.
+    perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
