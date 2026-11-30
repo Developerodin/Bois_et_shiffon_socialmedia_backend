@@ -92,6 +92,8 @@ export const qualityAgent: AgentDefinition = {
         .sort((a, b) => b.version.version - a.version.version)[0];
       const story = isStoryBody(body) ? body : null; // stories have no caption or hashtags: their own rules replace checkDraft
       const draftText = story ? storySlides(story).join("\n") : [body.hook, body.caption, ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? ""].join("\n");
+      // Step event (web lib/workflow-events.ts whitelists it).
+      await ctx.log("INFO", `${links.length ? "Checking product claims" : "Checking the draft"}: ${item.title}`);
       const products = links.length ? productRows(links, draftText, previous ? snapshotOf(previous.results) : null) : [];
       // Offer row and discount checks (every post), judged at the post's time: the later of now and its slot.
       const campaign = item.campaignId ? campaigns.get(item.campaignId) : undefined;

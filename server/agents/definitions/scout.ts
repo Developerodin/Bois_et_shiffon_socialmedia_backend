@@ -56,6 +56,8 @@ export const scoutAgent: AgentDefinition = {
     const { brand } = ctx;
     const { workflowId } = (input ?? {}) as { workflowId?: string };
     const wf = workflowId ? await activeWorkflow(brand, workflowId) : null;
+    // Step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
+    await ctx.log("INFO", "Analysing business context");
     const knowledge = await brandKnowledge(brand.workspaceId, brand.brandId);
     const recent = await prisma.opportunity.findMany({ where: { brandId: brand.brandId }, select: { title: true, status: true }, orderBy: { createdAt: "desc" }, take: 40 });
     const now = new Date();
@@ -65,6 +67,7 @@ export const scoutAgent: AgentDefinition = {
     const offers = campaigns
       .filter((c) => offerState(c, now) === "live" || offerState(c, now) === "upcoming")
       .map((c) => ({ name: c.name, offer: c.offer, discountPercent: c.discountPercent, starts: wallTime(c.startsAt, timeZone), ends: wallTime(c.endsAt!, timeZone) }));
+    if (wf && (wf.input.productMode === "manual" || wf.input.productMode === "scout")) await ctx.log("INFO", "Reading the product catalogue");
     const scope = wf ? await workflowScope(brand, wf, `${brand.displayName} ${knowledge.text} ${offers.map((o) => `${o.name} ${o.offer ?? ""}`).join(" ")}`, now) : null;
 
     await ctx.log("INFO", "Looking for seasonal moments, trends and customer questions");
@@ -87,6 +90,7 @@ export const scoutAgent: AgentDefinition = {
 
     let created = 0;
     let refreshed = 0;
+    if (out.opportunities.length) await ctx.log("INFO", "Evaluating content opportunities");
     for (const o of out.opportunities) {
       const key = dedupeKey(o.title);
       if (!key) continue;
