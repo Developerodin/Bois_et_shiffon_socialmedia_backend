@@ -290,8 +290,9 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
     await startPaid(scope, userId, row.id, body.start);
   } catch (e) {
     // Not started (refunded already): no workflow, so the same requestId can try again. ContentItem.workflowId has no
-    // relation, so a "brief" start's posts are released first.
-    if (body.start === "brief") await releasePosts(scope, row.id).catch(() => null);
+    // relation, so a "brief" start's posts are released first; if that fails the workflow stays (its posts would
+    // otherwise name a deleted workflow and never publish), and cancelling it releases them.
+    if (body.start === "brief" && !(await releasePosts(scope, row.id).then(() => true, () => false))) throw e;
     await prisma.contentWorkflow.delete({ where: { id: row.id } }).catch(() => null);
     throw e;
   }

@@ -192,6 +192,23 @@ describe("a workflow that starts at the Brief writer", () => {
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: waiting.id } })).workflowId).toBeNull();
   });
 
+  it("a refused start whose posts can't be released keeps its workflow, so no post points at a deleted one", async () => {
+    const brand = await newBrand();
+    const a = await item(brand, {});
+    await prisma.brandAgentConfig.create({ data: { workspaceId: ws, brandId: brand, agentKey: "brief", enabled: false } as never });
+    const updateMany = prisma.contentItem.updateMany.bind(prisma.contentItem);
+    const spy = vi.spyOn(prisma.contentItem, "updateMany").mockImplementation(((args: { data: { workflowId?: unknown } }) =>
+      args.data.workflowId === null ? Promise.reject(new Error("connection lost")) : updateMany(args as never)) as never);
+    try {
+      expect((await post(brand, request())).status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+    const held = (await prisma.contentItem.findUniqueOrThrow({ where: { id: a.id } })).workflowId;
+    expect(held).not.toBeNull();
+    expect(await prisma.contentWorkflow.count({ where: { id: held! } })).toBe(1);
+  });
+
   it("two starts at once never share a post; the one left with nothing makes no workflow", async () => {
     const brand = await newBrand();
     await item(brand, {});
