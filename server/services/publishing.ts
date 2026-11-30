@@ -1075,15 +1075,21 @@ async function youtubeJobLost(a: Prisma.PublicationAttemptGetPayload<object>, lo
   if (a.status !== "PUBLISHING") return false;
   const y = youtubeProgressOf(a.target);
   if (!y) {
-    await prisma.$transaction(async (tx) => {
+    const failed = await prisma.$transaction(async (tx) => {
       const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING", updatedAt: a.updatedAt }, data: { status: "FAILED", error: "Publishing stopped before the upload began. Nothing was posted. Publish it again." } });
-      if (count !== 1) return;
+      if (count !== 1) return false;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: "APPROVED" } });
       await tx.auditEvent.create({
         data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: a.createdByUserId, action: "content.publish.failed", entityType: "PublicationAttempt", entityId: a.id, metadata: { provider: a.provider, lost: true, started: false } },
       });
+      return true;
     }, TX);
-    return true;
+    if (failed) return true;
+    // The attempt moved since it was read: the runner may have kept its session in between, so the upload may have
+    // begun and only a pick-up can finish it. Read once more: with a session, as above; without one (a runner still
+    // going refreshed updatedAt, or it settled), it is left to that runner.
+    const now = await prisma.publicationAttempt.findFirst({ where: { id: a.id, status: "PUBLISHING" } });
+    return now && youtubeProgressOf(now.target) ? youtubeJobLost(now, lost) : true;
   }
   if (y.resumes !== lost) return true; // this loss was already handled: its pick-up is queued or running
   if (y.resumes >= YOUTUBE_RESUMES) return false;

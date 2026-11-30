@@ -251,6 +251,24 @@ describe("a YouTube upload whose job is lost midway", () => {
     expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "PENDING_VERIFY" });
   });
 
+  it("lost while its runner keeps the session (after the loss read it, before it wrote): picked up, not failed", async () => {
+    const { attemptId } = await lostMidway();
+    const read = prisma.publicationAttempt.findFirst.bind(prisma.publicationAttempt);
+    const spy = vi.spyOn(prisma.publicationAttempt, "findFirst").mockImplementationOnce((async (args: never) => {
+      const row = await read(args);
+      // The runner stores the session now: updatedAt moves, so the loss's write finds no row.
+      await prisma.publicationAttempt.update({ where: { id: attemptId }, data: { target: { ...(row!.target as object), youtube: { session: encryptCredentials(SESSION), resumes: 0 } } } });
+      return row;
+    }) as never);
+    try {
+      await onPublishJobLost({ attemptId });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "PUBLISHING", target: { youtube: { resumes: 1 } } });
+    expect((await resumeJobs(attemptId)).map((j) => j.payload)).toEqual([{ attemptId, resume: 1 }]);
+  });
+
   it("lost before its session was kept sent nothing: failed, and the post can go again", async () => {
     const { itemId, attemptId } = await lostMidway();
     await onPublishJobLost({ attemptId });

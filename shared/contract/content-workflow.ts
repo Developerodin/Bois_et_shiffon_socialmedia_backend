@@ -39,8 +39,10 @@ export type WorkflowStage = (typeof WORKFLOW_STAGES)[number];
 export type WorkflowStatus = (typeof WORKFLOW_STATUSES)[number];
 
 /** Where posts go: a channel (format) and the connected account to post from; null = draft only or posted by hand.
- * One target per channel for now. */
-export type WorkflowTarget = { channel: string; connectionId: string | null };
+ * One target per channel for now. draftOnly (only with no account): true = nothing publishes its posts on its own (the
+ * account is missing or broken; a person schedules them); false = bound to no account, so auto-publish takes the brand's
+ * first active one, as before workflows. Absent (older clients and workflows): draft only, as it always was. */
+export type WorkflowTarget = { channel: string; connectionId: string | null; draftOnly?: boolean };
 
 /** When the plan starts and how many posts each destination gets at most. A destination is the account posted from
  * (else the channel's network, else the channel): Instagram's formats on one account count together. */
@@ -89,6 +91,8 @@ export type WorkflowStageView = {
   stage: WorkflowStage;
   state: "idle" | "queued" | "running" | "completed" | "nothing-to-do" | "failed";
   runId: string | null;
+  /** A failed run that was paid for and whose credits went back (a free run, or one that delivered work, has none). */
+  refunded?: boolean;
 };
 
 /** A product as a review lists it. state: stockState ("in", "out", "low", "unknown", "gone"…). */

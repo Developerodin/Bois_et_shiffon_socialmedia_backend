@@ -115,15 +115,17 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
   const total = u.video.bytes;
   if (!(total > 0)) throw new PublishRefused(`The video file is empty. ${NOTHING}`);
   // The token given (the caller has just read it) starts the upload, or asks a kept session how far it got; `current`
-  // is asked before each chunk and `renew` after a 401. A failure to get one before a chunk is before that chunk's
-  // bytes, so the video isn't complete: nothing was posted. (Never before a kept session is asked: it may be done.)
+  // is asked before each chunk and `renew` after a 401. A refresh the platform refuses before a chunk is before that
+  // chunk's bytes, so the video isn't complete: nothing was posted, and the access is gone (a 401 refusal, as authed's).
+  // Any other failure (a database blip) proves nothing: the token in hand carries on, and a 401 to it gets authed's
+  // forced refresh. (Never before a kept session is asked: it may be done.)
   let bearer = token;
   const refreshAccess = async () => {
     if (!u.access) return;
     try {
       bearer = await u.access.current();
-    } catch {
-      throw new PublishRefused(`Couldn't refresh the channel's access. ${NOTHING} Try again.`);
+    } catch (e) {
+      if (e instanceof ReconnectNeeded) throw new PublishRefused(`401 YouTube rejected the access and it couldn't be renewed. ${NOTHING}`);
     }
   };
   /**

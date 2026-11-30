@@ -87,11 +87,17 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     const req = publishRequirements(item.channel);
     if (!req.provider || req.needsBoard) return;
     // A post planned for an account goes out on that account or not at all (never another one of the brand's).
-    // A workflow post with none was planned draft-only (its account was disconnected or in error): a person
-    // schedules it. A "brief" start carries on posts planned outside a workflow, so those keep the first active one.
+    // A workflow post with none: its target for the channel says whether it was planned draft-only (draftOnly true:
+    // the account was missing or broken; a person schedules it) or bound to no account (false: the wizard couldn't
+    // read the connections), which keeps the first active one. A "brief" start carries on posts planned outside a
+    // workflow, so those keep the first active one too. Ceiling: a workflow stored before the flag (or started by a
+    // client that doesn't send it) can't tell the two apart, so it stays draft-only, as it always was.
     if (!item.connectionId && item.workflowId) {
       const wf = await prisma.contentWorkflow.findFirst({ where: { id: item.workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { input: true } });
-      if ((wf?.input as { start?: string } | null)?.start !== "brief") return;
+      const input = wf?.input as { start?: string; targets?: { channel: string; draftOnly?: boolean }[] } | null | undefined;
+      const draftOnly = input?.targets?.find((t) => t.channel === item.channel)?.draftOnly;
+      if (draftOnly === true) return;
+      if (draftOnly === undefined && input?.start !== "brief") return;
     }
     const account = item.connectionId
       ? await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, select: { id: true } })
