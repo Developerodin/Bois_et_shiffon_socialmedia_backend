@@ -749,11 +749,18 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   if (claimed.count !== 1) return; // cancelled, or already handled
   const a = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } });
   let overrideUsed = false;
+  // A YouTube upload whose session is kept can be picked up again (youtubeJobLost moves target.youtube.resumes on).
+  // From then on the attempt is the pick-up's: every write of this runner also needs its own resume number still
+  // there (0 for the first run), so a runner that lost its job but is still going can't settle, save or post over it.
+  // Before the session is kept, nothing is picked up again (youtubeJobLost fails it), so the status alone decides.
+  let ytRun: number | null = resume ?? null;
+  const ours = (): Prisma.PublicationAttemptWhereInput =>
+    ({ id: a.id, status: "PUBLISHING", ...(ytRun === null ? {} : { target: { path: ["youtube", "resumes"], equals: ytRun } }) });
   type ItemStatus = "PUBLISHED" | "APPROVED" | "SCHEDULED" | "AWAITING_APPROVAL";
   // Only while still PUBLISHING: a slow worker must not overwrite PENDING_VERIFY or a person's settle (then reschedule).
   const finish = (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) =>
     prisma.$transaction(async (tx) => {
-      const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { status, ...data } });
+      const { count } = await tx.publicationAttempt.updateMany({ where: ours(), data: { status, ...data } });
       if (count !== 1) return;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: itemStatus } });
       await tx.auditEvent.create({
@@ -801,7 +808,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   // YouTube runs it before every chunk of its upload.
   const beforePublish = async () => {
     const live = await prisma.$transaction(async (tx) =>
-      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { updatedAt: new Date() } })).count === 1)
+      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: ours(), data: { updatedAt: new Date() } })).count === 1)
       .catch(() => false);
     if (!live) throw new PublishStopped();
   };
@@ -896,8 +903,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   /** Keeps the YouTube upload session on the attempt (encrypted: it is a capability), before any byte is sent. */
   async function saveSession(url: string) {
     const target = { ...(a.target as object), youtube: { session: encryptCredentials(url), resumes: 0 } satisfies YouTubeProgress };
-    const { count } = await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { target } });
+    const { count } = await prisma.publicationAttempt.updateMany({ where: ours(), data: { target } });
     if (count !== 1) throw new PublishStopped();
+    ytRun = 0;
   }
 
   /**

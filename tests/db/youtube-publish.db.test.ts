@@ -186,6 +186,30 @@ describe("a YouTube upload whose job is lost midway", () => {
     await executePublication({ attemptId, resume: 1 });
   });
 
+  it("the runner it was taken from can't settle it: its stop is a no-op and the pick-up's PUBLISHED sticks", async () => {
+    const itemId = await approvedPost();
+    const a = await schedule(itemId);
+    const job = await prisma.job.create({ data: { type: "content.publish", payload: { attemptId: a.id }, status: "RUNNING", leasedBy: "w0", leasedUntil: new Date(Date.now() + 600_000) } });
+    // The first runner's chunk gets no answer; meanwhile its lease is lost and the upload is picked up again (resume 1).
+    // Asked, the session says half is in, so the old runner goes round again, finds its lease gone and stops.
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") return new Response("{}", { status: 200, headers: { location: SESSION } });
+      if (new Headers(init.headers).get("content-range") === "bytes */20") return new Response(null, { status: 308, headers: { range: "bytes=0-9" } });
+      await prisma.job.update({ where: { id: job.id }, data: { leasedBy: "w1" } });
+      await onPublishJobLost({ attemptId: a.id });
+      throw new Error("socket hang up");
+    }));
+    await executePublication({ attemptId: a.id }, { jobId: job.id, leasedBy: "w0" });
+    const mid = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+    expect(mid).toMatchObject({ status: "PUBLISHING", target: { youtube: { resumes: 1 } } });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("SCHEDULED");
+    // The pick-up finishes the upload.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ id: "resumed" }), { status: 200 })));
+    await executePublication({ attemptId: a.id, resume: 1 });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "PUBLISHED", externalId: "resumed" });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("PUBLISHED");
+  });
+
   it("whose session can't be asked is left for a person to check", async () => {
     const { attemptId } = await lostMidway({ resumes: 0 });
     await onPublishJobLost({ attemptId });
