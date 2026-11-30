@@ -1,5 +1,6 @@
 import type { TaskAction } from "../tasks";
 import type { AdAlertKind, SeoAlertKind } from "../data-sources";
+import type { StartWorkflowRequest, WorkflowNoticeEvent, WorkflowStage } from "../contract/content-workflow";
 
 /**
  * A person on a task; `gone` when the account no longer exists or can't see it; `client` when they are a client
@@ -95,6 +96,21 @@ export type NotificationDto = {
    * notices. `seoUrl` (SEO_ALERT, a page's alert): the lead page's URL as the server rebuilt it, for the URL page link.
    */
   alert: { kind: AdAlertKind | SeoAlertKind; text: string; seoUrl?: string } | null;
+  /**
+   * WORKFLOW notices (null for the others): the workflow, what happened, and the numbers as they were when it happened:
+   * `count` ideas (ideas), planned posts (plan), briefs (briefs), drafts awaiting approval (drafts), blocked drafts
+   * (blocked); `ready` drafts awaiting approval beside the blocked ones; `stage` the failed one. `input`: the
+   * workflow's stored products and destinations, for its scope line. `actor` is who cancelled it (cancelled).
+   * Unread ones are grouped per workflow: the newest stands for the rest (`count` above is the group's size).
+   */
+  workflow: {
+    id: string;
+    event: WorkflowNoticeEvent;
+    count: number;
+    ready?: number;
+    stage?: WorkflowStage;
+    input: Pick<StartWorkflowRequest, "productMode" | "productIds" | "targets" | "start">;
+  } | null;
   readAt: string | null;
   createdAt: string;
 };

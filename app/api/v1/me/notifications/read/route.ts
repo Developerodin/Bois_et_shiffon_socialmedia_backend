@@ -6,8 +6,8 @@ import { markRead, notificationRoute } from "@/server/notifications/list";
 const Body = z.union([
   z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(100) }),
   z.object({ all: z.literal(true) }),
-  // A bell group: one kind on one business, up to (and including) its newest notice the bell showed.
-  z.object({ group: z.object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime() }) }),
+  // A bell group: one kind on one business (a WORKFLOW group: on one workflow), up to (and including) its newest notice the bell showed.
+  z.object({ group: z.object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime(), workflowId: z.string().min(1).max(100).optional() }) }),
 ]);
 
 /** Mark some (`ids`), a bell group (`group`) or all of the caller's notifications in the current workspace read. */

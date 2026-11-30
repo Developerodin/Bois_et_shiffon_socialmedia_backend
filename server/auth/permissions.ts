@@ -89,6 +89,8 @@ export const isClientMember = (clientGrant: boolean, workspacePerms: readonly st
 export const AD_ALERT_KEYS = ["brand.read", "ads.read"] as const satisfies readonly PermissionKey[];
 /** The keys a SEO_ALERT notice needs on its brand, now (as AD_ALERT_KEYS): the Search tab's read key. */
 export const SEO_ALERT_KEYS = ["brand.read", "analytics.read"] as const satisfies readonly PermissionKey[];
+/** The keys a WORKFLOW notice needs on its brand, now (as AD_ALERT_KEYS): what opening the workflow needs (GET content-workflows/[id]). */
+export const WORKFLOW_NOTICE_KEYS = ["brand.read", "agents.read"] as const satisfies readonly PermissionKey[];
 
 /**
  * Does someone hold every one of `keys` on a brand? Their workspace role's keys ∪ their project grant's (as

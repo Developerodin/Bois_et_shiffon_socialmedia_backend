@@ -11,7 +11,8 @@ import { adAlertText } from "@/server/ads/alerts";
 import { seoAlertGroupText, seoAlertUrl } from "@/server/seo/declines";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { taskProblem } from "@/server/tasks/errors";
-import type { AdAlertKind, NotificationDto, NotificationPageDto, SeoAlertKind } from "@/shared";
+import type { WorkflowNoticeData } from "@/server/notifications/workflow";
+import type { AdAlertKind, NotificationDto, NotificationPageDto, SeoAlertKind, StartWorkflowRequest } from "@/shared";
 
 const PAGE = 20; // the query reads PAGE + 1 (LIMIT 21) to know if there is more
 // The count stops at 100 (LIMIT 100): the bell shows "99+" past that, so counting further is wasted work.
@@ -38,6 +39,7 @@ type Row = {
   actorName: string | null; actorEmail: string | null; actorGone: boolean | null; actorClient: boolean | null; readAt: Date | null; createdAt: Date;
   alertKind: AdAlertKind | null; alertAccountId: string | null; alertCampaignName: string | null; alertCurrency: string | null; alertValues: unknown;
   seoKind: SeoAlertKind | null; seoPageKey: string | null; seoValues: unknown; seoRunCount: number | null;
+  workflowId: string | null; workflowData: WorkflowNoticeData | null; workflowInput: Partial<StartWorkflowRequest> | null;
   count?: number;
 };
 
@@ -46,13 +48,16 @@ const COLUMNS = (n: Prisma.Sql) => Prisma.sql`n.id, n.kind::text AS kind, n."bra
            ${n} AS "actorClient", n."readAt", n."createdAt", al.kind::text AS "alertKind", al."accountId" AS "alertAccountId",
            al."campaignName" AS "alertCampaignName", al.currency AS "alertCurrency", al."values" AS "alertValues",
            sa.kind::text AS "seoKind", sa."pageKey" AS "seoPageKey", sa."values" AS "seoValues",
-           (SELECT count(DISTINCT x."pageKey")::int FROM "SeoAlert" x WHERE x."brandId" = sa."brandId" AND x."runKey" = sa."runKey") AS "seoRunCount"`;
+           (SELECT count(DISTINCT x."pageKey")::int FROM "SeoAlert" x WHERE x."brandId" = sa."brandId" AND x."runKey" = sa."runKey") AS "seoRunCount",
+           n."workflowId", n.data AS "workflowData", w.input AS "workflowInput"`;
 /**
  * An alert notice's alert, for its text: AD_ALERT's AdAlert (same brand), SEO_ALERT's lead SeoAlert (same workspace and
- * brand), so a notice can't show another brand's alert. A SEO notice counts its run's alerts by runKey.
+ * brand), so a notice can't show another brand's alert. A SEO notice counts its run's alerts by runKey. A WORKFLOW
+ * notice's workflow (same workspace and brand), for its scope line.
  */
 const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al."brandId" = n."brandId"
-  LEFT JOIN "SeoAlert" sa ON sa.id = n."seoAlertId" AND sa."brandId" = n."brandId" AND sa."workspaceId" = n."workspaceId"`;
+  LEFT JOIN "SeoAlert" sa ON sa.id = n."seoAlertId" AND sa."brandId" = n."brandId" AND sa."workspaceId" = n."workspaceId"
+  LEFT JOIN "ContentWorkflow" w ON w.id = n."workflowId" AND w."brandId" = n."brandId" AND w."workspaceId" = n."workspaceId"`;
 
 /**
  * The person's unread notices in the workspace as `n`, with the columns the visibility rule and the group pick read.
@@ -61,13 +66,14 @@ const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al.
  * rows, 0 unread).
  */
 const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
-        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "createdAt" FROM "Notification"
+        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt" FROM "Notification"
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
 
 /**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
- * or a burst of assignments is one line; then read ones newest first, 20 a page (`nextCursor` pages the read ones).
+ * or a burst of assignments is one line (WORKFLOW notices one per workflow: its newest says where it stands; workflowId
+ * is NULL for every other kind, so their groups are as before); then read ones newest first, 20 a page (`nextCursor` pages the read ones).
  * The groups pick one id per group from the fenced unread rows (unreadRows), visibility checked there, and join the
  * task, actor and alert for those ids only.
  * ponytail: groups are recounted on every open; at most kinds × businesses rows, so no paging for them.
@@ -84,10 +90,10 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       : prisma.$queryRaw<Row[]>(Prisma.sql`
     SELECT ${COLUMNS(actorClient)}, g.count
     FROM (
-      SELECT DISTINCT ON (n.kind, n."brandId") n.id, (count(*) OVER (PARTITION BY n.kind, n."brandId"))::int AS count
+      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id, (count(*) OVER (PARTITION BY n.kind, n."brandId", n."workflowId"))::int AS count
       FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
-      ORDER BY n.kind, n."brandId", n."createdAt" DESC, n.id DESC
+      ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC
     ) g JOIN "Notification" n ON n.id = g.id LEFT JOIN "Task" t ON t.id = n."taskId" LEFT JOIN "User" a ON a.id = n."actorId" ${ALERT}
     ORDER BY n."createdAt" DESC, n.id DESC`),
     prisma.$queryRaw<Row[]>(Prisma.sql`
@@ -117,7 +123,20 @@ function toDto(r: Row): NotificationDto {
     : r.seoKind
       ? { kind: r.seoKind, text: seoAlertGroupText({ kind: r.seoKind, pageKey: r.seoPageKey ?? "", values: r.seoValues }, r.seoRunCount ?? 1), ...(seoUrl ? { seoUrl } : {}) }
       : null;
-  return { id: r.id, kind: r.kind, count: r.count ?? 1, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  return { id: r.id, kind: r.kind, count: r.count ?? 1, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow: workflowOf(r), readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+}
+
+/** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
+function workflowOf(r: Row): NotificationDto["workflow"] {
+  const d = r.workflowData;
+  const i = r.workflowInput;
+  if (r.kind !== "WORKFLOW" || !r.workflowId || !d || !i) return null;
+  return {
+    id: r.workflowId, event: d.event, count: d.count ?? 0,
+    ...(d.ready !== undefined ? { ready: d.ready } : {}),
+    ...(d.stage ? { stage: d.stage } : {}),
+    input: { productMode: i.productMode ?? "catalogue", productIds: i.productIds ?? [], targets: i.targets ?? [], ...(i.start ? { start: i.start } : {}) },
+  };
 }
 
 /** Unread notifications, counted up to 100. */
@@ -130,11 +149,17 @@ export async function countUnread(userId: string, workspaceId: string): Promise<
 }
 
 /** Mark the person's own notifications read in this workspace; ids of anyone else's match nothing. */
-export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: string; upTo: string };
+export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: string; upTo: string; workflowId?: string };
 
-/** Mark the person's own unread notices read: by id, all, or a bell group (one kind on one business, up to its newest). */
+/**
+ * Mark the person's own unread notices read: by id, all, or a bell group (one kind on one business, up to its newest;
+ * a WORKFLOW group also names its workflow, so another workflow's stay unread).
+ */
 export async function markRead(userId: string, workspaceId: string, which: ReadWhich) {
-  const filter = which === "all" ? {} : Array.isArray(which) ? { id: { in: which } } : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) } };
+  const filter =
+    which === "all" ? {}
+    : Array.isArray(which) ? { id: { in: which } }
+    : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) }, ...(which.workflowId ? { workflowId: which.workflowId } : {}) };
   const { count } = await prisma.notification.updateMany({
     where: { userId, workspaceId, readAt: null, ...filter },
     data: { readAt: new Date() },

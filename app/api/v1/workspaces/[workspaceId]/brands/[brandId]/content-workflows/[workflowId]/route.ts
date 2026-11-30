@@ -46,7 +46,7 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
     const parsed = PatchWorkflowBody.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/content-workflow", title: "Invalid request", status: 422, detail: parsed.error.message });
     const body = parsed.data;
-    if (body.action === "cancel") return Response.json({ workflow: await cancelWorkflow(scope, workflowId) });
+    if (body.action === "cancel") return Response.json({ workflow: await cancelWorkflow(scope, workflowId, scope.userId) });
     if (body.action === "approve") {
       const approve = async (beforePaid?: () => Promise<void>) => {
         const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage, "ideas" in body ? body.ideas : undefined, beforePaid);

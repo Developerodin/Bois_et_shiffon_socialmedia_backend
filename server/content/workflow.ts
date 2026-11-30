@@ -7,6 +7,7 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { destinationOf, representativeId, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
+import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
@@ -289,7 +290,11 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
     }
     throw e;
   }
-  if (body.start === "brief" && !row.toBrief) return { workflow: await workflowStatus(scope, row.id), repeated: false };
+  if (body.start === "brief" && !row.toBrief) {
+    // Nothing to run: its briefs wait for approval at once, which no run's end would tell anyone.
+    await notifyWorkflowSettled(scope, row.id);
+    return { workflow: await workflowStatus(scope, row.id), repeated: false };
+  }
   try {
     await startPaid(scope, userId, row.id, body.start);
   } catch (e) {
@@ -477,9 +482,9 @@ export async function listWorkflows(scope: Scope, take = 20) {
  * stay, and so do the ideas Scout found (in the brand's ideas, no longer this workflow's, so any plan can take them:
  * releaseIdeas). Ideas it planned with nothing written go back to the shortlist (reopenIdeas). A "brief" start's unwritten posts existed before it,
  * so they go back to the calendar as they were instead. Its running stages stop before their next AI call and chain
- * nothing (they read the workflow's status). Idempotent.
+ * nothing (they read the workflow's status). Idempotent. `actorId`: who cancelled it (named in the notice to whoever started it).
  */
-export async function cancelWorkflow(scope: Scope, workflowId: string): Promise<WorkflowView> {
+export async function cancelWorkflow(scope: Scope, workflowId: string, actorId?: string): Promise<WorkflowView> {
   const wf = await load(scope, workflowId);
   if (wf.status !== "CANCELLED") {
     const release = (wf.input as WorkflowInput).start === "brief";
@@ -489,6 +494,8 @@ export async function cancelWorkflow(scope: Scope, workflowId: string): Promise<
       releaseIdeas(prisma, scope, wf.id),
       reopenIdeas(prisma, scope, wf.id),
     ]);
+    // Whoever started it hears, unless they cancelled it (`actorId`: who did; once, by its key).
+    await notifyWorkflowCancelled(scope, wf.id, actorId);
   }
   return workflowStatus(scope, workflowId);
 }
