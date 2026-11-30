@@ -1,5 +1,6 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
+import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
  * OAuth adapters for the "Connect account" buttons. Each brand connects its own accounts;
@@ -122,7 +123,8 @@ const youtube: Adapter = {
   refresh: googleRefresh,
 };
 
-const PINTEREST_SCOPES = ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"];
+// The *_secret scopes let a secret board be created, listed and pinned to; they take effect on reconnect.
+const PINTEREST_SCOPES = ["user_accounts:read", "boards:read", "boards:write", "boards:read_secret", "boards:write_secret", "pins:read", "pins:write", "pins:write_secret"];
 
 const pinterest: Adapter = {
   label: "Pinterest",
@@ -132,9 +134,10 @@ const pinterest: Adapter = {
   authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
     `https://www.pinterest.com/oauth/?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
   async exchange({ code, clientId, secret, redirectUri }) {
-    // Pinterest v5: Basic auth with the app id/secret; access ~30 days, refresh token ~1 year.
+    // Pinterest v5: Basic auth with the app id/secret; access ~30 days, refresh token ~1 year. Tokens belong to one
+    // environment (production or the API Sandbox), so the token calls use PINTEREST_API_BASE too (pinterest-api.ts).
     const tok = await call<{ access_token: string; refresh_token?: string; expires_in: number; scope?: string }>(
-      "https://api.pinterest.com/v5/oauth/token",
+      `${pinterestApi()}/oauth/token`,
       {
         method: "POST",
         headers: {
@@ -144,7 +147,7 @@ const pinterest: Adapter = {
         body: qs({ grant_type: "authorization_code", code, redirect_uri: redirectUri }),
       },
     );
-    const me = await call<{ id?: string; username: string }>("https://api.pinterest.com/v5/user_account", {
+    const me = await call<{ id?: string; username: string }>(`${pinterestApi()}/user_account`, {
       headers: { authorization: `Bearer ${tok.access_token}` },
     });
     return [{
@@ -157,7 +160,7 @@ const pinterest: Adapter = {
   },
   async refresh({ credentials, clientId, secret }) {
     if (!credentials.refreshToken) throw new ProviderError("400 No refresh token stored; reconnect the account");
-    const tok = await call<{ access_token: string; refresh_token?: string; expires_in: number }>("https://api.pinterest.com/v5/oauth/token", {
+    const tok = await call<{ access_token: string; refresh_token?: string; expires_in: number }>(`${pinterestApi()}/oauth/token`, {
       method: "POST",
       headers: {
         authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString("base64")}`,
