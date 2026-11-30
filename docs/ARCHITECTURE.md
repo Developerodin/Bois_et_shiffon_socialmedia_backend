@@ -207,7 +207,7 @@ instead (`POST …/integrations/shopify`), no OAuth.
 3. **Callback.** The provider redirects to `<AUTH_URL>/api/v1/integrations/<slug>/callback`, or to
    `<PROVIDER>_REDIRECT_URI` when that env var is set (`META_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`,
    `THREADS_REDIRECT_URI`, `GOOGLE_REDIRECT_URI`, `GOOGLE_BUSINESS_REDIRECT_URI`, `REDDIT_REDIRECT_URI`,
-   `PINTEREST_REDIRECT_URI`). This exact URL must be registered in each provider's developer console. It stays on the
+   `PINTEREST_REDIRECT_URI`, `YOUTUBE_REDIRECT_URI`). This exact URL must be registered in each provider's developer console. It stays on the
    website's origin; the load balancer (or the dev rewrite) delivers it to the Server.
 4. **Web flow.** The callback needs the browser's session cookie, completes the connect (`completeConnect` re-checks
    brand access and `integrations.manage`), then redirects 303 to `<AUTH_URL>/settings?tab=connections` with
@@ -670,7 +670,7 @@ what each deployed role needs); this section is the map. Examples: `apps/server/
 | Reels and voices | `ELEVENLABS_API_KEY`, `HIGGSFIELD_API_KEY_ID`, `HIGGSFIELD_API_KEY_SECRET` |
 | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_MAPS_API_KEY`, `GOOGLE_PAGESPEED_API_KEY` |
 | Social providers | `META_APP_ID`, `META_APP_SECRET`, `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `THREADS_APP_ID`, `THREADS_APP_SECRET`, `PINTEREST_APP_ID`, `PINTEREST_APP_SECRET`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` |
-| OAuth redirect overrides (optional) | `META_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI`, `GOOGLE_REDIRECT_URI`, `GOOGLE_BUSINESS_REDIRECT_URI`, `REDDIT_REDIRECT_URI`, `PINTEREST_REDIRECT_URI` |
+| OAuth redirect overrides (optional) | `META_REDIRECT_URI`, `INSTAGRAM_REDIRECT_URI`, `THREADS_REDIRECT_URI`, `GOOGLE_REDIRECT_URI`, `GOOGLE_BUSINESS_REDIRECT_URI`, `REDDIT_REDIRECT_URI`, `PINTEREST_REDIRECT_URI`, `YOUTUBE_REDIRECT_URI` |
 | Phone sign-in | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SERVICE_SID`, `TWILIO_SMS_USD` (spend report) |
 | Email | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_TIMEOUT`, `EMAIL_FROM` |
 | Push | `EXPO_ACCESS_TOKEN` (optional) |
