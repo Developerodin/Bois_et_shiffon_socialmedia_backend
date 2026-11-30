@@ -56,7 +56,7 @@ export const StartWorkflowBody = z
     source: z.enum(WORKFLOW_SOURCES),
     start: z.enum(["planner", "scout", "brief"]).default("planner"),
     // At least one for Scout and the Planner (validate); none for "brief", whose targets come from its posts.
-    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable() }).strict()).max(MAX_WORKFLOW_TARGETS),
+    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable(), draftOnly: z.boolean().optional() }).strict()).max(MAX_WORKFLOW_TARGETS),
     productMode: z.enum(WORKFLOW_PRODUCT_MODES),
     productIds: z.array(id).max(MAX_WORKFLOW_PRODUCTS).default([]),
     campaignId: id.optional(),
@@ -124,6 +124,7 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     : [];
   const providerOf = new Map(connections.map((c) => [c.id, c.provider]));
   for (const t of body.targets) {
+    if (t.connectionId && t.draftOnly) throw new WorkflowError("A destination with an account isn't draft only", 422);
     if (!t.connectionId) continue;
     // A connection of this brand for the channel's own network; a by-hand channel (no provider) has none.
     if (!providerOf.has(t.connectionId) || providerOf.get(t.connectionId) !== CHANNEL_PROVIDER[t.channel]) {
@@ -152,8 +153,11 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or was dismissed)", 422);
     if ((await ideasInWorkflow(scope, ideas)).size) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
   }
+  // draftOnly is kept only on a target with no account, and only as sent: absent means a client from before the flag,
+  // which auto-publish reads as draft only (automations.autoPublish).
+  const targets = body.targets.map((t) => ({ channel: t.channel, connectionId: t.connectionId, ...(!t.connectionId && t.draftOnly !== undefined ? { draftOnly: t.draftOnly } : {}) }));
   return {
-    requestId: body.requestId, source: body.source, start: body.start, targets: body.targets, productMode: body.productMode, productIds,
+    requestId: body.requestId, source: body.source, start: body.start, targets, productMode: body.productMode, productIds,
     ...(body.campaignId ? { campaignId: body.campaignId } : {}),
     ...(ideaIds ? { ideaIds } : {}),
     ...(body.schedule ? { schedule: body.schedule } : {}),
@@ -312,6 +316,67 @@ const UNFINISHED = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW"] as const;
 const GATE_OF = { REVIEW_IDEAS: "ideas", REVIEW_PLAN: "plan", REVIEW_BRIEFS: "briefs" } as const satisfies Partial<Record<WorkflowStatus, WorkflowGate>>;
 const isGate = (s: WorkflowStatus): s is keyof typeof GATE_OF => s in GATE_OF;
 
+type RunRow = { id: string; agentKey: string; status: AgentRunStatus; workflowId: string | null; input: Prisma.JsonValue };
+const RUN_SELECT = { id: true, agentKey: true, status: true, workflowId: true, input: true } as const;
+
+/**
+ * Of the failed runs given: those that only had nothing to do (their last event is INFO: NothingToDoError, as the runs
+ * route reports it), and those whose charge went back (a refund entry for their chargeId). Two queries for any number
+ * of runs. Ceiling: every event of those runs is read (Prisma's distinct keeps the latest of each in memory); a failed
+ * run logs tens, and only each stage's latest run is asked, so this stays small.
+ */
+async function failedRunFacts(scope: Scope, failed: RunRow[]) {
+  const chargeOf = (r: RunRow) => (r.input as { chargeId?: unknown } | null)?.chargeId;
+  const charges = failed.map(chargeOf).filter((c): c is string => typeof c === "string");
+  const [events, refunds] = await Promise.all([
+    failed.length
+      ? prisma.agentEvent.findMany({ where: { runId: { in: failed.map((r) => r.id) } }, orderBy: { id: "desc" }, distinct: ["runId"], select: { runId: true, level: true } })
+      : [],
+    charges.length ? prisma.creditEntry.findMany({ where: { workspaceId: scope.workspaceId, reason: "refund", refId: { in: charges } }, select: { refId: true } }) : [],
+  ]);
+  const refunded = new Set(refunds.map((r) => r.refId));
+  return {
+    quiet: new Set(events.filter((e) => e.level === "INFO").map((e) => e.runId)),
+    refunded: new Set(failed.filter((r) => refunded.has(chargeOf(r) as string)).map((r) => r.id)),
+  };
+}
+
+/** Each stage's latest run, from runs newest first. */
+const latestRuns = (runs: RunRow[]) => {
+  const latest = new Map<string, RunRow>();
+  for (const r of runs) if (!latest.has(r.agentKey)) latest.set(r.agentKey, r);
+  return latest;
+};
+
+/** A workflow's stages and status from its runs (newest first) and post counts, as workflowStatus documents. */
+function derive(stored: WorkflowStatus, runs: RunRow[], posts: Record<string, number>, facts: { quiet: Set<string>; refunded: Set<string> }) {
+  const latest = latestRuns(runs);
+  const stages: WorkflowStageView[] = WORKFLOW_STAGES.map((stage) => {
+    const r = latest.get(stage);
+    const state: WorkflowStageView["state"] = !r
+      ? "idle"
+      : r.status === "QUEUED" ? "queued" : r.status === "RUNNING" ? "running" : r.status === "SUCCEEDED" ? "completed" : facts.quiet.has(r.id) ? "nothing-to-do" : "failed";
+    return { stage, state, runId: r?.id ?? null, ...(state === "failed" && facts.refunded.has(r!.id) ? { refunded: true } : {}) };
+  });
+
+  let status: WorkflowStatus = stored;
+  if (stored !== "CANCELLED" && runs.length) {
+    const stateOf = (s: WorkflowStage) => stages.find((x) => x.stage === s)!.state;
+    const going = (s: WorkflowStage) => stateOf(s) === "queued" || stateOf(s) === "running";
+    if (runs.some((r) => ACTIVE.includes(r.status))) status = going("scout") ? "SCOUTING" : going("planner") ? "PLANNING" : "RUNNING";
+    else if (isGate(stored)) status = stored;
+    // A Scout workflow before its Planner: Scout failed, or found no idea for the person to review.
+    else if (stateOf("planner") === "idle" && stateOf("scout") === "failed") status = "FAILED";
+    else if (stateOf("planner") === "idle" && stateOf("scout") !== "idle") status = "NEEDS_ATTENTION";
+    else if (stateOf("planner") === "failed") status = "FAILED";
+    // The Planner found nothing to plan: no posts came of it, which a person has to look at (pick other ideas).
+    else if (stateOf("planner") === "nothing-to-do" && !Object.keys(posts).length) status = "NEEDS_ATTENTION";
+    else if (UNFINISHED.some((s) => posts[s])) status = "NEEDS_ATTENTION";
+    else status = "DONE";
+  }
+  return { stages, status };
+}
+
 /**
  * A workflow as the apps show it: each stage's latest run, its posts counted by status, and its status. The stored
  * status is written on start (SCOUTING or PLANNING), at the review gates by the agents (REVIEW_IDEAS, REVIEW_PLAN,
@@ -324,42 +389,12 @@ const isGate = (s: WorkflowStatus): s is keyof typeof GATE_OF => s in GATE_OF;
 export async function workflowStatus(scope: Scope, workflowId: string): Promise<WorkflowView> {
   const wf = await load(scope, workflowId);
   const [runs, counts] = await Promise.all([
-    prisma.agentRun.findMany({ where: { workflowId, brandId: scope.brandId }, orderBy: { createdAt: "desc" }, select: { id: true, agentKey: true, status: true } }),
+    prisma.agentRun.findMany({ where: { workflowId, brandId: scope.brandId }, orderBy: { createdAt: "desc" }, select: RUN_SELECT }),
     prisma.contentItem.groupBy({ by: ["status"], where: { workflowId, brandId: scope.brandId }, _count: { _all: true } }),
   ]);
-  const latest = new Map<string, (typeof runs)[number]>();
-  for (const r of runs) if (!latest.has(r.agentKey)) latest.set(r.agentKey, r);
-  // A failed run whose last event is INFO had nothing to do (NothingToDoError), as the runs route reports it.
-  const failed = [...latest.values()].filter((r) => r.status === "FAILED").map((r) => r.id);
-  const quiet = new Set<string>();
-  for (const runId of failed) {
-    const last = await prisma.agentEvent.findFirst({ where: { runId }, orderBy: { id: "desc" }, select: { level: true } });
-    if (last?.level === "INFO") quiet.add(runId);
-  }
-  const stages: WorkflowStageView[] = WORKFLOW_STAGES.map((stage) => {
-    const r = latest.get(stage);
-    const state: WorkflowStageView["state"] = !r
-      ? "idle"
-      : r.status === "QUEUED" ? "queued" : r.status === "RUNNING" ? "running" : r.status === "SUCCEEDED" ? "completed" : quiet.has(r.id) ? "nothing-to-do" : "failed";
-    return { stage, state, runId: r?.id ?? null };
-  });
+  const facts = await failedRunFacts(scope, [...latestRuns(runs).values()].filter((r) => r.status === "FAILED"));
   const posts = Object.fromEntries(counts.map((c) => [c.status, c._count._all]));
-
-  let status: WorkflowStatus = wf.status;
-  if (wf.status !== "CANCELLED" && runs.length) {
-    const stateOf = (s: WorkflowStage) => stages.find((x) => x.stage === s)!.state;
-    const going = (s: WorkflowStage) => stateOf(s) === "queued" || stateOf(s) === "running";
-    if (runs.some((r) => ACTIVE.includes(r.status))) status = going("scout") ? "SCOUTING" : going("planner") ? "PLANNING" : "RUNNING";
-    else if (isGate(wf.status)) status = wf.status;
-    // A Scout workflow before its Planner: Scout failed, or found no idea for the person to review.
-    else if (stateOf("planner") === "idle" && stateOf("scout") === "failed") status = "FAILED";
-    else if (stateOf("planner") === "idle" && stateOf("scout") !== "idle") status = "NEEDS_ATTENTION";
-    else if (stateOf("planner") === "failed") status = "FAILED";
-    // The Planner found nothing to plan: no posts came of it, which a person has to look at (pick other ideas).
-    else if (stateOf("planner") === "nothing-to-do" && !Object.keys(posts).length) status = "NEEDS_ATTENTION";
-    else if (UNFINISHED.some((s) => posts[s])) status = "NEEDS_ATTENTION";
-    else status = "DONE";
-  }
+  const { stages, status } = derive(wf.status, runs, posts, facts);
   return {
     id: wf.id, status, source: wf.source as WorkflowView["source"], createdAt: wf.createdAt.toISOString(),
     input: wf.input as WorkflowView["input"], stages, posts,
@@ -410,13 +445,31 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
   return { gate, ideas, posts, products };
 }
 
-/** The brand's latest workflows (stored status; open one for its derived status). */
+/**
+ * The brand's latest workflows, each with its live status (derived as workflowStatus does) and its posts counted by
+ * status. A fixed number of queries whatever the count: the rows, their runs and post counts, the latest failed runs'
+ * facts. Ceiling: every run of the listed workflows is read (a workflow has a handful; 20 rows at most).
+ */
 export async function listWorkflows(scope: Scope, take = 20) {
   const rows = await prisma.contentWorkflow.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, orderBy: { createdAt: "desc" }, take,
     select: { id: true, status: true, source: true, createdAt: true, input: true },
   });
-  return rows.map((r) => ({ id: r.id, status: r.status, source: r.source, createdAt: r.createdAt.toISOString(), input: r.input }));
+  const ids = rows.map((r) => r.id);
+  const [runs, counts] = ids.length
+    ? await Promise.all([
+        prisma.agentRun.findMany({ where: { workflowId: { in: ids }, brandId: scope.brandId }, orderBy: { createdAt: "desc" }, select: RUN_SELECT }),
+        prisma.contentItem.groupBy({ by: ["workflowId", "status"], where: { workflowId: { in: ids }, brandId: scope.brandId }, _count: { _all: true } }),
+      ])
+    : [[], []];
+  const runsOf = new Map<string, RunRow[]>();
+  for (const r of runs) if (r.workflowId) runsOf.set(r.workflowId, [...(runsOf.get(r.workflowId) ?? []), r]);
+  const failed = ids.flatMap((id) => [...latestRuns(runsOf.get(id) ?? []).values()].filter((r) => r.status === "FAILED"));
+  const facts = await failedRunFacts(scope, failed);
+  return rows.map((r) => {
+    const posts = Object.fromEntries(counts.filter((c) => c.workflowId === r.id).map((c) => [c.status, c._count._all]));
+    return { id: r.id, status: derive(r.status, runsOf.get(r.id) ?? [], posts, facts).status, source: r.source, createdAt: r.createdAt.toISOString(), input: r.input, posts };
+  });
 }
 
 /**
