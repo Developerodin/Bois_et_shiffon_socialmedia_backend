@@ -31,7 +31,8 @@ async function resolveKind(scope: Scope, ref: SourceRef): Promise<Resolved> {
   const { workspaceId, brandId } = scope;
   switch (ref.kind) {
     case "upload": {
-      const u = await prisma.mediaUpload.findFirst({ where: { id: ref.id, workspaceId, brandId, status: "VERIFIED" } });
+      // A YouTube upload (kind "youtube", up to 60 minutes) is never a story frame.
+      const u = await prisma.mediaUpload.findFirst({ where: { id: ref.id, workspaceId, brandId, status: "VERIFIED", kind: { in: ["photo", "video"] } } });
       if (!u) throw refused();
       return uploadResolved(u);
     }
@@ -116,7 +117,7 @@ export async function listStorySources(scope: Scope, opts: { productIds: string[
 
   const [uploads, profile, shoots, reels] = await Promise.all([
     prisma.mediaUpload.findMany({
-      where: { workspaceId, brandId, status: "VERIFIED", productId: null, ...(opts.photosOnly ? { kind: "photo" } : {}) },
+      where: { workspaceId, brandId, status: "VERIFIED", productId: null, kind: opts.photosOnly ? "photo" : { in: ["photo", "video"] } },
       orderBy: { createdAt: "desc" }, take: LIST_MAX, select: { id: true, key: true, kind: true, durationSec: true, width: true, height: true },
     }),
     prisma.brandProfile.findFirst({ where: { brandId, workspaceId }, select: { uploads: true } }),

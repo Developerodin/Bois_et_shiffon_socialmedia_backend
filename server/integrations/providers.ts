@@ -86,6 +86,42 @@ async function googleRefresh({ credentials, clientId, secret }: { credentials: C
   return { credentials: { ...credentials, accessToken: t.access_token }, tokenExpiresAt: expiry(t.expires_in) };
 }
 
+const YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload";
+const YOUTUBE_READ = "https://www.googleapis.com/auth/youtube.readonly";
+
+/**
+ * A YouTube channel: Google's client and token refresh, asking upload + read only. No include_granted_scopes, so the
+ * token never carries the Analytics or Business Profile scopes the same Google account may have granted us; read is
+ * only for listing the login's channels. One connection per channel (a login with brand accounts may own several).
+ */
+const youtube: Adapter = {
+  label: "YouTube",
+  envId: "GOOGLE_CLIENT_ID",
+  envSecret: "GOOGLE_CLIENT_SECRET",
+  scopes: [YOUTUBE_UPLOAD, YOUTUBE_READ],
+  authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
+    `https://accounts.google.com/o/oauth2/v2/auth?${qs({
+      client_id: clientId, redirect_uri: redirectUri, state, scope: scope.replaceAll(",", " "),
+      response_type: "code", access_type: "offline", prompt: "consent",
+    })}`,
+  async exchange(p) {
+    const tok = await googleToken(p);
+    // Google's consent lets people untick a scope and still come back with a code.
+    if (!tok.scopes.includes(YOUTUBE_UPLOAD) || !tok.scopes.includes(YOUTUBE_READ)) {
+      throw new ProviderError("Google didn't grant YouTube access. Connect again and allow YouTube to upload videos and see your channel.");
+    }
+    const res = await call<{ items?: { id: string; snippet?: { title?: string } }[] }>(
+      `https://www.googleapis.com/youtube/v3/channels?${qs({ part: "snippet", mine: "true", maxResults: "50" })}`,
+      { headers: { authorization: `Bearer ${tok.credentials.accessToken}` } },
+    );
+    const channels = res.items ?? [];
+    // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
+    if (!channels.length) throw new ProviderError("This Google account has no YouTube channel. Create one on youtube.com, then connect again.");
+    return channels.map((c) => ({ ...tok, externalAccountId: c.id, displayName: c.snippet?.title || c.id }));
+  },
+  refresh: googleRefresh,
+};
+
 const PINTEREST_SCOPES = ["user_accounts:read", "boards:read", "boards:write", "pins:read", "pins:write"];
 
 const pinterest: Adapter = {
@@ -401,6 +437,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
     },
   },
   META_ADS: metaAds,
+  YOUTUBE: youtube,
 };
 
 /** URL slug ↔ enum. Callback paths match the *_REDIRECT_URI values in .env. */
@@ -413,6 +450,7 @@ export const PROVIDER_SLUGS: Record<string, OAuthProvider> = {
   reddit: "REDDIT",
   pinterest: "PINTEREST",
   meta_ads: "META_ADS",
+  youtube: "YOUTUBE",
 };
 export const providerSlug = (p: IntegrationProvider) => p.toLowerCase();
 

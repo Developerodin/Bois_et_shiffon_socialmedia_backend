@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MODEL_IDS, PRESENTER_MODEL, SCENE_KINDS, TRANSITIONS } from "@/server/reels/router";
 import { CREDIT_COSTS } from "@/server/services/credits";
+import { aiDisclosureLine, needsAiDisclosure } from "@/server/content/post-text";
 import { CAPTION_LIMITS, MAX_SCENE_WORDS, REEL_SCENES, type ReelPlan as SharedReelPlan, VOICE_TEXT_MAX, wordCount, WORDS_PER_SECOND } from "@/shared";
 
 /**
@@ -116,10 +117,8 @@ export const carryStandIns = (plan: ReelPlan, previous: ReelPlan | undefined, fr
  * EU AI Act transparency (Art. 50): a reel showing an AI presenter or speaking with a cloned voice says it's made
  * with AI, in its caption (added at publishing, shown to approvers) and as a small mark in the video (render.ts).
  */
-/** The line in the reel's own language (its viewers read it); English for the rest. */
-const AI_LINES: Record<string, string> = { en: "Made with AI.", fr: "Créé avec l'IA.", de: "Mit KI erstellt.", es: "Creado con IA.", it: "Creato con l'IA.", pt: "Criado com IA.", nl: "Gemaakt met AI." };
-export const aiDisclosureLine = (language?: string) => AI_LINES[(language ?? "en").split("-")[0]] ?? AI_LINES.en;
-export const needsAiDisclosure = (plan: { presenter?: string; voice?: string }) => (!!plan.presenter && plan.presenter !== "none") || !!plan.voice?.startsWith("clone:");
+// The disclosure line lives with the posted text (server/content/post-text.ts), which the Quality rules read too.
+export { aiDisclosureLine, needsAiDisclosure };
 
 /** The version body: the plan, plus the fields the shared content rules and publisher read. */
 export const toVersionBody = (plan: ReelPlan) => ({

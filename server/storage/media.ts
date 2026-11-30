@@ -1,4 +1,5 @@
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -122,6 +123,52 @@ export async function getMediaBytes(key: string, maxBytes: number) {
   }
   // A Buffer is a Uint8Array: no second copy of a large file.
   return Buffer.concat(chunks, total);
+}
+
+/** The object's size in bytes (HeadObject), for reading it in ranges. */
+export async function mediaSize(key: string) {
+  const r = await s3.send(new HeadObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }));
+  if (typeof r.ContentLength !== "number") throw new Error("Storage didn't say the file's size");
+  return r.ContentLength;
+}
+
+/** The object's size and ETag (HeadObject): the ETag pins later reads and the copy to this exact upload. */
+export async function mediaHead(key: string) {
+  const r = await s3.send(new HeadObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }));
+  if (typeof r.ContentLength !== "number" || !r.ETag) throw new Error("Storage didn't say the file's size");
+  return { bytes: r.ContentLength, etag: r.ETag };
+}
+
+/**
+ * Bytes [start, end) of an object (a ranged GET), so a large file is read a chunk at a time and never whole (the
+ * YouTube upload and its check). Refused when storage answers with any other length. `ifMatch`: only that version of
+ * the object (an ETag from mediaHead); a replaced object fails the read.
+ */
+export async function getMediaRange(key: string, start: number, end: number, ifMatch?: string) {
+  const r = await s3.send(new GetObjectCommand({ Bucket: MEDIA_BUCKET, Key: key, Range: `bytes=${start}-${end - 1}`, ...(ifMatch ? { IfMatch: ifMatch } : {}) }));
+  const body = r.Body as (AsyncIterable<Uint8Array> & { destroy?: () => void }) | undefined;
+  if (!body) throw new Error("Empty storage response");
+  const want = end - start;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of body) {
+    total += chunk.length;
+    if (total > want) {
+      body.destroy?.();
+      break;
+    }
+    chunks.push(chunk);
+  }
+  if (total !== want) throw new Error(`Storage returned ${total} bytes for a ${want}-byte range`);
+  return Buffer.concat(chunks, total);
+}
+
+/**
+ * A server-side copy (CopyObject: storage copies it, nothing passes through us; up to 5 GB). `ifMatch`: only if the
+ * source is still the version that was checked.
+ */
+export async function copyMedia(from: string, to: string, contentType: string, ifMatch: string) {
+  await s3.send(new CopyObjectCommand({ Bucket: MEDIA_BUCKET, Key: to, CopySource: `${MEDIA_BUCKET}/${from}`, CopySourceIfMatch: ifMatch, ContentType: contentType, MetadataDirective: "REPLACE" }));
 }
 
 export async function deleteMedia(key: string) {

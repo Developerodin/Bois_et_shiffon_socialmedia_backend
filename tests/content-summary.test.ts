@@ -50,7 +50,7 @@ describe("GET content/summary", () => {
   it("asks for brand.read and lists every channel, empty ones with 0 and null", async () => {
     const a: Answer = await call();
     expect(db.asked).toEqual(["brand.read"]);
-    expect(a.channels.map((c) => c.channel)).toEqual(["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"]);
+    expect(a.channels.map((c) => c.channel)).toEqual(["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST", "YOUTUBE_VIDEO"]);
     for (const c of a.channels) expect(c).toMatchObject({ awaiting: 0, next: null });
   });
 

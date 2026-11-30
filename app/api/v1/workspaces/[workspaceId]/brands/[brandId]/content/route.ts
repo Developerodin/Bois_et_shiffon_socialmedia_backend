@@ -7,7 +7,8 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { CONTENT_GOALS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS } from "@/shared";
+import { CONTENT_GOALS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS, YOUTUBE_PRIVACY } from "@/shared";
+import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { personName } from "@/server/content/person-name";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -154,6 +155,20 @@ const WrittenPostInput = z.object({
 });
 const isWritten = (channel: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel);
 
+// A YouTube post: its video from the brand's storage (a Studio reel or a verified upload), its settings checked by
+// createYouTubePost (youtubeProblem, the web's own check); these bounds only keep the request small.
+const YouTubePostInput = z.object({
+  channel: z.literal("YOUTUBE_VIDEO"),
+  title: z.string().max(300),
+  description: z.string().max(10_000),
+  privacy: z.enum(YOUTUBE_PRIVACY),
+  madeForKids: z.boolean(),
+  tags: z.array(z.string().max(100)).max(50).default([]),
+  source: z.object({ kind: z.enum(["reel", "upload"]), id: z.string().min(1).max(100) }),
+  requestId: z.string().uuid().optional(),
+  scheduledFor: z.string().datetime({ offset: true }).optional(),
+});
+
 // A new story (P07): paid, once per requestId (a uuid the app makes when the person taps).
 const NewStoryInput = z.object({
   channel: z.literal("INSTAGRAM_STORY"),
@@ -169,7 +184,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const json = await request.json().catch(() => null);
     const channel = (json as { channel?: unknown } | null)?.channel;
     const isStory = channel === "INSTAGRAM_STORY";
-    const parsed = isStory ? NewStoryInput.safeParse(json) : isWritten(channel) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
+    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : isWritten(channel) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: parsed.error.issues[0]?.message });
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;
@@ -191,6 +206,14 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       }
       kickRunner();
       return Response.json({ id: story.id }, { status: 201 });
+    }
+    if (parsed.data.channel === "YOUTUBE_VIDEO") {
+      const { scheduledFor, channel: _channel, ...yt } = parsed.data;
+      const { item, version, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
+      if (repeated) return Response.json({ id: item.id });
+      await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId: item.id, version } }).catch(() => null);
+      kickRunner();
+      return Response.json({ id: item.id }, { status: 201 });
     }
     if ("text" in parsed.data) {
       const { scheduledFor, ...written } = parsed.data;

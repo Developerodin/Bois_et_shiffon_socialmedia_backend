@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { startAgentRun } from "@/server/agents/engine";
@@ -25,7 +26,9 @@ const Action = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("edit"),
     version: z.number().int().min(0),
-    body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional() }),
+    body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
+      // A YouTube post's settings (checked by saveDraft with youtubeProblem); ignored on other channels.
+      youtube: z.object({ title: z.string().max(300).optional(), privacy: z.enum(YOUTUBE_PRIVACY).optional(), madeForKids: z.boolean().optional(), tags: z.array(z.string().max(100)).max(50).optional() }).optional() }),
   }),
   // noAutoPublish: the app's Schedule approves and then schedules itself, so auto-publish stays out of its way.
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.
@@ -151,6 +154,8 @@ export async function POST(request: Request, context: Params) {
       }
       // A draft with no check yet needs the check, not a new draft (the writer leaves people's edits alone).
       const unchecked = item.status === "DRAFT_REVIEW" && latest && !latest.checks[0];
+      // The writer leaves YouTube posts alone (creator.ts): only their missing check can be asked for again.
+      if (item.channel === "YOUTUBE_VIDEO" && !unchecked) throw new PublishingError("Edit the YouTube post to fix it.", 409);
       // A story with no version whose charge was refunded pays again (5 credits, once per retry); anything else is free.
       const chargeId = story && !unchecked ? await reopenStoryWrite(scope, itemId) : null;
       try {
@@ -162,10 +167,11 @@ export async function POST(request: Request, context: Params) {
       }
       kickRunner();
     } else if (body.action === "decide") {
-      // Sent back: the Creator rewrites the post (studio reels are rewritten in the app's chat instead).
+      // Sent back: the Creator rewrites the post (studio reels are rewritten in the app's chat instead; a YouTube post's
+      // settings and video are the person's, so they edit it themselves).
       let rewrite = false;
-      const beforeWrite = async (item: { studio: boolean }) => {
-        rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio;
+      const beforeWrite = async (item: { studio: boolean; channel: string }) => {
+        rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO";
         if (rewrite) await aiCap();
       };
       const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, byClient: scope.clientReviewer, beforeWrite });

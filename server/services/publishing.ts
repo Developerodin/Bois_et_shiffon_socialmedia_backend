@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { aiDisclosureLine, needsAiDisclosure } from "@/server/reels/plan";
+import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
+import type { YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, type WrittenPostChannel } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -16,7 +17,8 @@ import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
-import { signedMediaUrl } from "@/server/storage/media";
+import { getMediaRange, mediaSize, signedMediaUrl } from "@/server/storage/media";
+import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
 import { enqueueStoryRead } from "@/server/data/story-metrics";
@@ -55,6 +57,7 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
   // No publishing API yet: planned, then posted by hand (registerManualPost).
   LINKEDIN_POST: null,
   X_POST: null,
+  YOUTUBE_VIDEO: "YOUTUBE",
 };
 // How many images each channel takes [min, max] (shared with New post); Reels take a video, stories their frames.
 const IMAGES: Record<ContentChannel, readonly [number, number]> = CHANNEL_IMAGES;
@@ -78,6 +81,31 @@ type Target = { boardId: string | null; imageUrl?: string | null; media?: string
  */
 type StoryTarget = { story: true; frames: number; progress: FrameProgress; errorCode?: string };
 export const storyTargetOf = (t: unknown): StoryTarget | null => (t && typeof t === "object" && (t as StoryTarget).story === true && Array.isArray((t as StoryTarget).progress) ? (t as StoryTarget) : null);
+/**
+ * A YouTube attempt's upload session (encrypted with the credentials key: whoever holds the URL can upload to the
+ * channel) and how many times a lost job has picked it up again.
+ */
+export type YouTubeProgress = { session: string; resumes: number };
+export const youtubeProgressOf = (t: unknown): YouTubeProgress | null => {
+  const y = (t as { youtube?: Partial<YouTubeProgress> } | null)?.youtube;
+  return y && typeof y.session === "string" && typeof y.resumes === "number" ? (y as YouTubeProgress) : null;
+};
+/** How many times one YouTube upload is picked up again after its job is lost, before a person is asked to check. */
+export const YOUTUBE_RESUMES = 3;
+
+/** The YouTube upload of an approved body, its file read from storage in ranges; null when the file is missing. */
+async function youtubePayload(body: Body, target: Target): Promise<YouTubeUpload | null> {
+  const b = body as Body & { youtube?: YouTubeSettings };
+  const key = target.videoKey;
+  const bytes = key && b.youtube ? await mediaSize(key).catch(() => null) : null;
+  if (!key || !b.youtube || bytes === null) return null;
+  return {
+    title: b.youtube.title, description: postText(body), tags: b.youtube.tags, privacy: b.youtube.privacy, madeForKids: b.youtube.madeForKids, short: b.youtube.short,
+    syntheticMedia: body.aiDisclosure ?? needsAiDisclosure(body),
+    video: { bytes, contentType: /\.mov$/i.test(key) ? "video/quicktime" : "video/mp4", read: (start, end) => getMediaRange(key, start, end) },
+  };
+}
+
 export const postedCount = (progress: FrameProgress) => progress.filter((f) => f.state === "published").length;
 
 /** The story's frames as approved, refused unless every one has its rendered file. Nothing is sent before this holds. */
@@ -92,14 +120,8 @@ const BUSINESS_ONLY = "Instagram only lets business accounts post stories this w
 // ponytail: Graph's wording for a non-business account isn't documented for stories; matched loosely, checked on the first live run.
 const NOT_BUSINESS = /business|professional account|creator account/i;
 
-/**
- * The posted text. A reel made with an AI presenter or a cloned voice always says so, in its own language (it can't be
- * edited out). Versions saved before the flag existed are judged from their plan.
- */
-export function postText(body: Body) {
-  const ai = body.aiDisclosure ?? needsAiDisclosure(body);
-  return [body.caption?.trim(), ai ? aiDisclosureLine(body.language) : "", body.hashtags?.length ? body.hashtags.join(" ") : ""].filter(Boolean).join("\n\n");
-}
+// The posted text lives in server/content/post-text.ts (the Quality rules count the same characters).
+export { postText };
 
 export function packageHash(item: { id: string; channel: string }, version: { id: string; body: unknown }) {
   return createHash("sha256").update(JSON.stringify([item.id, item.channel, version.id, version.body])).digest("hex");
@@ -161,7 +183,22 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 /** Per-post lock shared by people (edit, approve, publish) and agents (Creator, Quality). */
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
-export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string };
+export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; youtube?: Partial<YouTubeSettings> };
+
+/**
+ * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
+ * Short flag stays what the video made it (youtube/posts.ts), and the video itself isn't in the editor at all.
+ */
+function mergeYouTube(previous: unknown, sent: Partial<YouTubeSettings> | undefined): YouTubeSettings {
+  const prev = (previous ?? {}) as Partial<YouTubeSettings>;
+  return {
+    title: (sent?.title ?? prev.title ?? "").trim(),
+    privacy: (sent?.privacy ?? prev.privacy ?? "private") as YouTubePrivacy,
+    madeForKids: (sent?.madeForKids ?? prev.madeForKids) as boolean,
+    short: prev.short ?? false,
+    tags: [...new Set((sent?.tags ?? prev.tags ?? []).map((t) => t.trim()))],
+  };
+}
 
 export const APP_GOALS = { newArrival: "awareness", productFeature: "saves", specialOffer: "sales" } as const;
 /**
@@ -358,6 +395,11 @@ export const ownMediaKey = (scope: { workspaceId: string; brandId: string }, key
   const prefix = `${scope.workspaceId}/${scope.brandId}/`;
   return key.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(jpg|png)$/.test(key.slice(prefix.length)) && !key.includes("..");
 };
+/** ownMediaKey for a video (a reel's render, a verified clip upload): this brand's folder, an .mp4 or .mov name. */
+export const ownVideoKey = (scope: { workspaceId: string; brandId: string }, key: string) => {
+  const prefix = `${scope.workspaceId}/${scope.brandId}/`;
+  return key.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|mov)$/.test(key.slice(prefix.length)) && !key.includes("..");
+};
 // A person can edit until the post is handed to a platform; a scheduled post must be cancelled first.
 export const EDITABLE = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
 
@@ -421,6 +463,11 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
     const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
+    if (item.channel === "YOUTUBE_VIDEO") {
+      merged.youtube = mergeYouTube((latest?.body as { youtube?: unknown } | undefined)?.youtube, input.body.youtube);
+      const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
+      if (problem) throw new PublishingError(problem, 400, "post.invalid");
+    }
     if (latest && JSON.stringify(merged) === JSON.stringify(latest.body)) throw new PublishingError("Nothing changed", 400);
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
@@ -460,7 +507,7 @@ export async function decide(input: {
    * anything is written: the route spends the workspace's post-AI allowance here, so a made-up id or a send-back that
    * can't happen spends nothing. Throw to refuse.
    */
-  beforeWrite?: (item: { studio: boolean }) => Promise<void>;
+  beforeWrite?: (item: { studio: boolean; channel: ContentChannel }) => Promise<void>;
 }) {
   const note = input.note?.trim() || null;
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);
@@ -616,6 +663,14 @@ export async function schedulePublication(input: {
     if (story) {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A story posts its own frames", 400, "story.ownFrames");
       target = { story: true, frames: readyFrames(latest.body).length, progress: [] };
+    } else if (item.channel === "YOUTUBE_VIDEO") {
+      // The approved body names the video and its settings; nothing else is taken.
+      if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
+      const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
+      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError("This post has no video", 400, "youtube.noVideo");
+      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : "This post has no YouTube settings. Edit it first.";
+      if (problem) throw new PublishingError(problem, 400, "post.invalid");
+      target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
       const https = (u: string) => {
         const h = safeHttpUrl(u.trim())?.href;
@@ -674,8 +729,12 @@ class PublishStopped extends Error {}
 
 /** Job handler. Never throws: a retry could double-post, so every outcome is recorded instead. */
 export async function executePublication(payload: unknown, lease?: Lease) {
-  const { attemptId } = payload as { attemptId: string };
-  const claimed = await prisma.publicationAttempt.updateMany({ where: { id: attemptId, status: "SCHEDULED" }, data: { status: "PUBLISHING" } });
+  const { attemptId, resume } = payload as { attemptId: string; resume?: number };
+  // `resume`: a YouTube upload whose job was lost midway, picked up again (onPublishJobLost). It claims the attempt
+  // still PUBLISHING with that resume number, so two pick-ups of one loss can't both run.
+  const claimed = resume === undefined
+    ? await prisma.publicationAttempt.updateMany({ where: { id: attemptId, status: "SCHEDULED" }, data: { status: "PUBLISHING" } })
+    : await prisma.publicationAttempt.updateMany({ where: { id: attemptId, status: "PUBLISHING", provider: "YOUTUBE", target: { path: ["youtube", "resumes"], equals: resume } }, data: { updatedAt: new Date() } });
   if (claimed.count !== 1) return; // cancelled, or already handled
   const a = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } });
   let overrideUsed = false;
@@ -722,6 +781,21 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     : postedCount(progress) ? finishStory("PARTIAL", { error: `${postedCount(progress)} of ${storyT.frames} frames are posted. ${error}` }, "SCHEDULED", errorCode)
     : finishStory("FAILED", { error }, itemStatus, errorCode);
 
+  // Immediately before the platform's irreversible call, the CAS a story makes per frame (save): this attempt must
+  // still be PUBLISHING and this runner must still hold its job. Otherwise it was declared lost while the containers
+  // processed (releaseState after 10 minutes, onPublishJobLost after a lost lease), and a person may already have said
+  // "it didn't post" and booked it again: posting now would post it twice. The CAS also moves updatedAt, so
+  // releaseState's 10 minutes start over for the one call left (30 s timeout). The lease must have a minute to spare,
+  // longer than that call. A check that fails, or throws (a pool timeout), stops before anything is sent.
+  // YouTube runs it before every chunk of its upload.
+  const beforePublish = async () => {
+    const live = await prisma.$transaction(async (tx) =>
+      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { updatedAt: new Date() } })).count === 1)
+      .catch(() => false);
+    if (!live) throw new PublishStopped();
+  };
+  if (resume !== undefined) return resumeYouTube();
+
   // Re-check the seal at the moment of posting: an edit after scheduling voids the approval.
   const { item, latest } = await loadItem(a, a.contentItemId);
   const approval = await currentApproval(item.id, latest, item.channel);
@@ -767,25 +841,31 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   const body = latest.body as Body;
   const target = a.target as Target;
   const profile = await prisma.brandProfile.findFirst({ where: { brandId: a.brandId }, select: { websiteUrl: true } });
-  // Immediately before the platform's irreversible call, the CAS a story makes per frame (save): this attempt must
-  // still be PUBLISHING and this runner must still hold its job. Otherwise it was declared lost while the containers
-  // processed (releaseState after 10 minutes, onPublishJobLost after a lost lease), and a person may already have said
-  // "it didn't post" and booked it again: posting now would post it twice. The CAS also moves updatedAt, so
-  // releaseState's 10 minutes start over for the one call left (30 s timeout). The lease must have a minute to spare,
-  // longer than that call. A check that fails, or throws (a pool timeout), stops before anything is sent.
-  const beforePublish = async () => {
-    const live = await prisma.$transaction(async (tx) =>
-      (!lease || (await holdsLease(tx, lease, 60))) && (await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { updatedAt: new Date() } })).count === 1)
-      .catch(() => false);
-    if (!live) throw new PublishStopped();
-  };
-  try {
+  // A YouTube video is read from storage a chunk at a time (never a link: YouTube takes the bytes). A file that has gone
+  // missing stops it here, before anything is sent. Its upload session is kept (encrypted) on the attempt before the
+  // first chunk, so a job lost midway is picked up again where YouTube stopped (onPublishJobLost) instead of restarting.
+  let youtube: YouTubeUpload | undefined;
+  if (a.provider === "YOUTUBE") {
+    const y = await youtubePayload(body, target);
+    if (!y) {
+      await fail("The post's video couldn't be read from storage. Nothing was posted. Try again, or make the post again from its video.", "APPROVED");
+      return;
+    }
+    youtube = { ...y, session: { save: saveSession } };
+  }
+  await deliver(conn, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
-    const res = await publisher(
-      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: target.videoKey ? await signedMediaUrl(target.videoKey, 3600) : (target.videoUrl ?? null), boardId: target.boardId, beforePublish },
+    return publisher(
+      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube ? null : target.videoKey ? await signedMediaUrl(target.videoKey, 3600) : (target.videoUrl ?? null), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
+  });
+
+  /** The platform call and its outcome, for every post but a story (and for a YouTube upload picked up again). */
+  async function deliver(conn: { id: string; displayName: string }, run: () => Promise<{ externalId: string; externalUrl: string | null }>) {
+  try {
+    const res = await run();
     await finish("PUBLISHED", { externalId: res.externalId, externalUrl: safeHttpUrl(res.externalUrl)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
   } catch (e) {
     // Nothing was sent. Still PUBLISHING (a lease that is late or lost, or a database error): FAILED, back to APPROVED,
@@ -799,6 +879,45 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       await finish("FAILED", { error: msg }, "APPROVED");
     }
     else await finish("PENDING_VERIFY", { error: `We couldn't confirm whether it posted (${msg}). Check the account before trying again.` }, "SCHEDULED");
+  }
+  }
+
+  /** Keeps the YouTube upload session on the attempt (encrypted: it is a capability), before any byte is sent. */
+  async function saveSession(url: string) {
+    const target = { ...(a.target as object), youtube: { session: encryptCredentials(url), resumes: 0 } satisfies YouTubeProgress };
+    const { count } = await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { target } });
+    if (count !== 1) throw new PublishStopped();
+  }
+
+  /**
+   * A YouTube upload whose job was lost midway (a crash, a deploy, a lost lease), picked up again: the same upload
+   * session, so it can only ever make the one video. The session says how far it got (or that it is done); the upload
+   * goes on from there. Nothing here can tell whether the video is already out until the session answers, so anything
+   * that stops it first leaves the attempt for a person to check, never "nothing was posted".
+   */
+  async function resumeYouTube() {
+    const unsure = (why: string) => finish("PENDING_VERIFY", { error: `Publishing stopped midway and couldn't be picked up again (${why}). Check the channel before trying again.` }, "SCHEDULED");
+    const target = a.target as Target & { youtube?: YouTubeProgress };
+    const progress = target.youtube;
+    const version = await prisma.contentVersion.findUnique({ where: { id: a.contentVersionId }, select: { body: true } });
+    const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });
+    if (!progress || !version || !conn?.encryptedCredentials) return void (await unsure("the account or the post changed"));
+    let token: string;
+    let resumeFrom: string;
+    try {
+      token = await accessToken(conn);
+      resumeFrom = decryptCredentials<string>(progress.session);
+    } catch {
+      return void (await unsure("the account's access couldn't be refreshed"));
+    }
+    const y = await youtubePayload(version.body as Body, target);
+    if (!y) return void (await unsure("the video couldn't be read from storage"));
+    await deliver(conn, () =>
+      PUBLISHERS.YOUTUBE!(
+        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom } } },
+        { id: conn.externalAccountId, token },
+      ),
+    );
   }
 
   /**
@@ -897,14 +1016,51 @@ export async function executePublication(payload: unknown, lease?: Lease) {
  * fails like a refusal before posting (a story with frames already out goes back to PARTIAL).
  */
 export async function onPublishJobLost(payload: unknown) {
-  const { attemptId } = payload as { attemptId: string };
+  const { attemptId, resume } = payload as { attemptId: string; resume?: number };
   const a = await prisma.publicationAttempt.findFirst({ where: { id: attemptId, status: { in: ["SCHEDULED", "PUBLISHING"] } } });
   if (a?.status === "SCHEDULED") return publishNeverStarted(a);
   if (storyTargetOf(a?.target)) return storyJobLost(attemptId);
+  if (a?.provider === "YOUTUBE" && (await youtubeJobLost(a, resume ?? 0))) return;
   await prisma.publicationAttempt.updateMany({
     where: { id: attemptId, status: "PUBLISHING" },
     data: { status: "PENDING_VERIFY", error: "Publishing stopped midway. Check the account before trying again." },
   });
+}
+
+/**
+ * A YouTube upload's job stopped midway. With its session kept, it is picked up again (a new job, `resume`), up to
+ * YOUTUBE_RESUMES times: the same session can only make one video, so this never double-posts. The resume number is
+ * moved in the same transaction as the job is queued, and only from the lost job's own number (`lost`: 0 for the first
+ * run, n for pick-up n), so handling one loss twice queues one job. Past the limit:
+ * false, and the caller leaves it for a person to check. No session yet: no byte was sent (it is kept before the first
+ * chunk), so nothing was posted.
+ */
+async function youtubeJobLost(a: Prisma.PublicationAttemptGetPayload<object>, lost: number): Promise<boolean> {
+  if (a.status !== "PUBLISHING") return false;
+  const y = youtubeProgressOf(a.target);
+  if (!y) {
+    await prisma.$transaction(async (tx) => {
+      const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING", updatedAt: a.updatedAt }, data: { status: "FAILED", error: "Publishing stopped before the upload began. Nothing was posted. Publish it again." } });
+      if (count !== 1) return;
+      await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: "APPROVED" } });
+      await tx.auditEvent.create({
+        data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: a.createdByUserId, action: "content.publish.failed", entityType: "PublicationAttempt", entityId: a.id, metadata: { provider: a.provider, lost: true, started: false } },
+      });
+    }, TX);
+    return true;
+  }
+  if (y.resumes !== lost) return true; // this loss was already handled: its pick-up is queued or running
+  if (y.resumes >= YOUTUBE_RESUMES) return false;
+  const next = y.resumes + 1;
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.publicationAttempt.updateMany({
+      where: { id: a.id, status: "PUBLISHING", target: { path: ["youtube", "resumes"], equals: y.resumes } },
+      data: { target: { ...(a.target as object), youtube: { ...y, resumes: next } } },
+    });
+    if (count !== 1) return;
+    await enqueueJob({ type: PUBLISH_JOB, workspaceId: a.workspaceId, brandId: a.brandId, payload: { attemptId: a.id, resume: next }, runAt: new Date(), maxAttempts: 1, idempotencyKey: `publish:${a.id}:resume:${next}` }, tx);
+  }, TX);
+  return true;
 }
 
 async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object>) {
@@ -1083,6 +1239,12 @@ export async function markDone(input: AttemptRef) {
 }
 
 /** Everything the post view needs: history, whether approval still holds, and where it can go. */
+/** A YouTube post's video as a signed link; null when it has none or storage can't sign it. */
+async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, body: unknown) {
+  const key = (body as { videoKey?: unknown } | undefined)?.videoKey;
+  return typeof key === "string" && ownVideoKey(scope, key) ? signedMediaUrl(key, 3600).catch(() => null) : null;
+}
+
 /**
  * `perms`: the caller's brand permissions. Someone without a name shows as their email's local part to people who
  * manage the project, else as "A team member"; the accounts to publish to go only to people who publish.
@@ -1100,7 +1262,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   // beforePublish CAS then finds PENDING_VERIFY and it posts nothing, and the person checks the account and sees
   // nothing there. Safe, at the price of publishing that one again. ponytail: raise the 10 min if that happens often.
   for (const a of attempts) {
-    if (a.status === "PUBLISHING" && Date.now() - a.updatedAt.getTime() > 10 * 60_000) {
+    // A YouTube upload with its session kept is picked up again by onPublishJobLost once its lease runs out (5 min):
+    // give that half an hour before calling it unknown. Running, it writes before every chunk.
+    const stuckAfter = youtubeProgressOf(a.target) ? 30 * 60_000 : 10 * 60_000;
+    if (a.status === "PUBLISHING" && Date.now() - a.updatedAt.getTime() > stuckAfter) {
       if (storyTargetOf(a.target)) {
         // A story is settled from its recorded frames (storyJobLost); read back what that decided.
         await storyJobLost(a.id);
@@ -1149,6 +1314,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     requirements: { ...req, studio: item.studio },
+    // A YouTube post's video, so the approver watches what goes out (signed for an hour, like the reel page's).
+    ...(item.channel === "YOUTUBE_VIDEO" ? { videoUrl: await youtubeVideoUrl(scope, latest?.body) } : {}),
     // Where it can go: for people who publish (attempts below still name their account).
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.

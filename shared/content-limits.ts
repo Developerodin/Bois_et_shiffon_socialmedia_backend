@@ -14,6 +14,8 @@ export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagsMax
 export const CHANNEL_TEXT_MAX = {
   INSTAGRAM_POST: CAPTION_LIMITS.captionMax, INSTAGRAM_CAROUSEL: CAPTION_LIMITS.captionMax, INSTAGRAM_REEL: CAPTION_LIMITS.captionMax,
   THREADS_POST: CAPTION_LIMITS.threadsMax, LINKEDIN_POST: CAPTION_LIMITS.linkedinMax, X_POST: CAPTION_LIMITS.xMax,
+  // Characters, as the editor counts; YouTube's real limit is 5000 bytes, which youtubeProblem checks.
+  YOUTUBE_VIDEO: 5000,
 } as const;
 
 /**
@@ -23,7 +25,7 @@ export const CHANNEL_TEXT_MAX = {
 export const CHANNEL_IMAGES = {
   INSTAGRAM_POST: [1, 1], PINTEREST_PIN: [1, 1], INSTAGRAM_CAROUSEL: [2, 10],
   FACEBOOK_POST: [0, 1], THREADS_POST: [0, 1], LINKEDIN_POST: [0, 1], X_POST: [0, 1],
-  INSTAGRAM_REEL: [0, 0], INSTAGRAM_STORY: [0, 0],
+  INSTAGRAM_REEL: [0, 0], INSTAGRAM_STORY: [0, 0], YOUTUBE_VIDEO: [0, 0],
 } as const satisfies Record<string, readonly [number, number]>;
 
 /** The most characters a channel's caption (a pin's description) takes, as the draft editor and New post count it. */
@@ -45,8 +47,10 @@ export const AI_POST_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"] as cons
 /** New post takes these as the person writes them (the server's WrittenPostInput). LinkedIn and X are posted by hand. */
 export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"] as const;
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number];
+/** New post takes these with a video from the brand's storage (a Studio reel or an uploaded clip): YouTube. */
+export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
 /** Every channel New post makes (one request-id space: a retry finds its post whatever the channel). */
-export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, ...WRITTEN_POST_CHANNELS] as const;
+export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
 
 /**
  * Why a written post can't be made as it stands, or null. The server refuses with this message and the web shows it
@@ -64,5 +68,60 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   const [min, most] = CHANNEL_IMAGES[channel];
   if (post.photos < min) return "Choose the pin's image.";
   if (post.photos > most) return `This channel takes ${most} image at most.`;
+  return null;
+}
+
+/**
+ * YouTube's limits (developers.google.com/youtube/v3/docs/videos, checked 2026-11-30): a title of 100 characters, a
+ * description of 5000 UTF-8 bytes, neither with < or >; tags 500 characters together, a comma between two counting
+ * and a tag with a space counting its quotes. A Short is vertical or square and at most 3 minutes: YouTube decides that
+ * from the file, so we derive it (youtubeShort) rather than ask.
+ */
+export const YOUTUBE_LIMITS = {
+  titleMax: 100, descriptionBytesMax: 5000, tagsCharsMax: 500, tagsMax: 30, shortSecondsMax: 180,
+  // A clip uploaded for YouTube (its own upload path, server/youtube/uploads.ts): 2 GB and 60 minutes. Story clips keep
+  // their 100 MB / 3 minutes. Decimal GB: MediaUpload.bytes is a 32-bit Int, whose ceiling (2,147,483,647) 2 GiB passes.
+  uploadBytesMax: 2_000_000_000, uploadSecondsMax: 3600, sideMin: 240, sideMax: 7680,
+} as const;
+export const YOUTUBE_PRIVACY = ["public", "unlisted", "private"] as const;
+export type YouTubePrivacy = (typeof YOUTUBE_PRIVACY)[number];
+/** A YouTube post's settings, in its body as `youtube` (sealed by the approval with the rest). */
+export type YouTubeSettings = { title: string; privacy: YouTubePrivacy; madeForKids: boolean; short: boolean; tags: string[] };
+
+/** Tags as YouTube counts them against its 500. */
+export const youtubeTagsLength = (tags: readonly string[]) =>
+  tags.reduce((n, t) => n + t.length + (/\s/.test(t) ? 2 : 0), 0) + Math.max(0, tags.length - 1);
+const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+/** Whether a video of this shape and length is a Short on YouTube. */
+export const youtubeShort = (v: { width: number; height: number; seconds: number }) =>
+  v.width > 0 && v.height >= v.width && v.seconds > 0 && v.seconds <= YOUTUBE_LIMITS.shortSecondsMax;
+
+/**
+ * Why a YouTube post can't go out as it stands, or null. `description`: as it will be posted (the caption with the AI
+ * line and hashtags, publishing.ts postText). `madeForKids` undefined: not answered yet (New post asks; YouTube
+ * requires the declaration). Server (create, edit, schedule, Quality) and web (New post, the draft editor) share it.
+ */
+export function youtubeProblem(p: { title: string; description: string; privacy: string; madeForKids?: boolean; tags: readonly string[] }): string | null {
+  const title = p.title.trim();
+  if (!title) return "Give the video a title.";
+  if (title.length > YOUTUBE_LIMITS.titleMax) return `The title takes ${YOUTUBE_LIMITS.titleMax} characters at most.`;
+  if (/[<>]/.test(title) || /[<>]/.test(p.description)) return "YouTube doesn't accept < or > in the title or description.";
+  if (!p.description.trim()) return "Write the video's description.";
+  if (utf8Bytes(p.description) > YOUTUBE_LIMITS.descriptionBytesMax) return "The description is too long for YouTube (5000 bytes; accented letters and emoji count double or more).";
+  if (!(YOUTUBE_PRIVACY as readonly string[]).includes(p.privacy)) return "Choose who can watch it: public, unlisted or private.";
+  if (typeof p.madeForKids !== "boolean") return "Say whether the video is made for kids (YouTube requires it).";
+  if (p.tags.length > YOUTUBE_LIMITS.tagsMax || youtubeTagsLength(p.tags) > YOUTUBE_LIMITS.tagsCharsMax) return `The tags take ${YOUTUBE_LIMITS.tagsCharsMax} characters at most together.`;
+  if (p.tags.some((t) => !t.trim() || /[<>,]/.test(t))) return "A tag can't be empty or hold a comma, < or >.";
+  return null;
+}
+
+/** What a clip uploaded for YouTube must be, as measured from its container (server/youtube/mp4-probe.ts), or null. */
+export function youtubeClipProblem(m: { durationSec: number; width: number; height: number; videoTracks: number; audioTracks: number }): string | null {
+  if (m.videoTracks !== 1) return "The video needs exactly one video track.";
+  if (m.audioTracks > 1) return "The video can have at most one audio track.";
+  if (!(m.durationSec > 0)) return "That video's length couldn't be read.";
+  if (m.durationSec > YOUTUBE_LIMITS.uploadSecondsMax) return "Videos can be up to 60 minutes.";
+  if (Math.min(m.width, m.height) < YOUTUBE_LIMITS.sideMin) return `The video is too small (at least ${YOUTUBE_LIMITS.sideMin} pixels on each side).`;
+  if (Math.max(m.width, m.height) > YOUTUBE_LIMITS.sideMax) return `The video is bigger than ${YOUTUBE_LIMITS.sideMax} pixels on a side.`;
   return null;
 }
