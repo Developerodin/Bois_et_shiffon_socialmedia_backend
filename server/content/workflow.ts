@@ -56,7 +56,7 @@ export const StartWorkflowBody = z
     source: z.enum(WORKFLOW_SOURCES),
     start: z.enum(["planner", "scout", "brief"]).default("planner"),
     // At least one for Scout and the Planner (validate); none for "brief", whose targets come from its posts.
-    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable() }).strict()).max(MAX_WORKFLOW_TARGETS),
+    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable(), draftOnly: z.boolean().optional() }).strict()).max(MAX_WORKFLOW_TARGETS),
     productMode: z.enum(WORKFLOW_PRODUCT_MODES),
     productIds: z.array(id).max(MAX_WORKFLOW_PRODUCTS).default([]),
     campaignId: id.optional(),
@@ -124,6 +124,7 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     : [];
   const providerOf = new Map(connections.map((c) => [c.id, c.provider]));
   for (const t of body.targets) {
+    if (t.connectionId && t.draftOnly) throw new WorkflowError("A destination with an account isn't draft only", 422);
     if (!t.connectionId) continue;
     // A connection of this brand for the channel's own network; a by-hand channel (no provider) has none.
     if (!providerOf.has(t.connectionId) || providerOf.get(t.connectionId) !== CHANNEL_PROVIDER[t.channel]) {
@@ -152,8 +153,11 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or was dismissed)", 422);
     if ((await ideasInWorkflow(scope, ideas)).size) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
   }
+  // draftOnly is kept only on a target with no account, and only as sent: absent means a client from before the flag,
+  // which auto-publish reads as draft only (automations.autoPublish).
+  const targets = body.targets.map((t) => ({ channel: t.channel, connectionId: t.connectionId, ...(!t.connectionId && t.draftOnly !== undefined ? { draftOnly: t.draftOnly } : {}) }));
   return {
-    requestId: body.requestId, source: body.source, start: body.start, targets: body.targets, productMode: body.productMode, productIds,
+    requestId: body.requestId, source: body.source, start: body.start, targets, productMode: body.productMode, productIds,
     ...(body.campaignId ? { campaignId: body.campaignId } : {}),
     ...(ideaIds ? { ideaIds } : {}),
     ...(body.schedule ? { schedule: body.schedule } : {}),

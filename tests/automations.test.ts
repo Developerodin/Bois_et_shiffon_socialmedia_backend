@@ -147,6 +147,29 @@ describe("auto-publish", () => {
       expect(schedule).not.toHaveBeenCalled();
     });
 
+    it("a workflow target's draftOnly flag decides: true never publishes, false takes the first active account", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: null, draftOnly: true }] } });
+      await autoPublish(scope, "i1");
+      expect(schedule).not.toHaveBeenCalled();
+      // The wizard couldn't read the connections: bound to no account, as before workflows.
+      db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: null, draftOnly: false }] } });
+      await autoPublish(scope, "i1");
+      expect(db.integrationConnection.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: { brandId: "b1", provider: "INSTAGRAM", status: "ACTIVE" } }));
+      expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c1" }));
+    });
+
+    it("the flag is read for the post's own channel", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      db.contentWorkflow.findFirst.mockResolvedValue({
+        input: { start: "planner", targets: [{ channel: "FACEBOOK_POST", connectionId: null, draftOnly: false }, { channel: "INSTAGRAM_POST", connectionId: null, draftOnly: true }] },
+      });
+      await autoPublish(scope, "i1");
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
     it("a post planned outside a workflow and carried on by a brief start keeps the first active account", async () => {
       db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
       db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "brief", targets: [] } });

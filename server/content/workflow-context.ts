@@ -17,7 +17,8 @@ export type WorkflowInput = {
   /** Absent on workflows stored before Scout could start one: "planner". "brief": it carries on posts planned
    * outside a workflow (its targets are those posts' channels, for the scope line only). */
   start?: "planner" | "scout" | "brief";
-  targets: { channel: ContentChannel; connectionId: string | null }[];
+  /** draftOnly: see WorkflowTarget (shared contract); absent on workflows stored before it. */
+  targets: { channel: ContentChannel; connectionId: string | null; draftOnly?: boolean }[];
   productMode: WorkflowProductMode;
   productIds: string[];
   campaignId?: string;
