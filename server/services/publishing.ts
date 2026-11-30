@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { postText } from "@/server/content/post-text";
+import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
+import type { YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
@@ -16,7 +17,7 @@ import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
-import { signedMediaUrl } from "@/server/storage/media";
+import { getMediaRange, mediaSize, signedMediaUrl } from "@/server/storage/media";
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
 import { enqueueStoryRead } from "@/server/data/story-metrics";
@@ -636,6 +637,14 @@ export async function schedulePublication(input: {
     if (story) {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A story posts its own frames", 400, "story.ownFrames");
       target = { story: true, frames: readyFrames(latest.body).length, progress: [] };
+    } else if (item.channel === "YOUTUBE_VIDEO") {
+      // The approved body names the video and its settings; nothing else is taken.
+      if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
+      const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
+      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError("This post has no video", 400, "youtube.noVideo");
+      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : "This post has no YouTube settings. Edit it first.";
+      if (problem) throw new PublishingError(problem, 400, "post.invalid");
+      target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
       const https = (u: string) => {
         const h = safeHttpUrl(u.trim())?.href;
@@ -799,11 +808,28 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       .catch(() => false);
     if (!live) throw new PublishStopped();
   };
+  // A YouTube video is read from storage a chunk at a time (never a link: YouTube takes the bytes). A file that has gone
+  // missing stops it here, before anything is sent.
+  let youtube: YouTubeUpload | undefined;
+  if (a.provider === "YOUTUBE") {
+    const b = body as Body & { youtube?: YouTubeSettings };
+    const key = target.videoKey;
+    const bytes = key && b.youtube ? await mediaSize(key).catch(() => null) : null;
+    if (!key || !b.youtube || bytes === null) {
+      await fail("The post's video couldn't be read from storage. Nothing was posted. Try again, or make the post again from its video.", "APPROVED");
+      return;
+    }
+    youtube = {
+      title: b.youtube.title, description: postText(body), tags: b.youtube.tags, privacy: b.youtube.privacy, madeForKids: b.youtube.madeForKids, short: b.youtube.short,
+      syntheticMedia: body.aiDisclosure ?? needsAiDisclosure(body),
+      video: { bytes, contentType: /\.mov$/i.test(key) ? "video/quicktime" : "video/mp4", read: (start, end) => getMediaRange(key, start, end) },
+    };
+  }
   try {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     const res = await publisher(
-      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: target.videoKey ? await signedMediaUrl(target.videoKey, 3600) : (target.videoUrl ?? null), boardId: target.boardId, beforePublish },
+      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube ? null : target.videoKey ? await signedMediaUrl(target.videoKey, 3600) : (target.videoUrl ?? null), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
     await finish("PUBLISHED", { externalId: res.externalId, externalUrl: safeHttpUrl(res.externalUrl)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
@@ -1103,6 +1129,12 @@ export async function markDone(input: AttemptRef) {
 }
 
 /** Everything the post view needs: history, whether approval still holds, and where it can go. */
+/** A YouTube post's video as a signed link; null when it has none or storage can't sign it. */
+async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, body: unknown) {
+  const key = (body as { videoKey?: unknown } | undefined)?.videoKey;
+  return typeof key === "string" && ownVideoKey(scope, key) ? signedMediaUrl(key, 3600).catch(() => null) : null;
+}
+
 /**
  * `perms`: the caller's brand permissions. Someone without a name shows as their email's local part to people who
  * manage the project, else as "A team member"; the accounts to publish to go only to people who publish.
@@ -1169,6 +1201,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     requirements: { ...req, studio: item.studio },
+    // A YouTube post's video, so the approver watches what goes out (signed for an hour, like the reel page's).
+    ...(item.channel === "YOUTUBE_VIDEO" ? { videoUrl: await youtubeVideoUrl(scope, latest?.body) } : {}),
     // Where it can go: for people who publish (attempts below still name their account).
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.

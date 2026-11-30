@@ -1,5 +1,6 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
+import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
 /**
  * One call per platform that turns an approved post into a live one. Graph v23 / Threads v1.0 /
@@ -17,9 +18,12 @@ export type PostPayload = {
   boardId: string | null;
   /** An Instagram story: one container per frame (see the INSTAGRAM publisher). */
   story?: StoryPayload;
+  /** A YouTube video: its settings and a reader for the file in our storage (see server/integrations/youtube.ts). */
+  youtube?: YouTubeUpload;
   /**
    * Awaited immediately before the platform's final, irreversible call (media_publish, threads_publish, the Page post,
-   * the Pin). If it throws, nothing is sent. Not used for stories, which check per frame (onPublishing).
+   * the Pin). If it throws, nothing is sent. Not used for stories, which check per frame (onPublishing). YouTube awaits
+   * it before every chunk of its upload (the last chunk is the irreversible one).
    */
   beforePublish?: () => Promise<void>;
 };
@@ -148,6 +152,11 @@ export const PUBLISHERS: Partial<
     const res = await post(`${THREADS}/${id}/threads_publish`, { creation_id: c.id, access_token: token });
     const link = await call<{ permalink?: string }>(`${THREADS}/${res.id}?fields=permalink&access_token=${encodeURIComponent(token)}`).catch(() => ({ permalink: undefined }));
     return { externalId: res.id, externalUrl: link.permalink ?? null };
+  },
+
+  async YOUTUBE(p, { token }) {
+    if (!p.youtube) throw new PublishRefused("This post has no video to upload. Nothing was posted.");
+    return uploadVideo(p.youtube, token, p.beforePublish);
   },
 
   async PINTEREST(p, { token }) {

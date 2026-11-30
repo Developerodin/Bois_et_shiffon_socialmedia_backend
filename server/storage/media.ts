@@ -124,6 +124,36 @@ export async function getMediaBytes(key: string, maxBytes: number) {
   return Buffer.concat(chunks, total);
 }
 
+/** The object's size in bytes (HeadObject), for reading it in ranges. */
+export async function mediaSize(key: string) {
+  const r = await s3.send(new HeadObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }));
+  if (typeof r.ContentLength !== "number") throw new Error("Storage didn't say the file's size");
+  return r.ContentLength;
+}
+
+/**
+ * Bytes [start, end) of an object (a ranged GET), so a large file is read a chunk at a time and never whole (the
+ * YouTube upload). Refused when storage answers with any other length.
+ */
+export async function getMediaRange(key: string, start: number, end: number) {
+  const r = await s3.send(new GetObjectCommand({ Bucket: MEDIA_BUCKET, Key: key, Range: `bytes=${start}-${end - 1}` }));
+  const body = r.Body as (AsyncIterable<Uint8Array> & { destroy?: () => void }) | undefined;
+  if (!body) throw new Error("Empty storage response");
+  const want = end - start;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of body) {
+    total += chunk.length;
+    if (total > want) {
+      body.destroy?.();
+      break;
+    }
+    chunks.push(chunk);
+  }
+  if (total !== want) throw new Error(`Storage returned ${total} bytes for a ${want}-byte range`);
+  return Buffer.concat(chunks, total);
+}
+
 export async function deleteMedia(key: string) {
   await s3.send(new DeleteObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }));
 }
