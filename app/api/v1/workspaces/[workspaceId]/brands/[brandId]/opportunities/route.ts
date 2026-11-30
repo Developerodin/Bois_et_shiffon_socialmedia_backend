@@ -1,6 +1,6 @@
 import { fromAccessError } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { ideasInWorkflow } from "@/server/content/workflow-context";
+import { ideasInWorkflow } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 
 /**

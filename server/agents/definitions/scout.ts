@@ -7,7 +7,8 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { brandKnowledge } from "@/server/content/knowledge";
 import { offerState, wallTime } from "@/server/content/offer-checks";
 import { RANK_SELECT, scoutCandidates } from "@/server/content/product-checks";
-import { activeWorkflow, releaseIdeas, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { activeWorkflow, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { releaseIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { MAX_IDEA_PRODUCTS, safeHttpUrl } from "@/shared";
 

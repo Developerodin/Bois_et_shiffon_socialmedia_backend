@@ -9,7 +9,8 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { nextSlot, takenKey } from "@/server/content/calendar";
 import { brandKnowledge } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
-import { activeWorkflow, destinationOf, releaseIdeas, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { releaseIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
