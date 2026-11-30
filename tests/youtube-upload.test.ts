@@ -233,6 +233,24 @@ describe("YouTube upload: the access running out midway", () => {
     expect(a.current).not.toHaveBeenCalled();
   });
 
+  it("the current token can't be read before a chunk (a database blip): the one in hand carries on", async () => {
+    const v = bytes(CHUNK_BYTES * 2);
+    const calls = youtube([incomplete(CHUNK_BYTES - 1), json({ id: "v" })]);
+    const a = { current: vi.fn(async (): Promise<string> => { throw new Error("pool timeout"); }), renew: vi.fn(async () => "never") };
+    await expect(uploadVideo(upload({ video: v.video, access: a }), "tok1")).resolves.toMatchObject({ externalId: "v" });
+    expect(calls.map(bearer)).toEqual(["Bearer tok1", "Bearer tok1", "Bearer tok1"]);
+  });
+
+  it("the platform refuses the refresh before a chunk: a 401 refusal, nothing more sent", async () => {
+    const v = bytes(CHUNK_BYTES * 2);
+    const calls = youtube([incomplete(CHUNK_BYTES - 1), json({ id: "v" })]);
+    const a = { current: vi.fn(async (): Promise<string> => { throw new ReconnectNeeded("refused"); }), renew: vi.fn(async () => "never") };
+    const e = await uploadVideo(upload({ video: v.video, access: a }), "tok1").catch((x) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect(e.message).toMatch(/^401 /);
+    expect(calls).toHaveLength(1); // the session was started; no chunk went
+  });
+
   it("a 401 on a chunk gets one fresh token and the same chunk again; the upload goes on", async () => {
     const v = bytes(CHUNK_BYTES * 2);
     const calls = youtube([incomplete(CHUNK_BYTES - 1), refusal(401, "authError"), json({ id: "v" })]);
