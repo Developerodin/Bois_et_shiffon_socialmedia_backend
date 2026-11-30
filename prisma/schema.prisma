@@ -745,6 +745,7 @@ enum IntegrationProvider {
   PINTEREST
   SHOPIFY // Admin API custom-app token, not OAuth: connected from its own form (server/catalog/shopify.ts)
   META_ADS // Meta ad accounts (ads_read only), its own login apart from META: one connection per ad account
+  YOUTUBE // a YouTube channel (Google login, upload + read scopes only): one connection per channel
 }
 
 enum ConnectionStatus {
@@ -906,6 +907,7 @@ enum ContentChannel {
   THREADS_POST
   LINKEDIN_POST // planned and posted by hand: no publishing API (Phase 1)
   X_POST // planned and posted by hand: no publishing API (Phase 1)
+  YOUTUBE_VIDEO // a Short or a normal video, uploaded from our storage (body.youtube.short)
 }
 
 /**

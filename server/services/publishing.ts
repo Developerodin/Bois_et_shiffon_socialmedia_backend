@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { aiDisclosureLine, needsAiDisclosure } from "@/server/reels/plan";
+import { postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, type WrittenPostChannel } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -55,6 +55,7 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
   // No publishing API yet: planned, then posted by hand (registerManualPost).
   LINKEDIN_POST: null,
   X_POST: null,
+  YOUTUBE_VIDEO: "YOUTUBE",
 };
 // How many images each channel takes [min, max] (shared with New post); Reels take a video, stories their frames.
 const IMAGES: Record<ContentChannel, readonly [number, number]> = CHANNEL_IMAGES;
@@ -92,14 +93,8 @@ const BUSINESS_ONLY = "Instagram only lets business accounts post stories this w
 // ponytail: Graph's wording for a non-business account isn't documented for stories; matched loosely, checked on the first live run.
 const NOT_BUSINESS = /business|professional account|creator account/i;
 
-/**
- * The posted text. A reel made with an AI presenter or a cloned voice always says so, in its own language (it can't be
- * edited out). Versions saved before the flag existed are judged from their plan.
- */
-export function postText(body: Body) {
-  const ai = body.aiDisclosure ?? needsAiDisclosure(body);
-  return [body.caption?.trim(), ai ? aiDisclosureLine(body.language) : "", body.hashtags?.length ? body.hashtags.join(" ") : ""].filter(Boolean).join("\n\n");
-}
+// The posted text lives in server/content/post-text.ts (the Quality rules count the same characters).
+export { postText };
 
 export function packageHash(item: { id: string; channel: string }, version: { id: string; body: unknown }) {
   return createHash("sha256").update(JSON.stringify([item.id, item.channel, version.id, version.body])).digest("hex");
@@ -161,7 +156,22 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 /** Per-post lock shared by people (edit, approve, publish) and agents (Creator, Quality). */
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
-export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string };
+export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; youtube?: Partial<YouTubeSettings> };
+
+/**
+ * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
+ * Short flag stays what the video made it (youtube/posts.ts), and the video itself isn't in the editor at all.
+ */
+function mergeYouTube(previous: unknown, sent: Partial<YouTubeSettings> | undefined): YouTubeSettings {
+  const prev = (previous ?? {}) as Partial<YouTubeSettings>;
+  return {
+    title: (sent?.title ?? prev.title ?? "").trim(),
+    privacy: (sent?.privacy ?? prev.privacy ?? "private") as YouTubePrivacy,
+    madeForKids: (sent?.madeForKids ?? prev.madeForKids) as boolean,
+    short: prev.short ?? false,
+    tags: [...new Set((sent?.tags ?? prev.tags ?? []).map((t) => t.trim()))],
+  };
+}
 
 export const APP_GOALS = { newArrival: "awareness", productFeature: "saves", specialOffer: "sales" } as const;
 /**
@@ -358,6 +368,11 @@ export const ownMediaKey = (scope: { workspaceId: string; brandId: string }, key
   const prefix = `${scope.workspaceId}/${scope.brandId}/`;
   return key.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(jpg|png)$/.test(key.slice(prefix.length)) && !key.includes("..");
 };
+/** ownMediaKey for a video (a reel's render, a verified clip upload): this brand's folder, an .mp4 or .mov name. */
+export const ownVideoKey = (scope: { workspaceId: string; brandId: string }, key: string) => {
+  const prefix = `${scope.workspaceId}/${scope.brandId}/`;
+  return key.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|mov)$/.test(key.slice(prefix.length)) && !key.includes("..");
+};
 // A person can edit until the post is handed to a platform; a scheduled post must be cancelled first.
 export const EDITABLE = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
 
@@ -421,6 +436,11 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
     const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
+    if (item.channel === "YOUTUBE_VIDEO") {
+      merged.youtube = mergeYouTube((latest?.body as { youtube?: unknown } | undefined)?.youtube, input.body.youtube);
+      const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
+      if (problem) throw new PublishingError(problem, 400, "post.invalid");
+    }
     if (latest && JSON.stringify(merged) === JSON.stringify(latest.body)) throw new PublishingError("Nothing changed", 400);
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
@@ -460,7 +480,7 @@ export async function decide(input: {
    * anything is written: the route spends the workspace's post-AI allowance here, so a made-up id or a send-back that
    * can't happen spends nothing. Throw to refuse.
    */
-  beforeWrite?: (item: { studio: boolean }) => Promise<void>;
+  beforeWrite?: (item: { studio: boolean; channel: ContentChannel }) => Promise<void>;
 }) {
   const note = input.note?.trim() || null;
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);

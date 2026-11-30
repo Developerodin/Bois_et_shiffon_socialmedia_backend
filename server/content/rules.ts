@@ -1,5 +1,6 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_TEXT_MAX } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_TEXT_MAX, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { postText } from "@/server/content/post-text";
 
 /**
  * Deterministic content checks (no AI): same draft in → same result out.
@@ -14,7 +15,10 @@ export type DraftBody = {
   script?: string[];
   pinTitle?: string;
   altText?: string;
-  videoKey?: string; // a studio reel's rendered video
+  videoKey?: string; // a studio reel's rendered video, or a YouTube post's video
+  youtube?: Partial<YouTubeSettings>; // a YouTube post's title, privacy, made for kids, Short and tags
+  aiDisclosure?: boolean;
+  language?: string;
 };
 export type CheckStatus = "pass" | "warn" | "blocker";
 export type CheckResult = { check: string; status: CheckStatus; note: string };
@@ -49,8 +53,8 @@ export function checkDraft(channel: ContentChannel, body: DraftBody): CheckResul
   const text = `${body.hook}\n${caption}\n${(body.slides ?? []).join("\n")}\n${(body.script ?? []).join("\n")}`.toLowerCase();
 
   if (!caption) add("Caption", "blocker", "The caption is empty.");
-  // LinkedIn and X have their own limits (checked below); 2,200 is Instagram's, and the default for the rest.
-  else if (channel !== "LINKEDIN_POST" && channel !== "X_POST" && caption.length > LIMITS.captionMax) add("Caption length", "blocker", `${caption.length} characters; the limit is ${LIMITS.captionMax}.`);
+  // LinkedIn, X and YouTube have their own limits (checked below); 2,200 is Instagram's, and the default for the rest.
+  else if (channel !== "LINKEDIN_POST" && channel !== "X_POST" && channel !== "YOUTUBE_VIDEO" && caption.length > LIMITS.captionMax) add("Caption length", "blocker", `${caption.length} characters; the limit is ${LIMITS.captionMax}.`);
 
   if (channel.startsWith("INSTAGRAM") && caption) {
     if (/^[#@]|^\p{Extended_Pictographic}/u.test(firstLine)) add("First line", "warn", "Starts with a hashtag, mention or emoji; lead with words.");
@@ -85,10 +89,20 @@ export function checkDraft(channel: ContentChannel, body: DraftBody): CheckResul
   if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2) add("Reel script", "blocker", "A Reel needs a beat-by-beat script.");
   // No AI looks at the video itself, so this stays open for the person sending it (the brief: unresolved checks stay visible).
   if (channel === "INSTAGRAM_REEL" && body.videoKey) add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
-  if (!body.altText?.trim() && channel !== "THREADS_POST") add("Alt text", "warn", "Describe the image for screen readers and search.");
+  const youtube = channel === "YOUTUBE_VIDEO";
+  if (youtube) {
+    const y = body.youtube ?? {};
+    // The description as YouTube gets it: the caption, the AI line and the hashtags (post-text.ts).
+    const problem = youtubeProblem({ title: y.title ?? "", description: postText(body), privacy: y.privacy ?? "", madeForKids: y.madeForKids, tags: y.tags ?? [] });
+    if (problem) add("YouTube", "blocker", problem);
+    if (!body.videoKey) add("Video", "blocker", "The post has no video.");
+    else add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
+  }
+  if (!body.altText?.trim() && channel !== "THREADS_POST" && !youtube) add("Alt text", "warn", "Describe the image for screen readers and search.");
   // A warning, not a blocker: a person may add the brand's own link on purpose; the approver sees which link it is.
   const links = [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];
-  if (links.length) add("Link in the post", "warn", `Check you meant to include ${links.slice(0, 3).join(", ")}: posts normally carry no links.`);
+  // A YouTube description's links are clickable and expected there.
+  if (links.length && !youtube) add("Link in the post", "warn", `Check you meant to include ${links.slice(0, 3).join(", ")}: posts normally carry no links.`);
 
   return out;
 }

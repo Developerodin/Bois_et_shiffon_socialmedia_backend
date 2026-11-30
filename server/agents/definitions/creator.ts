@@ -61,8 +61,8 @@ export const creatorAgent: AgentDefinition = {
     // A run without a workflow leaves workflow posts to their workflow (its gates); one post asked for by id is taken.
     const onChannels = { ...(channels ? { channel: { in: channels } } : {}), ...(workflowId ? { workflowId } : itemId ? {} : { workflowId: null }) };
     const items = await prisma.contentItem.findMany({
-      // studio reels are written in the app
-      where: { brandId: brand.brandId, status: { in: ["BRIEF_READY", "DRAFT_REVIEW"] }, studio: false, ...onChannels, ...(itemId ? { id: itemId } : {}) },
+      // studio reels are written in the app; a YouTube post is its person's (its video and settings aren't the writer's)
+      where: { brandId: brand.brandId, status: { in: ["BRIEF_READY", "DRAFT_REVIEW"] }, studio: false, NOT: { channel: "YOUTUBE_VIDEO" }, ...onChannels, ...(itemId ? { id: itemId } : {}) },
       orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
       include: {
         versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } },

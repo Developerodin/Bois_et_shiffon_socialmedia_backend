@@ -38,7 +38,7 @@ export async function accessToken(conn: IntegrationConnection): Promise<string> 
   const creds = decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
   // Google access tokens live an hour: refresh just before, not 3 days ahead (that would refresh on every call).
-  const ahead = conn.provider === "GOOGLE" || conn.provider === "GOOGLE_BUSINESS" ? 5 * 60_000 : REFRESH_AHEAD_MS;
+  const ahead = conn.provider === "GOOGLE" || conn.provider === "GOOGLE_BUSINESS" || conn.provider === "YOUTUBE" ? 5 * 60_000 : REFRESH_AHEAD_MS;
   // Shopify Admin tokens don't expire and have no refresh.
   if (!expiresAt || expiresAt - Date.now() > ahead || conn.provider === "SHOPIFY") return creds.accessToken;
   const adapter = PROVIDERS[conn.provider];

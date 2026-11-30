@@ -28,6 +28,8 @@ const LINKS: Partial<Record<ContentChannel, { host: RegExp; path: RegExp; hint: 
   // (/feed/update/urn:li:activity:<id>); not a profile or page.
   LINKEDIN_POST: { host: /^(www\.|[a-z]{2}\.)?linkedin\.com$/, path: new RegExp(`^/(posts/[A-Za-z0-9_%-]{1,250}|feed/update/urn:li:[a-zA-Z]{1,30}:[0-9]{5,30})/?$`), hint: "linkedin.com/posts/…" },
   X_POST: { host: /^(www\.|mobile\.)?(x|twitter)\.com$/, path: new RegExp(`^/${NAME}/status/[0-9]{1,25}/?$`), hint: "x.com/<account>/status/…" },
+  // A Short, a youtu.be share link, or a watch page (its id is in ?v=, kept as the youtu.be link: see postLinkFor).
+  YOUTUBE_VIDEO: { host: /^((www|m)\.)?youtube\.com$|^youtu\.be$/, path: /^(\/shorts\/[A-Za-z0-9_-]{6,20}|\/[A-Za-z0-9_-]{6,20}|\/watch)\/?$/, hint: "youtube.com/shorts/… or youtu.be/…" },
 };
 
 /** The normalised link (`origin + pathname`, nothing after) for a post's channel, or null when it isn't a post link there. */
@@ -41,6 +43,15 @@ export function postLinkFor(channel: ContentChannel, url: string): string | null
     return null;
   }
   if (u.protocol !== "https:" || u.username || u.password || u.port || !rule.host.test(u.hostname) || !rule.path.test(u.pathname)) return null;
+  if (channel === "YOUTUBE_VIDEO") {
+    const short = u.hostname === "youtu.be";
+    if (u.pathname.replace(/\/$/, "") === "/watch") {
+      const v = u.searchParams.get("v");
+      return !short && v && /^[A-Za-z0-9_-]{6,20}$/.test(v) ? `https://youtu.be/${v}` : null;
+    }
+    // youtu.be/<id> only on youtu.be; youtube.com needs /shorts/<id> (a bare /<name> there is a channel, not a video).
+    if (short === u.pathname.startsWith("/shorts/")) return null;
+  }
   // Pinterest's short links (pin.it/abc) have their own path shape; pinterest.com needs /pin/.
   if (u.hostname === "pin.it" ? u.pathname.startsWith("/pin/") : channel === "PINTEREST_PIN" && !u.pathname.startsWith("/pin/")) return null;
   return u.origin + u.pathname;

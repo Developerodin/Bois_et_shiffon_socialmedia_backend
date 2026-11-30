@@ -16,6 +16,7 @@ export const WEEKDAYS_BY_CHANNEL: Record<ContentChannel, number[]> = {
   INSTAGRAM_STORY: [3, 6], // twice a week at most: the Planner proposes one now and then
   LINKEDIN_POST: [2, 4], // weekdays: LinkedIn is read at work
   X_POST: [1, 3, 5],
+  YOUTUBE_VIDEO: [], // never planned: YouTube posts are made by a person from a video (New post)
 };
 
 const dayKey = (d: Date) => d.toISOString().slice(0, 10);
