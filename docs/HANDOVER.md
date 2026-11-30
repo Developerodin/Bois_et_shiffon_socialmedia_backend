@@ -2360,3 +2360,18 @@ Reviewer LATER items: bell unread groups now one per workflow (comment in `notif
 **Test folders kept:** `Desktop\sma-t2` (env with mock AI, seed `seed/seed-t2.sql`, branch `e2e-final` with
 `phase6.spec` + stale-spec fixes, NOT merged; a patch for the new Month card markup is in the session scratchpad
 `phase6-spec-patch.diff`) and `Desktop\sma-e2e` (fake S3). Docker test DBs from today can be dropped.
+
+## Evening 2026-11-30 (~17:55 IST): workflow dialog animation
+
+Web `main` now has the owner's motion brief, cut to core: an animated AI core (`components/workflow/agent-core.tsx`,
+`lib/agent-core.ts`; per-agent motif, still in every non-running state), an animated stage pipeline
+(`lib/workflow-motion.ts`; running border, drawn checks, connector fill + travelling light, current-stage shimmer, one-
+shots only on real data changes), the dialog entrance (`overlayClassName` on DialogContent, `wf-dialog`/`wf-scrim`), and
+a live activity feed (`components/workflow/workflow-activity-feed.tsx`, `lib/workflow-events.ts`: whitelisted AgentEvent
+messages in plain words, via the existing `agent-events` endpoint, one extra request per poll while a stage runs). CSS
+only, ink/stone (no purple), everything still under reduced motion. Four-lens reviewed; fixes in. NOT browser-checked.
+
+Left: the DONE output count + next action and the headline crossfade; feed row blinks out between runs (hold last lines);
+optional upgrade: latest events inside the workflow view (one request, server-side sanitizing); no agent logs granular
+steps like "Reading product catalogue" — add real events to the agents if wanted. Lesson: after a CSS merge, parse it
+(`node -e "require('postcss').parse(...)"`) — a split block took the web dev server down for a few minutes today.
