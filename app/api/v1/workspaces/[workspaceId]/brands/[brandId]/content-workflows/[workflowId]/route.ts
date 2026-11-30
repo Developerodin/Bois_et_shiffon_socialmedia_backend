@@ -35,7 +35,7 @@ export async function GET(request: Request, context: { params: Promise<Params> }
  *   repeated on a double click, nothing started twice).
  * { action: "approve", stage: "ideas", ideas: [{ id, productIds? }] }: the ideas kept (and their products) start the
  *   Planner, paid like a Planner run (plan required).
- * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying the Planner is paid again.
+ * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying Scout or the Planner is paid again.
  */
 export async function PATCH(request: Request, context: { params: Promise<Params> }) {
   try {
@@ -69,8 +69,9 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
       kickRunner();
       return Response.json({ workflow, runId }, { status: 202 });
     };
-    if (body.stage !== "planner") return await retry();
-    return paidStart(request, { feature: "content-workflow:planner", workspaceId: scope.workspaceId, refId: workflowId }, async () => {
+    // Scout and the Planner are paid: a plan is required, as starting them is.
+    if (body.stage !== "planner" && body.stage !== "scout") return await retry();
+    return paidStart(request, { feature: `content-workflow:${body.stage}`, workspaceId: scope.workspaceId, refId: workflowId }, async () => {
       try {
         await requirePlan(scope.workspaceId);
       } catch (e) {

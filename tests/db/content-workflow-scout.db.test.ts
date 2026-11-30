@@ -244,6 +244,21 @@ describe("approving the ideas", () => {
     expect((await act(workflow.id, { action: "approve", stage: "ideas", ideas: [{ id: kept.id, productIds: [products[0]] }] })).status).toBe(422); // brand posts only
   });
 
+  it("approving again after the status move was lost keeps the paid Planner going: no second charge, no refund", async () => {
+    const { workflow } = (await (await post(request({ productMode: "none" }))).json()) as { workflow: View };
+    await scoutAgent.run(scoutSays([idea("Lost move")]), { workflowId: workflow.id });
+    await finish(workflow.id);
+    const kept = await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id } });
+    expect((await act(workflow.id, { action: "approve", stage: "ideas", ideas: [{ id: kept.id }] })).status).toBe(202);
+    await prisma.contentWorkflow.update({ where: { id: workflow.id }, data: { status: "REVIEW_IDEAS" } }); // the crash
+    const balance = await creditBalance(ws);
+    expect((await act(workflow.id, { action: "approve", stage: "ideas", ideas: [{ id: kept.id }] })).status).toBe(200);
+    expect(await creditBalance(ws)).toBe(balance);
+    expect(await runsOf(workflow.id)).toEqual(["scout", "planner"]);
+    expect(await statusOf(workflow.id)).toBe("PLANNING");
+    await finish(workflow.id);
+  });
+
   it("a Scout that failed is retried with a new charge, the earlier one given back", async () => {
     const { workflow } = (await (await post(request())).json()) as { workflow: View };
     // A real failure: the run ends FAILED with an error last.
@@ -315,6 +330,26 @@ describe("the schedule", () => {
     const planned = await prisma.contentItem.findMany({ where: { workflowId: workflow.id } });
     expect(planned).toHaveLength(2);
     for (const p of planned) expect(p.scheduledFor!.toISOString().slice(0, 10) >= from).toBe(true);
+  });
+});
+
+describe("the schedule's limit with every channel chosen", () => {
+  it("marks planned only the ideas that got a post; the ones the limit left out stay to plan", async () => {
+    const all = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST"].map((channel) => ({ channel, connectionId: null }));
+    const { workflow } = (await (await post(request({ productMode: "none", targets: all, schedule: { from: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), postsPerDestination: 1 } }))).json()) as { workflow: View };
+    await scoutAgent.run(scoutSays([idea("Cap one"), idea("Cap two"), idea("Cap three")]), { workflowId: workflow.id });
+    await finish(workflow.id);
+    const ideas = await prisma.opportunity.findMany({ where: { workflowId: workflow.id } });
+    expect((await act(workflow.id, { action: "approve", stage: "ideas", ideas: ideas.map((i) => ({ id: i.id })) })).status).toBe(202);
+    // Every idea on Instagram posts: the account takes one.
+    await plannerAgent.run(
+      ctx(async () => ({ posts: ideas.map((i) => ({ opportunityId: i.id, campaignId: "", title: i.title, channel: "INSTAGRAM_POST", pillar: "p", angle: "a" })) })),
+      { chain: true, workflowId: workflow.id },
+    );
+    const planned = await prisma.contentItem.findMany({ where: { workflowId: workflow.id } });
+    expect(planned).toHaveLength(1);
+    const after = await prisma.opportunity.findMany({ where: { workflowId: workflow.id } });
+    expect(after.filter((o) => o.status === "PLANNED").map((o) => o.id)).toEqual([planned[0]!.opportunityId]);
   });
 });
 

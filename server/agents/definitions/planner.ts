@@ -256,9 +256,9 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       if (p.opportunityId) ideasPlanned.add(p.opportunityId);
       await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${when.toISOString().slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: item.id });
     }
-    // A run limited to some channels marks only the ideas it planned a post for, or an earlier (retried) run did: the
-    // others stay to plan on another channel.
-    const marked = allowed ? opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id)) : opps;
+    // A run limited to some channels, or by a workflow's posts per destination, marks only the ideas it planned a post
+    // for, or an earlier (retried) run did: the others stay to plan another time.
+    const marked = allowed || perDestination ? opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id)) : opps;
     if (marked.length) await prisma.opportunity.updateMany({ where: { id: { in: marked.map((o) => o.id) } }, data: { status: "PLANNED" } });
     // Nothing planned on the chosen channels: the run is refunded and starts no chain.
     if (allowed && !planned) {

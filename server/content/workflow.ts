@@ -466,8 +466,8 @@ async function keepIdeas(scope: Scope, workflowId: string, input: WorkflowInput,
  * gets it back (repeated: true) with no second run. The plan's and briefs' posts must still be there (a person may
  * have cancelled them all).
  * ponytail: the next agent's run commits in its own transaction before the status moves on; a crash between leaves
- * the gate showing with the run going, and approving again folds into that run (same input; a second Planner charge
- * is then given back by startPaid's fold check).
+ * the gate showing with the run going. Approving the ideas again finds that Planner going and moves the status on;
+ * approving the plan or briefs again folds into the run (same input, free).
  */
 export async function approveStage(
   scope: Scope, userId: string | undefined, workflowId: string, gate: WorkflowGate, ideas?: ApprovedIdea[],
@@ -484,6 +484,13 @@ export async function approveStage(
     }
     let runId: string;
     if (gate === "ideas") {
+      // A Planner already going here is an approval whose status move was lost (a crash, a lock timeout): it is paid,
+      // so it is that approval, not a new one (a second start would give its charge back and leave it unpaid).
+      const going = await tx.agentRun.findFirst({ where: { workflowId, brandId: scope.brandId, agentKey: "planner", status: { in: ACTIVE } }, select: { id: true } });
+      if (going) {
+        await tx.contentWorkflow.updateMany({ where: { id: workflowId, status: waits }, data: { status: then } });
+        return { runId: going.id, repeated: true };
+      }
       if (!ideas?.length) throw new WorkflowError("Keep at least one idea", 422);
       await keepIdeas(scope, workflowId, wf.input as WorkflowInput, ideas);
       runId = (await startPaid(scope, userId, workflowId, "planner")).id;
