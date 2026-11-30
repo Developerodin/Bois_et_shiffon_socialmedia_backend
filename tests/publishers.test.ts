@@ -55,6 +55,37 @@ describe("Pinterest calls", () => {
     expect(f).toHaveBeenCalledTimes(5);
   });
 
+  // A fetch that never answers until its signal aborts, as a hung Pinterest would.
+  const hang = (_url: string, init?: RequestInit) =>
+    new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+
+  it("returns the boards already loaded when the overall time limit is hit", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => (n++ === 0 ? new Response(JSON.stringify({ items: [{ id: "b1", name: "Oak" }], bookmark: "bm" })) : hang(url, init))));
+    const t = Date.now();
+    expect(await pinterestBoards("tok", 50)).toEqual([{ id: "b1", name: "Oak" }]);
+    expect(Date.now() - t).toBeLessThan(1_000);
+  });
+
+  it("throws when the time limit is hit before any board loaded, so the page says it couldn't load", async () => {
+    vi.stubGlobal("fetch", vi.fn(hang));
+    await expect(pinterestBoards("tok", 50)).rejects.toThrow();
+  });
+
+  it("the limit covers all pages together, not each page", async () => {
+    // Every page answers after 30 ms with a bookmark: five pages take 150 ms, past a 100 ms limit.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => setTimeout(() => r(new Response(JSON.stringify({ items: [{ id: `b${Math.random()}`, name: "x" }], bookmark: "more" }))), 30))));
+    const boards = await pinterestBoards("tok", 100);
+    expect(boards.length).toBeGreaterThan(0);
+    expect(boards.length).toBeLessThan(5);
+  });
+
+  it("a refusal on a later page still throws (not a time-out)", async () => {
+    const pages = [new Response(JSON.stringify({ items: [{ id: "b1", name: "Oak" }], bookmark: "bm" })), new Response(JSON.stringify({ message: "nope" }), { status: 401 })];
+    vi.stubGlobal("fetch", vi.fn(async () => pages.shift()!));
+    await expect(pinterestBoards("tok")).rejects.toThrow(PublishRefused);
+  });
+
   it("creates a board with its name and privacy, the token in the header", async () => {
     const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ id: "b9", name: "Kitchen" }), { status: 201 }));
     vi.stubGlobal("fetch", f);

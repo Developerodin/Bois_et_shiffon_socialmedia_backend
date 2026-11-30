@@ -81,11 +81,12 @@ export async function GET(request: Request, context: Params) {
     const boards: Record<string, { id: string; name: string }[] | null> = {};
     // Boards are for scheduling: only people who publish make the Pinterest calls.
     if (state.requirements.needsBoard && perms.has("publish.execute")) {
-      for (const a of state.accounts) {
-        // Any failure (expired access, bad key, Pinterest down) shows as "couldn't load boards", not a broken page.
+      // Any failure (expired access, bad key, Pinterest down) shows as "couldn't load boards", not a broken page.
+      // Accounts load side by side, so several accounts still wait at most one boards deadline (~20 s).
+      await Promise.all(state.accounts.map(async (a) => {
         const c = await prisma.integrationConnection.findUnique({ where: { id: a.id } });
-        boards[a.id] = c ? await accessToken(c).then(pinterestBoards).catch(() => null) : null;
-      }
+        boards[a.id] = c ? await accessToken(c).then((t) => pinterestBoards(t)).catch(() => null) : null;
+      }));
     }
     return Response.json({ ...state, boards, ...(await storyExtras(scope, contentId, state.requirements)) });
   } catch (error) {

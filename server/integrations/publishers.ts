@@ -44,7 +44,9 @@ export type Published = { externalId: string; externalUrl: string | null };
 export class PublishRefused extends Error {}
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+  // A caller's signal (an overall deadline) cuts the call short too; 30 s is the most any one call waits.
+  const timeout = AbortSignal.timeout(30_000);
+  const res = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
   const body = (await res.json().catch(() => ({}))) as T & { error?: { message?: string }; message?: string };
   if (res.status >= 400 && res.status < 500) {
     throw new PublishRefused(`${res.status} ${body.error?.message ?? body.message ?? "refused"}`.slice(0, 300));
@@ -185,19 +187,31 @@ export const PUBLISHERS: Partial<
 
 /** At most this many pages of boards. Pinterest's sandbox can answer an empty page with a bookmark while boards exist. */
 const BOARD_PAGES = 5;
+/** All pages together get this long, so the post page never waits on Pinterest for more than about 20 s. */
+const BOARDS_DEADLINE_MS = 20_000;
 
-export async function pinterestBoards(token: string) {
+/**
+ * The account's boards. When the deadline is hit, the boards loaded so far are returned; with none loaded yet it
+ * throws (the post page shows "couldn't load"). A refusal on any page throws as before.
+ */
+export async function pinterestBoards(token: string, deadlineMs = BOARDS_DEADLINE_MS) {
   const api = pinterestApi();
+  const deadline = AbortSignal.timeout(deadlineMs);
   const boards: { id: string; name: string }[] = [];
   let bookmark: string | null | undefined;
-  for (let page = 0; page < BOARD_PAGES; page++) {
-    const q = new URLSearchParams({ page_size: "100", ...(bookmark ? { bookmark } : {}) });
-    const res = await call<{ items?: { id: string; name: string }[]; bookmark?: string | null }>(`${api}/boards?${q}`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    boards.push(...(res.items ?? []).map((b) => ({ id: b.id, name: b.name })));
-    bookmark = res.bookmark;
-    if (!bookmark) break;
+  try {
+    for (let page = 0; page < BOARD_PAGES; page++) {
+      const q = new URLSearchParams({ page_size: "100", ...(bookmark ? { bookmark } : {}) });
+      const res = await call<{ items?: { id: string; name: string }[]; bookmark?: string | null }>(`${api}/boards?${q}`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: deadline,
+      });
+      boards.push(...(res.items ?? []).map((b) => ({ id: b.id, name: b.name })));
+      bookmark = res.bookmark;
+      if (!bookmark || deadline.aborted) break;
+    }
+  } catch (e) {
+    if (!deadline.aborted || !boards.length) throw e;
   }
   return boards;
 }
