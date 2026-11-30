@@ -224,3 +224,33 @@ Maintainability
   rules count exactly what is posted without loading the database.
 - Left as is (pre-existing, not ours): `tests/content-owner.test.ts` "planner posts take the user…" fails on `main` too
   (its campaign ends 2026-11-30 19:00 UTC, so it depends on today's date).
+
+## Addendum (2026-11-30, owner): videos up to 2 GB and 60 minutes before merge
+
+Decision 3's upgrade path, built: `server/youtube/uploads.ts` (slot + check), `server/youtube/mp4-probe.ts`, routes
+`POST …/youtube/uploads` and `POST …/youtube/uploads/:id`. Story uploads keep 100 MB / 3 minutes, unchanged.
+- The browser PUTs straight to storage on a presigned URL (one PUT; S3 takes up to 5 GB that way). The cap is
+  2,000,000,000 bytes, not 2 GiB: `MediaUpload.bytes` is a 32-bit Int (found by the DB test).
+- The check never reads the file: HEAD for size, then the MP4/MOV index (moov) by ranged reads wherever it sits, then a
+  storage-side copy to the final key, every step pinned to the checked ETag. Fragmented MP4s, files without an index or
+  with a box that doesn't fit, and unknown durations are refused in plain words.
+- Rows are `kind: "youtube"`: the story picker, story frames and task attachments only take photo/video, and the story
+  check refuses them (it reads a file whole: a 2 GB file would be a memory DoS through that route).
+- Long uploads: ~240 chunks of 8 MiB. The upload session is kept on the attempt (encrypted with the credentials key)
+  before the first byte; a lost job (crash, deploy, lost lease) queues a pick-up (`resume`, up to 3) that asks the same
+  session how far it got and goes on: it can't restart or make a second video. Lost before the session was kept: nothing
+  was sent, FAILED. A pick-up that can't reach the session: PENDING_VERIFY. A chunk with no answer and an unreadable
+  storage range are retried after 2, 5 and 15 s. releaseState waits 30 minutes (not 10) before calling an attempt with
+  a kept session unknown. No per-job timeout exists (runner.ts); the lease is renewed every 100 s and checked per chunk.
+
+Four lenses on the added diff
+- Correctness: the 32-bit `bytes` overflow (cap made decimal); the probe stops at the first moov (a fragmented file
+  would otherwise cost a read per box); a pick-up is keyed to the lost job's own number, so handling one loss twice
+  queues one job (found by the DB test).
+- Security: new routes need content.create and are brand-scoped, 10 slots an hour per brand; size enforced by the signed
+  Content-Length and re-checked by HEAD; the probe bounds box counts, sizes and the moov (64 MB); the session URL is
+  encrypted at rest and never logged.
+- Performance: the check is a few small reads plus the moov; the upload holds one chunk.
+- Maintainability: the probe and the slot/check mirror stories/uploads.ts and have their own tests.
+- Left open: a dropped browser PUT of 2 GB starts over (S3 multipart would resume it); If-Match on GET/Copy is S3
+  behaviour an S3-compatible store might ignore (then the check is unpinned, not wrong); the browser tab must stay open.
