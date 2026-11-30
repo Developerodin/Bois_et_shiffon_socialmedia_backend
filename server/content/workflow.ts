@@ -5,7 +5,7 @@ import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts } from "@/server/catalog/linked";
 import { destinationOf, representativeId, type WorkflowInput } from "@/server/content/workflow-context";
-import { ideasInWorkflow, releaseIdeas } from "@/server/content/workflow-ideas";
+import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
@@ -421,7 +421,7 @@ export async function listWorkflows(scope: Scope, take = 20) {
 /**
  * Cancels a workflow: its posts not yet written (planned or briefed, no version) are cancelled, drafts already written
  * stay, and so do the ideas Scout found (in the brand's ideas, no longer this workflow's, so any plan can take them:
- * releaseIdeas). A "brief" start's unwritten posts existed before it,
+ * releaseIdeas). Ideas it planned with nothing written go back to the shortlist (reopenIdeas). A "brief" start's unwritten posts existed before it,
  * so they go back to the calendar as they were instead. Its running stages stop before their next AI call and chain
  * nothing (they read the workflow's status). Idempotent.
  */
@@ -433,6 +433,7 @@ export async function cancelWorkflow(scope: Scope, workflowId: string): Promise<
       prisma.contentWorkflow.update({ where: { id: wf.id }, data: { status: "CANCELLED" } }),
       prisma.contentItem.updateMany({ where: { workflowId: wf.id, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: release ? { workflowId: null } : { status: "CANCELLED" } }),
       releaseIdeas(prisma, scope, wf.id),
+      reopenIdeas(prisma, scope, wf.id),
     ]);
   }
   return workflowStatus(scope, workflowId);
