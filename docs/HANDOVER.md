@@ -2265,3 +2265,61 @@ its end):**
 4. Owner answer 6: disconnected channel + future-dated drafts → notification + attention badge on its /social row.
 5. Phases 5–8 (product-aware Quality rows, calendar filters, post timeline + retries, Analyst loop).
 6. Small: the "attribute mismatch" hydration warning on every page (pre-existing).
+
+## End of day 2026-11-30 (written ~16:40 IST)
+
+**State:** server `main` 88ed1c8 (55 ahead of origin), web `main` 76276f0 (63 ahead). NOT pushed. Dev DB has every
+migration, including today's `20261130300000_youtube` and `20261130500000_content_product_ids_gin` (applied with the
+owner's OK). Mobile untouched (web-only rule); its `shared/` copy is behind the hash on purpose.
+
+**Merged today (all reviewed with the four lenses, unit + DB suites green except the date-bound
+`tests/content-owner.test.ts`, which fails on any main today because its campaign ends 2026-11-30 19:00 UTC; and the
+timing-flaky `tests/crawl.test.ts`):**
+- Workflow Phase 3: "Create with agents" wizard (destinations, products brand/manual/Scout, ideas, schedule), Scout
+  inside a workflow, review gates REVIEW_IDEAS / REVIEW_PLAN / REVIEW_BRIEFS, scope line on the card.
+- Old buttons through workflows: Ideas "Plan posts", Scout drawer "Plan", card "Write the briefs" (start "brief",
+  claims waiting posts under a per-brand lock) / "Review the briefs"; a Planner single run is chain:false.
+- YouTube: OAuth (youtube.upload + readonly, reuses GOOGLE_CLIENT_ID), YOUTUBE_VIDEO channel, New post from a reel or
+  an uploaded clip up to 2 GB / 60 min (browser → storage, MP4 probe by ranged reads), resumable 8 MiB upload with
+  lost-job resume, Short detected from the file, "#Shorts" added. Owner's Google Cloud to-do: enable YouTube Data API
+  v3, add both scopes, redirect `<API origin>/api/v1/integrations/youtube/callback`, test users, verification.
+- Pinterest: `PINTEREST_API_BASE` (production or `https://api-sandbox.pinterest.com/v5` only; sandbox needs its own
+  OAuth per Pinterest docs → reconnect after switching), "New board" in the publish panel, visible reasons why
+  Publish is disabled, secret-board scopes (owner kept them), 20 s cap on loading boards. Owner is applying for
+  Standard access (trial blocks pin creation in production).
+- Legal pages `/privacy`, `/terms`, `/data-deletion` (public): every connected service, customer records, retention
+  as `server/crm/retention.ts` does it, a YouTube & Google user data section (Limited Use). Set `LEGAL_CONTACT_EMAIL`
+  on EC2.
+- Calendar Phase 6: filters by product (`cf_product`, ≤5, `shared/products.ts MAX_FILTER_PRODUCTS`, sibling variants
+  match; GIN index on productIds) and by agent stage (`cf_stage`); Month cards show the stage, product on hover; list
+  rows/popover show both; a day's popover "Create with agents" presets the first day (tomorrow..60 days, UTC); a
+  campaign-filtered calendar presets the campaign; "Create posts with AI" on /social rows (Meta, Instagram, Pinterest,
+  Threads only). Month view starts the Content workflow panel collapsed (own remembered state).
+- Publishing to the planned account: autoPublish uses `ContentItem.connectionId` exactly (no fallback); draft-only
+  workflow posts (workflowId set, connectionId null, start ≠ "brief") never auto-publish; schedule dialog preselects
+  the planned account (`plannedConnectionId` on the detail).
+- Workflow card: "Try again" for a failed step (price shown when paid), "Past workflows" list (latest 20).
+- Fixes: plain sentences for every bad field on New post; Approve disabled for a draft's own author with the reason;
+  hydration — `useJob` returns null while hydrating, and the shell layout wraps AssistantProvider/TopBar in fragments
+  (React 19.2 replay drops sibling position; not reproducible on demand — watch for "attribute mismatch").
+- Four-lens review fixes: a superseded YouTube runner can't settle a resumed upload; paid unwritten stories stay out of
+  brief starts; a refunded paid Brief writer retry is charged; workflow-held ideas are released on approval/cancel;
+  YouTube tokens refresh mid-upload; fewer member reads.
+
+**Open for the owner:**
+- Push + deploy (EC2): apply the two new migrations before the server starts; then the older Friday steps (crm flag for
+  B&C, `reset:shopify-orders`).
+- Decide: start day in the brand's time zone vs UTC; double credits (single Planner run 5 + Write the briefs 5 vs
+  Create with agents 5); Pinterest planned board following the scheduled board.
+- Campaign preset is only partly honoured (Planner: live campaigns in its 30-day window, ≤2 campaign posts; Scout
+  ignores it).
+
+**Next (from the brief-vs-code audit, in order):** edit rows at REVIEW_PLAN; Phase 5 product checks + 2-rewrite cap
+(owner answer 4); owner answer 6 (disconnected channel badge/notification); preferred days/times; per-post timeline
+(AgentEvent index); Phase 8 Analyst notes into Scout/Planner. Listing status for past workflows is the stored status
+("Started" for running ones) — compute it server-side later.
+
+**Test assets:** Playwright specs in web `e2e/` (calendar, workflow, youtube, legal, legal-more, phase6 pending merge)
+read `E2E_CALENDAR_BRAND`, `E2E_YT_BRAND`, `E2E_YT_REEL`, `E2E_WORKFLOW_BRAND`, `E2E_EMPTY_BRAND`,
+`PLAYWRIGHT_BASE_URL`. A local fake S3 is in `Desktop\sma-e2e\fake-s3.mjs`. The PC blue-screens under load (see
+memory "PC crashes"): after a crash check `.git` indexes, NUL-filled files, and `apps/web/.next/cache/images`.
