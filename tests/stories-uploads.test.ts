@@ -118,7 +118,7 @@ describe("verifying an upload", () => {
     expect(m.put.mock.calls[0][2]).toBe("image/jpeg");
     expect(m.delMedia).toHaveBeenCalledWith("w1/b1/uploads/a.jpg");
     expect(m.update.mock.calls[0][0].data).toMatchObject({ status: "VERIFIED", width: 64, height: 48 });
-    expect(m.updateMany.mock.calls[0][0]).toEqual({ where: { id: "up1", workspaceId: "w1", brandId: "b1", status: "PENDING" }, data: { status: "REJECTED", reason: "checking" } });
+    expect(m.updateMany.mock.calls[0][0]).toEqual({ where: { id: "up1", workspaceId: "w1", brandId: "b1", status: "PENDING", kind: { in: ["photo", "video"] } }, data: { status: "REJECTED", reason: "checking" } });
   });
 
   it("rejects an object bigger than announced, and stores a PNG disguised as .jpg under .png", async () => {

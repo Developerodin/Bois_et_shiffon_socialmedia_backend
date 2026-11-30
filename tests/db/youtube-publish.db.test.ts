@@ -14,7 +14,11 @@ vi.mock("@/server/storage/media", async (orig) => ({
 
 import { prisma } from "@/server/db/prisma";
 import { encryptCredentials } from "@/server/crypto/credentials";
-import { executePublication, packageHash, PublishingError, releaseState, schedulePublication } from "@/server/services/publishing";
+import { decryptCredentials } from "@/server/crypto/credentials";
+import { RETRY } from "@/server/integrations/youtube";
+import { executePublication, onPublishJobLost, packageHash, PublishingError, releaseState, schedulePublication, YOUTUBE_RESUMES } from "@/server/services/publishing";
+
+RETRY.waitsMs = [0, 0, 0];
 
 /** A YouTube post from approval to the channel, against a real database, with Google and storage stubbed. */
 let ws: string;
@@ -127,5 +131,80 @@ describe("publishing a YouTube post", () => {
     const state = await releaseState(scope(), itemId, new Set(["publish.execute"]));
     expect(state).toMatchObject({ videoUrl: `https://signed.example/${ws}/${brand}/clip.mp4`, requirements: { provider: "YOUTUBE", needsVideo: false, maxImages: 0 } });
     expect(state.accounts).toEqual([{ id: conn, displayName: "Bois" }]);
+  });
+});
+
+const SESSION = "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=u1";
+/** An attempt as a crash leaves it: PUBLISHING, its job gone, with (or without) its kept session. */
+async function lostMidway(youtube?: { resumes: number }) {
+  const itemId = await approvedPost();
+  const a = await schedule(itemId);
+  await prisma.publicationAttempt.update({
+    where: { id: a.id },
+    data: { status: "PUBLISHING", target: { ...(a.target as object), ...(youtube ? { youtube: { session: encryptCredentials(SESSION), resumes: youtube.resumes } } : {}) } },
+  });
+  return { itemId, attemptId: a.id };
+}
+const resumeJobs = (attemptId: string) => prisma.job.findMany({ where: { type: "content.publish", payload: { path: ["attemptId"], equals: attemptId }, idempotencyKey: { contains: ":resume:" } } });
+
+describe("a YouTube upload whose job is lost midway", () => {
+  it("keeps its session on the attempt, encrypted, before sending a byte", async () => {
+    const itemId = await approvedPost();
+    const a = await schedule(itemId);
+    let kept: unknown = null;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") return new Response("{}", { status: 200, headers: { location: SESSION } });
+      kept ??= (await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).target;
+      return new Response(JSON.stringify({ id: "v" }), { status: 200 });
+    }));
+    await executePublication({ attemptId: a.id });
+    const y = (kept as { youtube: { session: string; resumes: number } }).youtube;
+    expect(y.resumes).toBe(0);
+    expect(y.session).not.toContain("googleapis");
+    expect(decryptCredentials<string>(y.session)).toBe(SESSION);
+  });
+
+  it("is picked up again once, from where YouTube stopped, and published from the same session", async () => {
+    const { itemId, attemptId } = await lostMidway({ resumes: 0 });
+    await onPublishJobLost({ attemptId });
+    await onPublishJobLost({ attemptId }); // the loss handled twice: still one pick-up
+    const jobs = await resumeJobs(attemptId);
+    expect(jobs.map((j) => j.payload)).toEqual([{ attemptId, resume: 1 }]);
+    const calls: { method?: string; range: string | null }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit = {}) => {
+      calls.push({ method: init.method, range: new Headers(init.headers).get("content-range") });
+      if (new Headers(init.headers).get("content-range") === "bytes */20") return new Response(null, { status: 308, headers: { range: "bytes=0-9" } });
+      return new Response(JSON.stringify({ id: "resumed" }), { status: 200 });
+    }));
+    await executePublication({ attemptId, resume: 1 });
+    expect(calls).toEqual([{ method: "PUT", range: "bytes */20" }, { method: "PUT", range: "bytes 10-19/20" }]); // no new upload
+    expect(store.reads).toEqual([[10, 20]]);
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "PUBLISHED", externalId: "resumed" });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("PUBLISHED");
+    // A stale pick-up of the same loss does nothing.
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("must not be called"); }));
+    await executePublication({ attemptId, resume: 1 });
+  });
+
+  it("whose session can't be asked is left for a person to check", async () => {
+    const { attemptId } = await lostMidway({ resumes: 0 });
+    await onPublishJobLost({ attemptId });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    await executePublication({ attemptId, resume: 1 });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "PENDING_VERIFY" });
+  });
+
+  it("past its pick-ups, is left for a person to check", async () => {
+    const { attemptId } = await lostMidway({ resumes: YOUTUBE_RESUMES });
+    await onPublishJobLost({ attemptId, resume: YOUTUBE_RESUMES }); // the last pick-up was lost too
+    expect(await resumeJobs(attemptId)).toEqual([]);
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "PENDING_VERIFY" });
+  });
+
+  it("lost before its session was kept sent nothing: failed, and the post can go again", async () => {
+    const { itemId, attemptId } = await lostMidway();
+    await onPublishJobLost({ attemptId });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attemptId } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/Nothing was posted/) });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
   });
 });

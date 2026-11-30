@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PUBLISHERS, PublishRefused, type PostPayload } from "@/server/integrations/publishers";
 import { ProviderError } from "@/server/integrations/providers";
-import { CHUNK_BYTES, uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
+import { CHUNK_BYTES, RETRY, uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
+RETRY.waitsMs = [0, 0, 0]; // no real waits between retries here
 afterEach(() => vi.unstubAllGlobals());
 
 const SESSION = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=xyz";
@@ -132,6 +133,78 @@ describe("YouTube upload", () => {
     const calls = youtube([json({ id: "v" })]);
     await uploadVideo(upload({ description: "a".repeat(4995) }), "tok");
     expect(JSON.parse(calls[0].body as string).snippet.description).toBe("a".repeat(4995));
+  });
+});
+
+describe("YouTube upload: long files, blips and a job lost midway", () => {
+  it("sends a 2 GB file as 256 chunks, checking the attempt before each", async () => {
+    const total = 256 * CHUNK_BYTES;
+    const block = new Uint8Array(CHUNK_BYTES);
+    let reads = 0;
+    const video = { bytes: total, contentType: "video/mp4", read: async (s: number, e: number) => (reads++, block.subarray(0, e - s)) };
+    let at = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit = {}) => {
+      if (init.method === "POST") return json({}, 200, { location: SESSION });
+      at += CHUNK_BYTES;
+      return at >= total ? json({ id: "long" }) : incomplete(at - 1);
+    }));
+    const keepGoing = vi.fn(async () => {});
+    await expect(uploadVideo(upload({ video, short: false }), "tok", keepGoing)).resolves.toMatchObject({ externalId: "long" });
+    expect(keepGoing).toHaveBeenCalledTimes(256);
+    expect(reads).toBe(256);
+  });
+
+  it("keeps the session before the first byte, and sends nothing when it can't be kept", async () => {
+    const order: string[] = [];
+    const calls = youtube([json({ id: "v" })]);
+    await uploadVideo(upload({ session: { save: async (url) => void order.push(`save ${url}`) } }), "tok");
+    expect(order).toEqual([`save ${SESSION}`]);
+    expect(calls.map((c) => c.method)).toEqual(["POST", "PUT"]);
+    const refused = youtube([json({ id: "v" })]);
+    await expect(uploadVideo(upload({ session: { save: async () => { throw new Error("stopped"); } } }), "tok")).rejects.toThrow("stopped");
+    expect(refused.map((c) => c.method)).toEqual(["POST"]);
+  });
+
+  it("picks a kept session up where YouTube stopped, never starting a second upload", async () => {
+    const v = bytes(CHUNK_BYTES * 2 + 1);
+    const calls = youtube([incomplete(CHUNK_BYTES - 1), incomplete(CHUNK_BYTES * 2 - 1), json({ id: "same" })]);
+    await expect(uploadVideo(upload({ video: v.video, session: { resumeFrom: SESSION } }), "tok")).resolves.toMatchObject({ externalId: "same" });
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(calls.map((c) => c.headers.get("content-range"))).toEqual([
+      `bytes */${CHUNK_BYTES * 2 + 1}`,
+      `bytes ${CHUNK_BYTES}-${CHUNK_BYTES * 2 - 1}/${CHUNK_BYTES * 2 + 1}`,
+      `bytes ${CHUNK_BYTES * 2}-${CHUNK_BYTES * 2}/${CHUNK_BYTES * 2 + 1}`,
+    ]);
+  });
+
+  it("a kept session that already finished is published without sending anything", async () => {
+    const calls = youtube([json({ id: "done-before" }, 200)]);
+    await expect(uploadVideo(upload({ session: { resumeFrom: SESSION } }), "tok")).resolves.toMatchObject({ externalId: "done-before" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a kept session that can't be asked is unknown, never 'nothing posted'", async () => {
+    youtube([json({}, 404), json({}, 404), json({}, 404), json({}, 404)]);
+    const e = await uploadVideo(upload({ session: { resumeFrom: SESSION } }), "tok").catch((x) => x);
+    expect(e).toBeInstanceOf(ProviderError);
+    expect(e).not.toBeInstanceOf(PublishRefused);
+    await expect(uploadVideo(upload({ session: { resumeFrom: "https://evil.example/u" } }), "tok")).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it("rides out a blip: a 503 whose status can't be read at first, then can", async () => {
+    const v = bytes(CHUNK_BYTES + 1);
+    youtube([json({}, 503), new Error("reset"), incomplete(CHUNK_BYTES - 1), json({ id: "ok" })]);
+    await expect(uploadVideo(upload({ video: v.video }), "tok")).resolves.toMatchObject({ externalId: "ok" });
+  });
+
+  it("reads a chunk again when storage fails once", async () => {
+    let n = 0;
+    const video = { bytes: 10, contentType: "video/mp4", read: async (s: number, e: number) => {
+      if (n++ === 0) throw new Error("storage blip");
+      return new Uint8Array(e - s);
+    } };
+    youtube([json({ id: "ok" })]);
+    await expect(uploadVideo(upload({ video }), "tok")).resolves.toMatchObject({ externalId: "ok" });
   });
 });
 

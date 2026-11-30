@@ -24,6 +24,12 @@ const CHUNK_TIMEOUT_MS = 60_000; // under the minute of lease beforePublish insi
 const CALL_TIMEOUT_MS = 30_000;
 /** Rounds without progress (YouTube keeps answering 308 at the same offset) before giving up. */
 const MAX_STALLS = 3;
+/**
+ * Waits before asking again after a chunk got no answer or a 5xx, and before re-reading a chunk storage didn't give.
+ * A 2 GB upload is ~240 chunks: one network blip mustn't throw away the rest. A field so the tests can zero it.
+ */
+export const RETRY = { waitsMs: [2_000, 5_000, 15_000] };
+const sleep = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 
 export type YouTubeVideo = { bytes: number; contentType: string; read(start: number, end: number): Promise<Uint8Array<ArrayBuffer>> };
 export type YouTubeUpload = {
@@ -36,6 +42,11 @@ export type YouTubeUpload = {
   /** status.containsSyntheticMedia: the video shows an AI presenter or speaks with a cloned voice. */
   syntheticMedia: boolean;
   video: YouTubeVideo;
+  /**
+   * The resumable session: `save` keeps a new one before the first chunk (a job lost midway picks it up again);
+   * `resumeFrom` goes on with a kept one instead of starting a new upload (so it can only make the one video).
+   */
+  session?: { save?: (url: string) => Promise<void>; resumeFrom?: string };
 };
 
 type ApiError = { error?: { code?: number; message?: string; errors?: { reason?: string; message?: string }[] } };
@@ -97,26 +108,8 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
   if (!(total > 0)) throw new PublishRefused(`The video file is empty. ${NOTHING}`);
   const auth = { authorization: `Bearer ${token}` };
 
-  let start: Response;
-  try {
-    start = await fetch(`${START}?${new URLSearchParams({ uploadType: "resumable", part: "snippet,status" })}`, {
-      method: "POST",
-      headers: { ...auth, "content-type": "application/json; charset=UTF-8", "x-upload-content-length": String(total), "x-upload-content-type": u.video.contentType },
-      body: JSON.stringify({
-        snippet: { title: u.title, description: describe(u), tags: u.tags, categoryId: "22" }, // 22: People & Blogs, YouTube's default
-        status: { privacyStatus: u.privacy, selfDeclaredMadeForKids: u.madeForKids, containsSyntheticMedia: u.syntheticMedia },
-      }),
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
-  } catch (e) {
-    throw new PublishRefused(`Couldn't reach YouTube (${e instanceof Error ? e.message : "network error"}). ${NOTHING} Try again.`);
-  }
-  if (start.status >= 400 && start.status < 500) throw await refusal(start);
-  if (!start.ok) throw new PublishRefused(`YouTube didn't start the upload (${start.status}). ${NOTHING} Try again.`);
-  const session = sessionUrl(start.headers.get("location"));
-
   /** How far the session got: a finished upload's answer, or the next offset; null when it can't say. */
-  const status = async (): Promise<Response | number | null> => {
+  const status = async (session: string): Promise<Response | number | null> => {
     try {
       const r = await fetch(session, { method: "PUT", headers: { ...auth, "content-range": `bytes */${total}`, "content-length": "0" }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
       if (r.status === 200 || r.status === 201) return r;
@@ -126,19 +119,46 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
       return null;
     }
   };
+  /** status(), asked again after each wait while it can't say. */
+  const statusPatiently = async (session: string) => {
+    let s = await status(session);
+    for (const ms of RETRY.waitsMs) {
+      if (s !== null) break;
+      await sleep(ms);
+      s = await status(session);
+    }
+    return s;
+  };
 
+  let session: string;
   let offset = 0;
+  if (u.session?.resumeFrom) {
+    // Picked up again after a lost job: the kept session says how far it got, or that the video is already up.
+    try {
+      session = sessionUrl(u.session.resumeFrom);
+    } catch {
+      throw new ProviderError("The kept YouTube upload isn't a YouTube address, so it may or may not be on the channel");
+    }
+    const s = await statusPatiently(session);
+    if (s instanceof Response) return done(s, u.short);
+    if (s === null) throw new ProviderError("The YouTube upload that stopped midway can't be reached any more, so it may or may not be on the channel");
+    offset = s;
+  } else {
+    session = await begin();
+    await u.session?.save?.(session);
+  }
   let stalls = 0;
   while (offset < total) {
     await keepGoing?.();
     const end = Math.min(offset + CHUNK_BYTES, total);
     const last = end === total;
-    let chunk: Uint8Array<ArrayBuffer>;
-    try {
-      chunk = await u.video.read(offset, end);
-    } catch {
-      throw new PublishRefused(`Couldn't read the video from storage. ${NOTHING} Try again.`);
+    let chunk: Uint8Array<ArrayBuffer> | null = null;
+    for (const ms of [0, ...RETRY.waitsMs]) {
+      await sleep(ms);
+      chunk = await u.video.read(offset, end).catch(() => null);
+      if (chunk) break;
     }
+    if (!chunk) throw new PublishRefused(`Couldn't read the video from storage. ${NOTHING} Try again.`);
     let res: Response | null = null;
     try {
       res = await fetch(session, {
@@ -155,8 +175,8 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
     let next: number;
     if (res?.status === 308) next = nextOffset(res);
     else {
-      // A 5xx or no answer: ask the session how far it got.
-      const s = await status();
+      // A 5xx or no answer: ask the session how far it got, patiently.
+      const s = await statusPatiently(session);
       if (s instanceof Response) return done(s, u.short);
       if (s === null) {
         if (last) throw new ProviderError("YouTube didn't answer the end of the upload, so it may or may not be on the channel");
@@ -169,7 +189,28 @@ export async function uploadVideo(u: YouTubeUpload, token: string, keepGoing?: (
     offset = next;
   }
   // YouTube kept every byte but never answered with the video: ask once more.
-  const s = await status();
+  const s = await statusPatiently(session);
   if (s instanceof Response) return done(s, u.short);
   throw new ProviderError("YouTube has the whole file but didn't confirm the video");
+
+  /** A new resumable session (nothing exists on the channel yet). */
+  async function begin(): Promise<string> {
+    let start: Response;
+    try {
+      start = await fetch(`${START}?${new URLSearchParams({ uploadType: "resumable", part: "snippet,status" })}`, {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json; charset=UTF-8", "x-upload-content-length": String(total), "x-upload-content-type": u.video.contentType },
+        body: JSON.stringify({
+          snippet: { title: u.title, description: describe(u), tags: u.tags, categoryId: "22" }, // 22: People & Blogs, YouTube's default
+          status: { privacyStatus: u.privacy, selfDeclaredMadeForKids: u.madeForKids, containsSyntheticMedia: u.syntheticMedia },
+        }),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+    } catch (e) {
+      throw new PublishRefused(`Couldn't reach YouTube (${e instanceof Error ? e.message : "network error"}). ${NOTHING} Try again.`);
+    }
+    if (start.status >= 400 && start.status < 500) throw await refusal(start);
+    if (!start.ok) throw new PublishRefused(`YouTube didn't start the upload (${start.status}). ${NOTHING} Try again.`);
+    return sessionUrl(start.headers.get("location"));
+  }
 }
