@@ -2323,3 +2323,40 @@ timing-flaky `tests/crawl.test.ts`):**
 read `E2E_CALENDAR_BRAND`, `E2E_YT_BRAND`, `E2E_YT_REEL`, `E2E_WORKFLOW_BRAND`, `E2E_EMPTY_BRAND`,
 `PLAYWRIGHT_BASE_URL`. A local fake S3 is in `Desktop\sma-e2e\fake-s3.mjs`. The PC blue-screens under load (see
 memory "PC crashes"): after a crash check `.git` indexes, NUL-filled files, and `apps/web/.next/cache/images`.
+
+## Late 2026-11-30 (17:30 IST): after the end-of-day note
+
+**State:** server `main` df76334 (73 ahead of origin), web `main` f863777 (87 ahead). NOT pushed. Dev DB has two more
+migrations (owner OK): `20261130600000_notification_workflow_kind` (NotificationKind WORKFLOW) and
+`20261130600100_notification_workflow` (Notification.workflowId FK cascade + index, Notification.data jsonb). On EC2 apply
+all of today's migrations before the server starts. Shared hash 424e6b6a… (mobile's copy is behind on purpose).
+
+**Merged since the end-of-day note (each four-lens reviewed; full unit suites green except the date-bound
+`content-owner.test.ts`):**
+- Second-review and tester fixes: draft-only explicit on workflow targets (`WorkflowTarget.draftOnly`); ideas held by a
+  workflow can't be planned elsewhere (Planner + drawer); a cancelled workflow gives its planned ideas back; Try again
+  targets the step the server will run; Past workflows shows live status + post counts (`derive()` shared by
+  `workflowStatus`/`listWorkflows`); YouTube upload rides out a token-read blip; lost-job race picked up; refund line only
+  when refunded; Month cards show the stage first (short forms on narrow cells), filter row fits at 1440, no "Create with
+  agents" on the person's own today, one 24-h time format.
+- Background workflow experience (owner brief, cut to core for the 17:50 stop):
+  - Workflow dialog redesign: five-stage timeline from real data ("Stage N of M", progress = stages done, 100 % only at
+    DONE), breathing sparkles + spinner (off under reduced motion), "Waiting for your approval" at gates, "Continue in
+    background" primary, Cancel separate + confirmed; Escape/X/outside-click never cancel (checked live: zero PATCHes).
+    `?workflow=<id>` on /calendar and /social reopens it.
+  - Header activity indicator beside the bell: "N workflows running · N waiting for your approval", panel of active +
+    recent workflows with "View workflow →". Polls the shared `content-workflows` list (5 s while running, 60 s idle).
+  - Workflow notifications in the bell (persisted, deduped `WORKFLOW:<user>:<workflow>:<event>:<newest run>`): ideas /
+    plan / briefs ready, drafts ready, drafts need attention, step failed, needs attention, cancelled by someone else.
+    Emitted by the engine after a run settles (never throws). Marking a WORKFLOW group read requires its workflowId.
+
+**Left from the background-workflow brief:** "workflow started" toast and "completed" summary notices; browser push
+(optional, not built); per-row agent + "Stage n of m" in the activity panel (needs the list to send stages); the 390 px
+header has one tool too many when the indicator shows; a Playwright pass over the new dialog/indicator/bell together.
+Reviewer LATER items: bell unread groups now one per workflow (comment in `notifications/list.ts` outdated);
+`notifyWorkflowSettled` costs 4–8 queries per run end; possible wrong "failed" notice with parallel Creator rounds;
+`lib/workflow-progress.ts WAITING_FOR` mirrors the server's mapping by hand.
+
+**Test folders kept:** `Desktop\sma-t2` (env with mock AI, seed `seed/seed-t2.sql`, branch `e2e-final` with
+`phase6.spec` + stale-spec fixes, NOT merged; a patch for the new Month card markup is in the session scratchpad
+`phase6-spec-patch.diff`) and `Desktop\sma-e2e` (fake S3). Docker test DBs from today can be dropped.
