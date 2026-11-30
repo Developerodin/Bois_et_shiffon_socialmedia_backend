@@ -4,7 +4,8 @@
  * Every field beyond these is refused, so a later phase adds fields without breaking older clients; the fields added
  * since are optional.
  */
-export const WORKFLOW_SOURCES = ["web-ideas", "web-wizard", "mobile", "automation"] as const;
+/** web-chain: the web's "Run the chain" on posts already planned or briefed (start "brief"). */
+export const WORKFLOW_SOURCES = ["web-ideas", "web-wizard", "web-chain", "mobile", "automation"] as const;
 /** manual: the posts feature only the chosen products. catalogue: the Brief writer picks from the catalogue, as today.
  * none: brand posts with no product. scout: Scout recommends products from the catalogue for each idea (an idea may
  * have none: brand first), and the person keeps, removes or replaces them when approving the ideas. */
@@ -42,8 +43,12 @@ export type StartWorkflowRequest = {
   requestId: string;
   source: WorkflowSource;
   /** "planner" (default): plan the shortlisted or chosen ideas. "scout": Scout finds ideas first, which a person
-   * approves (REVIEW_IDEAS) before the Planner runs; no ideaIds then. productMode "scout" needs it. */
-  start?: "planner" | "scout";
+   * approves (REVIEW_IDEAS) before the Planner runs; no ideaIds then. productMode "scout" needs it. "brief": carry on
+   * the brand's posts already planned or briefed outside any workflow (at most MAX_WORKFLOW_POSTS, oldest date
+   * first): the Brief writer briefs those waiting for one, then the briefs wait for approval (REVIEW_BRIEFS; at once
+   * when all are briefed). It takes productMode "catalogue" and no targets, products, ideas, campaign or schedule. */
+  start?: "planner" | "scout" | "brief";
+  /** At least one, except with start "brief" (none: the server stores the claimed posts' channels). */
   targets: WorkflowTarget[];
   productMode: WorkflowProductMode;
   /** Required (at least one) in manual mode; refused in the other modes. */

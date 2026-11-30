@@ -14,8 +14,9 @@ import type { WorkflowProductMode, WorkflowSchedule, WorkflowSource } from "@/sh
 export type WorkflowInput = {
   requestId: string;
   source: WorkflowSource;
-  /** Absent on workflows stored before Scout could start one: "planner". */
-  start?: "planner" | "scout";
+  /** Absent on workflows stored before Scout could start one: "planner". "brief": it carries on posts planned
+   * outside a workflow (its targets are those posts' channels, for the scope line only). */
+  start?: "planner" | "scout" | "brief";
   targets: { channel: ContentChannel; connectionId: string | null }[];
   productMode: WorkflowProductMode;
   productIds: string[];
