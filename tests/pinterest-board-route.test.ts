@@ -53,6 +53,7 @@ describe("POST pinterest/boards", () => {
     [new PublishRefused("401 Authentication failed"), 409, /reconnect/],
     [new PublishRefused("429 slow down"), 429, /busy/],
     [new PublishRefused("403 Apps with Trial access may not create boards"), 422, /^Pinterest refused the board: Apps with Trial access/],
+    [new PublishRefused("403 Apps with Trial access may not create boards", { status: 403, body: { code: 29, message: "Apps with Trial access may not create boards" } }), 422, /^Pinterest hasn't approved this app for live use yet \(Trial access\)/],
     [new ProviderError("503 platform error"), 502, /may have been made/],
     [new Error("The operation was aborted due to timeout"), 502, /may have been made/],
   ])("maps %s", async (err, status, detail) => {

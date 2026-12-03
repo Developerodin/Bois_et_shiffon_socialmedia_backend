@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPinterestBoard, pinterestBoards, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
+import { createPinterestBoard, pinterestBoards, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -99,6 +99,61 @@ describe("Pinterest calls", () => {
 
   it("a refused board is a PublishRefused with Pinterest's message", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: 29, message: "Apps with Trial access may not create boards" }), { status: 403 })));
-    await expect(createPinterestBoard("tok", { name: "K", privacy: "PUBLIC" })).rejects.toThrow(new PublishRefused("403 Apps with Trial access may not create boards"));
+    await expect(createPinterestBoard("tok", { name: "K", privacy: "PUBLIC" })).rejects.toThrow(expect.objectContaining({ message: "403 Apps with Trial access may not create boards", constructor: PublishRefused }));
+  });
+});
+
+describe("refusals that need a person (refusalKind)", () => {
+  const graph = (status: number, error: object) => vi.fn(async () => new Response(JSON.stringify({ error }), { status }));
+  const post = { text: "hi", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null };
+  const refusal = async (provider: "META" | "THREADS" | "PINTEREST", f: ReturnType<typeof vi.fn>) => {
+    vi.stubGlobal("fetch", f);
+    const e = await PUBLISHERS[provider]!({ ...post, imageUrl: "https://x/a.jpg", boardId: "b1" }, { id: "acct", token: "t" }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(PublishRefused);
+    return refusalKind(provider, e);
+  };
+
+  it.each([
+    ["Meta's app/user refusal (400, code 200 OAuthException)", 400, { message: "(#200) Cannot call API for app 1234 on behalf of user 5678", type: "OAuthException", code: 200 }, "app-access"],
+    ["the same wording with no code", 400, { message: "Cannot call API for app 1234 on behalf of user 5678" }, "app-access"],
+    ["an expired or revoked token (190)", 400, { message: "Error validating access token", type: "OAuthException", code: 190 }, "expired"],
+    ["an expired session (102)", 400, { message: "Session key invalid", code: 102 }, "expired"],
+    ["HTTP 401", 401, { message: "Unauthorized" }, "expired"],
+    ["an app that isn't active (any code)", 400, { message: "App not active: This app is not currently accessible", code: 190 }, "app-inactive"],
+  ])("%s", async (_name, status, error, kind) => {
+    expect(await refusal("META", graph(status as number, error as object))).toBe(kind);
+  });
+
+  it("Threads shares the rule", async () => {
+    expect(await refusal("THREADS", graph(400, { message: "(#200) Cannot call API for app 1 on behalf of user 2", type: "OAuthException", code: 200 }))).toBe("app-access");
+  });
+
+  it.each([
+    ["a missing permission (10)", { message: "(#10) Application does not have permission for this action", type: "OAuthException", code: 10 }],
+    ["a bad parameter (100)", { message: "(#100) Invalid parameter", type: "OAuthException", code: 100 }],
+    ["code 200 of another type", { message: "(#200) Something", type: "GraphMethodException", code: 200 }],
+    ["a per-post permission refusal (200 OAuthException)", { message: "(#200) Subject does not have permission to post videos on this target", type: "OAuthException", code: 200 }],
+    ["a missing publish permission (200 OAuthException)", { message: "(#200) The user hasn't authorized the application to perform this action", type: "OAuthException", code: 200 }],
+    ["another permission-family code (230)", { message: "(#230) Requires pages_manage_posts", type: "OAuthException", code: 230 }],
+  ])("%s is a plain refusal", async (_name, error) => {
+    expect(await refusal("META", graph(400, error))).toBeNull();
+  });
+
+  it("Pinterest's Trial access refusal is its own kind; other Pinterest refusals aren't", async () => {
+    const pin = (status: number, message: string) => vi.fn(async () => new Response(JSON.stringify({ code: 29, message }), { status }));
+    expect(await refusal("PINTEREST", pin(403, "Apps with Trial access may not create Pins in production. Please request Standard access."))).toBe("pinterest-trial");
+    expect(await refusal("PINTEREST", pin(403, "You do not have permission to pin to this board"))).toBeNull();
+    expect(await refusal("PINTEREST", pin(400, "Apps with Trial access may not create Pins in production."))).toBeNull();
+  });
+
+  it("keeps the old message shape for the callers that read it", async () => {
+    vi.stubGlobal("fetch", graph(400, { message: "(#200) Cannot call API for app 1 on behalf of user 2", code: 200, type: "OAuthException" }));
+    await expect(PUBLISHERS.META!(post, { id: "p", token: "t" })).rejects.toThrow("400 (#200) Cannot call API for app 1 on behalf of user 2");
+  });
+
+  it("a refusal with no platform answer, or another error, has no kind", () => {
+    expect(refusalKind("META", new PublishRefused("401 YouTube rejected the access"))).toBeNull();
+    expect(refusalKind("META", new Error("boom"))).toBeNull();
+    expect(refusalKind("YOUTUBE", new PublishRefused("401 x", { status: 401, body: {} }))).toBeNull();
   });
 });

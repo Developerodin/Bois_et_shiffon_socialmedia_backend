@@ -9,6 +9,7 @@ import { PROVIDERS, ProviderError, providerConfig, type ConnectedAccount, type O
 import { postedCount, storyTargetOf } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
+import { scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
 
@@ -117,7 +118,8 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   provider: c.provider,
   displayName: c.displayName,
   status: c.status,
-  lastError: c.lastError,
+  // Meta's ids and links masked, for reasons stored before refusals were worded (publish-refusal's scrubRefusal).
+  lastError: c.lastError === null ? null : scrubRefusal(c.provider, c.lastError),
   tokenExpiresAt: c.tokenExpiresAt?.toISOString() ?? null,
   connectedAt: c.createdAt.toISOString(),
   // A Shopify store read through the Catalog MCP: products only, no orders.
