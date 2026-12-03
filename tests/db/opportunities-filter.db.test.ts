@@ -47,7 +47,7 @@ beforeAll(async () => {
   const batch = new Date("2026-11-01T10:00:00.000Z");
   const data = Array.from({ length: 130 }, (_, i) => ({
     workspaceId: ws, brandId: brand, dedupeKey: `k${i}`, title: `Idea ${i}`, summary: "s", angle: "a", reason: "r", decision: "RECOMMEND" as const,
-    channels: COMBOS[i % COMBOS.length], status: STATUSES[i % STATUSES.length], score: i < 110 ? 50 : i, createdAt: i < 110 ? batch : new Date(batch.getTime() + i * 1000),
+    channels: COMBOS[i % COMBOS.length], status: STATUSES[i % STATUSES.length], score: i < 110 ? 50 : i - 30, createdAt: i < 110 ? batch : new Date(batch.getTime() + i * 1000),
   }));
   await prisma.opportunity.createMany({ data });
   seeded.push(...(await prisma.opportunity.findMany({ where: { brandId: brand }, select: { id: true, status: true, channels: true } })));
@@ -97,7 +97,7 @@ describe("GET opportunities without paging parameters", () => {
     expect(status).toBe(200);
     expect(Object.keys(body)).toEqual(["opportunities"]);
     expect(body.opportunities).toHaveLength(100);
-    expect(body.opportunities[0].score).toBe(129);
+    expect(body.opportunities[0].score).toBe(99);
     expect(body.opportunities.every((o) => typeof o.inWorkflow === "boolean")).toBe(true);
   });
 });
