@@ -95,7 +95,7 @@ export function pageUrl(raw: string): string {
  * ponytail: a fixed list; a brand whose site is on another shared host would allow that whole host. Add it here.
  */
 const SHARED_HOSTS = [
-  "linktr.ee", "facebook.com", "fb.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net",
+  "linktr.ee", "facebook.com", "fb.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net", "threads.com",
   "linkedin.com", "etsy.com", "sites.google.com", "google.com", "g.page", "beacons.ai", "linkin.bio", "wa.me", "whatsapp.com", "bit.ly",
 ];
 const SHARED_FAMILIES = /(^|\.)(pinterest|amazon|ebay)\.[a-z.]+$/;

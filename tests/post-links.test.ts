@@ -63,7 +63,7 @@ describe("linkVerdict", () => {
     expect(a.productKeys).toEqual(["brand.fr/products/oak"]);
   });
   it("a website on a shared platform allows no own-site link (only the brand's store pages)", () => {
-    for (const w of ["https://linktr.ee/brand", "https://www.instagram.com/brand", "https://www.etsy.com/shop/brand", "https://www.pinterest.fr/brand", "https://www.amazon.co.uk/stores/brand", "https://sites.google.com/view/brand", "https://wa.me/33600000000", "https://www.ebay.com/str/brand", "https://beacons.ai/brand", "https://linkin.bio/brand", "https://x.com/brand", "https://m.facebook.com/brand"]) {
+    for (const w of ["https://linktr.ee/brand", "https://www.instagram.com/brand", "https://www.etsy.com/shop/brand", "https://www.pinterest.fr/brand", "https://www.amazon.co.uk/stores/brand", "https://sites.google.com/view/brand", "https://wa.me/33600000000", "https://www.ebay.com/str/brand", "https://beacons.ai/brand", "https://linkin.bio/brand", "https://x.com/brand", "https://m.facebook.com/brand", "https://www.threads.com/@brand"]) {
       expect(siteHostOf(w), w).toBeNull();
       expect(linkVerdict(w, linkAllowance(w, [])), w).toBe("refused");
     }
