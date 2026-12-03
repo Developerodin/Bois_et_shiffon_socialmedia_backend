@@ -143,8 +143,11 @@ describe("decide pinned to the draft shown", () => {
     await prisma.contentItem.update({ where: { id: item.id }, data: { status: "AWAITING_APPROVAL" } });
     expect((await decideAs(item.id, 2, { noAutoPublish: true })).status).toBe(200);
     await addVersion(item.id, 3);
-    const state = (await (await view(new Request("http://x"), params(item.id))).json()) as { decisions: { verdict: string; version: number | null }[] };
+    const state = (await (await view(new Request("http://x"), params(item.id))).json()) as { decisions: { verdict: string; version: number | null }[]; latestVersion: number; latestPackageHash: string };
     expect(state.decisions.map((d) => [d.verdict, d.version])).toEqual([["APPROVED", 2], ["REJECTED", 1]]);
+    // The post view also names the latest draft's hash (the reel page approves from it).
+    const v3 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: item.id, version: 3 } });
+    expect(state).toMatchObject({ latestVersion: 3, latestPackageHash: packageHash(item, v3) });
   });
 });
 

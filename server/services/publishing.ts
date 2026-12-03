@@ -1448,6 +1448,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
   return {
     latestVersion: latest?.version ?? null,
+    // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
+    latestPackageHash: latest ? packageHash(item, latest) : null,
     byHand: item.byHand,
     postUrl: item.postUrl,
     // A Pinterest Pin's planned board (the schedule step starts on it); null when none is planned or for other channels.
