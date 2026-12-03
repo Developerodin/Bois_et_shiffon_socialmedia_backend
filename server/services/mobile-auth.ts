@@ -72,10 +72,30 @@ export async function verifyEmailCode(input: z.infer<typeof CodeInput>, request:
 export async function spendCode(email: string, code: string) {
   const attempts = await hitRateLimit(limitKey("mobile-verify:email", email), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
+  await underDailyWrongCap(dailyWrongKey("email", email));
   // Single use: the delete is the check, so two parallel submits can't both succeed.
   const used = await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email), token: hash(email, code), expires: { gt: new Date() } } });
-  if (used.count !== 1) throw new AccountFlowError("That code is wrong or has expired.", 400);
+  if (used.count !== 1) {
+    await countWrongCode(dailyWrongKey("email", email));
+    throw new AccountFlowError("That code is wrong or has expired.", 400);
+  }
 }
+
+/**
+ * Wrong codes per email or phone per day, on top of the 15-minute window: 8 tries every 15 minutes alone allows 768
+ * guesses a day. Only wrong codes count, so the owner's own sign-ins never use it up.
+ * ponytail: a stranger can spend someone's 20 and lock them out of code sign-in for a day; password and Google
+ * sign-in still work. Two guesses at the very same moment can each pass the check, so it may overrun by a few.
+ */
+const DAILY_WRONG_CODES = 20;
+const DAY_MS = 24 * 60 * 60_000;
+const dailyWrongKey = (kind: "email" | "phone", value: string) => limitKey(`code-wrong-day:${kind}`, value);
+async function underDailyWrongCap(key: string) {
+  // by = 0 reads the count without adding to it.
+  const { count } = await hitRateLimit(key, DAILY_WRONG_CODES, DAY_MS, 0);
+  if (count >= DAILY_WRONG_CODES) throw new AccountFlowError("Too many wrong codes today. Sign in another way, or try again tomorrow.", 429);
+}
+const countWrongCode = (key: string) => hitRateLimit(key, DAILY_WRONG_CODES, DAY_MS);
 
 /**
  * Email + password on the phone. Sign-in shares web's check (rate limits, timing, audit).
@@ -200,8 +220,12 @@ export async function sendPhoneCode({ phone }: z.infer<typeof PhoneInput>, reque
 export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeInput>, request: Request) {
   const attempts = await hitRateLimit(limitKey("mobile-sms-verify:phone", phone), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
+  await underDailyWrongCap(dailyWrongKey("phone", phone));
   const check = await twilioVerify("VerificationCheck", { To: phone, Code: code });
-  if (check?.status !== "approved") throw new AccountFlowError("That code is wrong or has expired.", 400);
+  if (check?.status !== "approved") {
+    await countWrongCode(dailyWrongKey("phone", phone));
+    throw new AccountFlowError("That code is wrong or has expired.", 400);
+  }
 
   const linked = await prisma.account.findUnique({ where: { provider_providerAccountId: { provider: "phone", providerAccountId: phone } }, include: { user: true } });
   if (!linked) {
