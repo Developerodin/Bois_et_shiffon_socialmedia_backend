@@ -1386,7 +1386,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds)) };
   const req = publishRequirements(item.channel);
   const accounts = req.provider
-    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, select: { id: true, displayName: true } })
+    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
   const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...dateEvents.flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
   const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } });
