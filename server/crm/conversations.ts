@@ -6,7 +6,8 @@ import { brandTimeZone, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { TX } from "@/server/services/publishing";
-import { CRM_LIMITS, MESSAGE_MEDIA, type ConversationDto, type ConversationMessageDto, type ConversationRow, type FollowUpState } from "@/shared";
+import { fromCursor, toCursor } from "@/server/tasks/cursor";
+import { CRM_LIMITS, MESSAGE_MEDIA, type ConversationDto, type ConversationMessageDto, type ConversationPage, type ConversationRow, type FollowUpState } from "@/shared";
 
 /**
  * Conversations and logged messages (plan 2026-11-27-crm, Task A5). inbox.read for everything; anything that sets or
@@ -224,4 +225,41 @@ export async function customerConversations(s: CrmScope, customerId: string, now
   const rows = await prisma.conversation.findMany({ where: { customerId, ...brandWhere(s) }, include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: 50 });
   const today = await brandToday(s, now);
   return rows.map((c) => toConversationRow(c, now, today));
+}
+
+/** A page of conversations is keyed on (lastMessageAt desc, id desc): the queue (follow-ups.ts) and the list below. */
+const Cursor = z.object({ at: z.string().datetime(), id: z.string() });
+/** The rows after `cursor` (none without one); a bad cursor is a 400. */
+export function afterCursor(cursor: string | undefined): Prisma.ConversationWhereInput[] {
+  if (!cursor) return [];
+  const after = fromCursor(Cursor, cursor);
+  return [{ OR: [{ lastMessageAt: { lt: new Date(after.at) } }, { lastMessageAt: new Date(after.at), id: { lt: after.id } }] }];
+}
+export const nextCursorOf = (c: { lastMessageAt: Date; id: string } | undefined, more: boolean) => (more && c ? toCursor({ at: c.lastMessageAt.toISOString(), id: c.id }) : null);
+
+export const ConversationListQuery = z.object({ customerId: id.optional(), q: z.string().max(100).optional(), cursor: z.string().max(400).optional() });
+
+/**
+ * The list's filter: this brand's conversations, a customer's (another brand's id finds none, the same answer as an
+ * unknown one) and/or a subject containing `q`. Only the subject is searched: matching contact details would give
+ * inbox.read the customer search that needs crm.manage, and message text has no index.
+ */
+export function conversationListWhere(s: { workspaceId: string; brandId: string }, query: z.infer<typeof ConversationListQuery>): Prisma.ConversationWhereInput {
+  const q = query.q?.trim();
+  if (q && q.length < CRM_LIMITS.searchMin) throw invalid(`Type at least ${CRM_LIMITS.searchMin} characters to search`, "crm.searchShort");
+  // Prisma's `contains` passes % and _ through to ILIKE: typed ones match themselves.
+  const subject = q ? { subject: { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const } } : {};
+  return { ...brandWhere(s), ...(query.customerId ? { customerId: query.customerId } : {}), ...subject, AND: afterCursor(query.cursor) };
+}
+
+/**
+ * Conversations, latest message first, 50 a page (inbox.read): a customer's, and/or by subject. The customer shows by
+ * name and id only, as on the queue. Not audited: the queue lists the same rows unaudited.
+ * ponytail: a subject search scans the brand's conversations (no trigram index); add one past ~50k per brand.
+ */
+export async function listConversations(s: CrmScope, query: z.infer<typeof ConversationListQuery>, now = new Date()): Promise<ConversationPage> {
+  const rows = await prisma.conversation.findMany({ where: conversationListWhere(s, query), include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: CRM_LIMITS.pageSize + 1 });
+  const page = rows.slice(0, CRM_LIMITS.pageSize);
+  const today = await brandToday(s, now);
+  return { conversations: page.map((c) => toConversationRow(c, now, today)), nextCursor: nextCursorOf(page.at(-1), rows.length > page.length) };
 }

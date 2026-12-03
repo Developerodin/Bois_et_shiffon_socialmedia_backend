@@ -1,11 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { brandWhere, type CrmScope } from "@/server/crm/common";
-import { brandToday, lockConversation, toConversationRow, withCustomer } from "@/server/crm/conversations";
+import { afterCursor, brandToday, lockConversation, nextCursorOf, toConversationRow, withCustomer } from "@/server/crm/conversations";
 import { FollowUpOwners, REPLY_AFTER_MS, syncFollowUp, WAITING_AFTER_MS } from "@/server/crm/follow-up-tasks";
 import { prisma } from "@/server/db/prisma";
 import { TX } from "@/server/services/publishing";
-import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { CRM_LIMITS, type ConversationRow, type FollowUpCounts, type FollowUpFilter } from "@/shared";
 
 /**
@@ -17,7 +16,6 @@ import { CRM_LIMITS, type ConversationRow, type FollowUpCounts, type FollowUpFil
  */
 export const FOLLOW_UP_FILTERS = ["open", "mine", "needsReply", "overdue", "waiting", "closed"] as const satisfies readonly FollowUpFilter[];
 export const QueueQuery = z.object({ filter: z.enum(FOLLOW_UP_FILTERS).default("open"), cursor: z.string().max(400).optional() });
-const Cursor = z.object({ at: z.string().datetime(), id: z.string() });
 
 /** The overdue rule (followUpState) as a filter: needs a reply for 24 h, waiting 7 days, or a next action passed. */
 function overdueWhere(now: Date, today: string): Prisma.ConversationWhereInput {
@@ -42,19 +40,14 @@ export async function listFollowUps(s: CrmScope, query: z.infer<typeof QueueQuer
     overdue: { ...open, ...overdueWhere(now, today) },
     closed: { closedAt: { not: null } },
   };
-  const after = query.cursor ? fromCursor(Cursor, query.cursor) : null;
   const rows = await prisma.conversation.findMany({
-    where: {
-      ...brandWhere(s),
-      AND: [by[query.filter], ...(after ? [{ OR: [{ lastMessageAt: { lt: new Date(after.at) } }, { lastMessageAt: new Date(after.at), id: { lt: after.id } }] }] : [])],
-    },
+    where: { ...brandWhere(s), AND: [by[query.filter], ...afterCursor(query.cursor)] },
     include: withCustomer,
     orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }],
     take: CRM_LIMITS.queuePage + 1,
   });
   const page = rows.slice(0, CRM_LIMITS.queuePage);
-  const last = page.at(-1);
-  return { conversations: page.map((c) => toConversationRow(c, now, today)), nextCursor: rows.length > page.length && last ? toCursor({ at: last.lastMessageAt.toISOString(), id: last.id }) : null };
+  return { conversations: page.map((c) => toConversationRow(c, now, today)), nextCursor: nextCursorOf(page.at(-1), rows.length > page.length) };
 }
 
 /** The Overview's counts for the viewer, in one query (performance review 5). */

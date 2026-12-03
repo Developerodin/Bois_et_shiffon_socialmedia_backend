@@ -9,10 +9,12 @@ import { GET as counts } from "@/app/api/v1/workspaces/[workspaceId]/brands/[bra
 import { GET as customers, POST as createCustomer } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/customers/route";
 import { POST as search } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/customers/search/route";
 import { GET as deals } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/deals/route";
-import { POST as createConversation } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/conversations/route";
+import { GET as listConversations, POST as createConversation } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/conversations/route";
 import { GET as conversation } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/conversations/[conversationId]/route";
 import { POST as draft } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/conversations/[conversationId]/draft/route";
 import { POST as erase } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/customers/[customerId]/erase/route";
+import { POST as createCompany } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/companies/route";
+import { POST as eraseCompany } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/crm/companies/[companyId]/erase/route";
 
 /** Plan 2026-11-27-crm: the CRM routes' permission gates and input errors, through the real brand guard. */
 let ws: string;
@@ -55,6 +57,13 @@ describe("CRM routes", () => {
     expect((await followUps(get("crm/follow-ups"), ctx())).status).toBe(200);
     expect((await counts(get("crm/follow-ups/counts"), ctx())).status).toBe(200);
     expect((await conversation(get(`crm/conversations/${conv}`), ctx({ conversationId: conv }))).status).toBe(200);
+    const listed = await listConversations(get(`crm/conversations?customerId=${cust}`), ctx());
+    expect(listed.status).toBe(200);
+    const page = (await listed.json()) as { conversations: { id: string; customer: Record<string, unknown> }[]; nextCursor: string | null };
+    expect(page.conversations.map((c) => c.id)).toEqual([conv]);
+    // The customer by name and id only, as on the queue.
+    expect(Object.keys(page.conversations[0]!.customer).sort()).toEqual(["displayName", "id"]);
+    expect(page.nextCursor).toBeNull();
     expect((await customers(get("crm/customers"), ctx())).status).toBe(403);
     expect((await deals(get("crm/deals"), ctx())).status).toBe(403);
     // Starting a conversation links a customer: both keys.
@@ -65,16 +74,22 @@ describe("CRM routes", () => {
     as("records");
     expect((await customers(get("crm/customers"), ctx())).status).toBe(200);
     expect((await followUps(get("crm/follow-ups"), ctx())).status).toBe(403);
+    expect((await listConversations(get("crm/conversations"), ctx())).status).toBe(403);
     expect((await conversation(get(`crm/conversations/${conv}`), ctx({ conversationId: conv }))).status).toBe(403);
     as("viewer");
     expect((await customers(get("crm/customers"), ctx())).status).toBe(403);
     expect((await counts(get("crm/follow-ups/counts"), ctx())).status).toBe(403);
+    expect((await listConversations(get("crm/conversations"), ctx())).status).toBe(403);
   });
 
   it("a draft needs content.create; erase needs a workspace owner or admin", async () => {
     as("both");
     expect((await draft(post(`crm/conversations/${conv}/draft`, {}), ctx({ conversationId: conv }))).status).toBe(403);
     expect((await erase(post(`crm/customers/${cust}/erase`, {}), ctx({ customerId: cust }))).status).toBe(403);
+    const made = await createCompany(post("crm/companies", { name: "Atelier" }), ctx());
+    expect(made.status).toBe(201);
+    const companyId = ((await made.json()) as { company: { id: string } }).company.id;
+    expect((await eraseCompany(post(`crm/companies/${companyId}/erase`, {}), ctx({ companyId }))).status).toBe(403);
   });
 
   it("bad input is a 400, never a 500, and never repeats the value", async () => {
@@ -86,5 +101,12 @@ describe("CRM routes", () => {
     expect(bad.status).toBe(400);
     expect(await bad.text()).not.toContain("0612");
     expect((await customers(get("crm/customers?cursor=%%%"), ctx())).status).toBe(400);
+    expect((await listConversations(get("crm/conversations?cursor=%%%"), ctx())).status).toBe(400);
+    const short = await listConversations(get("crm/conversations?q=Z"), ctx());
+    expect(short.status).toBe(400);
+    expect(await short.text()).not.toContain("Z\"");
+    // Another brand's or an unknown customer: an empty page, the same answer for both.
+    const none = await listConversations(get("crm/conversations?customerId=nope"), ctx());
+    expect(((await none.json()) as { conversations: unknown[] }).conversations).toEqual([]);
   });
 });
