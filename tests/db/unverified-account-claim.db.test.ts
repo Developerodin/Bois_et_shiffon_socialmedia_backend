@@ -3,7 +3,9 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 // request-user pulls next-auth (unloadable under vitest); the mobile token itself isn't under test here.
 vi.mock("@/server/auth/request-user", () => ({ issueMobileToken: vi.fn(async () => "token") }));
 import { prisma } from "@/server/db/prisma";
-import { claimUnverifiedAccount } from "@/server/services/accounts";
+import { claimUnverifiedAccount, resetPassword } from "@/server/services/accounts";
+import { assertGoogleLinkMatches } from "@/server/auth/google-link";
+import { hashToken } from "@/server/auth/tokens";
 import { sendEmailCode, verifyEmailCode } from "@/server/services/mobile-auth";
 
 /**
@@ -55,3 +57,36 @@ describe("first proven sign-in on an unverified account", () => {
     expect(await prisma.auditEvent.count({ where: { entityId: victim.id, action: "auth.email_verified_claim" } })).toBe(1);
   });
 });
+
+describe("what else the claim and Google linking end", () => {
+  it("drops OAuth links and open reset links made before the email was proven", async () => {
+    const victim = await preHijacked("links@example.com");
+    await prisma.account.create({ data: { userId: victim.id, type: "oidc", provider: "google", providerAccountId: "attacker-google" } });
+    await prisma.passwordResetToken.create({ data: { userId: victim.id, tokenHash: "open-reset", expiresAt: new Date(Date.now() + 3_600_000) } });
+    await claimUnverifiedAccount(victim.id, "google");
+    expect(await prisma.account.count({ where: { userId: victim.id } })).toBe(0);
+    expect((await prisma.passwordResetToken.findUniqueOrThrow({ where: { tokenHash: "open-reset" } })).usedAt).not.toBeNull();
+  });
+
+  it("links a Google account only when its verified email is the user's", async () => {
+    const user = await prisma.user.create({ data: { email: "owner@example.com" } });
+    const idToken = (claims: object) => `${b64({ alg: "none" })}.${b64(claims)}.`;
+    const link = (claims: object | null) => assertGoogleLinkMatches({ provider: "google", userId: user.id, id_token: claims ? idToken(claims) : null });
+    await expect(link({ email: "attacker@example.com", email_verified: true })).rejects.toThrow();
+    await expect(link({ email: "owner@example.com", email_verified: false })).rejects.toThrow();
+    await expect(link(null)).rejects.toThrow();
+    await expect(link({ email: "Owner@Example.com", email_verified: true })).resolves.toBeUndefined();
+    await expect(assertGoogleLinkMatches({ provider: "phone", userId: user.id })).resolves.toBeUndefined();
+  });
+
+  it("a password reset marks the email verified, so a later Google sign-in keeps the password", async () => {
+    const user = await prisma.user.create({ data: { email: "reset@example.com", passwordHash: "old", status: "ACTIVE" } });
+    await prisma.passwordResetToken.create({ data: { userId: user.id, tokenHash: hashToken("reset-raw-token"), expiresAt: new Date(Date.now() + 3_600_000) } });
+    await resetPassword("reset-raw-token", "a-long-password-1");
+    const after = await claimUnverifiedAccount(user.id, "google");
+    expect(after.emailVerified).not.toBeNull();
+    expect(after.passwordHash).not.toBeNull();
+  });
+});
+
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");

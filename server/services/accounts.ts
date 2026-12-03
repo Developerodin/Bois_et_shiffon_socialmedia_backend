@@ -187,7 +187,7 @@ export async function sendInvitationCode(rawToken: string, request: Request) {
   await sendEmailCode({ email: inv.email }, request);
 }
 
-export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }) {
+export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }, request?: Request) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const existing = await prisma.user.findUnique({ where: { email: inv.email } });
@@ -202,7 +202,7 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     // doesn't cost the code.
     if (!input.code) throw new AccountFlowError("Enter the code we emailed to you", 400);
     const { spendCode } = await import("@/server/services/mobile-auth");
-    await spendCode(inv.email, input.code);
+    await spendCode(inv.email, input.code, request);
   }
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
@@ -252,6 +252,10 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
       data: { emailVerified: new Date(), passwordHash: null, sessionVersion: { increment: 1 } },
     });
     if (claimed.count === 1) {
+      // Links and reset links made before the email was proven go too: a Google account the pre-set password's holder
+      // linked would otherwise still sign in, and an open reset link would set a new password.
+      await tx.account.deleteMany({ where: { userId } });
+      await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
       await tx.auditEvent.create({
         data: {
           actorUserId: userId,
@@ -359,7 +363,8 @@ export async function resetPassword(rawToken: string, password: string) {
     const u = await tx.user.update({
       where: { id: row.userId },
       // sessionVersion bump signs the user out everywhere
-      data: { passwordHash, sessionVersion: { increment: 1 } },
+      // The reset link was emailed to this address, so the email is proven.
+      data: { passwordHash, sessionVersion: { increment: 1 }, emailVerified: new Date() },
     });
     await tx.auditEvent.create({
       data: { actorUserId: u.id, action: "password.reset", entityType: "User", entityId: u.id },
