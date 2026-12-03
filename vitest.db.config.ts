@@ -27,7 +27,8 @@ export default defineConfig({
     globalSetup: url ? ["tests/db/setup.ts"] : [],
     setupFiles: url ? ["tests/db/reset.ts"] : [],
     // Set before Prisma reads .env, which never overrides a variable that is already set.
-    env: url ? { DATABASE_URL: url, DATABASE_URL_UNPOOLED: url } : {},
+    // OPENAI_API_KEY empty: Prisma loads .env, which holds the real key, so without this a test could reach OpenAI.
+    env: url ? { DATABASE_URL: url, DATABASE_URL_UNPOOLED: url, OPENAI_API_KEY: "" } : {},
   },
   resolve: {
     alias: {
