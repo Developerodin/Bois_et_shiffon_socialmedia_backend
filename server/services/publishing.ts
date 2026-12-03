@@ -1024,12 +1024,12 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       duration = limit.config.quota_duration;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
-      if (refusalKind(a.provider, e) === "reconnect") {
+      if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
+      else if (refusalKind(a.provider, e) === "reconnect") {
         logRefusal(a.id, a.provider, e as PublishRefused);
         await markReconnect(conn!.id, REFUSAL.reconnect.message(a.provider));
         await fail(REFUSAL.reconnect.message(a.provider), "APPROVED", REFUSAL.reconnect.code);
       }
-      else if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
       else await fail("Couldn't read Instagram's daily limit. Nothing was posted. Try again.", "APPROVED", "story.limitUnknown");
       return;
     }
@@ -1073,7 +1073,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       const link = res.externalId === first ? res.externalUrl : await instagramPermalink(first, account).catch(() => null);
       await finishStory("PUBLISHED", { externalId: first, externalUrl: safeHttpUrl(link)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
     } catch (e) {
-      const reconnect = refusalKind(a.provider, e) === "reconnect";
+      // A non-business account's refusal keeps its own answer (BUSINESS_ONLY below), whatever its error code.
+      const reconnect = refusalKind(a.provider, e) === "reconnect" && !NOT_BUSINESS.test(e instanceof Error ? e.message : "");
       if (reconnect) logRefusal(a.id, a.provider, e as PublishRefused);
       // Meta's refusal in plain words (its text names app and user ids: logged above, never stored).
       const msg = reconnect ? REFUSAL.reconnect.message(a.provider) : e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
@@ -1089,7 +1090,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       if (inFlight) progress = withFrame(progress, inFlight.i, { state: "not-posted" });
       const posted = postedCount(progress);
       if (!posted && !reconnect && e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
-      else await fail(posted ? `The next frame wasn't posted (${msg}).` : msg, "APPROVED", reconnect ? REFUSAL.reconnect.code : posted ? "story.partlyPosted" : "story.refused");
+      else await fail(posted ? `The next frame wasn't posted (${msg}).` : msg, "APPROVED", posted ? "story.partlyPosted" : reconnect ? REFUSAL.reconnect.code : "story.refused");
     }
   }
 }

@@ -116,6 +116,69 @@ describe("a publish refused for a reason outside the post", () => {
     expect(JSON.stringify(fb)).not.toMatch(/1234567/);
   });
 
+  it("Instagram's app/user refusal on a post is the same reconnect", async () => {
+    const conn = await account("INSTAGRAM");
+    const itemId = await approvedPost("INSTAGRAM_POST");
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, imageLinks: ["https://x.example/a.jpg"] });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    answer(400, { error: { message: "(#200) Cannot call API for app 1234567 on behalf of user 7654321", type: "OAuthException", code: 200 } });
+    await executePublication({ attemptId: a.id });
+    const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+    expect(done).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Instagram needs reconnecting/) });
+    expect(done.target).toMatchObject({ errorCode: "connection.reconnect" });
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
+  });
+
+  describe("an Instagram story", () => {
+    async function scheduledStory() {
+      const conn = await account("INSTAGRAM");
+      const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Oak story", channel: "INSTAGRAM_STORY", status: "SCHEDULED" } });
+      const frames = [1, 2, 3].map((n) => ({ renderedKey: `${ws}/${brand}/f${n}.jpg` }));
+      const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: userId, body: { frames } } });
+      const hash = packageHash(item, version);
+      await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId, packageHash: hash } });
+      const a = await prisma.publicationAttempt.create({
+        data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, packageHash: hash, connectionId: conn, provider: "INSTAGRAM", target: { story: true, frames: 3, progress: [] }, runAt: new Date(), createdByUserId: userId, status: "SCHEDULED" },
+      });
+      return { conn, a };
+    }
+    const graph = (limit: Response | (() => Response), rest: () => Response) =>
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url).includes("content_publishing_limit") ? (typeof limit === "function" ? limit() : limit) : rest())));
+    const refused = (message: string) => () => new Response(JSON.stringify({ error: { message, type: "OAuthException", code: 200 } }), { status: 400 });
+
+    it("Meta's app refusal while reading the daily limit marks the account, in plain words", async () => {
+      const { conn, a } = await scheduledStory();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      graph(refused("(#200) Cannot call API for app 1234567 on behalf of user 7654321"), refused("unused"));
+      await executePublication({ attemptId: a.id });
+      const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+      expect(done).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Instagram needs reconnecting/) });
+      expect(done.target).toMatchObject({ errorCode: "connection.reconnect" });
+      expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
+    });
+
+    it("the same refusal on a frame's container is the same reconnect", async () => {
+      const { conn, a } = await scheduledStory();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      graph(() => new Response(JSON.stringify({ data: [{ config: { quota_total: 100, quota_duration: 86400 }, quota_usage: 0 }] })), refused("(#200) Cannot call API for app 1234567 on behalf of user 7654321"));
+      await executePublication({ attemptId: a.id });
+      const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+      expect(done).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Instagram needs reconnecting/) });
+      expect(done.error).not.toMatch(/1234567/);
+      expect(done.target).toMatchObject({ errorCode: "connection.reconnect" });
+      expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
+    });
+
+    it("a non-business account's refusal keeps its own answer, even with an OAuth code", async () => {
+      const { conn, a } = await scheduledStory();
+      graph(refused("This endpoint is only for professional accounts"), refused("unused"));
+      await executePublication({ attemptId: a.id });
+      const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+      expect(done.target).toMatchObject({ errorCode: "story.businessOnly" });
+      expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
+    });
+  });
+
   it("any other refusal keeps the platform's text and no code", async () => {
     const conn = await account("META");
     const itemId = await approvedPost("FACEBOOK_POST");
