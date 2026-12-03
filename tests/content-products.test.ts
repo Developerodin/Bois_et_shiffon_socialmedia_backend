@@ -277,6 +277,21 @@ describe("Quality's Phase 5 rows", () => {
     expect(saved().results).toContainEqual(expect.objectContaining({ check: "Product link", status: "blocker", fix: expect.stringContaining("products/p1") }));
     expect(saved().results).toContainEqual(expect.objectContaining({ check: "Needs confirmation", status: "warn", note: "Bois certifié" }));
   });
+  it("reads every post's links in one catalogue read and gives each post its own link rows", async () => {
+    atLinks.mockResolvedValueOnce([{ id: "p3", url: "https://shop.example/products/p3", name: "Nora Sofa" }]);
+    const second = draft({ caption: "Voir https://shop.example/products/p1 . Enregistrez." });
+    db.contentItem.findMany.mockResolvedValue([
+      draft({ caption: "Voir https://shop.example/products/p3 . Enregistrez." }),
+      { ...second, id: "i2", versions: [{ ...second.versions[0], id: "v2" }] },
+    ]);
+    db.contentItem.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) => ({ status: "DRAFT_REVIEW", versions: [{ id: where.id === "i2" ? "v2" : "v1" }] }));
+    await qualityAgent.run(ctx, {});
+    expect(atLinks).toHaveBeenCalledTimes(1);
+    expect(atLinks).toHaveBeenCalledWith(db, expect.anything(), ["https://shop.example/products/p3", "https://shop.example/products/p1"]);
+    const rows = (n: number) => (db.qualityCheck.create.mock.calls[n][0].data as { results: { check: string; status: string }[] }).results.filter((r) => r.check === "Product link");
+    expect(rows(0)).toEqual([expect.objectContaining({ status: "blocker" })]);
+    expect(rows(1)).toEqual([expect.objectContaining({ status: "pass" })]);
+  });
   it("keeps the AI's fix only on a problem", async () => {
     db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, body: draftBody, checks: [] }] })]);
     ai.mockResolvedValueOnce({ results: [{ check: "Brand voice", status: "warn", note: "Stiff", fix: " Warmer. " }, { check: "Call to action", status: "pass", note: "ok", fix: "nothing" }] });
