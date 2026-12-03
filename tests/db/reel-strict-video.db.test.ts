@@ -24,6 +24,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { startAgentRun } from "@/server/agents/engine";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { executePublication, packageHash, releaseState } from "@/server/services/publishing";
+import { setPostDate } from "@/server/services/post-date";
 
 /**
  * A non-Studio Instagram Reel posts exactly the video its approved draft names (owner's rule, 2026-12-03): a verified
@@ -253,6 +254,29 @@ describe("publishing a non-Studio reel", () => {
       expect((await prisma.contentItem.findUniqueOrThrow({ where: { id } })).status, why).toBe("APPROVED");
     }
     expect(graph).not.toHaveBeenCalled();
+  });
+
+  it("Move refuses a booking that carries a video link or another video, and leaves it as it was", async () => {
+    const key = await clip();
+    const perms = new Set(["brand.read", "content.read", "content.create", "content.approve", "publish.execute"]);
+    for (const target of [
+      { boardId: null, media: [], links: [], videoUrl: "https://elsewhere.example/v.mp4", videoKey: key },
+      { boardId: null, media: [], links: [], videoUrl: null, videoKey: await clip() },
+    ]) {
+      const id = await approvedReel({ videoKey: key });
+      expect((await publish(id, 1, { runAt: new Date(Date.now() + 86_400_000).toISOString() })).status).toBe(200);
+      const [a] = await attempts(id);
+      await prisma.publicationAttempt.update({ where: { id: a.id }, data: { target } });
+      const move = setPostDate({ workspaceId: ws, brandId: brand, userId: editor.id, perms, itemId: id, from: a.runAt, to: new Date(Date.now() + 2 * 86_400_000), requestId: `move-${a.id}` });
+      await expect(move).rejects.toMatchObject({ status: 409, code: "date.targetStale" });
+      expect(await attempts(id)).toEqual([expect.objectContaining({ id: a.id, status: "SCHEDULED" })]);
+    }
+    // An untampered booking still moves.
+    const id = await approvedReel({ videoKey: key });
+    expect((await publish(id, 1, { runAt: new Date(Date.now() + 86_400_000).toISOString() })).status).toBe(200);
+    const [a] = await attempts(id);
+    await setPostDate({ workspaceId: ws, brandId: brand, userId: editor.id, perms, itemId: id, from: a.runAt, to: new Date(Date.now() + 2 * 86_400_000), requestId: `move-${a.id}` });
+    expect((await attempts(id)).find((x) => x.status === "SCHEDULED")!.target).toMatchObject({ videoKey: key, videoUrl: null });
   });
 
   it("stops when the approved file is missing from storage, or storage can't say, with nothing sent", async () => {

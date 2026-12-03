@@ -164,6 +164,13 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   // The approval and the product checks hold at the new time, as scheduling checks them at its time.
   const approval = await currentApproval(item.id, latest, item.channel, tx);
   if (!approval || approval.packageHash !== a.packageHash) throw new PublishingError("The approved draft changed. Reload the post.", 409, "date.approvalChanged");
+  // The booking is carried over as it is, so it must still be what scheduling books now: never a video link, and a
+  // reel's the approved draft's own video (executePublication checks the same at posting, days later otherwise).
+  const t = a.target as { videoUrl?: unknown; videoKey?: unknown; story?: unknown } | null;
+  const approvedVideo = item.channel === "INSTAGRAM_REEL" ? ((latest?.body as { videoKey?: unknown } | undefined)?.videoKey ?? null) : null;
+  if (t?.videoUrl || (item.channel === "INSTAGRAM_REEL" && (t?.videoKey ?? null) !== approvedVideo)) {
+    throw new PublishingError("This booking's video isn't the approved draft's. Cancel it and schedule the post again.", 409, "date.targetStale");
+  }
   const refused = (await productGate(tx, input, { latest, approval, at: to })).find((i) => i.refuses);
   if (refused) throw new PublishingError(refused.message, 409, "date.productGate");
   // The fence: the worker's claim (executePublication) is the same compare-and-set on this row. One of them wins.
