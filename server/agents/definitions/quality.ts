@@ -22,6 +22,15 @@ export const Review = z.object({
 });
 const PER_RUN = 10;
 
+/** A draft's text (what the rules read), its pin link and the links Quality's product link row checks. */
+function draftLinks(body: DraftBody) {
+  const story = isStoryBody(body) ? body : null; // stories have no caption or hashtags: their own rules replace checkDraft
+  const draftText = story ? storySlides(story).join("\n") : [body.hook, body.caption, ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? ""].join("\n");
+  const pinLink = !story && typeof body.pinLink === "string" ? body.pinLink : null;
+  const urls = [...postLinks(draftText).map((url) => ({ url: cleanLink(url), pin: false })), ...(pinLink ? [{ url: pinLink, pin: true }] : [])];
+  return { story, draftText, pinLink, urls };
+}
+
 /** Optional French grammar pass via a LanguageTool server (LANGUAGETOOL_URL, e.g. http://localhost:8010). */
 async function languageTool(text: string): Promise<CheckResult | null> {
   const base = process.env.LANGUAGETOOL_URL;
@@ -82,7 +91,12 @@ export const qualityAgent: AgentDefinition = {
       }),
     ]);
     const byId = new Map(linked.map((l) => [l.id, l]));
-    const [descriptions, workflows, sources] = await Promise.all([shortDescriptions(brand, linked), workflowProductScopes(brand, todo.map((i) => i.workflowId)), linkSources(brand)]);
+    // Every post's links are looked up in one catalogue read too.
+    const drafts = new Map(todo.map((i) => [i.id, draftLinks(i.versions[0].body as unknown as DraftBody)]));
+    const pageUrls = [...new Set([...drafts.values()].flatMap((d) => d.urls.map((u) => pageUrl(u.url))))];
+    const [descriptions, workflows, sources, atLinks] = await Promise.all([
+      shortDescriptions(brand, linked), workflowProductScopes(brand, todo.map((i) => i.workflowId)), linkSources(brand), pageUrls.length ? productsAtLinks(prisma, brand, pageUrls) : [],
+    ]);
     let checked = 0;
 
     for (const item of todo) {
@@ -93,8 +107,7 @@ export const qualityAgent: AgentDefinition = {
       const previous = earlier
         .filter((c) => c.version.contentItemId === item.id && c.version.version < v.version)
         .sort((a, b) => b.version.version - a.version.version)[0];
-      const story = isStoryBody(body) ? body : null; // stories have no caption or hashtags: their own rules replace checkDraft
-      const draftText = story ? storySlides(story).join("\n") : [body.hook, body.caption, ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? ""].join("\n");
+      const { story, draftText, pinLink, urls } = drafts.get(item.id)!;
       // Step event (web lib/workflow-events.ts whitelists it).
       await ctx.log("INFO", `${links.length ? "Checking product claims" : "Checking the draft"}: ${item.title}`);
       const products = links.length ? productRows(links, draftText, previous ? snapshotOf(previous.results) : null) : [];
@@ -108,10 +121,8 @@ export const qualityAgent: AgentDefinition = {
       // in a workflow that has products (a brand post needs none, owner answer 3).
       const wf = item.workflowId ? workflows.get(item.workflowId) : undefined;
       const focused = !!wf && wf.mode !== "none" && (wf.mode === "manual" || item.productIds.length > 0);
-      const pinLink = !story && typeof body.pinLink === "string" ? body.pinLink : null;
-      const urls = [...postLinks(draftText).map((url) => ({ url: cleanLink(url), pin: false })), ...(pinLink ? [{ url: pinLink, pin: true }] : [])];
       const workflowRows = [productIdentityRow(links, wf?.mode === "manual" ? wf.productIds : null), productPresentRow(links, focused)];
-      const linkRows = urls.length ? productLinkRows(urls, links, await productsAtLinks(prisma, brand, urls.map((u) => pageUrl(u.url)))) : [];
+      const linkRows = urls.length ? productLinkRows(urls, links, atLinks) : [];
       const confirm = confirmRow(body.needsConfirmation);
       // What this post may link, as the Creator's security check allows it (server/content/post-links.ts): the
       // "Link in the post" warning and the pin link row name only links outside it.

@@ -81,6 +81,19 @@ describe("the Creator's claims to confirm on a person's save", () => {
   });
 });
 
+describe("pictures added to a PNG-only Instagram carousel", () => {
+  const carousel = { ...pin({ ...base, photoKeys: ["w1/b1/1.png", "w1/b1/2.png"] }), channel: "INSTAGRAM_CAROUSEL" };
+  it("takes JPEGs in place of the PNGs Instagram can't post", async () => {
+    db.contentItem.findFirst.mockResolvedValue(carousel);
+    await saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: { ...base, photoKeys: ["w1/b1/3.jpg", "w1/b1/4.jpg"] } });
+    expect(saved().photoKeys).toEqual(["w1/b1/3.jpg", "w1/b1/4.jpg"]);
+  });
+  it("still refuses a new PNG", async () => {
+    db.contentItem.findFirst.mockResolvedValue(carousel);
+    await expect(saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: { ...base, photoKeys: ["w1/b1/3.jpg", "w1/b1/5.png"] } })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe("Creator rewrite", () => {
   const ai = vi.fn(async (input: { mock: unknown }) => input.mock);
   const ctx = { runId: "r1", brand: { ...scope, displayName: "Brand" }, log: vi.fn(), ai: { generateObject: ai } } as never;
