@@ -122,6 +122,15 @@ describe("Creator and linked products", () => {
     await creatorAgent.run(ctx, {});
     expect(savedBody().productIds).toEqual(["p3"]); // p1 ranks first but wasn't chosen
   });
+  it("in a manual workflow with no other chosen product, keeps its product and rewrites from the note", async () => {
+    db.contentItem.findMany.mockResolvedValue([{ ...sentBack(true), workflowId: "wf1" }]);
+    db.product.findMany.mockResolvedValue([catalogue.p1, catalogue.p2, catalogue.p3].map((r) => ({ ...r, inStock: true })));
+    db.contentWorkflow.findMany.mockResolvedValue([{ id: "wf1", input: { productMode: "manual", productIds: ["p2"] } }]);
+    await creatorAgent.run(ctx, {});
+    expect(savedBody().productIds).toEqual(["p2"]);
+    expect(String(ai.mock.calls[0][0].prompt)).not.toContain("asked for another product");
+    expect(db.auditEvent.create).not.toHaveBeenCalledWith({ data: expect.objectContaining({ action: "content.products_switched" }) });
+  });
   it("a catalogue workflow's switch may offer any in-stock product", async () => {
     db.contentItem.findMany.mockResolvedValue([{ ...sentBack(true), workflowId: "wf1" }]);
     db.product.findMany.mockResolvedValue([catalogue.p2, catalogue.p3].map((r) => ({ ...r, inStock: r.id !== "p2" })));

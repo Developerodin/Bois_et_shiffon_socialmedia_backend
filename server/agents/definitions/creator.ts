@@ -185,7 +185,7 @@ export const creatorAgent: AgentDefinition = {
         }
         continue;
       }
-      const switchNow = !!decision(item)?.switchProducts;
+      const asked = !!decision(item)?.switchProducts;
       // On a switch: up to 10 in-stock products, one per group, same category as the current ones first (their category
       // words count towards the score), the current ones left out.
       const current = new Set(links.flatMap((l) => [l.id, l.row?.id, l.name]));
@@ -193,11 +193,14 @@ export const creatorAgent: AgentDefinition = {
       // ponytail: matched by id; a chosen variant that isn't its group's representative isn't offered.
       const wf = item.workflowId ? workflows.get(item.workflowId) : undefined;
       const locked = wf?.mode === "manual" ? new Set(wf.productIds) : null;
-      const alternatives = switchNow
+      const alternatives = asked
         ? rankCandidates(catalogue, `${item.title} ${JSON.stringify(item.brief)} ${links.map((l) => l.row?.category ?? "").join(" ")}`, new Date())
             .filter((c) => c.state === "in" && !current.has(c.id) && !current.has(c.name) && (!locked || locked.has(c.id)))
             .slice(0, MAX_ALTERNATIVES)
         : [];
+      // A manual workflow with no other chosen product in stock keeps its product: the post is rewritten from the
+      // approver's note instead of losing its product (Quality would then block it for having none).
+      const switchNow = asked && (alternatives.length > 0 || !locked);
       const alternativeLinks = alternatives.length ? await linkedProducts(prisma, scope, alternatives.map((c) => c.id)) : [];
       const added = switchNow ? [] : await imports(links);
       const itemPhotos = [...photos, ...added];
