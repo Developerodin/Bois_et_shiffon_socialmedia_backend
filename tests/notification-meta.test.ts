@@ -29,6 +29,9 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["step failed", flow("failed"), "error", { label: "View error", href: wf }],
   ["needs attention", flow("attention"), "action", { label: "View workflow", href: wf }],
   ["cancelled", flow("cancelled"), "activity", { label: "View workflow", href: wf }],
+  ["post date changed", { kind: "POST_DATE", count: 1, taskId: null, workflow: null, alert: null, postDate: { itemId: "p 1" } }, "activity", { label: "Open post", href: "/calendar?post=p%201" }],
+  ["post dates changed, grouped", { kind: "POST_DATE", count: 3, taskId: null, workflow: null, alert: null, postDate: { itemId: "p1" } }, "activity", { label: "Open calendar", href: "/calendar" }],
+  ["a post date notice without its post", { kind: "POST_DATE", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 
