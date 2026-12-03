@@ -5,7 +5,7 @@ const m = vi.hoisted(() => {
   const fn = () => vi.fn();
   const db = {
     user: { findUnique: fn(), create: fn(), update: fn(), updateMany: fn() },
-    verificationToken: { deleteMany: fn(), create: fn() },
+    verificationToken: { deleteMany: fn(), create: fn(), findFirst: fn() },
     $executeRaw: vi.fn(async () => 0),
     auditEvent: { create: fn() },
   };

@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   const body = Body.safeParse(await request.json().catch(() => null));
   if (!body.success) return invalid("Invalid request");
   try {
-    const joined = await acceptInvitation(body.data);
+    const joined = await acceptInvitation(body.data, request);
     // Open what they were invited to on first sign-in (not their own empty workspace).
     const cookieStore = await cookies();
     const opts = { httpOnly: true, sameSite: "lax" as const, path: "/", maxAge: SHELL_COOKIE_MAX_AGE };
