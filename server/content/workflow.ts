@@ -12,7 +12,7 @@ import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } fr
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
   MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
-  WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type WorkflowGate, type WorkflowIdeaView,
+  WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type PlanPostEdit, type WorkflowGate, type WorkflowIdeaView,
   type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
 } from "@/shared";
 
@@ -72,6 +72,8 @@ export const PatchWorkflowBody = z.union([
   z.object({ action: z.literal("retry"), stage: z.enum(WORKFLOW_STAGES) }).strict(),
   z.object({ action: z.literal("approve"), stage: z.enum(["plan", "briefs"]) }).strict(),
   z.object({ action: z.literal("approve"), stage: z.literal("ideas"), ideas: z.array(ApprovedIdeaBody).min(1).max(MAX_WORKFLOW_IDEAS) }).strict(),
+  z.object({ action: z.literal("remove-post"), postId: id }).strict(),
+  z.object({ action: z.literal("change-post"), postId: id, productIds: z.array(id).max(MAX_IDEA_PRODUCTS).optional(), connectionId: id.nullable().optional() }).strict(),
 ]);
 
 /** The UTC day a YYYY-MM-DD names, or null when it isn't a real date. */
@@ -83,10 +85,10 @@ function utcDay(day: string): Date | null {
 /**
  * Products as the client sent them, each mapped to the id posts store (its variant group's first row) and deduped.
  * Refused, not dropped, when one has no live row in this brand: the client sent it from this brand's list, so a stranger
- * is a stale list or a forged request.
+ * is a stale list or a forged request. `db`: the caller's transaction, if it holds one (editPlannedPost, under the lock).
  */
-async function storedProductIds(scope: Scope, ids: string[]): Promise<string[]> {
-  const linked = await linkedProducts(prisma, scope, ids);
+async function storedProductIds(scope: Scope, ids: string[], db: Prisma.TransactionClient = prisma): Promise<string[]> {
+  const linked = await linkedProducts(db, scope, ids);
   const stored = linked.map(representativeId);
   if (stored.some((s) => !s)) throw new WorkflowError("A chosen product isn't in this brand's catalogue", 422);
   return [...new Set(stored as string[])];
@@ -442,7 +444,9 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
             brief: b ? { goal: text("goal"), keyMessage: text("keyMessage"), cta: text("cta"), angle: text("angle") } : null,
           };
         });
-  const ids = [...new Set([...ideas.flatMap((i) => i.productIds), ...posts.flatMap((p) => p.productIds)])];
+  // At the plan, a manual workflow's own products too: the only ones a post can be changed to (editPlannedPost).
+  const chosen = gate === "plan" && view.input.productMode === "manual" ? (view.input.productIds ?? []) : [];
+  const ids = [...new Set([...ideas.flatMap((i) => i.productIds), ...posts.flatMap((p) => p.productIds), ...chosen])];
   const products = (await linkedProducts(prisma, scope, ids)).map((l) => ({
     id: l.id, name: l.name, imageUrl: l.row?.imageUrl ?? null, sku: (l.row as { sku?: string | null } | null)?.sku ?? null,
     price: l.row?.price?.toString() ?? null, currency: l.row?.currency ?? null, state: l.state,
@@ -663,7 +667,7 @@ export async function approveStage(
       // Paid and started: the ideas left out go back to the brand's list (with the status move, on the lock's transaction).
       await releaseIdeas(tx, scope, workflowId, ideas.map((i) => i.id));
     } else {
-      if (!(await tx.contentItem.count({ where: { workflowId, brandId: scope.brandId, status: GATE_POSTS[gate] } }))) throw new WorkflowError("No posts are left to approve", 409);
+      if (!(await tx.contentItem.count({ where: { workflowId, brandId: scope.brandId, status: GATE_POSTS[gate] } }))) throw new WorkflowError("No posts are left to approve. Cancel the workflow instead.", 409);
       runId = (await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: next, trigger: "event", userId, input: { chain: true, workflowId } })).id;
     }
     // Not over a cancel that landed meanwhile (the run then stops at its first check).
@@ -671,6 +675,58 @@ export async function approveStage(
     return { runId, repeated: false };
   });
   return { workflow: await workflowStatus(scope, workflowId), ...result };
+}
+
+/**
+ * Edits one post of the plan while it waits for review (REVIEW_PLAN): remove-post cancels it (a repeat finds it
+ * cancelled and answers as done), change-post sets its products and/or its account. Under the workflow's lock, as
+ * approveStage, so an edit and an approval take turns: an edit after the approval finds the workflow moved on (409).
+ * cancelWorkflow doesn't take the lock, so the write also needs the post still PLANNED (a cancel meanwhile: 409).
+ * Products are checked as keepIdeas checks an idea's (manual: only the workflow's; "none": none); the account must be
+ * an ACTIVE connection of this brand for the post's channel, or null (draft only; the channel stays).
+ * Removing the last post leaves the plan empty: approving it is refused ("No posts are left to approve") and the person
+ * cancels instead, as when a gate's posts were cancelled some other way. An idea left with no post but cancelled ones
+ * goes back to the shortlist at once (reopenIdeas), as a cancel would do.
+ * ponytail: null on a channel whose target has draftOnly false (started by a role that couldn't read connections) is
+ * bound to no account, so auto-publish still takes the brand's first active one (automations.autoPublish). A changed
+ * account isn't counted against the schedule's posts per destination (the Planner's cap, applied when it planned).
+ */
+export async function editPlannedPost(scope: Scope, workflowId: string, edit: PlanPostEdit): Promise<WorkflowView> {
+  await withWorkflowLock(workflowId, async (tx) => {
+    const wf = await tx.contentWorkflow.findFirst({ where: { id: workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { status: true, input: true } });
+    if (!wf) throw new WorkflowError("Workflow not found", 404);
+    if (wf.status !== "REVIEW_PLAN") throw new WorkflowError(wf.status === "CANCELLED" ? "This workflow was cancelled" : "The plan can only be changed while it waits for your review", 409);
+    const post = await tx.contentItem.findFirst({ where: { id: edit.postId, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true, status: true } });
+    if (!post) throw new WorkflowError("That post isn't in this plan", 404);
+    if (edit.action === "remove-post" && post.status === "CANCELLED") return;
+    if (post.status !== "PLANNED") throw new WorkflowError("That post is no longer in the plan", 409);
+
+    const data: Prisma.ContentItemUpdateManyMutationInput = {};
+    if (edit.action === "remove-post") data.status = "CANCELLED";
+    else {
+      if (edit.productIds === undefined && edit.connectionId === undefined) throw new WorkflowError("Nothing to change", 422);
+      if (edit.productIds) {
+        const input = wf.input as WorkflowInput;
+        if (input.productMode === "none" && edit.productIds.length) throw new WorkflowError("This workflow makes brand posts: no products", 422);
+        const stored = await storedProductIds(scope, edit.productIds, tx);
+        if (input.productMode === "manual" && stored.some((p) => !input.productIds.includes(p))) throw new WorkflowError("Only this workflow's chosen products can be used", 422);
+        data.productIds = stored.slice(0, MAX_IDEA_PRODUCTS);
+      }
+      if (edit.connectionId) {
+        const provider = CHANNEL_PROVIDER[post.channel];
+        const account = provider
+          ? await tx.integrationConnection.findFirst({ where: { id: edit.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider }, select: { status: true } })
+          : null;
+        if (!account) throw new WorkflowError("That account isn't connected to this brand for this post's channel", 422);
+        if (account.status !== "ACTIVE") throw new WorkflowError("That account needs reconnecting: choose another, or draft only", 422);
+      }
+      if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;
+    }
+    const { count } = await tx.contentItem.updateMany({ where: { id: edit.postId, workflowId, brandId: scope.brandId, status: "PLANNED" }, data });
+    if (!count) throw new WorkflowError("That post is no longer in the plan", 409);
+    if (edit.action === "remove-post") await reopenIdeas(tx, scope, workflowId);
+  });
+  return workflowStatus(scope, workflowId);
 }
 
 /** A workflow error, an agent start refusal or an access error as the routes answer it (402s in the paywall shape). */
