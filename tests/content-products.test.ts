@@ -115,6 +115,21 @@ describe("Creator and linked products", () => {
     expect(db.auditEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: "content.products_switched", metadata: expect.objectContaining({ from: ["p2"], to: ["p3"] }) }) });
   });
 
+  it("in a manual workflow, offers only the workflow's chosen products as alternatives", async () => {
+    db.contentItem.findMany.mockResolvedValue([{ ...sentBack(true), workflowId: "wf1" }]);
+    db.product.findMany.mockResolvedValue([catalogue.p1, catalogue.p2, catalogue.p3].map((r) => ({ ...r, inStock: r.id !== "p2" })));
+    db.contentWorkflow.findMany.mockResolvedValue([{ id: "wf1", input: { productMode: "manual", productIds: ["p2", "p3"] } }]);
+    await creatorAgent.run(ctx, {});
+    expect(savedBody().productIds).toEqual(["p3"]); // p1 ranks first but wasn't chosen
+  });
+  it("a catalogue workflow's switch may offer any in-stock product", async () => {
+    db.contentItem.findMany.mockResolvedValue([{ ...sentBack(true), workflowId: "wf1" }]);
+    db.product.findMany.mockResolvedValue([catalogue.p2, catalogue.p3].map((r) => ({ ...r, inStock: r.id !== "p2" })));
+    db.contentWorkflow.findMany.mockResolvedValue([{ id: "wf1", input: { productMode: "catalogue", productIds: [] } }]);
+    await creatorAgent.run(ctx, {});
+    expect(savedBody().productIds).toEqual(["p3"]);
+  });
+
   it("labels a send-back as the client's from the decision itself (byClient), with no permission lookup", async () => {
     const back = (byClient: boolean) => ({
       ...sentBack(false),
