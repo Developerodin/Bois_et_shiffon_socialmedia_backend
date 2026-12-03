@@ -8,7 +8,7 @@ import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -1412,6 +1412,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
         return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
       }),
     },
+    // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
+    // (the planned one while active, else the first active one; null with none).
+    goesOut: { channel: CHAT_CHANNELS[item.channel], account: (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server

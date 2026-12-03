@@ -172,8 +172,9 @@ describe("set-date before a post is booked", () => {
     const id = await post("APPROVED", { approved: true });
     await setDate(id, null, future(50));
     expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(1);
-    const state = (await (await view(new Request("http://x"), params(id))).json()) as { approvalValid: boolean };
+    const state = (await (await view(new Request("http://x"), params(id))).json()) as { approvalValid: boolean; goesOut: unknown };
     expect(state.approvalValid).toBe(true);
+    expect(state.goesOut).toEqual({ channel: "Facebook", account: "Bois page" }); // the approver's summary line
     expect((await stored(id)).status).toBe("APPROVED");
   });
 

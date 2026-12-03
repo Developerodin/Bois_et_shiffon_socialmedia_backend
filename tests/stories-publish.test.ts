@@ -27,7 +27,7 @@ vi.mock("@/server/db/prisma", () => {
       findMany: async ({ where }: Row) => copy(db.decisions.filter((d) => match(d, where))),
       create: async ({ data }: Row) => { const d = { id: `d${++db.n}`, ...copy(data) }; db.decisions.push(d); return copy(d); },
     },
-    auditEvent: { create: async ({ data }: Row) => { db.audits.push(copy(data)); return {}; } },
+    auditEvent: { create: async ({ data }: Row) => { db.audits.push(copy(data)); return {}; }, findMany: async () => [] },
     publicationAttempt: {
       findFirst: async ({ where }: Row) => copy(db.attempts.find((a) => match(a, where)) ?? null),
       findUniqueOrThrow: async ({ where }: Row) => copy(db.attempts.find((a) => a.id === where.id)!),
