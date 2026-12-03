@@ -12,7 +12,7 @@ import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { personName } from "@/server/content/person-name";
-import { blockedRewriteCounts, capReached } from "@/server/content/rewrite-cap";
+import { blockedRewriteCounts, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
 import { coverUrl, createStory, failStoryStart, itemForRequest, STORY_RENDER_JOB, STORY_START_NOTE, storyTab } from "@/server/stories/service";
 
@@ -121,7 +121,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         ...stories[n],
         products: namedProducts(i.productIds, names),
         // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
-        needsAttention: capReached(rewrites.get(i.id) ?? 0),
+        needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publications[0]?.status === "PENDING_VERIFY" ? "CHECK" : publications[0]?.status === "FAILED" && i.status === "APPROVED" ? "FAILED" : null,
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publications[0].error : null,

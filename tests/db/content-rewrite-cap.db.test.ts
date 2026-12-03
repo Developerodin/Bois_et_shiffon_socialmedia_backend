@@ -141,6 +141,10 @@ describe("Quality's product rows on a manual workflow's post", () => {
     expect(rows).toContainEqual(expect.objectContaining({ check: "Needs confirmation", status: "warn" }));
     // Only a person can fix the product: no automatic rewrite.
     await expect(creatorAgent.run(ctx(), { workflowId: wf.id })).rejects.toThrow(/Nothing to write/);
+    // ...and a person's Rewrite is refused too (a new draft can't fix it), with no run started.
+    const runs = await prisma.agentRun.count({ where: { brandId: brand, agentKey: "creator" } });
+    expect((await rewrite(post.id, 2)).status).toBe(409);
+    expect(await prisma.agentRun.count({ where: { brandId: brand, agentKey: "creator" } })).toBe(runs);
   });
 
   it("blocks a link to another product's page, written at the end of a sentence or with a variant", async () => {

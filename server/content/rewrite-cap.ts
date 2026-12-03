@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { onlyMediaBlockers } from "@/server/stories/writer";
 
 /**
  * The rewrite cap (owner answer 4, 2026-11-27): after a Quality blocker the Creator rewrites a draft by itself at most
@@ -41,6 +42,34 @@ export const personOnlyBlockers = (results: unknown) => {
   const blockers = (Array.isArray(results) ? results : []).filter((r): r is { status: string; person?: boolean } => !!r && typeof r === "object" && r.status === "blocker");
   return blockers.length > 0 && blockers.every((r) => r.person === true);
 };
+
+/**
+ * rewriteCantHelp(channel, results) → a new draft can't clear this check's blockers: they are all a person's to fix
+ * (personOnlyBlockers), or a story's are all about its media (stories/writer.ts onlyMediaBlockers). The Creator skips
+ * such posts, so a Rewrite would do nothing: the content route refuses it (409) and the post shows no Rewrite button.
+ */
+export function rewriteCantHelp(channel: string, results: unknown): boolean {
+  const rows = (Array.isArray(results) ? results : []) as { check: string; status: string }[];
+  return personOnlyBlockers(rows) || (channel === "INSTAGRAM_STORY" && onlyMediaBlockers(rows));
+}
+
+/**
+ * needsAttention(row) → the post is out of automatic rewrites and waits for a person: a blocked DRAFT_REVIEW draft
+ * rewritten twice for its blockers, not one an approver sent back (the Creator rewrites that from their note) nor a
+ * story blocked only for its media (the Creator leaves that to a person and the post says so itself). The same
+ * exclusions as the Creator's automatic runs (creator.ts `blocked`).
+ */
+export function needsAttention(
+  row: { status: string; channel: string; versions: { id: string; checks: { overall: string; results: unknown }[] }[]; decisions: { verdict: string; contentVersionId: string }[] },
+  rewrites: number,
+): boolean {
+  const v = row.versions[0];
+  const check = v?.checks[0];
+  if (row.status !== "DRAFT_REVIEW" || check?.overall !== "BLOCKER") return false;
+  const sentBack = row.decisions[0]?.verdict === "CHANGES_REQUESTED" && row.decisions[0].contentVersionId === v!.id;
+  const storyMediaOnly = row.channel === "INSTAGRAM_STORY" && onlyMediaBlockers((Array.isArray(check.results) ? check.results : []) as { check: string; status: string }[]);
+  return !sentBack && !storyMediaOnly && capReached(rewrites);
+}
 
 type Db = Pick<PrismaClient, "contentVersion" | "approvalDecision"> | Prisma.TransactionClient;
 
