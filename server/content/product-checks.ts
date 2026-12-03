@@ -1,6 +1,6 @@
 import type { Product } from "@prisma/client";
 import { z } from "zod";
-import { linkKey, productPageKey } from "@/server/content/post-links";
+import { linkKey, linkVerdict, productPageKey, type LinkAllowance } from "@/server/content/post-links";
 import { byExternalId, groupKey, handleOf, personOwned, productName, REMOVED_PRODUCT_NAME } from "@/shared";
 
 export { byExternalId, groupKey, handleOf, productName, REMOVED_PRODUCT_NAME };
@@ -315,6 +315,21 @@ export function productLinkRows(links: { url: string; pin: boolean }[], linked: 
     rows.push({ check: "Product link", status: "blocker", note: `${where} ${url} is the page of ${other.name}, which this post isn't about`, fix, ...(pin ? { person: true as const } : {}) });
   }
   return rows;
+}
+
+/**
+ * pinLinkRow(pinLink, allowance) → a warning when the pin leads somewhere other than the brand's own site or one of the
+ * post's product pages (owner decision 2026-12-03: those two are fine). A person sets the pin's link, so it warns
+ * rather than blocks; another catalogue product's page is productLinkRows' blocker instead. Null when it is fine.
+ */
+export function pinLinkRow(pinLink: string, allowance: LinkAllowance): ProductCheckResult | null {
+  if (linkVerdict(pinLink, allowance) !== "refused") return null;
+  return {
+    check: "Pin link",
+    status: "warn",
+    note: `The pin leads to ${pinLink}, which is neither the brand's site nor a page of this post's products`,
+    fix: "Check the destination is right, or link the brand's site or the product's page instead.",
+  };
 }
 
 /** confirmRow(needsConfirmation) → the Creator's list of claims to confirm, as one warning; null when it listed none. */
