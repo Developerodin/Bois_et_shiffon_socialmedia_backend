@@ -372,3 +372,36 @@ PR-8 shared+server CHANNEL_SPEC ──┬─► PR-10 manual LinkedIn/X copy+dow
 7. **Facebook text limit:** leave it unset, or use 2,200?
 8. **Brand time zone everywhere:** move New post and the calendar grid in PR-7, or later?
 9. **Products per post:** is a cap of 3 when changing products right?
+
+## Owner decisions (2026-12-03, evening)
+
+**Reels:**
+1. **Creator rewrite of a Reel:** ask the person whether to keep the same video or upload a new one.
+   - Implemented on the branch as: the rewrite carries `videoKey` over with `videoCarried`. Approve needs the "Keep this video" tick (`keepVideo: true`), or the person chooses a new video, which makes a new draft.
+2. **Reel upload limits:** Instagram's own Reel limits, verified from Meta's docs, as a separate `reel` upload kind, refused at upload.
+3. **Deploy:** server and web together. Phone Reel publishing can break for now: it's testing, and nobody uses it yet.
+
+**Post editor plan questions:**
+1. **Hook, slides, script:** keep them as "Creative notes, not posted". Quality only warns on them. Editing them still makes a new version.
+2. **Remove picture:** yes, add a minimal Remove picture control early, before the media manager. It saves a new draft, which goes through Quality and approval.
+3. **Auto-publish failures:** a line in the post panel **and** a bell notification. That needs a new `NotificationKind` migration.
+4. **Date changed during review: REFUSE the approval**, with:
+   - a notification about the change;
+   - a clear error popup explaining why it was blocked and how to proceed;
+   - an **Override** button gated by a new permission in the permission matrix.
+5. **Quick caption edits:** keep them in the drawer. The full editor handles pictures, video and bigger edits. Approve is hidden while either is editing.
+6. **Editor URL:** `/calendar/<post>/edit`, behind a `posteditor` flag.
+7. **Facebook length:** soft limits, no hard cap.
+   - up to 2,200: no warning;
+   - 2,201–5,000: a subtle advisory;
+   - over 5,000: a stronger warning.
+   - Saving and publishing are always allowed. A hard limit applies only where the API, the provider or safe storage requires one.
+   - A live counter shows the exact posted text, hashtags included. Never truncate silently, and never inherit Instagram's 2,200.
+   - Thresholds live in `CHANNEL_SPEC`, with the same rules in the web and on the server. Editorial warnings never block.
+8. **Calendar grid time zone:** a small, SEPARATE change now, before the drawer rework.
+   - **Scope:** brand-zone grouping and display for month and list views, Today, day selection and positioning, a brand-local New-post prefill, date filters and same-day conflicts.
+   - **Unchanged:** UTC storage.
+   - **Edge cases:** month and year boundaries, and DST.
+   - **Tests:** Kolkata, Paris, and a browser zone that differs from the brand's. 01:00 on 3 Dec in Kolkata must show on 3 Dec.
+   - **Reuse `lib/zoned-time.ts`.** New post, Post details and Calendar must all agree.
+9. **Products per post on a manual change:** up to **10**.
