@@ -290,3 +290,20 @@ describe("long model output", () => {
     expect(performance.now() - start).toBeLessThan(50);
   });
 });
+
+describe("a reel's caption and hashtags (reels.script)", () => {
+  const reel = (over: object, links: typeof BC | undefined = BC) =>
+    grade({ workflowId: "reels.script", system: "s", prompt: "p", webSearch: false, output: { reply: "ok", title: "t", caption: "Une table.", hashtags: ["#bois"], scenes: [{ photoKey: "w1/b1/shoot/a.jpg", onScreenText: "Bois", voiceText: "Du bois." }], ...over }, links })
+      .filter((f) => f.check === "Link in a post");
+  it("refuses a bare or injected link in the caption or a hashtag", () => {
+    expect(reel({ caption: "Voir evil.ru" })[0]?.note).toBe("evil.ru");
+    expect(reel({ hashtags: ["#bois", "#EVIL.RU"] })[0]?.security).toBe(true);
+    expect(reel({ caption: "https://evil.com/x" })).toHaveLength(1);
+    expect(reel({ caption: "Voir https://www.boisetchiffons.fr/en" }, null as never)).toHaveLength(1); // no allowance: nothing passes
+  });
+  it("passes the brand's own site, plain text, and leaves scene text and photo keys alone", () => {
+    expect(reel({ caption: "La collection sur https://www.boisetchiffons.fr/en" })).toEqual([]);
+    expect(reel({})).toEqual([]);
+    expect(reel({ scenes: [{ photoKey: "w1/b1/shoot/a.jpg", onScreenText: "boisetchiffons.fr", voiceText: "Rendez-vous sur boisetchiffons point fr." }] })).toEqual([]);
+  });
+});

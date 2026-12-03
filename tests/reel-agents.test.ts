@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/ai/provider", async (orig) => ({ ...(await orig<object>()), generateObject: vi.fn(async (_ctx: unknown, input: { mock: unknown }) => input.mock) }));
+vi.mock("@/server/content/knowledge", () => ({
+  linkSources: vi.fn(async () => ({ websiteUrl: "https://www.brand.example/fr", storeHosts: ["brand.myshopify.com"], handles: ["brand"] })),
+}));
 
+import { generateObject } from "@/server/ai/provider";
 import { directionProblems, directScenes, partialDraft, scriptProblems, writePlan } from "@/server/reels/agents";
 import { ReelPlan } from "@/server/reels/plan";
 
@@ -30,6 +34,12 @@ describe("reel scriptwriter checks", () => {
     const { plan: p, reply } = await writePlan(scope, { knowledge: "k", photos, idea: { title: "Idée", summary: "s", angle: "a" } });
     expect(p.scenes).toHaveLength(2);
     expect(reply).toBeTruthy();
+  });
+
+  it("lets the caption link the brand's own site only (the security check judges it like a post)", async () => {
+    await writePlan(scope, { knowledge: "k", photos });
+    const input = vi.mocked(generateObject).mock.calls.at(-1)![1] as { links?: unknown };
+    expect(input.links).toEqual({ siteHost: "brand.example", productKeys: [], handles: ["brand"] });
   });
 
   it("keeps the person's voice when revising", async () => {

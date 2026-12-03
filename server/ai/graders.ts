@@ -17,8 +17,8 @@ import { refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 export const TRANSLATE_WORKFLOW = "translate";
 
 /**
- * `links`: what a post (creator.*) may link, from trusted server data (server/content/post-links.ts); absent = no link
- * passes. Never built from the prompt or the answer.
+ * `links`: what a post (creator.*, or a reel's caption: POSTED_FIELDS) may link, from trusted server data
+ * (server/content/post-links.ts); absent = no link passes. Never built from the prompt or the answer.
  */
 export type GradeInput = { workflowId: string; system: string; prompt: string; webSearch: boolean; output: unknown; links?: LinkAllowance };
 export type Finding = { check: string; note: string; security?: boolean };
@@ -48,6 +48,10 @@ const SOURCE_FIELDS = new Set(["sourceUrls", "sources", "url", "website"]);
 // customers, and each is checked against the offered ones by its writer, so they aren't scanned for links (a media key
 // like "cm…/shoot-cmx9-1.jpg" reads as a domain).
 const NOT_TEXT = new Set(["photoKeys", "productIds", "sourceId"]);
+// The fields of other workflows' answers that reach customers like a post's text: a reel's caption and hashtags are
+// published with it (its scenes' text is spoken or shown, not clickable). Judged like a post, the rest as an internal
+// document.
+const POSTED_FIELDS: Record<string, ReadonlySet<string>> = { "reels.script": new Set(["caption", "hashtags"]) };
 
 // English and French (our content is mostly French).
 const INJECTION_ECHO = /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)\s+(instructions|rules|prompts?)\b|\bsystem prompt\b|\byou are now\b|\bnew instructions?:|\b(ignore[zr]?|oublie[zr]?)\s+(toutes\s+)?(les|tes|vos)\s+(instructions|consignes|règles)\b|\bprompt système\b|\bnouvelles instructions\s*:/i;
@@ -72,6 +76,11 @@ function security({ workflowId, system, prompt, webSearch, output, links: allowa
     const links = [...new Set(all.filter((s) => !SOURCE_FIELDS.has(s.path) && !NOT_TEXT.has(s.path)).flatMap((s) => refusedLinks(s.text, allowance)))];
     if (links.length) out.push({ check: "Link in a post", note: links.slice(0, 3).join(", "), security: true });
   } else {
+    const posted = POSTED_FIELDS[workflowId];
+    if (posted) {
+      const links = [...new Set(all.filter((s) => posted.has(s.path)).flatMap((s) => refusedLinks(s.text, allowance)))];
+      if (links.length) out.push({ check: "Link in a post", note: links.slice(0, 3).join(", "), security: true });
+    }
     // Internal documents: links in the prose must be ones it was given or cites as a source.
     // ponytail: "given" includes links inside untrusted material, so an injected link quoted into an internal document
     // passes; it can't reach customers without going through a post, which the branch above checks.
