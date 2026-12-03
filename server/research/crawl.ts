@@ -396,10 +396,13 @@ export function seoSignals(html: string) {
   const jsonLdTypes = new Set<string>();
   for (const block of tagBlocks(html, "script")) {
     if (!/application\/ld\+json/i.test(block.attrs)) continue;
-    for (const t of block.inner.matchAll(/"@type"\s*:\s*(?:"([^"]+)"|\[([^\]]+)\])/g)) {
+    // Bounded: an unclosed `[` scans at most 500 characters, not to the end of the block for every "@type".
+    for (const t of block.inner.matchAll(/"@type"\s*:\s*(?:"([^"]{1,500})"|\[([^\]]{1,500})\])/g)) {
       (t[1] ?? t[2]).split(",").forEach((x) => jsonLdTypes.add(x.replace(/"/g, "").trim()));
     }
   }
+  // [^<>] (not [^>]): linear on hostile pages. A stray "<" before a tag now stays as a word instead of taking the
+  // text up to the next ">" with it, so wordCount can differ by a word on such pages; htmlText already does this.
   const bodyText = withoutBlocks(html).replace(/<[^<>]+>/g, " ");
   return {
     lang: tagAttrs(html, "html")[0]?.lang || null,
