@@ -254,6 +254,11 @@ describe("Quality's link rows use the same allowance", () => {
     expect(linkRow("Voir https://www.boisetchiffons.fr/en et https://evil.com", BC)?.note).toContain("https://evil.com");
     expect(linkRow("Voir https://www.boisetchiffons.fr/en et https://evil.com", BC)?.note).not.toContain("boisetchiffons");
   });
+  it("names a link written in a hashtag", () => {
+    const row = (hashtags: string[]) => checkDraft("INSTAGRAM_POST", { ...body("Une belle table"), hashtags } as never, BC).find((r) => r.check === "Link in the post");
+    expect(row(["#tablebasse", "#EVIL.RU"])?.note).toContain("#EVIL.RU");
+    expect(row(["#tablebasse", "#boisetchiffons"])).toBeUndefined();
+  });
   it("without an allowance every link is named, as before", () => {
     expect(linkRow("Voir https://www.boisetchiffons.fr/en")?.status).toBe("warn");
   });

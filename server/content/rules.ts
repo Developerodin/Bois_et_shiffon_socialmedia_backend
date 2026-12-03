@@ -104,7 +104,7 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   }
   if (!body.altText?.trim() && channel !== "THREADS_POST" && !youtube) add("Alt text", "warn", "Describe the image for screen readers and search.");
   // A warning, not a blocker: a person may add a link on purpose; the approver sees which link it is.
-  const written = [body.hook, body.caption, ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? "", body.altText ?? ""].join("\n");
+  const written = [body.hook, body.caption, ...(body.hashtags ?? []), ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? "", body.altText ?? ""].join("\n");
   const named = links ? refusedLinks(written, links) : [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];
   // A YouTube description's links are clickable and expected there.
   if (named.length && !youtube) add("Link in the post", "warn", `Check you meant to include ${named.slice(0, 3).join(", ")}: posts normally carry no links${links ? " other than the brand's site and its products' pages" : ""}.`);
