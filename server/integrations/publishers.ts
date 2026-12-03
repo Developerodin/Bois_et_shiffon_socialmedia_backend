@@ -1,5 +1,7 @@
 import type { IntegrationProvider } from "@prisma/client";
+import { classify as graphRefusal } from "@/server/data/post-metrics";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
+import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, type RefusalKind } from "@/shared/publish-refusal";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
@@ -41,7 +43,34 @@ export type StoryPayload = {
 };
 export type Published = { externalId: string; externalUrl: string | null };
 
-export class PublishRefused extends Error {}
+export class PublishRefused extends Error {
+  /** The platform's own answer (HTTP status, JSON body) when the refusal is one; read by refusalKind, never shown. */
+  constructor(message: string, readonly answer?: { status: number; body: unknown }) {
+    super(message);
+  }
+}
+
+/**
+ * What a refusal asks of a person beyond fixing the post (shared/publish-refusal.ts words each), or null, from the
+ * platform's answer. Facebook, Instagram, Threads: Meta's own wording first ("App not active": app-inactive; "Cannot
+ * call API for app X on behalf of user Y": app-access), then Graph's token errors (post-metrics' classify: 190, 102,
+ * HTTP 401, the rule analytics and ads use): expired. Never by error code alone: Graph types most errors OAuthException
+ * and 200–299 is its general permission family (a per-post refusal); marking the account for reconnect stops every
+ * post booked on it. Pinterest: a 403 about Trial access.
+ */
+export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalKind | null {
+  if (!(e instanceof PublishRefused) || !e.answer) return null;
+  const { status, body } = e.answer;
+  if (provider === "PINTEREST") {
+    const message = String((body as { message?: unknown } | null)?.message ?? "");
+    return status === 403 && PINTEREST_TRIAL.test(message) ? "pinterest-trial" : null;
+  }
+  if (!isMetaProvider(provider)) return null;
+  const message = String((body as { error?: { message?: unknown } } | null)?.error?.message ?? "");
+  if (META_APP_INACTIVE.test(message)) return "app-inactive";
+  if (META_APP_REFUSED.test(message)) return "app-access";
+  return graphRefusal(status, body) === "reconnect" ? "expired" : null;
+}
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   // A caller's signal (an overall deadline) cuts the call short too; 30 s is the most any one call waits.
@@ -49,7 +78,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
   const body = (await res.json().catch(() => ({}))) as T & { error?: { message?: string }; message?: string };
   if (res.status >= 400 && res.status < 500) {
-    throw new PublishRefused(`${res.status} ${body.error?.message ?? body.message ?? "refused"}`.slice(0, 300));
+    throw new PublishRefused(`${res.status} ${body.error?.message ?? body.message ?? "refused"}`.slice(0, 300), { status: res.status, body });
   }
   if (!res.ok) throw new ProviderError(`${res.status} ${body.error?.message ?? body.message ?? "platform error"}`.slice(0, 300));
   return body;

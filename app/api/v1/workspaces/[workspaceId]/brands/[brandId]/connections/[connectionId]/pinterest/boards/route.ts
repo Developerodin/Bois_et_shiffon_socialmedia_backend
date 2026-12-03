@@ -3,7 +3,7 @@ import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
-import { createPinterestBoard, PublishRefused } from "@/server/integrations/publishers";
+import { createPinterestBoard, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 
 const Body = z.object({ name: z.string().trim().min(1, "Give the board a name").max(50, "Board names are at most 50 characters"), privacy: z.enum(["PUBLIC", "SECRET"]) });
@@ -33,6 +33,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
         return problem(409, "Pinterest needs reconnecting: open Connections and reconnect this account.");
       }
       if (e instanceof PublishRefused && e.message.startsWith("429")) return problem(429, "Pinterest is busy. Wait a minute and try again.");
+      // Trial access: as a Pin's refusal says it (publishing's REFUSAL), not Pinterest's own text.
+      if (refusalKind("PINTEREST", e) === "pinterest-trial") return problem(422, "Pinterest hasn't approved this app for live use yet (Trial access), so it can't make boards. An admin needs Standard access.");
       if (e instanceof PublishRefused) return problem(422, `Pinterest refused the board: ${e.message.replace(/^\d+ /, "")}`);
       return problem(502, "Pinterest didn't answer. Check Pinterest before trying again: the board may have been made.");
     }
