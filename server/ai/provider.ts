@@ -2,6 +2,7 @@ import { z } from "zod";
 import { modelConfig } from "@/server/ai/model-config";
 import { aiCostUsd, fallbackModel, modelFor, modelForTier, nextTier, tierFor, type AiUsage, type Tier } from "@/server/ai/models";
 import { grade, type Finding } from "@/server/ai/graders";
+import type { LinkAllowance } from "@/server/content/post-links";
 import { prisma } from "@/server/db/prisma";
 
 /**
@@ -40,6 +41,8 @@ export type GenerateObjectInput<T extends z.ZodType> = {
   validate?: (value: z.infer<T>) => string | null;
   /** Returned verbatim by the mock provider. */
   mock?: z.infer<T>;
+  /** Links a post may carry (server/ai/graders.ts GradeInput.links), built from trusted server data; absent = none. */
+  links?: LinkAllowance;
   /**
    * Streams the answer: called with the raw text written so far (partial JSON) as the model writes it. A retry starts
    * over, so callers treat each call as the whole text so far, not a delta. Not called by the mock provider.
@@ -124,7 +127,7 @@ export async function generateObject<T extends z.ZodType>(
       if (!parsed.success) throw new AiProviderError(`Model output failed schema: ${parsed.error.message}`, true, "schema");
       // Online eval (server/ai/graders.ts) on every answer, plus the caller's own check. Security findings count as a
       // failed check (asked again with the reason); the rest are recorded for the report.
-      const findings = grade({ workflowId: ctx.workflowId, system: input.system, prompt: input.prompt, webSearch: !!input.webSearch, output: parsed.data });
+      const findings = grade({ workflowId: ctx.workflowId, system: input.system, prompt: input.prompt, webSearch: !!input.webSearch, output: parsed.data, links: input.links });
       const own = input.validate?.(parsed.data) ?? null;
       if (own) findings.push({ check: "Task check", note: own });
       const insecure = findings.filter((f) => f.security).map((f) => `${f.check}: ${f.note}`).join("; ");
