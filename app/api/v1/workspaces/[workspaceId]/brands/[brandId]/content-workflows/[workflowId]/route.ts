@@ -1,7 +1,7 @@
 import { problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { paidStart } from "@/server/api/client";
-import { approveStage, cancelWorkflow, PatchWorkflowBody, retryIsPaid, retryStage, workflowProblem, workflowReview, workflowStatus } from "@/server/content/workflow";
+import { approveStage, cancelWorkflow, editPlannedPost, PatchWorkflowBody, retryIsPaid, retryStage, workflowProblem, workflowReview, workflowStatus } from "@/server/content/workflow";
 import { kickIfDue, kickRunner } from "@/server/jobs/runner";
 import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
 
@@ -35,6 +35,8 @@ export async function GET(request: Request, context: { params: Promise<Params> }
  *   repeated on a double click, nothing started twice).
  * { action: "approve", stage: "ideas", ideas: [{ id, productIds? }] }: the ideas kept (and their products) start the
  *   Planner, paid like a Planner run (plan required).
+ * { action: "remove-post" | "change-post", postId, ... }: edits one planned post while the plan waits for review
+ *   (REVIEW_PLAN only, 409 otherwise; editPlannedPost). Free: nothing is started.
  * { action: "retry", stage }: restarts that stage (never past a review gate). Retrying Scout or the Planner is paid again,
  *   and so is a "brief" start's Brief writer until one of its runs succeeded (retryIsPaid).
  */
@@ -47,6 +49,7 @@ export async function PATCH(request: Request, context: { params: Promise<Params>
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/content-workflow", title: "Invalid request", status: 422, detail: parsed.error.message });
     const body = parsed.data;
     if (body.action === "cancel") return Response.json({ workflow: await cancelWorkflow(scope, workflowId, scope.userId) });
+    if (body.action === "remove-post" || body.action === "change-post") return Response.json({ workflow: await editPlannedPost(scope, workflowId, body) });
     if (body.action === "approve") {
       const approve = async (beforePaid?: () => Promise<void>) => {
         const { workflow, runId, repeated } = await approveStage(scope, scope.userId, workflowId, body.stage, "ideas" in body ? body.ideas : undefined, beforePaid);
