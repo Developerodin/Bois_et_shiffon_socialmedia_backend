@@ -12,3 +12,28 @@ export const channelsOf = (v: string): readonly string[] => (isChannelGroup(v) ?
 
 /** A filter value as a file-name part: "meta", "facebook-post". */
 export const channelSlug = (v: string): string => v.toLowerCase().replaceAll("_", "-");
+
+/**
+ * Platforms: the networks a filter by platform offers (the Ideas panel's, and later the calendar's and approvals'),
+ * each the channels published through one account. Instagram groups its formats (post, carousel, Reel, story);
+ * Facebook is Facebook Pages alone. There is no Meta platform: Facebook and Instagram connect and publish apart.
+ * Order: the order the filter lists them in. A channel not listed here belongs to no platform (the Unassigned option).
+ */
+export const PLATFORM_CHANNELS = {
+  instagram: INSTAGRAM,
+  facebook: ["FACEBOOK_POST"],
+  pinterest: ["PINTEREST_PIN"],
+  threads: ["THREADS_POST"],
+  linkedin: ["LINKEDIN_POST"],
+  x: ["X_POST"],
+  youtube: ["YOUTUBE_VIDEO"],
+} as const satisfies Record<string, readonly string[]>;
+export type PlatformKey = keyof typeof PLATFORM_CHANNELS;
+export const PLATFORM_KEYS = Object.keys(PLATFORM_CHANNELS) as PlatformKey[];
+/** The filter value for ideas (or posts) on no platform. */
+export const UNASSIGNED_PLATFORM = "unassigned";
+export const isPlatformKey = (v: string): v is PlatformKey => Object.hasOwn(PLATFORM_CHANNELS, v);
+/** Every channel some platform has: a channel list with none of these is on no platform. */
+export const PLATFORM_CHANNEL_LIST: readonly string[] = PLATFORM_KEYS.flatMap((k) => PLATFORM_CHANNELS[k]);
+/** The platform a channel is published on, or null (unknown channel). */
+export const platformOfChannel = (channel: string): PlatformKey | null => PLATFORM_KEYS.find((k) => (PLATFORM_CHANNELS[k] as readonly string[]).includes(channel)) ?? null;

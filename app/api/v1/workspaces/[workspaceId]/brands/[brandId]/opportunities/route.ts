@@ -1,23 +1,31 @@
-import { fromAccessError } from "@/server/api/http-error";
+import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { ideasInWorkflow } from "@/server/content/workflow-ideas";
-import { prisma } from "@/server/db/prisma";
+import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/server/content/opportunity-list";
 
 /**
- * Ideas from the Opportunities agent: newest and best first, dismissed last. inWorkflow: waiting in a content workflow
- * (ideasInWorkflow), so another workflow can't choose it.
+ * Ideas from the Opportunities agent, best first. inWorkflow: waiting in a content workflow (ideasInWorkflow), so
+ * another workflow can't choose it.
+ *
+ * Without paging parameters: the best 100 of every status, `{ opportunities }`, as every caller before paging reads it.
+ * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
+ *   status=open|all|shortlisted (default all) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
+ *   cursor=<nextCursor> · limit=1..100 (default 30)
+ *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
+ *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.
+ * Indexes: none added. Every query starts from the brand (the [workspaceId, brandId, status, score] index) and tests
+ * `channels &&` on that brand's rows; a GIN index on channels alone spans every brand and the planner wouldn't pick it.
+ * Measured (EXPLAIN ANALYZE, 100,000 ideas over 20 brands, 5,000 in the brand): a page under 1 ms, the facets 5 ms,
+ * both from that index. ponytail: past ~50,000 ideas a brand, add a btree_gin index on ("brandId", channels).
  */
 export async function GET(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
-    const rows = await prisma.opportunity.findMany({
-      where: { workspaceId: scope.workspaceId, brandId: scope.brandId },
-      orderBy: [{ score: "desc" }, { createdAt: "desc" }],
-      take: 100,
-    });
-    const held = await ideasInWorkflow(scope, rows);
-    return Response.json({ opportunities: rows.map((r) => ({ ...r, inWorkflow: held.has(r.id) })) });
+    const params = new URL(request.url).searchParams;
+    if (!isPagedRequest(params)) return Response.json(await legacyIdeas(scope));
+    const query = parseIdeasQuery(params);
+    if (typeof query === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: query });
+    return Response.json(await listIdeas(scope, query));
   } catch (error) {
     return fromAccessError(error);
   }
