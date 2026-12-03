@@ -524,12 +524,19 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
     }
-    // The Creator's claims to confirm are the person's to settle: their own version is what they stand behind. Taken
-    // off for the comparison too, so saving an unchanged draft is still "Nothing changed".
-    delete merged.needsConfirmation;
+    // The Creator's claims to confirm are the person's to settle once they change the text: their own version is what
+    // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
+    // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
     const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
-    delete before.needsConfirmation;
-    if (latest && JSON.stringify(merged) === JSON.stringify(before)) throw new PublishingError("Nothing changed", 400);
+    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, needsConfirmation: undefined });
+    if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
+    else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
+    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys)) throw new PublishingError("Nothing changed", 400);
+    // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
+    const had = (before.photoKeys as string[] | undefined) ?? [];
+    if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
+      throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
+    }
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
@@ -740,9 +747,10 @@ export async function schedulePublication(input: {
       if (links.some((l) => !l)) throw new PublishingError("Image links must be public https:// addresses", 400);
       const media = input.mediaKeys ?? [];
       if (media.some((k) => !ownMediaKey(input, k))) throw new PublishingError("Unknown image", 400);
-      // A draft that names its pictures (photoKeys) posts those: the approval covered them, not other files.
-      const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys;
-      if (approvedPhotos && media.some((k) => !approvedPhotos.includes(k))) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
+      // Only the approved version's pictures (photoKeys) go out: the approval covered them, not other files or links. A
+      // draft that names none (an older one) posts none; its pictures are added as a new draft that is approved again.
+      const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
+      if (links.length || media.some((k) => !approvedPhotos.includes(k))) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
       const count = media.length + links.length;
       if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
       if (count > req.maxImages) throw new PublishingError(req.maxImages === 0 ? "Reels take a video, not images" : `This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
