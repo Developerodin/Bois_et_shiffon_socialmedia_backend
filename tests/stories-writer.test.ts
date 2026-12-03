@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   auditEvent: { create: vi.fn() },
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   brandProfile: { findFirst: vi.fn(async () => null) },
+  integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
   opportunity: { findMany: vi.fn(async () => [] as unknown[]), updateMany: vi.fn() },
   contentWorkflow: { findMany: vi.fn(async () => []) },
   $executeRaw: vi.fn(async () => 0),

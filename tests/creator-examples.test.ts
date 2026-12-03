@@ -9,6 +9,7 @@ const db = vi.hoisted(() => {
     auditEvent: { create: vi.fn() },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },
+    integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
     $transaction: vi.fn(),
   };

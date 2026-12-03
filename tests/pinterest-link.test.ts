@@ -8,6 +8,7 @@ const db = vi.hoisted(() => {
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },
+    integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn(),
