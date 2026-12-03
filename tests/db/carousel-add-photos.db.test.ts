@@ -139,4 +139,18 @@ describe("adding the pictures a carousel's approved draft lacks", () => {
     expect(await title(await addPhotos(id, 1, [key(1), "other/brand/x.jpg"]))).toBe("Unknown image");
     expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(1);
   });
+
+  it("refuses links on a draft that names its pictures: the approval didn't cover them", async () => {
+    const id = await approvedCarousel();
+    const res = await post(id, { action: "publish", version: 1, connectionId: conn, mediaKeys: [key(1)], imageLinks: ["https://cdn.example/other.jpg"] });
+    expect(await title(res)).toBe("Post the photos on the approved draft, or edit the post first");
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
+
+    const single = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST single", channel: "INSTAGRAM_POST", status: "APPROVED" } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: single.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [] } } });
+    await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: single.id, contentVersionId: v.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(single, v) } });
+    const one = await post(single.id, { action: "publish", version: 1, connectionId: conn, imageLinks: ["https://cdn.example/photo.jpg"] });
+    expect(await title(one)).toBe("Post the photos on the approved draft, or edit the post first");
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: single.id } })).toBe(0);
+  });
 });

@@ -742,6 +742,8 @@ export async function schedulePublication(input: {
       // A draft that names its pictures (photoKeys) posts those: the approval covered them, not other files.
       const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys;
       if (approvedPhotos && media.some((k) => !approvedPhotos.includes(k))) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
+      // Links name pictures the approval never saw: a draft that names its pictures posts only those.
+      if (approvedPhotos && links.length) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
       const count = media.length + links.length;
       if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
       if (count > req.maxImages) throw new PublishingError(req.maxImages === 0 ? "Reels take a video, not images" : `This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
