@@ -48,7 +48,8 @@ class Reject extends Error {
     super(message);
   }
 }
-type Verified = { status: "VERIFIED"; durationSec: number; width: number; height: number; short: boolean; previewUrl: string };
+/** `key`: where the checked clip is kept, which a reel's draft names (saveDraft's videoKey). */
+type Verified = { status: "VERIFIED"; key: string; durationSec: number; width: number; height: number; short: boolean; previewUrl: string };
 type Rejected = { status: "REJECTED"; reason: string; code: string };
 
 /** The browser has finished its PUT: measure the file and keep it, or refuse it (and delete it). */
@@ -84,7 +85,7 @@ export async function verifyYouTubeUpload(scope: Scope, uploadId: string): Promi
       data: { status: "VERIFIED", key: finalKey, reason: null, width: meta.width, height: meta.height, durationSec: meta.durationSec, hasAudio: meta.audioTracks > 0 },
     });
     return {
-      status: "VERIFIED", durationSec: meta.durationSec, width: meta.width, height: meta.height,
+      status: "VERIFIED", key: finalKey, durationSec: meta.durationSec, width: meta.width, height: meta.height,
       short: youtubeShort({ width: meta.width, height: meta.height, seconds: meta.durationSec }), previewUrl: await signedMediaUrl(finalKey),
     };
   } catch (e) {
