@@ -131,6 +131,25 @@ describe("a publish refused for a reason outside the post", () => {
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
   });
 
+  it("an attempt scheduled before the approved-pictures rule, with links or other uploads, is stopped before anything is sent", async () => {
+    const conn = await account("META");
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    for (const target of [
+      { boardId: null, media: [photo()], links: ["https://elsewhere.example/x.jpg"] },
+      { boardId: null, imageUrl: "https://elsewhere.example/y.jpg" },
+      { boardId: null, media: [photo(), `${ws}/${brand}/other.jpg`] },
+    ]) {
+      const itemId = await approvedPost("FACEBOOK_POST", [photo()]);
+      const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] });
+      await prisma.publicationAttempt.update({ where: { id: a.id }, data: { target } });
+      await executePublication({ attemptId: a.id });
+      expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^This post's pictures aren't the approved draft's/) });
+      expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   describe("an Instagram story", () => {
     async function scheduledStory() {
       const conn = await account("INSTAGRAM");

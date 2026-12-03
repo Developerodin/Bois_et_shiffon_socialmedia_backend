@@ -876,6 +876,16 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail("The draft changed after approval. Approve the new version, then publish again.", "AWAITING_APPROVAL");
     return;
   }
+  // Only the approved version's pictures go out: checked again here for attempts scheduled before that rule, whose
+  // target may carry pasted links or uploads the approval never saw. Nothing has been sent yet.
+  if (!storyT) {
+    const t = a.target as Target;
+    const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
+    if (t.links?.length || t.imageUrl || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
+      await fail("This post's pictures aren't the approved draft's. Nothing was posted. Add them to the post as a new draft, approve it, then publish again.", "APPROVED");
+      return;
+    }
+  }
   overrideUsed = approval.productOverride !== null;
   // Products and the offer are checked again at the moment of posting (stock, prices, an offer that ended or changed).
   // Nothing has been sent, so a refusal or an error here is a plain FAILED, never PENDING_VERIFY.

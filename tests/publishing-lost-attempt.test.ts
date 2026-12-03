@@ -67,14 +67,14 @@ vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
 
 import { executePublication, packageHash } from "@/server/services/publishing";
 
-const latest = { id: "v2", version: 2, body: { caption: "Our Milo sofa", productIds: [] }, createdBy: "writer", checks: [{ overall: "PASS", results: [] }] };
+const latest = { id: "v2", version: 2, body: { caption: "Our Milo sofa", productIds: [], photoKeys: ["w1/b1/milo.jpg"] }, createdBy: "writer", checks: [{ overall: "PASS", results: [] }] };
 const approval = { id: "d1", verdict: "APPROVED", contentVersionId: "v2", packageHash: packageHash({ id: "i1", channel: "INSTAGRAM_POST" }, latest), productOverride: null };
 const lease = { jobId: "j1", leasedBy: "runner-1" };
 
 beforeEach(() => {
   s.attempt = {
     id: "a1", workspaceId: "w1", brandId: "b1", contentItemId: "i1", contentVersionId: "v2", packageHash: approval.packageHash,
-    connectionId: "c1", provider: "INSTAGRAM", createdByUserId: "u1", status: "SCHEDULED", target: { imageUrl: "https://shop.example/milo.jpg" },
+    connectionId: "c1", provider: "INSTAGRAM", createdByUserId: "u1", status: "SCHEDULED", target: { boardId: null, media: ["w1/b1/milo.jpg"] },
   };
   s.leaseAhead = 300;
   s.queryFails = false;

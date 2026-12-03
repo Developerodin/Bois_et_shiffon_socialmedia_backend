@@ -710,6 +710,9 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
         if (input.productMode === "none" && edit.productIds.length) throw new WorkflowError("This workflow makes brand posts: no products", 422);
         const stored = await storedProductIds(scope, edit.productIds, tx);
         if (input.productMode === "manual" && stored.some((p) => !input.productIds.includes(p))) throw new WorkflowError("Only this workflow's chosen products can be used", 422);
+        // A manual workflow's posts are product posts (the Brief writer and Quality treat them so): one with none would
+        // be blocked at Quality with no way back to the plan.
+        if (input.productMode === "manual" && !stored.length) throw new WorkflowError("Keep at least one of this workflow's products on the post", 422);
         data.productIds = stored.slice(0, MAX_IDEA_PRODUCTS);
       }
       if (edit.connectionId) {
