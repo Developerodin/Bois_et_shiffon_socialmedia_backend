@@ -3,12 +3,13 @@ import { CONTENT_PROMPT_VERSION, STORY_SYSTEM } from "@/server/agents/prompts/co
 import type { AgentContext } from "@/server/agents/types";
 import { answeredBy } from "@/server/ai/provider";
 import { linkedProducts } from "@/server/catalog/linked";
+import { linkSources } from "@/server/content/knowledge";
+import { linkAllowance, linkVerdict } from "@/server/content/post-links";
 import type { CheckResult } from "@/server/content/rules";
 import { prisma } from "@/server/db/prisma";
 import { refundCharge } from "@/server/services/credits";
 import { PublishingError } from "@/server/services/publishing";
 import { type SourceRef, STORY_LIMITS, type StoryBody, type StoryFrameInput, type StoryInput } from "@/server/stories/body";
-import { STORY_MEDIA_CHECKS } from "@/server/stories/checks";
 import { textFits } from "@/server/stories/render";
 import { listStorySources } from "@/server/stories/sources";
 
@@ -50,11 +51,7 @@ export function changeRequest(note: string | null | undefined, fromClient?: bool
     : `\nThe approver asked for these changes (do exactly this):\n${note}\n`;
 }
 
-/** Whether a check's blockers are all about the frames' media (no photo, wrong file, rights): rewriting text can't fix them. */
-export function onlyMediaBlockers(results: { check: string; status: string }[]): boolean {
-  const blockers = results.filter((r) => r.status === "blocker");
-  return blockers.length > 0 && blockers.every((r) => (STORY_MEDIA_CHECKS as readonly string[]).includes(r.check));
-}
+export { onlyMediaBlockers } from "@/server/stories/media-checks";
 
 /** Our own hard rules for a written story; null when it passes. `sources`: the offered ids (first write only). */
 function storyDraftProblems(d: Draft, opts: { count: [number, number]; sources?: Set<string> }): string | null {
@@ -88,10 +85,15 @@ const https = (url: string | null | undefined) => {
   }
 };
 
-/** The linked product's page (its live row, as linkedProducts resolves it), else the previous link, else the website. */
+/**
+ * The linked product's page (its live row, as linkedProducts resolves it) when it is on the brand's own site or store
+ * (post-links.ts, the same allowance as a post's), else the previous link, else the website.
+ */
 async function storyLink(scope: { workspaceId: string; brandId: string }, productIds: string[], last: StoryBody | undefined, website: string | null) {
-  const [first] = productIds.length ? await linkedProducts(prisma, scope, productIds.slice(0, 1)) : [];
-  return https(first?.row?.url) ?? https(last?.link) ?? https(website) ?? "";
+  const [[first], sources] = await Promise.all([productIds.length ? linkedProducts(prisma, scope, productIds.slice(0, 1)) : [], linkSources(scope)]);
+  const page = https(first?.row?.url);
+  const own = page && linkVerdict(page, linkAllowance(website, [page], sources.storeHosts)) !== "refused" ? page : null;
+  return own ?? https(last?.link) ?? https(website) ?? "";
 }
 
 /**

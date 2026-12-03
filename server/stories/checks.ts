@@ -2,8 +2,8 @@ import type { CheckResult } from "@/server/content/rules";
 import { ASSET_RIGHTS, FRAME_MAX_BYTES, rightsLines, STORY_LIMITS, type StoryBody } from "@/server/stories/body";
 import { textFits } from "@/server/stories/render";
 
-/** Story check rows about the frames' media, not their text: the Creator can't fix these, so it doesn't rewrite for them. */
-export const STORY_MEDIA_CHECKS = ["Frames", "Frame files", ASSET_RIGHTS] as const;
+import { STORY_MEDIA_CHECKS } from "@/server/stories/media-checks";
+export { STORY_MEDIA_CHECKS };
 const [FRAMES, FRAME_FILES] = STORY_MEDIA_CHECKS;
 
 const MAX_CLIP_SECONDS = STORY_LIMITS.clipSeconds + 0.5; // the window plus encoder slack

@@ -8,6 +8,7 @@ const db = vi.hoisted(() => {
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },
+    integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn(),
@@ -64,6 +65,19 @@ describe("a pin's destination link", () => {
     expect(saved()).not.toHaveProperty("pinLink");
     await saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: base });
     expect(saved().pinLink).toBe("https://shop.example/a");
+  });
+});
+
+describe("the Creator's claims to confirm on a person's save", () => {
+  it("a changed draft drops them: the person's version is what they stand behind", async () => {
+    db.contentItem.findFirst.mockResolvedValue(pin({ ...base, needsConfirmation: ["Livré en 48 h"] }));
+    await saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: { ...base, caption: "Hello again" } });
+    expect(saved()).not.toHaveProperty("needsConfirmation");
+  });
+  it("an unchanged draft is still Nothing changed (no new version, no new check)", async () => {
+    db.contentItem.findFirst.mockResolvedValue(pin({ ...base, needsConfirmation: ["Livré en 48 h"] }));
+    await expect(saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: base })).rejects.toMatchObject({ status: 400, message: "Nothing changed" });
+    expect(db.contentVersion.create).not.toHaveBeenCalled();
   });
 });
 

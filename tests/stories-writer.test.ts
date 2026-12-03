@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   auditEvent: { create: vi.fn() },
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   brandProfile: { findFirst: vi.fn(async () => null) },
+  integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
   opportunity: { findMany: vi.fn(async () => [] as unknown[]), updateMany: vi.fn() },
   contentWorkflow: { findMany: vi.fn(async () => []) },
   $executeRaw: vi.fn(async () => 0),
@@ -73,6 +74,7 @@ describe("writeStory, first write", () => {
       ],
       cta: "Découvrir Milo",
     };
+    db.integrationConnection.findMany.mockResolvedValueOnce([{ provider: "SHOPIFY", externalAccountId: "shop.example", displayName: "shop.example" }]);
     await writeStory(ctx(), item(), shared);
     expect(m.sources).toHaveBeenCalledWith({ workspaceId: "w1", brandId: "b1", userId: "agent" }, { productIds: ["p1"], photosOnly: true });
     const [scope, itemId, base, input, actor, opts] = m.save.mock.calls[0];
@@ -96,6 +98,14 @@ describe("writeStory, first write", () => {
     expect(validate({ ...good, frames: [good.frames[0], { ...good.frames[1], headline: "WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW WWWWWWWWWW" }, good.frames[2]] })).toMatch(/Frame 2: the headline/);
     expect(validate({ ...good, frames: [{ ...good.frames[0], sourceId: "s9" }, good.frames[1], good.frames[2]] })).toMatch(/Frame 1: use only the listed/);
     expect(validate({ ...good, frames: [{ ...good.frames[0], composition: "x".repeat(101) }, good.frames[1], good.frames[2]] })).toMatch(/Frame 1: composition/);
+  });
+
+  it("links the website, not a product page on a host that isn't the brand's site or connected store", async () => {
+    await writeStory(ctx(), item(), shared);
+    expect(savedInput().link).toBe("https://brand.example");
+    m.linked.mockImplementation(async (_db: unknown, _s: unknown, ids: string[]) => ids.map((id) => ({ id, row: { id, url: "https://www.brand.example/products/milo" }, group: [], name: "Milo", state: "in" })));
+    await writeStory(ctx(), item(), shared);
+    expect((m.save.mock.calls[1][3] as { link: string }).link).toBe("https://www.brand.example/products/milo");
   });
 
   it("links the brand website when the story has no product", async () => {

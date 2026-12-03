@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { parsePartialJson } from "@/server/ai/partial-json";
 import { type AiCallContext, generateObject } from "@/server/ai/provider";
+import { linkSources } from "@/server/content/knowledge";
+import { linkAllowance } from "@/server/content/post-links";
 import { clearPresenterFlags, languageName, planProblems, ReelPlan, type ReelPlan as Plan } from "@/server/reels/plan";
 
 /** The scriptwriter's language code, if it's a usable one ("fr", "en", "pt-BR"); otherwise the voice's default. */
@@ -116,7 +118,10 @@ export async function writePlan(scope: Scope, input: { knowledge: string; photos
     // The person picks the voice and template in the app, so a chat revision keeps them; the scriptwriter's voice only seeds a new plan.
     // template "": none picked (R12 sets it). Presenter scenes only with a presenter (clearPresenterFlags).
     clearPresenterFlags(ReelPlan.parse({ title: d.title.slice(0, 120), presenter: input.current?.presenter ?? "none", template: input.current?.template ?? "", voice: input.current?.voice ?? d.voice, language: reelLanguage(d.language), caption: d.caption.slice(0, 2200), hashtags: d.hashtags.slice(0, 5), scenes: d.scenes.slice(0, 6).map((s) => ({ ...s, presenter: s.presenter || undefined })) }));
+  // The caption and hashtags are published with the reel: they may link the brand's own site only (server/ai/graders.ts).
+  const sources = await linkSources(scope);
   const draft = await generateObject(ctxFor(scope, "reels.script"), {
+    links: linkAllowance(sources.websiteUrl, [], sources.storeHosts, sources.handles),
     schema: Draft,
     schemaName: "reel_plan",
     system: SCRIPT_SYSTEM,
