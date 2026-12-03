@@ -13,6 +13,7 @@ const db = vi.hoisted(() => {
     publicationAttempt: { updateMany: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(async () => null), create: vi.fn(async ({ data }: { data: object }) => ({ id: "a-new", ...data })), update: vi.fn(async () => ({})), findMany: vi.fn(async (): Promise<object[]> => []) },
     integrationConnection: { findFirst: vi.fn(), findMany: vi.fn(async (): Promise<object[]> => []) },
     user: { findMany: vi.fn(async (): Promise<object[]> => []) },
+    contentVersion: { findMany: vi.fn(async (): Promise<object[]> => []) },
     brand: { findFirst: vi.fn() },
   };
   return d;

@@ -26,6 +26,7 @@ vi.mock("@/server/db/prisma", () => {
     publicationAttempt: { findFirst: async ({ where }: Row) => copy(db.attempts.find((a) => match(a, where)) ?? null), findMany: async ({ where }: Row) => copy(db.attempts.filter((a) => match(a, where))) },
     integrationConnection: { findFirst: async ({ where }: Row) => copy(db.conns.find((c) => match(c, where)) ?? null), findMany: async ({ where }: Row) => copy(db.conns.filter((c) => match(c, where))) },
     user: { findMany: async () => [] },
+    contentVersion: { findMany: async () => [] },
   };
   prisma.$transaction = async (arg: unknown) => (typeof arg === "function" ? (arg as (tx: Row) => unknown)(prisma) : Promise.all(arg as unknown[]));
   return { prisma };
