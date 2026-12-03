@@ -26,11 +26,11 @@ vi.mock("@/server/jobs/queue", () => ({ enqueueJob: vi.fn() }));
 import { packageHash, releaseState, schedulePublication, setPlannedBoard } from "@/server/services/publishing";
 
 const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
-const latest = { id: "v2", version: 2, body: { caption: "Pin it", pinTitle: "Oak" }, createdBy: "writer", checks: [{ overall: "PASS", results: [] }] };
+const latest = { id: "v2", version: 2, body: { caption: "Pin it", pinTitle: "Oak", photoKeys: ["w1/b1/a.jpg"] }, createdBy: "writer", checks: [{ overall: "PASS", results: [] }] };
 const pin = (over: object = {}) => ({ id: "i1", workspaceId: "w1", brandId: "b1", channel: "PINTEREST_PIN", status: "APPROVED", studio: false, title: "Oak", productIds: [], campaignId: null, scheduledFor: null, plannedBoardId: null, plannedBoardName: null, versions: [latest], ...over });
 const updated = () => (db.contentItem.update.mock.calls.at(-1) as unknown as [{ data: Record<string, unknown> }])[0].data;
 const schedule = (boardId: string, boardName?: string) =>
-  schedulePublication({ ...scope, itemId: "i1", version: 2, connectionId: "conn", boardId, boardName, imageUrl: "https://x.test/a.jpg", runAt: new Date(Date.now() + 86_400_000) });
+  schedulePublication({ ...scope, itemId: "i1", version: 2, connectionId: "conn", boardId, boardName, mediaKeys: ["w1/b1/a.jpg"], runAt: new Date(Date.now() + 86_400_000) });
 
 beforeEach(() => {
   vi.clearAllMocks();
