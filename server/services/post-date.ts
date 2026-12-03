@@ -87,6 +87,8 @@ export async function setPostDate(input: {
     });
     if (replay) {
       const m = replay.metadata as { from: string | null; to: string | null; timeZone: string; warnings?: DateWarning[] };
+      // The same request id with another date is a new choice, not a retry: say so instead of replaying the old one.
+      if ((m.to ?? null) !== (input.to?.toISOString() ?? null)) throw new PublishingError("The date changed meanwhile. Reload the post and try again.", 409, "date.stale");
       return { from: m.from ? new Date(m.from) : null, to: m.to ? new Date(m.to) : null, timeZone: m.timeZone, warnings: m.warnings ?? [], replayed: true };
     }
     const mode = postDateMode(item.status);
@@ -155,6 +157,10 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   const old = live.filter((a) => a.status === "SCHEDULED");
   if (old.length !== 1) throw new PublishingError("This post isn't booked any more. Reload it.", 409, "date.notBooked");
   const a = old[0]!;
+  // A booking on an account that was disconnected meanwhile isn't carried to a new time.
+  if (!(await tx.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" }, select: { id: true } }))) {
+    throw new PublishingError("This post's account isn't connected any more. Reconnect it, then schedule the post again.", 409, "date.notConnected");
+  }
   // The approval and the product checks hold at the new time, as scheduling checks them at its time.
   const approval = await currentApproval(item.id, latest, item.channel, tx);
   if (!approval || approval.packageHash !== a.packageHash) throw new PublishingError("The approved draft changed. Reload the post.", 409, "date.approvalChanged");

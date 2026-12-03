@@ -1435,7 +1435,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     },
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none).
-    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !(perms.has("publish.execute") || perms.has("content.approve")) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server

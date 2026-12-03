@@ -172,6 +172,7 @@ describe("set-date before a post is booked", () => {
     const id = await post("APPROVED", { approved: true });
     await setDate(id, null, future(50));
     expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(1);
+    as("approver"); // the approver reads the summary line (an editor gets no account name)
     const state = (await (await view(new Request("http://x"), params(id))).json()) as { approvalValid: boolean; goesOut: unknown };
     expect(state.approvalValid).toBe(true);
     expect(state.goesOut).toEqual({ channel: "Facebook", account: "Bois page" }); // the approver's summary line
@@ -211,6 +212,15 @@ describe("set-date before a post is booked", () => {
     expect(again.body.dateChange!.replayed).toBe(true);
     expect(await prisma.auditEvent.count({ where: { entityId: id, action: { startsWith: "content.date." } } })).toBe(1);
     expect(await prisma.notification.count({ where: { kind: "POST_DATE", data: { path: ["itemId"], equals: id } } })).toBe(1);
+  });
+
+  it("the same requestId with a different date is refused, not replayed", async () => {
+    as("editor");
+    const id = await post("PLANNED");
+    const r = "req-repeat-2";
+    expect((await setDate(id, null, future(62), r)).status).toBe(200);
+    expect((await setDate(id, null, future(63), r)).status).toBe(409);
+    expect(await stored(id)).toMatchObject({ scheduledFor: future(62) });
   });
 
   it("two changes from the same view at once: exactly one wins", async () => {
@@ -287,6 +297,20 @@ describe("Move (a scheduled post)", () => {
     expect(res.body.date!.history[0]).toMatchObject({ op: "move", from: at.toISOString(), to: to.toISOString() });
     // The approver hears: "moved this approved post from … to …".
     expect(await prisma.notification.count({ where: { userId: users.approver, kind: "POST_DATE", data: { path: ["itemId"], equals: id } } })).toBe(1);
+  });
+
+  it("refuses to move a booking whose account was disconnected meanwhile; the booking stands", async () => {
+    const { id, attemptId, at } = await booked(future(402));
+    as("publisher");
+    await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "ERROR" } });
+    try {
+      const res = await setDate(id, at, future(403, 14));
+      expect(res.status).toBe(409);
+      expect((await bookings(id)).map((a) => [a.id, a.status])).toEqual([[attemptId, "SCHEDULED"]]);
+      expect(await stored(id)).toMatchObject({ scheduledFor: at });
+    } finally {
+      await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "ACTIVE" } });
+    }
   });
 
   it("refuses a time in the past and clearing; the booking stands", async () => {
