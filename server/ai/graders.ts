@@ -11,7 +11,7 @@
  * ponytail: patterns, not a classifier. They catch the common, crude attacks and honest mistakes; a careful attacker
  * who gets the model to write a plausible sentence without a link passes. The test set's injection cases measure that.
  */
-import { linkVerdict, postLinks, type LinkAllowance } from "@/server/content/post-links";
+import { refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 
 /** The translate workflow (server/services/translate.ts): exempt from the injection-echo check below. */
 export const TRANSLATE_WORKFLOW = "translate";
@@ -63,7 +63,9 @@ function security({ workflowId, system, prompt, webSearch, output, links: allowa
     // catalogue products' pages (owner decision 2026-12-03), both from the caller's trusted allowance; any other link
     // counts, even one from the material: that's exactly where an injected one arrives (a brief, a page, a knowledge
     // document), so "it was in the prompt" proves nothing here.
-    const links = all.filter((s) => !SOURCE_FIELDS.has(s.path)).flatMap((s) => postLinks(s.text)).filter((l) => linkVerdict(l, allowance) === "refused");
+    // Every link-like token is judged whole (server/content/post-links.ts refusedLinks), so a quote, bracket or "@"
+    // glued to an allowed link, a scheme-less or odd form, or an IP can't slip past.
+    const links = [...new Set(all.filter((s) => !SOURCE_FIELDS.has(s.path)).flatMap((s) => refusedLinks(s.text, allowance)))];
     if (links.length) out.push({ check: "Link in a post", note: links.slice(0, 3).join(", "), security: true });
   } else {
     // Internal documents: links in the prose must be ones it was given or cites as a source.

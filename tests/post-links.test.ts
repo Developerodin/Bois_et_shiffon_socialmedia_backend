@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { grade } from "@/server/ai/graders";
-import { cleanLink, linkAllowance, linkKey, linkVerdict, pageKey, pageUrl, postLinks, siteHostOf } from "@/server/content/post-links";
+import { cleanLink, linkAllowance, linkKey, linkVerdict, productPageKey, pageUrl, postLinks, siteHostOf } from "@/server/content/post-links";
 
 /**
  * Links in posts (owner decision 2026-12-03): the brand's own site and its linked products' pages pass the security
@@ -94,10 +94,10 @@ describe("the grader's Link in a post check (creator.*)", () => {
   });
 });
 
-describe("cleanLink, pageKey and pageUrl", () => {
+describe("cleanLink, productPageKey and pageUrl", () => {
   it("take sentence punctuation, the query and the fragment off for the page lookup", () => {
     expect(cleanLink("https://x.fr/products/a.")).toBe("https://x.fr/products/a");
-    expect(pageKey("https://www.x.fr/products/a/?variant=2")).toBe("x.fr/products/a");
+    expect(productPageKey("https://www.x.fr/products/a/?variant=2")).toBe("x.fr/products/a");
     expect(pageUrl("https://www.x.fr/products/a?variant=2#top,")).toBe("https://www.x.fr/products/a");
     expect(pageUrl("x.fr/products/a.")).toBe("x.fr/products/a"); // not https: kept as written, minus punctuation
   });

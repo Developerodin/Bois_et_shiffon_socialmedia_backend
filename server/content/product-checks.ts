@@ -1,6 +1,6 @@
 import type { Product } from "@prisma/client";
 import { z } from "zod";
-import { linkKey, pageKey } from "@/server/content/post-links";
+import { linkKey, productPageKey } from "@/server/content/post-links";
 import { byExternalId, groupKey, handleOf, personOwned, productName, REMOVED_PRODUCT_NAME } from "@/shared";
 
 export { byExternalId, groupKey, handleOf, productName, REMOVED_PRODUCT_NAME };
@@ -280,26 +280,26 @@ export function productPresentRow(linked: LinkedProduct[], focused: boolean): Pr
   };
 }
 
-/** A catalogue row a link in the post points at (a live row whose url has the same pageKey). */
+/** A catalogue row a link in the post points at (a live row whose url has the same productPageKey). */
 export type CatalogueLink = { id: string; url: string; name: string };
 
 /**
  * productLinkRows(links, linked, catalogue) → for each link (in the text, or the pin's) that is a catalogue product's
- * page (pageKey: the query doesn't matter): a pass when it is one of the post's linked products' pages, a blocker when it is another product's. Links that
+ * page (productPageKey: the query doesn't matter): a pass when it is one of the post's linked products' pages, a blocker when it is another product's. Links that
  * aren't product pages get no row here (the "Link in the post" warning and the security grader cover them). A pin
  * link's blocker is the person's to fix (the Creator keeps the pin's link). One row per distinct link.
  */
 export function productLinkRows(links: { url: string; pin: boolean }[], linked: LinkedProduct[], catalogue: CatalogueLink[]): ProductCheckResult[] {
   const ownPages = new Map<string, LinkedProduct>();
   for (const l of linked) for (const r of l.row ? [l.row, ...l.group] : []) {
-    const key = pageKey(r.url);
+    const key = productPageKey(r.url);
     if (key && !ownPages.has(key)) ownPages.set(key, l);
   }
-  const pages = new Map(catalogue.flatMap((c) => (pageKey(c.url) ? [[pageKey(c.url)!, c] as const] : [])));
+  const pages = new Map(catalogue.flatMap((c) => (productPageKey(c.url) ? [[productPageKey(c.url)!, c] as const] : [])));
   const rows: ProductCheckResult[] = [];
   const seen = new Set<string>();
   for (const { url, pin } of links) {
-    const key = pageKey(url);
+    const key = productPageKey(url);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     const own = ownPages.get(key);

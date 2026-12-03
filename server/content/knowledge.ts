@@ -4,7 +4,7 @@ import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { prisma } from "@/server/db/prisma";
 import { covers, offerState } from "@/server/content/offer-checks";
-import { linkKey } from "@/server/content/post-links";
+import { linkKey, type LinkAllowance } from "@/server/content/post-links";
 import { byExternalId, handleOf, type LinkedProduct } from "@/server/content/product-checks";
 import { BrandAssets } from "@/server/research/brand-assets";
 import { BrandSummary, contentLanguageOf, Preferences } from "@/server/research/brand-summary";
@@ -87,20 +87,21 @@ export async function liveOfferFor(scope: { workspaceId: string; brandId: string
 const MAX_VARIANTS = 20;
 const DESCRIPTION_CHARS = 300;
 /**
- * Facts per linked product for the Creator and Quality prompts: link id, name, its page (`url`, only when it is a plain
- * https link: server/content/post-links.ts, the one link a post may name for it), stock state, a short description
+ * Facts per linked product for the Creator and Quality prompts: link id, name, its page (`url`, only when `allowance`
+ * allows it: server/content/post-links.ts, the one link a post may name for it; none without one), stock state, a short description
  * (from `descriptions`, read by `shortDescriptions`), the person-entered facts and each variant's title and prices (up
  * to 20, then the min–max range). `brief`: only id, name, url, category and price range (the Creator's switch
  * alternatives). One-line JSON, so it can sit after the prompt's last "---" divider without making a new one; labelled
  * as catalogue data by the caller.
  */
-export function productFacts(linked: LinkedProduct[], brief = false, descriptions?: Map<string, string>) {
+export function productFacts(linked: LinkedProduct[], brief = false, descriptions?: Map<string, string>, allowance?: LinkAllowance) {
   const num = (v: { toString(): string } | string | number | null) => (v === null ? null : Number(v.toString()));
   return JSON.stringify(
     linked.map(({ id, name, state, row, group }) => {
       const prices = group.flatMap((r) => [num(r.price), num(r.compareAtPrice)]).filter((n): n is number => n !== null);
       const priceRange = prices.length ? [Math.min(...prices), Math.max(...prices)] : null;
-      const url = row?.url && linkKey(row.url) ? row.url : null;
+      const key = linkKey(row?.url);
+      const url = key && allowance?.productKeys.includes(key) ? row!.url : null;
       if (brief) return { id, name, url, category: row?.category ?? null, currency: row?.currency ?? null, priceRange };
       const description = row ? descriptions?.get(row.id) : undefined;
       return {
@@ -118,6 +119,19 @@ export function productFacts(linked: LinkedProduct[], brief = false, description
       };
     }),
   );
+}
+
+/**
+ * What links a post of this brand may carry, read from trusted data: its website field and the hosts of its ACTIVE
+ * Shopify connections (the store its product pages may live on). Build each post's allowance from it with
+ * post-links.ts `linkAllowance(websiteUrl, the post's product urls, storeHosts)`.
+ */
+export async function linkSources(scope: { workspaceId: string; brandId: string }): Promise<{ websiteUrl: string | null; storeHosts: string[] }> {
+  const [profile, stores] = await Promise.all([
+    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true } }),
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "ACTIVE" }, select: { externalAccountId: true } }),
+  ]);
+  return { websiteUrl: profile?.websiteUrl ?? null, storeHosts: stores.map((s) => s.externalAccountId.toLowerCase()) };
 }
 
 /**

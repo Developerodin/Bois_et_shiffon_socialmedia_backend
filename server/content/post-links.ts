@@ -1,43 +1,66 @@
-import { POST_LINK } from "@/server/content/rules";
+/**
+ * Links in posts: the one scanner, normaliser and allowlist the security grader (server/ai/graders.ts, "Link in a
+ * post"), Quality's rows (server/content/rules.ts "Link in the post", the product link and pin link rows) and the
+ * Creator's product facts share, so they can't disagree on what a link is or which ones a post may carry.
+ *
+ * Owner decision (2026-12-03, item 6 option A): a post may link the brand's own verified website and the pages of its
+ * own catalogue products; every other link stays a security failure. The allowance is built from trusted server data
+ * only (`BrandProfile.websiteUrl`, the brand's ACTIVE Shopify connection hosts and the post's linked catalogue rows),
+ * never from the prompt or the model's answer.
+ *
+ * Strict on purpose (fail closed):
+ * - a link is judged as the whole whitespace-separated token it sits in (opening and closing punctuation off), so a
+ *   quote, bracket, backslash or "@" glued to it can't hide another host behind a shorter match;
+ * - the token must be printable ASCII with no "@", "\", quotes or angle brackets, start with "https://", and its
+ *   written host must be exactly the parsed host (no fullwidth dots, soft hyphens or IDN tricks);
+ * - no user name or password, the default port, and the exact host with an optional "www.";
+ * - anything that only looks like a link (a bare domain, "//host", "https:/host", an IP, another scheme) is refused.
+ * ponytail: an open redirect on the brand's own site passes as an own-site link; the site is the brand's to keep safe.
+ * ponytail: a domain-looking typo ("fin.merci") reads as a link and is refused; the Creator is asked again.
+ */
 
 /**
- * Links in posts: the one normaliser and allowlist the security grader (server/ai/graders.ts, "Link in a post") and
- * Quality's product-link row (server/content/product-checks.ts) share, so the two can't disagree on what a link is.
- *
- * Owner decision (2026-12-03, item 6 option A): a post may link the brand's own website and the pages of its own
- * catalogue products; every other link stays a security failure. The allowance is built from trusted server data only
- * (`BrandProfile.websiteUrl` and the post's linked catalogue rows), never from the prompt or the model's answer.
- *
- * Strict on purpose (fail closed): https only, no user name or password, the default port, and the exact host (with
- * an optional "www."). Links written without a scheme ("www.brand.fr", "brand.fr") can't be shown to be https and
- * are refused, as before. ponytail: an open redirect on the brand's own site passes as an own-site link; the site is
- * the brand's to keep safe.
+ * A link in post text: with a scheme, www., or a bare domain with a common ending. Posts carry no links (Instagram
+ * doesn't make caption links clickable; links go in the bio or the post's link field), and a link the brand didn't put
+ * there is how injected text reaches customers. Re-exported by server/content/rules.ts.
  */
+export const POST_LINK = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|fr|net|org|io|co|shop|store|be|ch|ca|eu|uk|de|info|biz|xyz|link|example)\b(?:\/[^\s"'<>)\]]*)?/gi;
+const POST_LINK_ONE = new RegExp(POST_LINK.source, "i");
 
 /** The hosts and product pages a post may link. Absent allowance = no link passes (today's rule, and the default). */
 export type LinkAllowance = { siteHost: string | null; productKeys: string[] };
 export type LinkVerdict = "product" | "site" | "refused";
 
-// What POST_LINK picks up after a link in a sentence: "…/table." or "(…/table)".
-const TRAILING = /[.,;:!?)\]}»"'’]+$/;
+// Sentence punctuation after a link ("…/table." "(…/table)"), and the openers before one.
+const TRAILING = /[.,;:!?)\]}»"'’”>]+$/;
+const LEADING = /^[(\[{«"'‘“<]+/;
 
-/** A link as written, without the sentence punctuation POST_LINK picks up after it. */
-export const cleanLink = (raw: string) => raw.trim().replace(TRAILING, "");
+/** A link as written, without the sentence punctuation around it. */
+export const cleanLink = (raw: string) => raw.trim().replace(LEADING, "").replace(TRAILING, "");
 
-/** A link as written: trailing sentence punctuation off, then parsed. Null unless it is a plain https address. */
+const SAFE = /^[\x21-\x7e]+$/; // printable ASCII, no spaces
+const FORBIDDEN = /[@\\"'<>`]/;
+
+/**
+ * A link as written → its URL when it is a plain https link that says what it is: printable ASCII only, no "@", "\",
+ * quotes or angle brackets, "https://" then a written host equal to the parsed one, no user name or password, the
+ * default port. Null otherwise.
+ */
 function parse(raw: string): URL | null {
   const t = cleanLink(raw);
-  if (!/^https:\/\//i.test(t)) return null;
+  if (!SAFE.test(t) || FORBIDDEN.test(t) || !/^https:\/\//i.test(t)) return null;
+  const written = t.slice("https://".length).split(/[/?#]/)[0]!.toLowerCase();
   try {
     const u = new URL(t);
-    if (u.protocol !== "https:" || u.username || u.password || u.port !== "") return null;
+    if (u.protocol !== "https:" || u.username || u.password || u.port !== "" || u.hostname !== written) return null;
     return u;
   } catch {
     return null;
   }
 }
 
-const bareHost = (u: URL) => u.hostname.toLowerCase().replace(/^www\./, "");
+const bareHost = (host: string) => host.toLowerCase().replace(/^www\./, "");
+const keyOf = (u: URL, query: boolean) => `${bareHost(u.hostname)}${u.pathname.replace(/\/+$/, "")}${query ? u.search : ""}`;
 
 /**
  * linkKey("https://WWW.Brand.fr/products/oak/?x=1#top") → "brand.fr/products/oak?x=1": host lower-cased without
@@ -46,16 +69,16 @@ const bareHost = (u: URL) => u.hostname.toLowerCase().replace(/^www\./, "");
  */
 export function linkKey(raw: string | null | undefined): string | null {
   const u = raw ? parse(raw) : null;
-  return u ? `${bareHost(u)}${u.pathname.replace(/\/+$/, "")}${u.search}` : null;
+  return u ? keyOf(u, true) : null;
 }
 
 /**
- * pageKey(link) → linkKey without the query: which product page a link opens ("…/products/oak?variant=2" is oak's
- * page). Quality's product link row matches pages this way; the grader's product allowance stays exact (linkKey).
+ * productPageKey(link) → linkKey without the query: which product page a link opens ("…/products/oak?variant=2" is
+ * oak's page). Quality's product link row matches pages this way; the grader's product allowance stays exact.
  */
-export function pageKey(raw: string | null | undefined): string | null {
+export function productPageKey(raw: string | null | undefined): string | null {
   const u = raw ? parse(raw) : null;
-  return u ? `${bareHost(u)}${u.pathname.replace(/\/+$/, "")}` : null;
+  return u ? keyOf(u, false) : null;
 }
 
 /** The link without its punctuation, query and fragment, for looking its page up in the catalogue. */
@@ -64,32 +87,84 @@ export function pageUrl(raw: string): string {
   return u ? `${u.origin}${u.pathname}` : cleanLink(raw);
 }
 
-/** The brand's website host ("https://www.boisetchiffons.fr/en" → "boisetchiffons.fr"); null when it has none. */
+/**
+ * Hosts many people publish under (a profile, a shop or a page on someone else's site): a website there proves no
+ * control over the host, so it allows no own-site links (only the brand's product pages). A host matches when it is
+ * the domain or under it; the families match any ending (pinterest.fr, amazon.co.uk). A *.myshopify.com store is the
+ * brand's own, so it isn't listed.
+ * ponytail: a fixed list; a brand whose site is on another shared host would allow that whole host. Add it here.
+ */
+const SHARED_HOSTS = [
+  "linktr.ee", "facebook.com", "fb.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net",
+  "linkedin.com", "etsy.com", "sites.google.com", "google.com", "g.page", "beacons.ai", "linkin.bio", "wa.me", "whatsapp.com", "bit.ly",
+];
+const SHARED_FAMILIES = /(^|\.)(pinterest|amazon|ebay)\.[a-z.]+$/;
+export const sharedHost = (host: string) => {
+  const h = bareHost(host);
+  return SHARED_FAMILIES.test(h) || SHARED_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
+};
+
+/** The brand's own-site host for links: its website's host, unless that is a shared platform (then null). */
 export function siteHostOf(websiteUrl: string | null | undefined): string | null {
   const raw = websiteUrl?.trim();
   if (!raw) return null;
   try {
     const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-    if (u.username || u.password || !u.hostname.includes(".")) return null;
-    return bareHost(u);
+    if (u.username || u.password || !u.hostname.includes(".") || !/^[a-z0-9.-]+$/.test(u.hostname)) return null;
+    const host = bareHost(u.hostname);
+    return sharedHost(host) ? null : host;
   } catch {
     return null;
   }
 }
 
-/** An allowance from the brand's website and its linked products' page URLs (both read from the database). */
-export function linkAllowance(websiteUrl: string | null | undefined, productUrls: (string | null | undefined)[]): LinkAllowance {
-  return { siteHost: siteHostOf(websiteUrl), productKeys: [...new Set(productUrls.map(linkKey).filter((k): k is string => !!k))] };
+/**
+ * linkAllowance(websiteUrl, productUrls, storeHosts) → what a post may link: the brand's own site (siteHostOf) and
+ * the given product pages whose host is that site's or one of the brand's connected Shopify stores' (`storeHosts`,
+ * its ACTIVE SHOPIFY connections' hosts, e.g. "brand.myshopify.com"). A product page on any other host isn't the
+ * brand's to vouch for: it is left out (and productFacts then gives the Creator no url for it).
+ */
+export function linkAllowance(websiteUrl: string | null | undefined, productUrls: (string | null | undefined)[], storeHosts: string[] = []): LinkAllowance {
+  const siteHost = siteHostOf(websiteUrl);
+  const hosts = new Set([...(siteHost ? [siteHost] : []), ...storeHosts.map(bareHost)]);
+  const productKeys = productUrls.flatMap((url) => {
+    const u = url ? parse(url) : null;
+    return u && hosts.has(bareHost(u.hostname)) ? [keyOf(u, true)] : [];
+  });
+  return { siteHost, productKeys: [...new Set(productKeys)] };
 }
 
-/** "product": one of the linked products' pages; "site": elsewhere on the brand's site; else "refused". */
+/** "product": one of the allowed product pages; "site": elsewhere on the brand's own site; else "refused". */
 export function linkVerdict(raw: string, allow: LinkAllowance | null | undefined): LinkVerdict {
   const u = allow ? parse(raw) : null;
   if (!u || !allow) return "refused";
-  const key = `${bareHost(u)}${u.pathname.replace(/\/+$/, "")}${u.search}`;
-  if (allow.productKeys.includes(key)) return "product";
-  return allow.siteHost !== null && bareHost(u) === allow.siteHost ? "site" : "refused";
+  if (allow.productKeys.includes(keyOf(u, true))) return "product";
+  return allow.siteHost !== null && bareHost(u.hostname) === allow.siteHost ? "site" : "refused";
 }
 
 /** Every link in a text, as written (POST_LINK: with a scheme, "www." or a bare domain). */
 export const postLinks = (text: string) => text.match(POST_LINK) ?? [];
+
+// Tokens that only look like links, beyond POST_LINK: any "scheme://", "//host", a known scheme with one slash or none
+// ("https:/evil.ru", "javascript:"), or an IPv4 address; and a dotted name ending in 2+ lower-case letters ("evil.ru/x",
+// "bit.ly/abc", "C.fr"). "e.g.", "1.5", "3,5 cm", "12.30" and "Merci.Bonne" match none of them.
+const SCHEMEISH = /[a-z][a-z0-9+.-]*:\/\/|^\/\/[a-z0-9]|\b(?:https?|javascript|data|vbscript|file|mailto|tel|sms|blob|intent|ftp):/i;
+const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;
+const DOMAINISH = /[A-Za-z0-9-]\.[a-z]{2,24}(?:$|[/?#:])/;
+
+/** A whitespace-separated token reads as a link (to be judged), even one POST_LINK wouldn't pick up. */
+export function linkLike(token: string) {
+  const t = cleanLink(token);
+  return !!t && (POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || DOMAINISH.test(t));
+}
+
+/**
+ * refusedLinks(text, allowance) → every link-like token of the text (whole, as written, punctuation around it off)
+ * that the allowance doesn't allow. What the security grader fails a post on, and what Quality's "Link in the post"
+ * warning names. Without an allowance every link-like token is refused.
+ */
+export function refusedLinks(text: string, allow: LinkAllowance | null | undefined): string[] {
+  const out = new Set<string>();
+  for (const token of text.split(/\s+/)) if (linkLike(token) && linkVerdict(token, allow) === "refused") out.add(cleanLink(token));
+  return [...out];
+}
