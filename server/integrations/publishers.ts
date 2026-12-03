@@ -52,10 +52,11 @@ export class PublishRefused extends Error {
 /**
  * What a refusal asks of a person beyond fixing the post, or null.
  * - "reconnect" (Facebook, Instagram, Threads): Meta no longer lets the app act for this account. Graph's token errors
- *   are post-metrics' classify (190, 102, HTTP 401: the same rule analytics and ads use); publishing adds error 200 of
- *   type OAuthException ("(#200) Cannot call API for app X on behalf of user Y": the app is in development mode and the
- *   person has no role on it, or lost it) and "App not active". Narrow on purpose: the account is marked for reconnect,
- *   which stops every post booked on it.
+ *   are post-metrics' classify (190, 102, HTTP 401: the same rule analytics and ads use); publishing adds Meta's own
+ *   wording "Cannot call API for app X on behalf of user Y" (the app is in development mode and the person has no role
+ *   on it, or lost it) and "App not active", by message only. Never by code: Graph types most errors OAuthException and
+ *   200–299 is the general permission family (a per-post refusal). Narrow on purpose: the account is marked for
+ *   reconnect, which stops every post booked on it.
  * - "pinterest-trial": the Pinterest app is on Trial access, which may only create Pins in Pinterest's API Sandbox
  *   ("403 Apps with Trial access may not create Pins in production"). Standard access (Pinterest's review) ends it; until
  *   then PINTEREST_API_BASE can point at the sandbox for testing (see pinterest-api.ts).
@@ -72,8 +73,7 @@ export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalK
   }
   if (provider !== "META" && provider !== "INSTAGRAM" && provider !== "THREADS") return null;
   if (graphRefusal(status, body) === "reconnect") return "reconnect";
-  const err = (body as { error?: { code?: unknown; type?: unknown; message?: unknown } } | null)?.error;
-  if (err?.code === 200 && err.type === "OAuthException") return "reconnect";
+  const err = (body as { error?: { message?: unknown } } | null)?.error;
   return META_APP_REFUSED.test(String(err?.message ?? "")) ? "reconnect" : null;
 }
 

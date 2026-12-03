@@ -132,6 +132,9 @@ describe("refusals that need a person (refusalKind)", () => {
     ["a missing permission (10)", { message: "(#10) Application does not have permission for this action", type: "OAuthException", code: 10 }],
     ["a bad parameter (100)", { message: "(#100) Invalid parameter", type: "OAuthException", code: 100 }],
     ["code 200 of another type", { message: "(#200) Something", type: "GraphMethodException", code: 200 }],
+    ["a per-post permission refusal (200 OAuthException)", { message: "(#200) Subject does not have permission to post videos on this target", type: "OAuthException", code: 200 }],
+    ["a missing publish permission (200 OAuthException)", { message: "(#200) The user hasn't authorized the application to perform this action", type: "OAuthException", code: 200 }],
+    ["another permission-family code (230)", { message: "(#230) Requires pages_manage_posts", type: "OAuthException", code: 230 }],
   ])("%s is a plain refusal", async (_name, error) => {
     expect(await refusal("META", graph(400, error))).toBeNull();
   });
