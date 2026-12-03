@@ -10,6 +10,8 @@ export default defineConfig({
     // Real-database tests run only through npm run test:db (vitest.db.config.ts).
     exclude: [...configDefaults.exclude, "tests/db/**"],
     globals: false,
+    // Never the real model in tests, even if a module loads .env (which holds the real key).
+    env: { OPENAI_API_KEY: "" },
   },
   resolve: {
     alias: {
