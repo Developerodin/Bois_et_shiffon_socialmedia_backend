@@ -298,4 +298,23 @@ describe("Planner step events (the workflow dialog's feed)", () => {
     ]);
     noPromptData(c);
   });
+
+  it("a Scout workflow reads its ideas' kept products, and none when its ideas kept none", async () => {
+    planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
+    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode: "scout", productIds: [], ideaIds: ["o1"] } });
+    const idea = (productIds: string[]) => [{ id: "o1", title: "Oak care", angle: "secret angle", channels: [], timing: null, productIds }];
+    ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", title: "Oak care" })] }));
+    db.opportunity.findMany.mockResolvedValue(idea(["p1"]));
+    const c = ctx();
+    await plannerAgent.run(c, { workflowId: "wf1" });
+    expect(steps(c)).toEqual([
+      "Checking campaigns and priorities", "Analysing business context", "Reading the chosen products", "Planning 1 idea(s)", "Finding free dates on the calendar",
+    ]);
+    noPromptData(c);
+
+    db.opportunity.findMany.mockResolvedValue(idea([]));
+    const d = ctx();
+    await plannerAgent.run(d, { workflowId: "wf1" });
+    expect(steps(d)).not.toContain("Reading the chosen products");
+  });
 });
