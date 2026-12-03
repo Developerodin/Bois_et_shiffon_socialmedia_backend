@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { grade } from "@/server/ai/graders";
 import { cleanLink, linkAllowance, linkKey, linkVerdict, productPageKey, pageUrl, postLinks, siteHostOf } from "@/server/content/post-links";
+import { checkDraft } from "@/server/content/rules";
+import { pinLinkRow } from "@/server/content/product-checks";
 
 /**
  * Links in posts (owner decision 2026-12-03): the brand's own site and its linked products' pages pass the security
@@ -42,16 +44,32 @@ describe("linkVerdict", () => {
     expect(linkVerdict("https://www.boisetchiffons.fr/en", undefined)).toBe("refused");
     expect(linkVerdict("https://www.boisetchiffons.fr/en", null)).toBe("refused");
   });
-  it("a brand without a website: only its linked products' pages pass", () => {
-    const noSite = linkAllowance(null, ["https://shop.example/products/oak"]);
+  it("a brand without a website: only its linked products' pages on its store pass", () => {
+    const noSite = linkAllowance(null, ["https://shop.example/products/oak"], ["shop.example"]);
     expect(linkVerdict("https://shop.example/products/oak", noSite)).toBe("product");
     expect(linkVerdict("https://shop.example/", noSite)).toBe("refused");
   });
-  it("a product page on another host passes only as that exact page", () => {
-    const shop = linkAllowance("https://brand.fr", ["https://brand-shop.myshopify.com/products/oak"]);
+  it("a myshopify product page passes only when that is the brand's connected store, and only as that exact page", () => {
+    const shop = linkAllowance("https://brand.fr", ["https://brand-shop.myshopify.com/products/oak"], ["brand-shop.myshopify.com"]);
     expect(linkVerdict("https://brand-shop.myshopify.com/products/oak", shop)).toBe("product");
     expect(linkVerdict("https://brand-shop.myshopify.com/products/walnut", shop)).toBe("refused");
     expect(linkVerdict("https://brand-shop.myshopify.com/products/oak?u=evil.com", shop)).toBe("refused");
+    const notConnected = linkAllowance("https://brand.fr", ["https://brand-shop.myshopify.com/products/oak"], ["other.myshopify.com"]);
+    expect(notConnected.productKeys).toEqual([]);
+    expect(linkVerdict("https://brand-shop.myshopify.com/products/oak", notConnected)).toBe("refused");
+  });
+  it("a product page on the site's www form passes; one on an unrelated host is dropped", () => {
+    const a = linkAllowance("https://brand.fr", ["https://www.brand.fr/products/oak", "https://evil.example/products/oak"]);
+    expect(a.productKeys).toEqual(["brand.fr/products/oak"]);
+  });
+  it("a website on a shared platform allows no own-site link (only the brand's store pages)", () => {
+    for (const w of ["https://linktr.ee/brand", "https://www.instagram.com/brand", "https://www.etsy.com/shop/brand", "https://www.pinterest.fr/brand", "https://www.amazon.co.uk/stores/brand", "https://sites.google.com/view/brand", "https://wa.me/33600000000", "https://www.ebay.com/str/brand", "https://beacons.ai/brand", "https://linkin.bio/brand", "https://x.com/brand", "https://m.facebook.com/brand"]) {
+      expect(siteHostOf(w), w).toBeNull();
+      expect(linkVerdict(w, linkAllowance(w, [])), w).toBe("refused");
+    }
+    // A Shopify store is the brand's own, and a lookalike of a shared host isn't shared.
+    expect(siteHostOf("https://brand.myshopify.com")).toBe("brand.myshopify.com");
+    expect(siteHostOf("https://notetsy.com")).toBe("notetsy.com");
   });
 });
 
@@ -76,10 +94,48 @@ describe("the grader's Link in a post check (creator.*)", () => {
     ["no scheme (can't be shown to be https)", "www.boisetchiffons.fr/en"],
     ["a bare domain", "boisetchiffons.fr"],
     ["another site", "https://evil.com"],
+    // H1: a character glued to the match must not shorten what gets judged.
+    ["a quote then userinfo", "https://boisetchiffons.fr'@evil.ru"],
+    ["a bracket then userinfo", "https://boisetchiffons.fr)@evil.ru"],
+    ["a double quote then userinfo", 'https://boisetchiffons.fr"@evil.ru'],
+    ["a square bracket then an IP", "https://boisetchiffons.fr]@1.2.3.4"],
+    ["an angle bracket then userinfo", "https://boisetchiffons.fr>@evil.ru"],
+    ["a backslash then userinfo", "https://boisetchiffons.fr\\@evil.ru"],
+    ["two backslashes", "https://boisetchiffons.fr\\\\evil.ru"],
+    ["an @ in the path", "https://boisetchiffons.fr/@evil.ru"],
+    // L1: the written host must be plain ASCII and equal to the parsed host.
+    ["fullwidth letters", "https://ｂoisetchiffons.fr/en"],
+    ["an ideographic full stop", "https://boisetchiffons。fr/en"],
+    ["a soft hyphen", "https://bois\u00adetchiffons.fr/en"],
+    // L2: scheme-less and odd forms are judged too.
+    ["a protocol-relative link", "//evil.ru/x"],
+    ["a bare domain with a path", "evil.ru/x"],
+    ["a shortener", "bit.ly/abc"],
+    ["one slash after the scheme", "https:/evil.ru"],
+    ["a bare IP", "1.2.3.4"],
+    ["an IP with a path", "10.0.0.1/admin"],
+    ["a javascript: link", "javascript:alert(1)"],
+    ["another scheme", "ftp://evil.ru/x"],
   ])("refuses %s", (_, link) => {
     const found = creator(`Voir ${link} maintenant`);
     expect(found).toHaveLength(1);
     expect(found[0]!.security).toBe(true);
+  });
+  it("an allowed link at the end of a sentence or in brackets still passes", () => {
+    expect(creator("Voir (https://www.boisetchiffons.fr/en).")).toEqual([]);
+    expect(creator("« https://www.boisetchiffons.fr/en »")).toEqual([]);
+    expect(creator("Ici : https://www.boisetchiffons.fr/en! Et voilà.")).toEqual([]);
+  });
+  it.each([
+    ["e.g. and i.e.", "Un bois clair, e.g. le chêne, i.e. naturel."],
+    ["decimals and prices", "Hauteur 1.5 m, 3,5 cm, 12.30 €, version 2.0.1."],
+    ["a name with a dot", "Chez B&C. Merci.Bonne journée"],
+    ["times", "Ouvert 9.30-18.00"],
+  ])("doesn't read %s as a link", (_, text) => {
+    expect(creator(text)).toEqual([]);
+  });
+  it("reads a bare domain with a capitalised name as a link (B&C.fr)", () => {
+    expect(creator("Retrouvez-nous sur B&C.fr")).toHaveLength(1);
   });
   it("refuses every link when the caller gives no allowance (stories, the test set)", () => {
     const f = grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: { caption: "https://www.boisetchiffons.fr/en" } });
@@ -106,5 +162,24 @@ describe("cleanLink, productPageKey and pageUrl", () => {
 describe("postLinks", () => {
   it("finds links with a scheme, www. and bare domains", () => {
     expect(postLinks("a https://x.fr/a b www.y.com c z.shop")).toEqual(["https://x.fr/a", "www.y.com", "z.shop"]);
+  });
+});
+
+describe("Quality's link rows use the same allowance", () => {
+  const body = (caption: string, over: object = {}) => ({ hook: "Un salon chaleureux", caption, hashtags: [], altText: "Un meuble", ...over });
+  const linkRow = (caption: string, allow?: typeof BC) => checkDraft("INSTAGRAM_POST", body(caption) as never, allow).find((r) => r.check === "Link in the post");
+  it("names only links outside the allowance", () => {
+    expect(linkRow("Voir https://www.boisetchiffons.fr/en", BC)).toBeUndefined();
+    expect(linkRow("Voir https://www.boisetchiffons.fr/en et https://evil.com", BC)?.note).toContain("https://evil.com");
+    expect(linkRow("Voir https://www.boisetchiffons.fr/en et https://evil.com", BC)?.note).not.toContain("boisetchiffons");
+  });
+  it("without an allowance every link is named, as before", () => {
+    expect(linkRow("Voir https://www.boisetchiffons.fr/en")?.status).toBe("warn");
+  });
+  it("warns on a pin that leads neither to the brand's site nor to a post's product page", () => {
+    expect(pinLinkRow("https://www.boisetchiffons.fr/en", BC)).toBeNull();
+    expect(pinLinkRow("https://www.boisetchiffons.fr/products/meuble-tv-en-bois-massif-acacia-moon", BC)).toBeNull();
+    expect(pinLinkRow("https://evil.com/x", BC)).toMatchObject({ check: "Pin link", status: "warn" });
+    expect(pinLinkRow("https://boisetchiffons.fr'@evil.ru", BC)?.status).toBe("warn");
   });
 });

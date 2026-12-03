@@ -8,6 +8,7 @@ const db = vi.hoisted(() => {
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },
+    integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
     contentWorkflow: { findMany: vi.fn(async () => [] as unknown[]) },
     $transaction: vi.fn(),
@@ -57,6 +58,7 @@ beforeEach(() => {
   db.brandProfile.findFirst.mockImplementation(async () => null);
   db.contentVersion.findMany.mockImplementation(async () => []);
   db.contentWorkflow.findMany.mockImplementation(async () => []);
+  db.integrationConnection.findMany.mockImplementation(async () => []);
   linked.mockImplementation(async (_db: unknown, _scope: unknown, ids: string[]) => [...new Set(ids)].map((id) => link(catalogue[id as keyof typeof catalogue], id === "p2" ? "out" : "in")));
   db.contentItem.findUnique.mockImplementation(async () => {
     const i = db.contentItem.findMany.mock.results[0] && (await db.contentItem.findMany.mock.results[0].value)[0];
@@ -198,8 +200,18 @@ describe("the rewrite cap (owner answer 4)", () => {
 });
 
 describe("Creator links and claims to confirm", () => {
-  it("gives the model the brand's site and the linked products' pages as the only links, and stores needsConfirmation", async () => {
-    db.brandProfile.findFirst.mockImplementation((async (q: { select: object }) => ("websiteUrl" in q.select ? { websiteUrl: "https://www.brand.example/fr" } : null)) as never);
+  const site = () => db.brandProfile.findFirst.mockImplementation((async (q: { select: object }) => ("websiteUrl" in q.select ? { websiteUrl: "https://www.brand.example/fr" } : null)) as never);
+  it("a product page on a host that isn't the brand's site or its store: no link allowed, no url in the facts", async () => {
+    site();
+    db.contentItem.findMany.mockResolvedValue([item()]);
+    await creatorAgent.run(ctx, {});
+    const call = ai.mock.calls[0][0] as unknown as { links: unknown; prompt: string };
+    expect(call.links).toEqual({ siteHost: "brand.example", productKeys: [] });
+    expect(call.prompt).not.toContain("https://shop.example/products/p1");
+  });
+  it("gives the model the brand's site and its store's product pages as the only links, and stores needsConfirmation", async () => {
+    site();
+    db.integrationConnection.findMany.mockResolvedValue([{ externalAccountId: "shop.example" }]);
     db.contentItem.findMany.mockResolvedValue([item()]);
     ai.mockImplementationOnce(async ({ mock }) => ({ ...(mock as object), needsConfirmation: ["Livré en 48 h"] }));
     await creatorAgent.run(ctx, {});
