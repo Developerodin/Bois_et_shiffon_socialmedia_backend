@@ -50,6 +50,9 @@ function workflowMeta(event: WorkflowNoticeEvent, count: number): { category: No
       return { category: "action", label: "View workflow" };
     case "cancelled":
       return { category: "activity", label: "View workflow" };
+    default:
+      // An event this build doesn't know (a newer server wrote it): still a row with a way in, never an error.
+      return { category: "activity", label: "View workflow" };
   }
 }
 

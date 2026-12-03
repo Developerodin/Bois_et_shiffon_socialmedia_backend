@@ -44,6 +44,10 @@ describe("notificationMeta", () => {
     for (const e of WORKFLOW_NOTICE_EVENTS) expect(events).toContain(e);
   });
 
+  it("an event it doesn't know still maps, to activity and the workflow", () => {
+    expect(notificationMeta(flow("someday" as WorkflowNoticeEvent))).toEqual({ category: "activity", action: { label: "View workflow", href: wf } });
+  });
+
   it("keeps the review gates and drafts apart from the plain finish", () => {
     expect(notificationMeta(flow("plan")).action?.label).toBe("Review plan");
     expect(notificationMeta(flow("drafts")).action?.label).toBe("Review drafts");
