@@ -39,17 +39,21 @@ const LEADING = /^[(\[{«"'‘“<]+/;
 export const cleanLink = (raw: string) => raw.trim().replace(LEADING, "").replace(TRAILING, "");
 
 const SAFE = /^[\x21-\x7e]+$/; // printable ASCII, no spaces
+// What may follow the host: a plain path, query and fragment. Commas, brackets, pipes, stars and the like are refused, so
+// a second domain can't ride on an allowed link ("https://brand.fr/x,evil.ru", "…/x]https://evil.ru").
+const REST = /^[A-Za-z0-9._~%/?&=#+-]*$/;
 const FORBIDDEN = /[@\\"'<>`]/;
 
 /**
  * A link as written → its URL when it is a plain https link that says what it is: printable ASCII only, no "@", "\",
- * quotes or angle brackets, "https://" then a written host equal to the parsed one, no user name or password, the
- * default port. Null otherwise.
+ * quotes or angle brackets, "https://" then a written host equal to the parsed one and a plain path/query/fragment
+ * (REST), no user name or password, the default port. Null otherwise.
  */
 function parse(raw: string): URL | null {
   const t = cleanLink(raw);
   if (!SAFE.test(t) || FORBIDDEN.test(t) || !/^https:\/\//i.test(t)) return null;
   const written = t.slice("https://".length).split(/[/?#]/)[0]!.toLowerCase();
+  if (!REST.test(t.slice("https://".length + written.length))) return null;
   try {
     const u = new URL(t);
     if (u.protocol !== "https:" || u.username || u.password || u.port !== "" || u.hostname !== written) return null;

@@ -116,6 +116,16 @@ describe("the grader's Link in a post check (creator.*)", () => {
     ["an IP with a path", "10.0.0.1/admin"],
     ["a javascript: link", "javascript:alert(1)"],
     ["another scheme", "ftp://evil.ru/x"],
+    // N3: a second domain riding on an allowed link after punctuation in the path.
+    ["a comma in the path", "https://boisetchiffons.fr/x,evil.ru"],
+    ["a pipe in the path", "https://boisetchiffons.fr/x|evil.ru"],
+    ["a semicolon in the path", "https://boisetchiffons.fr/x;evil.ru"],
+    ["brackets in the path", "https://boisetchiffons.fr/x(evil.ru)y"],
+    ["a bang in the path", "https://boisetchiffons.fr/x!evil.ru"],
+    ["a star in the path", "https://boisetchiffons.fr/x*evil.ru"],
+    ["braces in the path", "https://boisetchiffons.fr/x{evil.ru}y"],
+    ["a second link after a square bracket", "https://boisetchiffons.fr/x]https://evil.ru"],
+    ["dot-comma in the path", "https://boisetchiffons.fr/.,evil.ru"],
     // A bare domain in capitals, or with a character glued after an unlisted ending.
     ["a capitalised domain with a path", "EVIL.RU/x"],
     ["a mixed-case domain with a path", "Evil.Ru/x"],
@@ -129,6 +139,10 @@ describe("the grader's Link in a post check (creator.*)", () => {
     const found = creator(`Voir ${link} maintenant`);
     expect(found).toHaveLength(1);
     expect(found[0]!.security).toBe(true);
+  });
+  it("a plain path, query and fragment on the brand's site still pass", () => {
+    expect(creator("https://www.boisetchiffons.fr/collections/tables-basses?sort_by=price-ascending&page=2#top")).toEqual([]);
+    expect(creator("https://www.boisetchiffons.fr/products/table_chene~v2%C3%A9+x")).toEqual([]);
   });
   it("an allowed link at the end of a sentence or in brackets still passes", () => {
     expect(creator("Voir (https://www.boisetchiffons.fr/en).")).toEqual([]);
