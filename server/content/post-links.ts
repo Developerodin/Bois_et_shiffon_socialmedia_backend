@@ -106,14 +106,21 @@ export function pageUrl(raw: string): string {
 const SHARED_HOSTS = [
   "linktr.ee", "facebook.com", "fb.com", "instagram.com", "tiktok.com", "youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net", "threads.com",
   "linkedin.com", "etsy.com", "sites.google.com", "google.com", "g.page", "beacons.ai", "linkin.bio", "wa.me", "whatsapp.com", "bit.ly",
+  "t.me", "telegram.me", "tinyurl.com", "medium.com", "github.com", "leboncoin.fr", "calendly.com", "shop.app", "linkr.bio", "msha.ke",
 ];
-const SHARED_FAMILIES = /(^|\.)(pinterest|amazon|ebay)\.[a-z.]+$/;
+const SHARED_FAMILIES = /(^|\.)(pinterest|amazon|ebay|vinted)\.[a-z.]+$/;
 export const sharedHost = (host: string) => {
   const h = bareHost(host);
   return SHARED_FAMILIES.test(h) || SHARED_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
 };
 
-/** The brand's own-site host for links: its website's host, unless that is a shared platform (then null). */
+// A website at its host's root, or under a language prefix only ("/en", "/fr-FR/"): the brand owns the whole host.
+const ROOT_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/?)?$/i;
+
+/**
+ * The brand's own-site host for links: its website's host, unless that is a shared platform, or the website is a page
+ * deeper in the host ("brand.fr/shops/ours": the host may be someone else's), then null.
+ */
 export function siteHostOf(websiteUrl: string | null | undefined): string | null {
   const raw = websiteUrl?.trim();
   if (!raw) return null;
@@ -121,7 +128,7 @@ export function siteHostOf(websiteUrl: string | null | undefined): string | null
     const u = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
     if (u.username || u.password || !u.hostname.includes(".") || !/^[a-z0-9.-]+$/.test(u.hostname)) return null;
     const host = bareHost(u.hostname);
-    return sharedHost(host) ? null : host;
+    return sharedHost(host) || !ROOT_PATH.test(u.pathname) ? null : host;
   } catch {
     return null;
   }

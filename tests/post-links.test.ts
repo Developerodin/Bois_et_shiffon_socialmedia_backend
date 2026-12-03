@@ -62,10 +62,22 @@ describe("linkVerdict", () => {
     const a = linkAllowance("https://brand.fr", ["https://www.brand.fr/products/oak", "https://evil.example/products/oak"]);
     expect(a.productKeys).toEqual(["brand.fr/products/oak"]);
   });
+  it("a website deeper than the root or a language prefix gives no own-site host", () => {
+    for (const w of ["https://www.boisetchiffons.fr/en", "https://boisetchiffons.fr", "https://boisetchiffons.fr/", "https://boisetchiffons.fr/fr-FR/", "boisetchiffons.fr/de"]) {
+      expect(siteHostOf(w), w).toBe("boisetchiffons.fr");
+    }
+    for (const w of ["https://hosting.example/shops/brand", "https://hosting.example/~brand", "https://hosting.example/eng", "https://hosting.example/en/shop"]) {
+      expect(siteHostOf(w), w).toBeNull();
+      expect(linkVerdict("https://hosting.example/other", linkAllowance(w, [])), w).toBe("refused");
+    }
+  });
   it("a website on a shared platform allows no own-site link (only the brand's store pages)", () => {
     for (const w of ["https://linktr.ee/brand", "https://www.instagram.com/brand", "https://www.etsy.com/shop/brand", "https://www.pinterest.fr/brand", "https://www.amazon.co.uk/stores/brand", "https://sites.google.com/view/brand", "https://wa.me/33600000000", "https://www.ebay.com/str/brand", "https://beacons.ai/brand", "https://linkin.bio/brand", "https://x.com/brand", "https://m.facebook.com/brand", "https://www.threads.com/@brand"]) {
       expect(siteHostOf(w), w).toBeNull();
       expect(linkVerdict(w, linkAllowance(w, [])), w).toBe("refused");
+    }
+    for (const w of ["https://t.me/brand", "https://telegram.me/brand", "https://tinyurl.com/brand", "https://medium.com/@brand", "https://github.com/brand", "https://www.vinted.fr/member/1", "https://www.leboncoin.fr/boutique/1", "https://calendly.com/brand", "https://shop.app/m/brand", "https://linkr.bio/brand", "https://msha.ke/brand", "https://bit.ly/brand"]) {
+      expect(siteHostOf(w), w).toBeNull();
     }
     // A Shopify store is the brand's own, and a lookalike of a shared host isn't shared.
     expect(siteHostOf("https://brand.myshopify.com")).toBe("brand.myshopify.com");
