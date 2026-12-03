@@ -1,5 +1,6 @@
 /**
- * Content workflows ("create posts with agents"): POST/GET .../content-workflows and GET/PATCH .../content-workflows/[id].
+ * Content workflows ("create posts with agents"): POST/GET .../content-workflows and GET/PATCH .../content-workflows/[id]
+ * (PATCH: cancel, retry, approve a gate, or edit a planned post at REVIEW_PLAN).
  * The client sends ids only; the server checks every one against the workspace and brand (server/content/workflow.ts).
  * Every field beyond these is refused, so a later phase adds fields without breaking older clients; the fields added
  * since are optional.
@@ -80,11 +81,22 @@ export type WorkflowGate = (typeof WORKFLOW_GATES)[number];
  * mode only the workflow's products, in "none" mode none. */
 export type ApprovedIdea = { id: string; productIds?: string[] };
 
+/**
+ * Edits to the plan before approving it, only while the workflow waits at REVIEW_PLAN (409 otherwise). remove-post
+ * cancels one planned post (repeated: 200). change-post sets its products (at most MAX_IDEA_PRODUCTS; none = a brand
+ * post, or in catalogue mode the Brief writer picks; manual mode: only the workflow's products; "none" mode: none) and/or
+ * its account: an ACTIVE connection of this brand for the post's channel, or null for draft only. The channel stays.
+ */
+export type PlanPostEdit =
+  | { action: "remove-post"; postId: string }
+  | { action: "change-post"; postId: string; productIds?: string[]; connectionId?: string | null };
+
 export type PatchWorkflowRequest =
   | { action: "cancel" }
   | { action: "retry"; stage: WorkflowStage }
   | { action: "approve"; stage: "plan" | "briefs" }
-  | { action: "approve"; stage: "ideas"; ideas: ApprovedIdea[] };
+  | { action: "approve"; stage: "ideas"; ideas: ApprovedIdea[] }
+  | PlanPostEdit;
 
 /** A stage's latest run in the workflow. nothing-to-do: it ended with no work (not a failure). */
 export type WorkflowStageView = {
