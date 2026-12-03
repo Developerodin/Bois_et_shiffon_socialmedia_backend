@@ -1,11 +1,20 @@
 // TEST workflows in every state of the "Create with agents" dialog, for web e2e/workflow-states.spec.ts, on the dev
 // Bois & Chiffons brand (ids below), with the workflow notices the engine would write for them (the bell).
-//   npx tsx --conditions=react-server --env-file=.env scripts/e2e/seed-workflow-states.mts <out.json>
+//   DATABASE_URL=postgresql://postgres:test@localhost:55432/sma_local SEED_ALLOW_DB_HOSTS=localhost npx tsx --conditions=react-server scripts/e2e/seed-workflow-states.mts <out.json>
+// A local database only: not --env-file=.env, whose DATABASE_URL is the shared one.
 // Writes <out.json> (E2E_WF_SEED for the spec) with every id it made; scripts/e2e/unseed-workflow-states.mts removes them.
 // No Job rows: nothing here ever runs. All titles start with TEST. The "live" workflow is for moving by hand.
 import { writeFileSync } from "node:fs";
 import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
 import { PrismaClient, type AgentRunStatus, type ContentStatus, type ContentWorkflowStatus } from "@prisma/client";
+
+// Only a database whose host is listed in SEED_ALLOW_DB_HOSTS (comma-separated host names), never NODE_ENV=production,
+// as scripts/seed-story.ts.
+if (process.env.NODE_ENV === "production") throw new Error("Refusing to run with NODE_ENV=production.");
+const dbHost = new URL(process.env.DATABASE_URL ?? "postgres://none").hostname;
+if (!(process.env.SEED_ALLOW_DB_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean).includes(dbHost)) {
+  throw new Error(`Refusing: database host ${dbHost} is not in SEED_ALLOW_DB_HOSTS.`);
+}
 
 const p = new PrismaClient();
 const WS = "cmwkc3xvj000vv6xouq8i7kss";

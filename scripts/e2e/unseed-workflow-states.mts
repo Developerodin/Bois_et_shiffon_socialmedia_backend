@@ -1,7 +1,16 @@
 // Removes what scripts/e2e/seed-workflow-states.mts made (and any run, post or idea a Try again started from its
-// workflows), by id and workflowId, never by name: npx tsx --env-file=.env scripts/e2e/unseed-workflow-states.mts <ids.json> [--dry]
+// workflows), by id and workflowId, never by name, on the database it was seeded on:
+//   DATABASE_URL=postgresql://postgres:test@localhost:55432/sma_local SEED_ALLOW_DB_HOSTS=localhost npx tsx scripts/e2e/unseed-workflow-states.mts <ids.json> [--dry]
 import { readFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
+
+// Only a database whose host is listed in SEED_ALLOW_DB_HOSTS (comma-separated host names), never NODE_ENV=production,
+// as scripts/seed-story.ts.
+if (process.env.NODE_ENV === "production") throw new Error("Refusing to run with NODE_ENV=production.");
+const dbHost = new URL(process.env.DATABASE_URL ?? "postgres://none").hostname;
+if (!(process.env.SEED_ALLOW_DB_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean).includes(dbHost)) {
+  throw new Error(`Refusing: database host ${dbHost} is not in SEED_ALLOW_DB_HOSTS.`);
+}
 
 const p = new PrismaClient();
 const dry = process.argv.includes("--dry");
