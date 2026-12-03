@@ -1,22 +1,26 @@
 /**
  * Links in posts: the one scanner, normaliser and allowlist the security grader (server/ai/graders.ts, "Link in a
- * post"), Quality's rows (server/content/rules.ts "Link in the post", the product link and pin link rows) and the
- * Creator's product facts share, so they can't disagree on what a link is or which ones a post may carry.
+ * post", also a reel's caption), Quality's "Link in the post" and pin link rows, a story's link and the Creator's
+ * product facts share, so they can't disagree on what a link is or which ones a post may carry.
+ * (Quality's product link row still finds links with POST_LINK: it only matches catalogue pages, not security.)
  *
  * Owner decision (2026-12-03, item 6 option A): a post may link the brand's own verified website and the pages of its
  * own catalogue products; every other link stays a security failure. The allowance is built from trusted server data
- * only (`BrandProfile.websiteUrl`, the brand's ACTIVE Shopify connection hosts and the post's linked catalogue rows),
- * never from the prompt or the model's answer.
+ * only (`BrandProfile.websiteUrl`, the brand's ACTIVE Shopify connection hosts and connected account names, and the
+ * post's linked catalogue rows: knowledge.ts linkSources), never from the prompt or the model's answer.
  *
  * Strict on purpose (fail closed):
  * - a link is judged as the whole whitespace-separated token it sits in (opening and closing punctuation off), so a
- *   quote, bracket, backslash or "@" glued to it can't hide another host behind a shorter match;
- * - the token must be printable ASCII with no "@", "\", quotes or angle brackets, start with "https://", and its
- *   written host must be exactly the parsed host (no fullwidth dots, soft hyphens or IDN tricks);
+ *   quote, bracket, backslash or "@" glued to it can't hide another host behind a shorter match; a token over 2,000
+ *   characters is refused unread;
+ * - the token must be printable ASCII with no "@", "\", quotes or angle brackets, start with "https://", its written
+ *   host must be exactly the parsed host (no fullwidth dots, soft hyphens or IDN tricks), and what follows the host a
+ *   plain path, query and fragment;
  * - no user name or password, the default port, and the exact host with an optional "www.";
- * - anything that only looks like a link (a bare domain, "//host", "https:/host", an IP, another scheme) is refused.
+ * - anything that only looks like a link (a bare domain with a real TLD in any case or script, "//host", "https:/host",
+ *   an IP, another scheme, a mention that reads as a domain) is refused.
  * ponytail: an open redirect on the brand's own site passes as an own-site link; the site is the brand's to keep safe.
- * ponytail: a domain-looking typo ("fin.merci") reads as a link and is refused; the Creator is asked again.
+ * ponytail: a missing space before a word that is a TLD ("table.Love") reads as a link; the Creator is asked again.
  */
 
 import { TLDS } from "@/server/content/tlds";
