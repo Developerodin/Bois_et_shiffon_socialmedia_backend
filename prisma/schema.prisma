@@ -1532,6 +1532,8 @@ enum NotificationKind {
   SEO_ALERT
   /// a content workflow's event (Notification.data.event); added in 20261130600000, unused there
   WORKFLOW
+  /// an approved or scheduled post's date changed (Notification.data { itemId, from, to, timeZone, op }); added in 20261203100000, unused there
+  POST_DATE
 }
 
 enum TaskAttachmentRole {
