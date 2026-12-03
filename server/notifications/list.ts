@@ -12,6 +12,7 @@ import { seoAlertGroupText, seoAlertUrl } from "@/server/seo/declines";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { taskProblem } from "@/server/tasks/errors";
 import type { WorkflowNoticeData } from "@/server/notifications/workflow";
+import { notificationMeta } from "@/shared";
 import type { AdAlertKind, NotificationDto, NotificationPageDto, SeoAlertKind, StartWorkflowRequest } from "@/shared";
 
 const PAGE = 20; // the query reads PAGE + 1 (LIMIT 21) to know if there is more
@@ -123,7 +124,10 @@ function toDto(r: Row): NotificationDto {
     : r.seoKind
       ? { kind: r.seoKind, text: seoAlertGroupText({ kind: r.seoKind, pageKey: r.seoPageKey ?? "", values: r.seoValues }, r.seoRunCount ?? 1), ...(seoUrl ? { seoUrl } : {}) }
       : null;
-  return { id: r.id, kind: r.kind, count: r.count ?? 1, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow: workflowOf(r), readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const workflow = workflowOf(r);
+  const count = r.count ?? 1;
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */

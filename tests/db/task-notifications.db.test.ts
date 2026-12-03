@@ -129,7 +129,8 @@ describe("notification list and count", () => {
     await notify(client, hidden.id, east, "c2");
     const page = await listNotifications(client, ws);
     expect(page.notifications.map((n) => n.taskTitle)).toEqual(["Reviewed"]);
-    expect(page.notifications[0]).toMatchObject({ brandId: east, taskId: reviewed.id, kind: "TASK_ASSIGNED", readAt: null });
+    expect(page.notifications[0]).toMatchObject({ brandId: east, taskId: reviewed.id, kind: "TASK_ASSIGNED", readAt: null,
+      category: "action", action: { label: "Open task", href: `/tasks?task=${reviewed.id}` } });
     expect(await countUnread(client, ws)).toBe(1);
   });
 
