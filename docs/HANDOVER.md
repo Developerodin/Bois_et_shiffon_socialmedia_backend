@@ -2671,3 +2671,19 @@ the dev DB. Left:
 - **Medium, the daily cap of 20 lets an attacker lock a victim out every day:** cap per email and IP, or void a code after 5 wrong tries.
 - **Medium, the JSON-LD `@type` regex is still quadratic** (`crawl.ts:399`, about 20 s on 1 MB): bound it to `[^\]]{1,500}`.
 - **Low:** `<[^<>]+>` changes `wordCount` on pages with a stray `<`.
+
+**`security-fixes-1203` after the review fixes** (server d297728, 9d9fe5b, a3e25a1, 1fc6a24): server 2661 unit tests and 764 DB tests pass.
+- **What the fixes do:**
+  - the claim removes linked Google and phone accounts and voids reset links;
+  - a Google link must be verified and match the user's email;
+  - `emailVerified` is set by `resetPassword` and by Google sign-up;
+  - a code is voided after 5 wrong tries;
+  - the daily cap counts per email and IP;
+  - the JSON-LD `@type` match is bounded.
+- **BLOCKER before deploying it:** on the Neon dev DB, **8 of the 9 users** have a password and no verified email, so they would lose their password on their next Google or code sign-in.
+  - The owner must review the list (`SELECT id, email FROM "User" WHERE "passwordHash" IS NOT NULL AND "emailVerified" IS NULL;`) and approve a backfill (`UPDATE "User" SET "emailVerified" = now() WHERE ...`) for the trusted ones.
+  - Then merge, then deploy.
+- **Still open:**
+  - 8-digit codes need the server and the mobile code screen (`LENGTH = 6`) to change together;
+  - the admin password plus code is proposed only;
+  - Twilio Verify code length 8 is an owner console setting.
