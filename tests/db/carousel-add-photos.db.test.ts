@@ -57,9 +57,9 @@ beforeEach(() => {
 
 const key = (n: number) => `${ws}/${brand}/0000000${n}-aaaa.jpg`;
 const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: ["One", "Two"], script: [], pinTitle: "", altText: "A table" };
-async function approvedCarousel() {
+async function approvedCarousel(extra: object = {}) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST carousel", channel: "INSTAGRAM_CAROUSEL", status: "APPROVED" } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)] } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)], ...extra } } });
   await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(item, version) } });
   return item.id;
 }
@@ -152,5 +152,28 @@ describe("adding the pictures a carousel's approved draft lacks", () => {
     const one = await post(single.id, { action: "publish", version: 1, connectionId: conn, imageLinks: ["https://cdn.example/photo.jpg"] });
     expect(await title(one)).toBe("Post the photos on the approved draft, or edit the post first");
     expect(await prisma.publicationAttempt.count({ where: { contentItemId: single.id } })).toBe(0);
+  });
+
+  it("refuses an approved post's pictures swapped for another brand's or an unapproved file through the API", async () => {
+    const id = await approvedCarousel();
+    expect(await title(await publish(id, 1, [key(1), "other/brand/x.jpg"]))).toBe("Unknown image");
+    expect(await title(await publish(id, 1, [key(2), key(3)]))).toBe("Post the photos on the approved draft, or edit the post first");
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
+  });
+
+  it("keeps the claims to confirm when only pictures are added, and drops them once the text changes", async () => {
+    const id = await approvedCarousel({ needsConfirmation: ["Made in France"] });
+    expect((await addPhotos(id, 1, [key(1), key(2)])).status).toBe(200);
+    const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } });
+    expect(v2.body).toMatchObject({ needsConfirmation: ["Made in France"], photoKeys: [key(1), key(2)] });
+    expect((await post(id, { action: "edit", version: 2, body: { ...body, caption: "New words.", photoKeys: [key(1), key(2)] } })).status).toBe(200);
+    const v3 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 3 } });
+    expect(v3.body).not.toHaveProperty("needsConfirmation");
+  });
+
+  it("refuses a non-JPEG picture added to an Instagram draft", async () => {
+    const id = await approvedCarousel();
+    expect(await title(await addPhotos(id, 1, [key(1), `${ws}/${brand}/00000009-aaaa.png`]))).toBe("Instagram only accepts JPEG photos. Upload a .jpg instead.");
+    expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(1);
   });
 });

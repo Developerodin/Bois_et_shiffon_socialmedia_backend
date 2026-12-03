@@ -523,12 +523,19 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
     }
-    // The Creator's claims to confirm are the person's to settle: their own version is what they stand behind. Taken
-    // off for the comparison too, so saving an unchanged draft is still "Nothing changed".
-    delete merged.needsConfirmation;
+    // The Creator's claims to confirm are the person's to settle once they change the text: their own version is what
+    // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
+    // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
     const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
-    delete before.needsConfirmation;
-    if (latest && JSON.stringify(merged) === JSON.stringify(before)) throw new PublishingError("Nothing changed", 400);
+    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, needsConfirmation: undefined });
+    if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
+    else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
+    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys)) throw new PublishingError("Nothing changed", 400);
+    // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
+    const had = (before.photoKeys as string[] | undefined) ?? [];
+    if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
+      throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
+    }
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
