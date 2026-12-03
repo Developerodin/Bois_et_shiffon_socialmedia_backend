@@ -92,6 +92,8 @@ describe("decide with offer issues", () => {
   });
 
   it("a changed offer alone: the override is a 400 and a plain approval is refused", async () => {
+    // Inside the sale, as the other live-offer cases: the test was written while Black Friday ran and failed once it ended.
+    vi.useFakeTimers({ now: new Date("2026-11-28T10:00:00Z"), toFake: ["Date"] });
     campaigns(sale({ discountPercent: 15 }));
     db.contentItem.findFirst.mockResolvedValue(item("AWAITING_APPROVAL"));
     await expect(approveAnyway()).rejects.toMatchObject({ status: 400 });
