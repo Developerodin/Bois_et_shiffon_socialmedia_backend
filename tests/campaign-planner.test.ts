@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   opportunity: { findMany: vi.fn(), updateMany: vi.fn() },
-  contentWorkflow: { findMany: vi.fn(async () => []) },
-  contentItem: { findMany: vi.fn(), create: vi.fn() },
+  contentWorkflow: { findMany: vi.fn(async () => []), findFirst: vi.fn(), updateMany: vi.fn() },
+  contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1) },
   brandProfile: { findFirst: vi.fn(async () => null) },
   $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
@@ -260,5 +260,42 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     expect(strings.join("?")).toContain("pg_advisory_xact_lock(hashtext(?))");
     expect(values).toEqual(["planner:b1"]);
     expect((db.$transaction.mock.calls[0] as unknown[])[1]).toMatchObject({ timeout: 600_000 });
+  });
+});
+
+describe("Planner step events (the workflow dialog's feed)", () => {
+  const said = (c: unknown) => (c as { log: { mock: { calls: unknown[][] } } }).log.mock.calls.map((x) => x[1] as string);
+  const steps = (c: unknown) => said(c).filter((m) => !m.startsWith("Planned "));
+  /** Prompt data that must never reach the run's log: the offer, product ids and names, the idea's angle, the user. */
+  const noPromptData = (c: unknown) => {
+    for (const m of said(c)) for (const s of ["-20 %", "p1", "Product p1", "secret angle", "u-secret"]) expect(m, m).not.toContain(s);
+  };
+
+  it("a plain run: campaigns, business context, the plan, then free dates; no products read", async () => {
+    const c = ctx();
+    await plannerAgent.run(c, {});
+    expect(steps(c)).toEqual(["Checking campaigns and priorities", "Analysing business context", "Planning 0 idea(s) and 1 campaign(s) or priorities", "Finding free dates on the calendar"]);
+    expect(said(c).filter((m) => m.startsWith("Planned "))).toHaveLength(2);
+    noPromptData(c);
+  });
+
+  it("no free-dates step when the model planned nothing", async () => {
+    ai = vi.fn(async () => ({ posts: [] }));
+    const c = ctx();
+    await plannerAgent.run(c, {});
+    expect(said(c)).toEqual(["Checking campaigns and priorities", "Analysing business context", "Planning 0 idea(s) and 1 campaign(s) or priorities"]);
+  });
+
+  it("a workflow with chosen products reads them before the plan", async () => {
+    planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
+    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode: "manual", productIds: ["p1"], ideaIds: ["o1"] } });
+    db.opportunity.findMany.mockResolvedValue([{ id: "o1", title: "Oak care", angle: "secret angle", channels: [], timing: null, productIds: [] }]);
+    ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", title: "Oak care" })] }));
+    const c = ctx();
+    await plannerAgent.run({ ...(c as object), userId: "u-secret" } as never, { workflowId: "wf1" });
+    expect(steps(c)).toEqual([
+      "Checking campaigns and priorities", "Analysing business context", "Reading the chosen products", "Planning 1 idea(s)", "Finding free dates on the calendar",
+    ]);
+    noPromptData(c);
   });
 });
