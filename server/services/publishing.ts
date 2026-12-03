@@ -1330,6 +1330,9 @@ async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, 
  * manage the project, else as "A team member"; the accounts to publish to go only to people who publish.
  */
 /** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). */
+/** A platform as people name it (the approver's summary line: "on Instagram @account"). */
+const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube" };
+
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
   const [decisions, attempts, approval, ownDraft, dateEvents, brandZone] = await Promise.all([
@@ -1414,7 +1417,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     },
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none).
-    goesOut: { channel: CHAT_CHANNELS[item.channel], account: (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server
