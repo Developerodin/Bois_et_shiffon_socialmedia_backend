@@ -67,14 +67,14 @@ describe("a publish refused for a reason outside the post", () => {
     expect(JSON.stringify(state)).not.toMatch(/1234567|7654321/);
   });
 
-  it("Threads' expired token (190) is the same reconnect", async () => {
+  it("Threads' expired token (190) asks for a reconnect in its own words", async () => {
     const conn = await account("THREADS");
     const itemId = await approvedPost("THREADS_POST");
     const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     answer(400, { error: { message: "Error validating access token: Session has expired", type: "OAuthException", code: 190 } });
     await executePublication({ attemptId: a.id });
-    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Threads needs reconnecting/) });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: "Threads' access expired or was withdrawn — reconnect it.", target: expect.objectContaining({ errorCode: "connection.reconnect" }) });
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
   });
 
@@ -177,6 +177,36 @@ describe("a publish refused for a reason outside the post", () => {
       expect(done.target).toMatchObject({ errorCode: "story.businessOnly" });
       expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
     });
+  });
+
+  it("Meta's \"App not active\" fails the post in plain words and leaves the account connected", async () => {
+    const conn = await account("META");
+    const itemId = await approvedPost("FACEBOOK_POST");
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    answer(400, { error: { message: "App not active: This app is not currently accessible (app 1234567)", type: "OAuthException", code: 190 } });
+    await executePublication({ attemptId: a.id });
+    const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+    expect(done).toMatchObject({ status: "FAILED", error: "Meta has paused our app. Posts to Facebook can't go out until it's active again — nothing to reconnect." });
+    expect(done.target).toMatchObject({ errorCode: "meta.appInactive" });
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
+  });
+
+  it("any other Meta refusal keeps Meta's wording with its ids and links masked, on the post and the account", async () => {
+    const conn = await account("META");
+    const itemId = await approvedPost("FACEBOOK_POST");
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    answer(400, { error: { message: "Invalid OAuth access token for page 1234567, see https://developers.facebook.com/x", type: "OAuthException", code: 2500 } });
+    await executePublication({ attemptId: a.id });
+    const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
+    expect(done.error).toBe("400 Invalid OAuth access token for page …, see …");
+    const c = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
+    // An old-style token refusal still marks the account, its reason masked too.
+    expect(c.status).toBe("ERROR");
+    expect(c.lastError).toMatch(/^The platform rejected the access \(400 Invalid OAuth access token for page …, see …\)/);
+    expect(warn.mock.calls.flat().join(" ")).toMatch(/page 1234567/);
+    expect(JSON.stringify(await releaseState(scope(), itemId, ALL, userId))).not.toMatch(/1234567/);
   });
 
   it("any other refusal keeps the platform's text and no code", async () => {

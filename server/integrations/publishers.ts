@@ -1,6 +1,7 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { classify as graphRefusal } from "@/server/data/post-metrics";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
+import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, type RefusalKind } from "@/shared/publish-refusal";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
@@ -50,20 +51,13 @@ export class PublishRefused extends Error {
 }
 
 /**
- * What a refusal asks of a person beyond fixing the post, or null.
- * - "reconnect" (Facebook, Instagram, Threads): Meta no longer lets the app act for this account. Graph's token errors
- *   are post-metrics' classify (190, 102, HTTP 401: the same rule analytics and ads use); publishing adds Meta's own
- *   wording "Cannot call API for app X on behalf of user Y" (the app is in development mode and the person has no role
- *   on it, or lost it) and "App not active", by message only. Never by code: Graph types most errors OAuthException and
- *   200–299 is the general permission family (a per-post refusal). Narrow on purpose: the account is marked for
- *   reconnect, which stops every post booked on it.
- * - "pinterest-trial": the Pinterest app is on Trial access, which may only create Pins in Pinterest's API Sandbox
- *   ("403 Apps with Trial access may not create Pins in production"). Standard access (Pinterest's review) ends it; until
- *   then PINTEREST_API_BASE can point at the sandbox for testing (see pinterest-api.ts).
+ * What a refusal asks of a person beyond fixing the post (shared/publish-refusal.ts words each), or null, from the
+ * platform's answer. Facebook, Instagram, Threads: Meta's own wording first ("App not active": app-inactive; "Cannot
+ * call API for app X on behalf of user Y": app-access), then Graph's token errors (post-metrics' classify: 190, 102,
+ * HTTP 401, the rule analytics and ads use): expired. Never by error code alone: Graph types most errors OAuthException
+ * and 200–299 is its general permission family (a per-post refusal); marking the account for reconnect stops every
+ * post booked on it. Pinterest: a 403 about Trial access.
  */
-export type RefusalKind = "reconnect" | "pinterest-trial";
-const META_APP_REFUSED = /cannot call api for app|app not active/i;
-const PINTEREST_TRIAL = /\b(trial|standard) access\b/i;
 export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalKind | null {
   if (!(e instanceof PublishRefused) || !e.answer) return null;
   const { status, body } = e.answer;
@@ -71,10 +65,11 @@ export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalK
     const message = String((body as { message?: unknown } | null)?.message ?? "");
     return status === 403 && PINTEREST_TRIAL.test(message) ? "pinterest-trial" : null;
   }
-  if (provider !== "META" && provider !== "INSTAGRAM" && provider !== "THREADS") return null;
-  if (graphRefusal(status, body) === "reconnect") return "reconnect";
-  const err = (body as { error?: { message?: unknown } } | null)?.error;
-  return META_APP_REFUSED.test(String(err?.message ?? "")) ? "reconnect" : null;
+  if (!isMetaProvider(provider)) return null;
+  const message = String((body as { error?: { message?: unknown } } | null)?.error?.message ?? "");
+  if (META_APP_INACTIVE.test(message)) return "app-inactive";
+  if (META_APP_REFUSED.test(message)) return "app-access";
+  return graphRefusal(status, body) === "reconnect" ? "expired" : null;
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {

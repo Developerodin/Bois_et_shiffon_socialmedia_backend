@@ -7,7 +7,7 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
@@ -44,7 +44,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       owner: { select: { id: true, name: true, email: true } },
       versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } },
       decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, note: true, contentVersionId: true } },
-      publications: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, error: true, connectionId: true } },
+      publications: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, error: true, connectionId: true, provider: true, target: true } },
     } as const;
     // Unscheduled first (a post just made in the app has no date yet), then by date.
     const orderBy: Prisma.ContentItemOrderByWithRelationInput[] = [{ scheduledFor: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }];
@@ -124,7 +124,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publications[0]?.status === "PENDING_VERIFY" ? "CHECK" : publications[0]?.status === "FAILED" && i.status === "APPROVED" ? "FAILED" : null,
-        publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publications[0].error : null,
+        // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
+        publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,
         // The account the post is scheduled to or went out on (the web names it from its connections list, e.g. a
         // Facebook Post's Page); null when its last attempt was cancelled or failed, or it has none.
         publishConnectionId: publications[0] && (LIVE_STATUSES as readonly string[]).includes(publications[0].status) ? publications[0].connectionId : null,

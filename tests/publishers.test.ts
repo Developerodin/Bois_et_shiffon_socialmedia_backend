@@ -114,18 +114,18 @@ describe("refusals that need a person (refusalKind)", () => {
   };
 
   it.each([
-    ["Meta's app/user refusal (400, code 200 OAuthException)", 400, { message: "(#200) Cannot call API for app 1234 on behalf of user 5678", type: "OAuthException", code: 200 }],
-    ["the same wording with no code", 400, { message: "Cannot call API for app 1234 on behalf of user 5678" }],
-    ["an expired or revoked token (190)", 400, { message: "Error validating access token", type: "OAuthException", code: 190 }],
-    ["an expired session (102)", 400, { message: "Session key invalid", code: 102 }],
-    ["an app that isn't active", 400, { message: "App not active: This app is not currently accessible", code: 1 }],
-    ["HTTP 401", 401, { message: "Unauthorized" }],
-  ])("%s asks for a reconnect", async (_name, status, error) => {
-    expect(await refusal("META", graph(status, error))).toBe("reconnect");
+    ["Meta's app/user refusal (400, code 200 OAuthException)", 400, { message: "(#200) Cannot call API for app 1234 on behalf of user 5678", type: "OAuthException", code: 200 }, "app-access"],
+    ["the same wording with no code", 400, { message: "Cannot call API for app 1234 on behalf of user 5678" }, "app-access"],
+    ["an expired or revoked token (190)", 400, { message: "Error validating access token", type: "OAuthException", code: 190 }, "expired"],
+    ["an expired session (102)", 400, { message: "Session key invalid", code: 102 }, "expired"],
+    ["HTTP 401", 401, { message: "Unauthorized" }, "expired"],
+    ["an app that isn't active (any code)", 400, { message: "App not active: This app is not currently accessible", code: 190 }, "app-inactive"],
+  ])("%s", async (_name, status, error, kind) => {
+    expect(await refusal("META", graph(status as number, error as object))).toBe(kind);
   });
 
   it("Threads shares the rule", async () => {
-    expect(await refusal("THREADS", graph(400, { message: "(#200) Cannot call API for app 1 on behalf of user 2", type: "OAuthException", code: 200 }))).toBe("reconnect");
+    expect(await refusal("THREADS", graph(400, { message: "(#200) Cannot call API for app 1 on behalf of user 2", type: "OAuthException", code: 200 }))).toBe("app-access");
   });
 
   it.each([
