@@ -80,6 +80,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const schedule = wf?.input.schedule;
     const from = new Date(Math.max(now.getTime() + DAY, schedule ? Date.parse(`${schedule.from}T00:00:00Z`) : 0));
     const end = new Date(from.getTime() + 29 * DAY);
+    // Step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
+    await ctx.log("INFO", "Checking campaigns and priorities");
     const planning = await campaignsForPlanning(prisma, scope, from, end);
     const { timeZone } = planning;
     // A workflow plans its own campaign's needs, or none: the brand's other campaigns are the plain Planner's.
@@ -118,6 +120,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
 
     // Manual products: the posts feature only these (checked against the brand when the workflow started).
     const chosenIds = wf?.input.productMode === "manual" ? wf.input.productIds : [];
+    await ctx.log("INFO", "Analysing business context");
+    if (chosenIds.length || (wf && opps.some((o) => o.productIds.length))) await ctx.log("INFO", "Reading the chosen products");
     // A workflow's ideas carry the products the person kept for them (REVIEW_IDEAS).
     const [knowledge, products, chosenLinks, ideaLinks] = await Promise.all([
       brandKnowledge(brand.workspaceId, brand.brandId, 2500),
@@ -191,6 +195,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     });
 
     // Dates: start tomorrow, respect cadence and what's already on the calendar.
+    if (out.posts.length) await ctx.log("INFO", "Finding free dates on the calendar");
     const existing = await prisma.contentItem.findMany({
       where: { brandId: brand.brandId, scheduledFor: { not: null }, status: { notIn: ["CANCELLED", "REJECTED"] } },
       select: { channel: true, scheduledFor: true },

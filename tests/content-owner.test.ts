@@ -87,8 +87,10 @@ describe("post owner", () => {
   });
 
   it("planner posts take the user who started the run, else none", async () => {
+    // Relative to now: the Planner plans from tomorrow, so the campaign must still run then.
+    const day = 86_400_000;
     m.planning.mockResolvedValue({
-      campaigns: [{ id: "c1", name: "BF", startsAt: new Date("2026-11-27T07:00:00Z"), endsAt: new Date("2026-11-30T19:00:00Z"), productIds: [], categories: [], offer: "x", discountPercent: 10, code: null, archivedAt: null }],
+      campaigns: [{ id: "c1", name: "BF", startsAt: new Date(Date.now() - 3 * day), endsAt: new Date(Date.now() + 10 * day), productIds: [], categories: [], offer: "x", discountPercent: 10, code: null, archivedAt: null }],
       timeZone: "UTC",
     });
     const ai = vi.fn(async (input: { mock: unknown }) => input.mock);

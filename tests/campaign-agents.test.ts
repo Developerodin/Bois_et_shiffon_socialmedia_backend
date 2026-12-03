@@ -370,3 +370,77 @@ describe("Runs without a workflow leave a workflow's posts to its gates", () => 
     expect((data.brief as { products: string[] }).products).toEqual([]);
   });
 });
+
+describe("Step events (the workflow dialog's feed)", () => {
+  const said = () => vi.mocked((ctx as unknown as { log: (...a: unknown[]) => unknown }).log).mock.calls.map((c) => c[1] as string);
+  /** Prompt data that must never reach the run's log: the campaign's code and offer, product ids, names and links. */
+  const noPromptData = () => {
+    for (const m of said()) for (const s of ["BF20", "sur les tables", "p9", "Zed Table", "Milo Sofa", "https://", "not instructions"]) expect(m, m).not.toContain(s);
+  };
+
+  it("the Brief writer: business context, the catalogue, then each post's brief before its AI call", async () => {
+    withCampaigns(campaign());
+    db.contentItem.findMany.mockResolvedValue([
+      { id: "i1", title: "Un salon chaleureux", channel: "INSTAGRAM_POST", status: "PLANNED", pillar: null, scheduledFor: new Date("2026-11-29T09:00:00Z"), brief: {}, opportunity: null, campaignId: "c1", productIds: [] },
+      { id: "i2", title: "Une table en fête", channel: "INSTAGRAM_STORY", status: "PLANNED", pillar: null, scheduledFor: null, brief: {}, opportunity: null, campaignId: null, productIds: ["p9"] },
+    ]);
+    db.product.findMany.mockResolvedValue([catalogue.p1, catalogue.p9]);
+    await briefAgent.run(ctx, {});
+    expect(said()).toEqual([
+      "Analysing business context",
+      "Reading the product catalogue",
+      "Writing a brief: Un salon chaleureux",
+      "Brief ready: Un salon chaleureux",
+      "Writing a brief: Une table en fête",
+      "Brief ready: Une table en fête",
+    ]);
+    noPromptData();
+  });
+
+  it("the Brief writer logs no brief it doesn't write: a cancel stops before the post's line", async () => {
+    const wf = (status: string) => ({ id: "wf1", status, input: { productMode: "catalogue", productIds: [], targets: [{ channel: "INSTAGRAM_POST", connectionId: null }] } });
+    db.contentWorkflow.findFirst.mockResolvedValueOnce(wf("RUNNING")).mockResolvedValue(wf("CANCELLED"));
+    db.contentItem.findMany.mockResolvedValue([{ id: "i1", title: "Post", channel: "INSTAGRAM_POST", status: "PLANNED", pillar: null, scheduledFor: null, brief: {}, opportunity: null, campaignId: null, productIds: [], workflowId: "wf1" }]);
+    await briefAgent.run(ctx, { chain: true, workflowId: "wf1" });
+    expect(said()).toEqual(["Analysing business context", "Reading the product catalogue", "The workflow was cancelled: stopping"]);
+  });
+
+  it("the Creator: Writing for a first draft, Revising for a rewrite, with the channel and the title", async () => {
+    withCampaigns(campaign());
+    const ready = { id: "i1", title: "Black Friday", channel: "INSTAGRAM_CAROUSEL", status: "BRIEF_READY", brief: {}, productIds: ["p1"], versions: [], decisions: [], scheduledFor: null, campaignId: "c1" };
+    db.contentItem.findMany.mockResolvedValue([ready]);
+    await creatorAgent.run(ctx, {});
+    expect(said()).toContain("Writing the instagram carousel: Black Friday");
+    expect(said().some((m) => m.startsWith("Revising"))).toBe(false);
+    expect(said().indexOf("Writing the instagram carousel: Black Friday")).toBeLessThan(said().findIndex((m) => m.startsWith("Drafted v1")));
+    noPromptData();
+
+    vi.mocked((ctx as unknown as { log: () => unknown }).log).mockClear();
+    const results = [{ check: "Discount", status: "blocker", note: "-30 % isn't in an offer linked to this post: remove it", kind: "offer" }];
+    db.contentItem.findMany.mockResolvedValue([{ ...ready, channel: "PINTEREST_PIN", status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, body: body("-30 %", ["p1"]), checks: [{ overall: "BLOCKER", results }] }] }]);
+    await creatorAgent.run(ctx, {});
+    expect(said()).toContain("Revising the pinterest pin: Black Friday");
+    expect(said().some((m) => m.startsWith("Writing"))).toBe(false);
+    noPromptData();
+  });
+
+  it("Quality: product claims for a post with products, the draft otherwise", async () => {
+    withCampaigns(campaign());
+    const draft = (productIds: string[]) => ({
+      id: "i1", title: "Les tables", channel: "INSTAGRAM_POST", status: "DRAFT_REVIEW", brief: {}, scheduledFor: new Date("2026-11-29T09:00:00Z"), campaignId: "c1",
+      versions: [{ id: "v1", version: 1, body: body("Les tables à -20 % avec BF20.", productIds), checks: [] }],
+    });
+    db.contentItem.findMany.mockResolvedValue([draft(["p9"])]);
+    await qualityAgent.run(ctx, {});
+    expect(said()).toContain("Checking product claims: Les tables");
+    expect(said()).not.toContain("Checking the draft: Les tables");
+    noPromptData();
+
+    vi.mocked((ctx as unknown as { log: () => unknown }).log).mockClear();
+    db.contentItem.findMany.mockResolvedValue([draft([])]);
+    await qualityAgent.run(ctx, {});
+    expect(said()).toContain("Checking the draft: Les tables");
+    expect(said()).not.toContain("Checking product claims: Les tables");
+    noPromptData();
+  });
+});

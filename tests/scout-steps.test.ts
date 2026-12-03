@@ -1,0 +1,66 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Scout's step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
+const db = vi.hoisted(() => ({
+  opportunity: { findMany: vi.fn(async () => []), findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "o1" })), update: vi.fn() },
+  contentWorkflow: { findFirst: vi.fn(), updateMany: vi.fn() },
+  product: { findMany: vi.fn(async () => [] as unknown[]) },
+}));
+const planning = vi.hoisted(() => vi.fn());
+
+vi.mock("@/server/db/prisma", () => ({ prisma: db }));
+vi.mock("@/server/agents/engine", () => ({ NothingToDoError: class extends Error {} }));
+vi.mock("@/server/catalog/campaigns", () => ({ campaignsForPlanning: planning }));
+vi.mock("@/server/catalog/linked", () => ({
+  linkedProducts: vi.fn(async (_db: unknown, _s: unknown, ids: string[]) => ids.map((id) => ({ id, row: { category: null }, group: [], name: "Secret Sofa", state: "in" }))),
+}));
+vi.mock("@/server/content/knowledge", () => ({ brandKnowledge: vi.fn(async () => ({ text: "SECRET-KNOWLEDGE" })) }));
+
+import { scoutAgent } from "@/server/agents/definitions/scout";
+
+const idea = { title: "Oak care", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 80, timing: "", sources: [] };
+let ai = vi.fn();
+const ctx = () => ({ runId: "r1", userId: "u-secret", brand: { workspaceId: "w1", brandId: "b1", displayName: "Brand" }, log: vi.fn(), ai: { generateObject: ai } });
+const said = (c: ReturnType<typeof ctx>) => c.log.mock.calls.map((x) => x[1] as string);
+const workflow = (productMode: string) => ({ id: "wf1", status: "SCOUTING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode, productIds: productMode === "manual" ? ["p-secret"] : [] } });
+/** Prompt data that must never reach the run's log: brand knowledge, the offer, product ids and names, the user. */
+const noPromptData = (c: ReturnType<typeof ctx>) => {
+  for (const m of said(c)) for (const s of ["SECRET-KNOWLEDGE", "SECRETCODE", "p-secret", "Secret Sofa", "u-secret"]) expect(m, m).not.toContain(s);
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  ai = vi.fn(async () => ({ opportunities: [idea] }));
+  planning.mockResolvedValue({ campaigns: [{ name: "Sale", offer: "SECRETCODE -10 %", discountPercent: 10, startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 86_400_000), archivedAt: null }], timeZone: "UTC" });
+});
+
+describe("Scout step events", () => {
+  it("a plain run: business context, the search, evaluating the ideas; no catalogue read", async () => {
+    const c = ctx();
+    await scoutAgent.run(c as never, {});
+    expect(said(c)).toEqual([
+      "Analysing business context",
+      "Looking for seasonal moments, trends and customer questions",
+      "Evaluating content opportunities",
+      "Recommend: Oak care",
+      "1 new idea(s), 0 refreshed",
+    ]);
+    noPromptData(c);
+  });
+
+  it.each([["manual"], ["scout"]])("a %s-products workflow reads the catalogue before the search", async (mode) => {
+    db.contentWorkflow.findFirst.mockResolvedValue(workflow(mode));
+    const c = ctx();
+    await scoutAgent.run(c as never, { workflowId: "wf1" });
+    expect(said(c).slice(0, 3)).toEqual(["Analysing business context", "Reading the product catalogue", "Looking for seasonal moments, trends and customer questions"]);
+    noPromptData(c);
+  });
+
+  it("a catalogue workflow reads no catalogue, and nothing found means nothing evaluated", async () => {
+    db.contentWorkflow.findFirst.mockResolvedValue(workflow("catalogue"));
+    ai = vi.fn(async () => ({ opportunities: [] }));
+    const c = ctx();
+    await expect(scoutAgent.run(c as never, { workflowId: "wf1" })).rejects.toThrow("Scout found no new ideas");
+    expect(said(c)).toEqual(["Analysing business context", "Looking for seasonal moments, trends and customer questions", "0 new idea(s), 0 refreshed"]);
+  });
+});
