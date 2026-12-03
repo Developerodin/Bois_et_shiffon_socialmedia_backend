@@ -32,6 +32,17 @@ const linkForms = (url: string) => {
   const hosts = [same, same.replace(/^(https?:\/\/)www\./i, "$1"), same.replace(/^(https?:\/\/)(?!www\.)/i, "$1www.")];
   return [...new Set([url, ...hosts.flatMap((h) => [h, ...(h.includes("?") ? [] : [`${h}/`])])])];
 };
+/**
+ * The live catalogue rows whose page is one of `urls` (each looked up in its stored spellings, `linkForms`): what
+ * Quality's product link row compares a post's links with. One read; none when there are no links.
+ */
+export async function productsAtLinks(db: Db, scope: Scope, urls: string[]) {
+  const forms = [...new Set(urls.flatMap(linkForms))];
+  if (!forms.length) return [];
+  const rows = await db.product.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, archivedAt: null, url: { in: forms } }, select: { id: true, url: true, title: true } });
+  return rows.map((r) => ({ id: r.id, url: r.url!, name: productName(r.title) }));
+}
+
 /** Where an archived row's product may live on now, across the SITE switch (`acrossSite`). */
 function acrossWhere(row: ProductRow): Prisma.ProductWhereInput[] {
   const sku = skuOf(row);

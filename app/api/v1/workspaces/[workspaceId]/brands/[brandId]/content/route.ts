@@ -12,6 +12,7 @@ import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { personName } from "@/server/content/person-name";
+import { blockedRewriteCounts, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
 import { coverUrl, createStory, failStoryStart, itemForRequest, STORY_RENDER_JOB, STORY_START_NOTE, storyTab } from "@/server/stories/service";
 
@@ -78,7 +79,9 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // Stories whose frames are being prepared (a first save has no version until its render ends). One read of the
     // brand's in-flight renders, matched here. ponytail: fine while renders in flight are few; filter by item in SQL if not.
     // The two reads are independent: run them together.
-    const [openAttempts, renders, names] = await Promise.all([
+    // Blocked drafts the Creator rewrote twice for their blockers: they need a person (server/content/rewrite-cap.ts).
+    const blockedIds = rows.filter((r) => r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
+    const [openAttempts, renders, names, rewrites] = await Promise.all([
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
         : [],
@@ -87,6 +90,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         : [],
       // The cards' product names: the brand's own products only (one read, none when no post names a product).
       productNames(prisma, scope, rows.flatMap((r) => r.productIds)),
+      blockedRewriteCounts(prisma, blockedIds),
     ]);
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
     const story = async (r: (typeof rows)[number]) => {
@@ -116,6 +120,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         owner: owner ? { id: owner.id, name: personName(owner, { reveal }) } : null,
         ...stories[n],
         products: namedProducts(i.productIds, names),
+        // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
+        needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publications[0]?.status === "PENDING_VERIFY" ? "CHECK" : publications[0]?.status === "FAILED" && i.status === "APPROVED" ? "FAILED" : null,
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publications[0].error : null,
