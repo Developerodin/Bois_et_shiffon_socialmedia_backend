@@ -14,9 +14,10 @@ let ws: string;
 let brand: string;
 let other: string;
 let empty: string;
+let crowded: string;
 const users: Record<string, string> = {};
 type Idea = { id: string; status: OpportunityStatus; channels: string[]; score: number; createdAt: string; inWorkflow: boolean };
-type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; ideas: number } };
+type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; shortlistedFree: number; ideas: number } };
 const seeded: { id: string; status: OpportunityStatus; channels: string[] }[] = [];
 
 const COMBOS = [["INSTAGRAM_POST"], ["INSTAGRAM_CAROUSEL", "PINTEREST_PIN"], ["FACEBOOK_POST"], ["PINTEREST_PIN"], [], ["INSTAGRAM_POST", "INSTAGRAM_STORY"], ["THREADS_POST", "FACEBOOK_POST"], ["OLD_UNKNOWN_CHANNEL"]];
@@ -52,6 +53,13 @@ beforeAll(async () => {
   seeded.push(...(await prisma.opportunity.findMany({ where: { brandId: brand }, select: { id: true, status: true, channels: true } })));
   // Another brand's ideas, on every platform: never listed or counted here.
   await prisma.opportunity.createMany({ data: COMBOS.map((channels, i) => ({ workspaceId: ws, brandId: other, dedupeKey: `o${i}`, title: `Theirs ${i}`, summary: "s", angle: "a", reason: "r", decision: "RECOMMEND" as const, channels, score: 99 })) });
+  // Plan posts past 100 ideas: 105 higher-scored planned or dismissed ideas above 3 shortlisted ones, one of them
+  // held by a workflow still reviewing its ideas.
+  crowded = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b4", displayName: "B4" } })).id;
+  const base = { workspaceId: ws, brandId: crowded, summary: "s", angle: "a", reason: "r", decision: "RECOMMEND" as const, channels: ["INSTAGRAM_POST"] };
+  await prisma.opportunity.createMany({ data: Array.from({ length: 105 }, (_, i) => ({ ...base, dedupeKey: `c${i}`, title: `Done ${i}`, score: 90, status: (i % 2 ? "PLANNED" : "DISMISSED") as OpportunityStatus })) });
+  const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: crowded, requestId: "held", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } });
+  await prisma.opportunity.createMany({ data: [1, 2, 3].map((i) => ({ ...base, dedupeKey: `s${i}`, title: `Short ${i}`, score: 10 + i, status: "SHORTLISTED" as const, workflowId: i === 3 ? wf.id : null })) });
   who.userId = users.reader;
 });
 
@@ -91,6 +99,20 @@ describe("GET opportunities without paging parameters", () => {
     expect(body.opportunities).toHaveLength(100);
     expect(body.opportunities[0].score).toBe(129);
     expect(body.opportunities.every((o) => typeof o.inWorkflow === "boolean")).toBe(true);
+  });
+});
+
+describe("GET opportunities for Plan posts", () => {
+  it("finds every shortlisted idea under 100+ higher-scored planned and dismissed ones, and counts the free ones", async () => {
+    // The best-100 list the wizard used to read has none of them.
+    expect((await get("", crowded)).body.opportunities.filter((o) => o.status === "SHORTLISTED")).toHaveLength(0);
+    const open = (await get("?status=open&limit=100", crowded)).body;
+    const short = (await get("?status=shortlisted&limit=10", crowded)).body;
+    expect(open.opportunities.map((o) => o.status)).toEqual(["SHORTLISTED", "SHORTLISTED", "SHORTLISTED"]);
+    expect(short.opportunities.map((o) => o.score)).toEqual([13, 12, 11]);
+    expect(short.opportunities.map((o) => o.inWorkflow)).toEqual([true, false, false]);
+    expect(short.total).toBe(3);
+    expect(short.facets).toMatchObject({ shortlisted: 3, shortlistedFree: 2 });
   });
 });
 
@@ -146,7 +168,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect(none.status).toBe(200);
     expect(none.body).toMatchObject({ opportunities: [], nextCursor: null, total: 0 });
     const bare = await get("?status=open", empty);
-    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, ideas: 0 } });
+    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, shortlistedFree: 0, ideas: 0 } });
   });
 
   it("lists and counts only this brand's ideas", async () => {
@@ -159,7 +181,7 @@ describe("GET opportunities, filtered and paged", () => {
   });
 
   it("refuses made-up platforms, Meta, a bad status, limit or cursor with a 400", async () => {
-    for (const q of ["?platforms=meta", "?platforms=instagram,myspace", "?status=NEW", "?limit=500", "?cursor=zzz", "?unassigned=maybe"]) {
+    for (const q of ["?status=SHORTLISTED", "?platforms=meta", "?platforms=instagram,myspace", "?status=NEW", "?limit=500", "?cursor=zzz", "?unassigned=maybe"]) {
       const r = await get(q);
       expect(r.status, q).toBe(400);
     }

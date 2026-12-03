@@ -1,7 +1,7 @@
 import { Prisma, type Opportunity, type OpportunityStatus } from "@prisma/client";
 import { z } from "zod";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
-import { ideasInWorkflow } from "@/server/content/workflow-ideas";
+import { ideasInWorkflow, notHeldIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import type { PlatformKey } from "@/shared";
 
@@ -13,8 +13,11 @@ export const IDEAS_MAX_PAGE = 100;
 /** The list a request without paging parameters gets (every caller before paging): the best 100, no cursor, no facets. */
 const LEGACY_TAKE = 100;
 
-/** "open": still to decide (new or shortlisted), the panel's To decide; "all": every status. */
-const STATUS_SETS = { open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"] } as const satisfies Record<string, readonly OpportunityStatus[]>;
+/**
+ * "open": still to decide (new or shortlisted), the panel's To decide; "all": every status; "shortlisted": what Plan
+ * posts plans (the wizard reads it apart, so a shortlisted idea ranked past the first 100 open ones is never missed).
+ */
+const STATUS_SETS = { open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"], shortlisted: ["SHORTLISTED"] } as const satisfies Record<string, readonly OpportunityStatus[]>;
 export type IdeaStatusFilter = keyof typeof STATUS_SETS;
 
 /** A page's last sort key: (score desc, createdAt desc, id desc). Every part is fixed once an idea exists, so pages never overlap or skip. */
@@ -39,7 +42,7 @@ export const isPagedRequest = (params: URLSearchParams) => PAGED_PARAMS.some((p)
 /** The query from a URL's parameters, or the reason it is refused (a 400). */
 export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const status = params.get("status") ?? "all";
-  if (status !== "open" && status !== "all") return "status: open or all";
+  if (!Object.hasOwn(STATUS_SETS, status)) return "status: open, all or shortlisted";
   const platforms = parsePlatformSelection(params.get("platforms"), params.get("unassigned"));
   if (typeof platforms === "string") return platforms;
   const rawCursor = params.get("cursor");
@@ -48,7 +51,7 @@ export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const rawLimit = params.get("limit");
   const limit = rawLimit === null ? IDEAS_PAGE : Number(rawLimit);
   if (!Number.isInteger(limit) || limit < 1 || limit > IDEAS_MAX_PAGE) return `limit: 1 to ${IDEAS_MAX_PAGE}`;
-  return { status, platforms, cursor, limit };
+  return { status: status as IdeaStatusFilter, platforms, cursor, limit };
 }
 
 const ORDER = [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }] satisfies Prisma.OpportunityOrderByWithRelationInput[];
@@ -77,8 +80,10 @@ export type IdeaFacets = {
   platforms: { key: PlatformKey; count: number }[];
   /** Ideas in this status set on no platform. */
   unassigned: number;
-  /** The brand's shortlisted ideas, whatever the filters (what "Plan posts" takes). */
+  /** The brand's shortlisted ideas, whatever the filters. */
   shortlisted: number;
+  /** Of those, the ones no workflow holds (notHeldIdeas): what "Plan posts" can plan now. */
+  shortlistedFree: number;
   /** The brand's ideas of any status, whatever the filters (none yet, or none in this view). */
   ideas: number;
 };
@@ -89,7 +94,8 @@ export type IdeaFacets = {
  */
 export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<IdeaFacets> {
   const statuses = [...STATUS_SETS[status]];
-  const [rows, unassigned, byStatus] = await Promise.all([
+  const free = await notHeldIdeas(s);
+  const [rows, unassigned, byStatus, shortlistedFree] = await Promise.all([
     prisma.$queryRaw<{ key: PlatformKey; count: number }[]>`
       SELECT m.platform AS key, count(DISTINCT o.id)::int AS count
       FROM "Opportunity" o
@@ -99,12 +105,14 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<Id
       GROUP BY m.platform`,
     prisma.opportunity.count({ where: ideasWhere(s, status, { platforms: [], unassigned: true }) }),
     prisma.opportunity.groupBy({ by: ["status"], where: brandOnly(s), _count: { _all: true } }),
+    prisma.opportunity.count({ where: { ...brandOnly(s), status: "SHORTLISTED", ...free } }),
   ]);
   const order = PLATFORM_MAP_ROWS.platforms.filter((p, i, a) => a.indexOf(p) === i);
   return {
     platforms: rows.filter((r) => r.count > 0).sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)),
     unassigned,
     shortlisted: byStatus.find((r) => r.status === "SHORTLISTED")?._count._all ?? 0,
+    shortlistedFree,
     ideas: byStatus.reduce((n, r) => n + r._count._all, 0),
   };
 }

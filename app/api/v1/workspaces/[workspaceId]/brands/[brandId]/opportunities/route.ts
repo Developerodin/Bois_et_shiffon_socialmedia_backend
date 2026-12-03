@@ -8,7 +8,7 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  *
  * Without paging parameters: the best 100 of every status, `{ opportunities }`, as every caller before paging reads it.
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
- *   status=open|all (default all) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
+ *   status=open|all|shortlisted (default all) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   cursor=<nextCursor> · limit=1..100 (default 30)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.
  * Indexes: none added. Every query starts from the brand (the [workspaceId, brandId, status, score] index) and tests

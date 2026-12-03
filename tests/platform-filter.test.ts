@@ -56,6 +56,7 @@ describe("ideas query", () => {
   });
   it("refuses a bad status, limit or cursor", () => {
     expect(q("status=NEW")).toMatch(/status/);
+    expect(q("status=shortlisted")).toMatchObject({ status: "shortlisted" });
     expect(q("limit=0")).toMatch(/limit/);
     expect(q("limit=101")).toMatch(/limit/);
     expect(q("limit=2.5")).toMatch(/limit/);
