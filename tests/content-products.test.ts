@@ -279,7 +279,7 @@ describe("Quality's Phase 5 rows", () => {
   });
   it("reads every post's links in one catalogue read and gives each post its own link rows", async () => {
     atLinks.mockResolvedValueOnce([{ id: "p3", url: "https://shop.example/products/p3", name: "Nora Sofa" }]);
-    const second = draft({ caption: "Voir https://shop.example/products/p1 . Enregistrez." });
+    const second = draft({ caption: "Voir https://shop.example/products/p1 . Enregistrez." }) as { versions: object[] };
     db.contentItem.findMany.mockResolvedValue([
       draft({ caption: "Voir https://shop.example/products/p3 . Enregistrez." }),
       { ...second, id: "i2", versions: [{ ...second.versions[0], id: "v2" }] },

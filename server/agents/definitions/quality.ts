@@ -95,7 +95,7 @@ export const qualityAgent: AgentDefinition = {
     const drafts = new Map(todo.map((i) => [i.id, draftLinks(i.versions[0].body as unknown as DraftBody)]));
     const pageUrls = [...new Set([...drafts.values()].flatMap((d) => d.urls.map((u) => pageUrl(u.url))))];
     const [descriptions, workflows, sources, atLinks] = await Promise.all([
-      shortDescriptions(brand, linked), workflowProductScopes(brand, todo.map((i) => i.workflowId)), linkSources(brand), productsAtLinks(prisma, brand, pageUrls),
+      shortDescriptions(brand, linked), workflowProductScopes(brand, todo.map((i) => i.workflowId)), linkSources(brand), pageUrls.length ? productsAtLinks(prisma, brand, pageUrls) : [],
     ]);
     let checked = 0;
 
