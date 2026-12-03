@@ -204,4 +204,18 @@ describe("an edit and an approval at once", () => {
       await prisma.agentRun.updateMany({ where: { workflowId: wf.id, agentKey: "brief" }, data: { status: "SUCCEEDED" } });
     }
   });
+
+  it("an edit and a cancel at once: the workflow and the post end cancelled, whichever lands first", async () => {
+    for (let i = 0; i < 3; i++) {
+      const wf = await planned();
+      const [edit, cancel] = await Promise.all([
+        act(wf.id, { action: "change-post", postId: wf.posts[0], productIds: [products[1]] }),
+        act(wf.id, { action: "cancel" }),
+      ]);
+      expect(cancel.status).toBe(200);
+      expect([200, 409]).toContain(edit.status);
+      expect((await prisma.contentWorkflow.findUniqueOrThrow({ where: { id: wf.id } })).status).toBe("CANCELLED");
+      expect((await item(wf.posts[0])).status).toBe("CANCELLED");
+    }
+  });
 });

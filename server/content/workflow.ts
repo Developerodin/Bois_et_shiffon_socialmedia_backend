@@ -85,10 +85,10 @@ function utcDay(day: string): Date | null {
 /**
  * Products as the client sent them, each mapped to the id posts store (its variant group's first row) and deduped.
  * Refused, not dropped, when one has no live row in this brand: the client sent it from this brand's list, so a stranger
- * is a stale list or a forged request.
+ * is a stale list or a forged request. `db`: the caller's transaction, if it holds one (editPlannedPost, under the lock).
  */
-async function storedProductIds(scope: Scope, ids: string[]): Promise<string[]> {
-  const linked = await linkedProducts(prisma, scope, ids);
+async function storedProductIds(scope: Scope, ids: string[], db: Prisma.TransactionClient = prisma): Promise<string[]> {
+  const linked = await linkedProducts(db, scope, ids);
   const stored = linked.map(representativeId);
   if (stored.some((s) => !s)) throw new WorkflowError("A chosen product isn't in this brand's catalogue", 422);
   return [...new Set(stored as string[])];
@@ -699,7 +699,7 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
     const post = await tx.contentItem.findFirst({ where: { id: edit.postId, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true, status: true } });
     if (!post) throw new WorkflowError("That post isn't in this plan", 404);
     if (edit.action === "remove-post" && post.status === "CANCELLED") return;
-    if (post.status !== "PLANNED") throw new WorkflowError("That post was removed from the plan", 409);
+    if (post.status !== "PLANNED") throw new WorkflowError("That post is no longer in the plan", 409);
 
     const data: Prisma.ContentItemUpdateManyMutationInput = {};
     if (edit.action === "remove-post") data.status = "CANCELLED";
@@ -708,7 +708,7 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
       if (edit.productIds) {
         const input = wf.input as WorkflowInput;
         if (input.productMode === "none" && edit.productIds.length) throw new WorkflowError("This workflow makes brand posts: no products", 422);
-        const stored = await storedProductIds(scope, edit.productIds);
+        const stored = await storedProductIds(scope, edit.productIds, tx);
         if (input.productMode === "manual" && stored.some((p) => !input.productIds.includes(p))) throw new WorkflowError("Only this workflow's chosen products can be used", 422);
         data.productIds = stored.slice(0, MAX_IDEA_PRODUCTS);
       }
@@ -723,7 +723,7 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
       if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;
     }
     const { count } = await tx.contentItem.updateMany({ where: { id: edit.postId, workflowId, brandId: scope.brandId, status: "PLANNED" }, data });
-    if (!count) throw new WorkflowError("That post was removed from the plan", 409);
+    if (!count) throw new WorkflowError("That post is no longer in the plan", 409);
     if (edit.action === "remove-post") await reopenIdeas(tx, scope, workflowId);
   });
   return workflowStatus(scope, workflowId);
