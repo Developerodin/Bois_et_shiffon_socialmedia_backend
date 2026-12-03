@@ -32,12 +32,14 @@ async function account(provider: IntegrationProvider) {
     },
   })).id;
 }
-async function approvedPost(channel: ContentChannel) {
+async function approvedPost(channel: ContentChannel, photoKeys?: string[]) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Oak", channel, status: "APPROVED" } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: userId, body: { hook: "", caption: "Oak table.", hashtags: [], pinTitle: "Oak" } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: userId, body: { hook: "", caption: "Oak table.", hashtags: [], pinTitle: "Oak", ...(photoKeys ? { photoKeys } : {}) } } });
   await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId, packageHash: packageHash(item, version) } });
   return item.id;
 }
+/** A picture of this brand's, as the approved draft names it. */
+const photo = () => `${ws}/${brand}/a.jpg`;
 const answer = (status: number, body: object) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
 const ALL = new Set(["publish.execute", "content.approve"]);
 
@@ -80,8 +82,8 @@ describe("a publish refused for a reason outside the post", () => {
 
   it("Pinterest's Trial access refusal says so and leaves the account connected", async () => {
     const conn = await account("PINTEREST");
-    const itemId = await approvedPost("PINTEREST_PIN");
-    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, boardId: "b1", boardName: "Oak", imageLinks: ["https://x.example/a.jpg"] });
+    const itemId = await approvedPost("PINTEREST_PIN", [photo()]);
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, boardId: "b1", boardName: "Oak", mediaKeys: [photo()] });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     answer(403, { code: 29, message: "Apps with Trial access may not create Pins in production. Please request Standard access." });
     await executePublication({ attemptId: a.id });
@@ -118,8 +120,8 @@ describe("a publish refused for a reason outside the post", () => {
 
   it("Instagram's app/user refusal on a post is the same reconnect", async () => {
     const conn = await account("INSTAGRAM");
-    const itemId = await approvedPost("INSTAGRAM_POST");
-    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, imageLinks: ["https://x.example/a.jpg"] });
+    const itemId = await approvedPost("INSTAGRAM_POST", [photo()]);
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     answer(400, { error: { message: "(#200) Cannot call API for app 1234567 on behalf of user 7654321", type: "OAuthException", code: 200 } });
     await executePublication({ attemptId: a.id });
@@ -220,3 +222,20 @@ describe("a publish refused for a reason outside the post", () => {
     expect((await releaseState(scope(), itemId, ALL, userId)).attempts[0]).toMatchObject({ code: null });
   });
 });
+
+describe("a draft that names no pictures (an older one)", () => {
+  it("posts no pasted link: nobody approved that picture", async () => {
+    const conn = await account("INSTAGRAM");
+    const itemId = await approvedPost("INSTAGRAM_POST");
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, imageLinks: ["https://x.example/a.jpg"] })).rejects.toThrow("Post the photos on the approved draft, or edit the post first");
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, imageUrl: "https://x.example/a.jpg" })).rejects.toThrow("Post the photos on the approved draft, or edit the post first");
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: itemId } })).toBe(0);
+  });
+  it("posts no upload either", async () => {
+    const conn = await account("INSTAGRAM");
+    const itemId = await approvedPost("INSTAGRAM_POST");
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] })).rejects.toThrow("Post the photos on the approved draft, or edit the post first");
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: itemId } })).toBe(0);
+  });
+});
+
