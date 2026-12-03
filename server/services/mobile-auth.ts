@@ -69,7 +69,7 @@ export async function verifyEmailCode(input: z.infer<typeof CodeInput>, request:
 }
 
 /** Spends an emailed code: throws unless it's right and unexpired. */
-async function spendCode(email: string, code: string) {
+export async function spendCode(email: string, code: string) {
   const attempts = await hitRateLimit(limitKey("mobile-verify:email", email), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
   // Single use: the delete is the check, so two parallel submits can't both succeed.

@@ -175,7 +175,19 @@ export async function previewInvitation(rawToken: string) {
   };
 }
 
-export async function acceptInvitation(input: { token: string; name?: string; password?: string }) {
+/**
+ * Emails a sign-in code to the invited address. Creating an account from an invite needs it: whoever holds the link
+ * (the inviter too) must prove they read that inbox before a password goes on an account under its address.
+ */
+export async function sendInvitationCode(rawToken: string, request: Request) {
+  const inv = await findOpenInvitation(rawToken);
+  if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
+  // Loaded here: mobile-auth imports this module.
+  const { sendEmailCode } = await import("@/server/services/mobile-auth");
+  await sendEmailCode({ email: inv.email }, request);
+}
+
+export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const existing = await prisma.user.findUnique({ where: { email: inv.email } });
@@ -185,6 +197,13 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     if (!parsed.success) throw new AccountFlowError(parsed.error.issues[0].message, 400);
   }
   if (existing?.status === "DISABLED") throw new AccountFlowError("This account is disabled", 409);
+  if (needsPassword) {
+    // Proves the invited email before a password is set (sendInvitationCode). Spent last, so a bad password
+    // doesn't cost the code.
+    if (!input.code) throw new AccountFlowError("Enter the code we emailed to you", 400);
+    const { spendCode } = await import("@/server/services/mobile-auth");
+    await spendCode(inv.email, input.code);
+  }
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
   await prisma.$transaction(async (tx) => {
@@ -197,9 +216,9 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     const user = await tx.user.upsert({
       where: { email: inv.email },
       update: needsPassword
-        ? { passwordHash, status: "ACTIVE", name: input.name || undefined, sessionVersion: { increment: 1 } }
+        ? { passwordHash, status: "ACTIVE", name: input.name || undefined, sessionVersion: { increment: 1 }, emailVerified: new Date() }
         : {},
-      create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE" },
+      create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE", emailVerified: new Date() },
     });
     await joinFromInvitation(tx, inv, user.id);
     await ensurePersonalWorkspace(tx, user);
