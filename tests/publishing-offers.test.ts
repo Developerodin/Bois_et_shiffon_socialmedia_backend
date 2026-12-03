@@ -40,7 +40,7 @@ const terms = (over: object = {}) => ({
   offer: "-20 % on everything", discountPercent: 20, code: null, startsAt: STARTS.toISOString(), endsAt: ENDS.toISOString(), productIds: [], categories: [], state: "live", ...over,
 });
 const offerRow = (over: object = {}) => ({ check: "Offer: Black Friday", status: "pass", note: "live", kind: "offer", campaignId: "c1", terms: terms(over) });
-const version = (productIds: string[], results: object[] = [offerRow()]) => ({ id: "v2", version: 2, body: { caption: "-20 % this weekend", productIds }, createdBy: "writer", checks: [{ overall: "PASS", results }] });
+const version = (productIds: string[], results: object[] = [offerRow()]) => ({ id: "v2", version: 2, body: { caption: "-20 % this weekend", productIds, photoKeys: ["w1/b1/a.jpg"] }, createdBy: "writer", checks: [{ overall: "PASS", results }] });
 let latest = version([]);
 const item = (status: string, over: object = {}) => ({ id: "i1", ...scope, channel: "INSTAGRAM_POST", status, studio: false, title: "Sale", productIds: [], campaignId: "c1", scheduledFor: null, versions: [latest], ...over });
 const approval = (over: object = {}) => ({ id: "d1", verdict: "APPROVED", contentVersionId: "v2", packageHash: packageHash({ id: "i1", channel: "INSTAGRAM_POST" }, latest), productOverride: null, ...over });
@@ -48,7 +48,7 @@ const product = (id: string, name: string, state: string) => ({ id, row: state =
 const campaigns = (...rows: object[]) => db.brand.findFirst.mockResolvedValue({ profile: { timeZone: TZ }, campaigns: rows });
 const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Fine, it ran", override: true, byClient: false });
 const approve = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", byClient: false });
-const schedule = (runAt: Date) => schedulePublication({ ...scope, userId: "boss", itemId: "i1", version: 2, connectionId: "conn", imageUrl: "https://x.test/a.jpg", runAt });
+const schedule = (runAt: Date) => schedulePublication({ ...scope, userId: "boss", itemId: "i1", version: 2, connectionId: "conn", mediaKeys: ["w1/b1/a.jpg"], runAt });
 
 beforeEach(() => {
   vi.clearAllMocks();
