@@ -4,7 +4,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { PublishingError } from "@/server/services/publishing";
 import { copyMedia, deleteMedia, getMediaRange, mediaHead, mediaKey, presignedPut, signedMediaUrl } from "@/server/storage/media";
 import { probeMp4, ProbeRefused } from "@/server/youtube/mp4-probe";
-import { YOUTUBE_LIMITS, youtubeClipProblem, youtubeShort } from "@/shared";
+import { REEL_LIMITS, reelClipProblem, YOUTUBE_LIMITS, youtubeClipProblem, youtubeShort } from "@/shared";
 
 /**
  * A clip uploaded for YouTube: up to 2 GB and 60 minutes, apart from the story upload (100 MB / 3 min, read whole and
@@ -22,14 +22,24 @@ const TYPES: Record<string, string> = { "video/mp4": "mp4", "video/quicktime": "
 const PUT_SECONDS = 3600;
 const SLOTS_PER_HOUR = 10;
 export const YOUTUBE_UPLOAD_KIND = "youtube";
+/**
+ * The same path for a non-Studio Reel's video, with Instagram's Reel rule (REEL_LIMITS, shared/content-limits.ts)
+ * instead of YouTube's: a "reel" row is the only kind a Reel's draft can name (publishing.ts verifiedClip).
+ */
+export const REEL_UPLOAD_KIND = "reel";
+type Kind = typeof YOUTUBE_UPLOAD_KIND | typeof REEL_UPLOAD_KIND;
+const RULE: Record<Kind, { bytesMax: number; tooLarge: string; problem: typeof youtubeClipProblem }> = {
+  youtube: { bytesMax: YOUTUBE_LIMITS.uploadBytesMax, tooLarge: "That video is too large (up to 2 GB).", problem: youtubeClipProblem },
+  reel: { bytesMax: REEL_LIMITS.uploadBytesMax, tooLarge: "That video is too large for a reel (up to 300 MB).", problem: reelClipProblem },
+};
 
-export async function createYouTubeUploadSlot(scope: Scope, input: { contentType: string; bytes: number; rightsConfirmed: true }) {
+export async function createYouTubeUploadSlot(scope: Scope, input: { contentType: string; bytes: number; rightsConfirmed: true }, kind: Kind = YOUTUBE_UPLOAD_KIND) {
   const { workspaceId, brandId, userId } = scope;
   if (input.rightsConfirmed !== true) throw new PublishingError("Confirm you have the rights to post this video.", 400, "youtube.rights");
   const ext = TYPES[input.contentType];
   if (!ext) throw new PublishingError("Videos can be MP4 or MOV.", 400, "youtube.type");
   if (!Number.isInteger(input.bytes) || input.bytes <= 0) throw new PublishingError("The file is empty.", 400, "youtube.type");
-  if (input.bytes > YOUTUBE_LIMITS.uploadBytesMax) throw new PublishingError("That video is too large (up to 2 GB).", 413, "youtube.tooLarge");
+  if (input.bytes > RULE[kind].bytesMax) throw new PublishingError(RULE[kind].tooLarge, 413, "youtube.tooLarge");
   if (!(await hitRateLimit(`youtube-upload:${brandId}`, SLOTS_PER_HOUR, 3_600_000)).allowed) {
     throw new PublishingError("Too many uploads this hour. Try again later.", 429, "youtube.uploadLimit");
   }
@@ -38,7 +48,7 @@ export async function createYouTubeUploadSlot(scope: Scope, input: { contentType
   const key = mediaKey(scope, file).replace(/[^/]+$/, `uploads/${file}`);
   const url = await presignedPut(key, input.contentType, input.bytes, PUT_SECONDS);
   const row = await prisma.mediaUpload.create({
-    data: { workspaceId, brandId, key, kind: YOUTUBE_UPLOAD_KIND, status: "PENDING", bytes: input.bytes, rightsConfirmedBy: userId, rightsConfirmedAt: new Date(), createdBy: userId },
+    data: { workspaceId, brandId, key, kind, status: "PENDING", bytes: input.bytes, rightsConfirmedBy: userId, rightsConfirmedAt: new Date(), createdBy: userId },
   });
   return { uploadId: row.id, url, headers: { "Content-Type": input.contentType } };
 }
@@ -53,14 +63,14 @@ type Verified = { status: "VERIFIED"; key: string; durationSec: number; width: n
 type Rejected = { status: "REJECTED"; reason: string; code: string };
 
 /** The browser has finished its PUT: measure the file and keep it, or refuse it (and delete it). */
-export async function verifyYouTubeUpload(scope: Scope, uploadId: string): Promise<Verified | Rejected> {
+export async function verifyYouTubeUpload(scope: Scope, uploadId: string, kind: Kind = YOUTUBE_UPLOAD_KIND): Promise<Verified | Rejected> {
   const { workspaceId, brandId } = scope;
   const claimed = await prisma.mediaUpload.updateMany({
-    where: { id: uploadId, workspaceId, brandId, kind: YOUTUBE_UPLOAD_KIND, status: "PENDING" },
+    where: { id: uploadId, workspaceId, brandId, kind, status: "PENDING" },
     data: { status: "REJECTED", reason: "checking" },
   });
   if (claimed.count !== 1) {
-    const exists = await prisma.mediaUpload.findFirst({ where: { id: uploadId, workspaceId, brandId, kind: YOUTUBE_UPLOAD_KIND }, select: { id: true } });
+    const exists = await prisma.mediaUpload.findFirst({ where: { id: uploadId, workspaceId, brandId, kind }, select: { id: true } });
     if (!exists) throw new PublishingError("Upload not found.", 404, "youtube.upload");
     throw new PublishingError("That upload was already used.", 409, "youtube.uploadState");
   }
@@ -75,7 +85,7 @@ export async function verifyYouTubeUpload(scope: Scope, uploadId: string): Promi
     const meta = await probeMp4(head.bytes, (s, e) => getMediaRange(row.key, s, e, head.etag)).catch((e: unknown) => {
       throw e instanceof ProbeRefused ? new Reject(e.message, "youtube.unreadable") : e;
     });
-    const problem = youtubeClipProblem(meta);
+    const problem = RULE[kind].problem(meta);
     if (problem) throw new Reject(problem, "youtube.clip");
     finalKey = mediaKey(scope, `${randomUUID()}.${ext}`);
     await copyMedia(row.key, finalKey, ext === "mov" ? "video/quicktime" : "video/mp4", head.etag);

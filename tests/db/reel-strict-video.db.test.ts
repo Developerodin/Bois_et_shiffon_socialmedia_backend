@@ -25,6 +25,10 @@ import { startAgentRun } from "@/server/agents/engine";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { executePublication, packageHash, releaseState } from "@/server/services/publishing";
 import { setPostDate } from "@/server/services/post-date";
+import { creatorAgent } from "@/server/agents/definitions/creator";
+import { qualityAgent } from "@/server/agents/definitions/quality";
+import { personOnlyBlockers } from "@/server/content/rewrite-cap";
+import { checkDraft } from "@/server/content/rules";
 
 /**
  * A non-Studio Instagram Reel posts exactly the video its approved draft names (owner's rule, 2026-12-03): a verified
@@ -77,7 +81,7 @@ let n = 0;
 async function clip(opts: { brandId?: string; status?: string; kind?: string } = {}) {
   const b = opts.brandId ?? brand;
   const key = `${ws}/${b}/clip-${++n}.mp4`;
-  await prisma.mediaUpload.create({ data: { workspaceId: ws, brandId: b, key, kind: opts.kind ?? "youtube", status: opts.status ?? "VERIFIED", bytes: 1000, createdBy: editor.id } });
+  await prisma.mediaUpload.create({ data: { workspaceId: ws, brandId: b, key, kind: opts.kind ?? "reel", status: opts.status ?? "VERIFIED", bytes: 1000, createdBy: editor.id } });
   return key;
 }
 const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: [], script: ["One", "Two"], pinTitle: "", altText: "" };
@@ -151,11 +155,13 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
       [await clip({ status: "PENDING" }), "not checked yet"],
       [await clip({ status: "REJECTED" }), "refused"],
       [await clip({ kind: "photo" }), "a photo row"],
+      [await clip({ kind: "youtube" }), "a YouTube upload (YouTube's limits, not a reel's)"],
+      [await clip({ kind: "video" }), "a story clip"],
       ["https://elsewhere.example/v.mp4", "a link"],
     ];
     // A row of the other brand's whose key sits in this brand's folder is still the other brand's.
     const planted = `${ws}/${brand}/planted.mp4`;
-    await prisma.mediaUpload.create({ data: { workspaceId: ws, brandId: otherBrand, key: planted, kind: "youtube", status: "VERIFIED", bytes: 1, createdBy: editor.id } });
+    await prisma.mediaUpload.create({ data: { workspaceId: ws, brandId: otherBrand, key: planted, kind: "reel", status: "VERIFIED", bytes: 1, createdBy: editor.id } });
     cases.push([planted, "planted"]);
     for (const [key, why] of cases) {
       const res = await edit(id, 1, { videoKey: key });
@@ -349,5 +355,83 @@ describe("Studio reels and YouTube keep their own paths", () => {
     });
     expect((await post(item.id, { action: "edit", version: 1, body: { ...body, caption: "New words.", videoKey: key } })).status).toBe(200);
     expect((await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: item.id, version: 2 } })).body).toMatchObject({ videoKey: key, caption: "New words." });
+  });
+});
+
+/** The Creator and Quality with the mock model's own answers (no AI): Quality's review finds nothing. */
+const agentCtx = () =>
+  ({
+    runId: "test-run", userId: editor.id, brand: { workspaceId: ws, brandId: brand, displayName: "B" }, log: vi.fn(async () => {}),
+    ai: { generateObject: async (input: { schemaName: string; mock: unknown }) => (input.schemaName === "quality_review" ? { results: [] } : input.mock) },
+  }) as never;
+
+describe("a rewrite of a reel with a video (owner's call: keep the video or choose a new one)", () => {
+  async function reelInReview(extra: object) {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST reel rewrite", channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW", brief: { keyMessage: "Oil twice a year" } } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, ...extra } } });
+    // Blocked for its text, so the Creator rewrites it.
+    await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "BLOCKER", results: [{ check: "Hook", status: "blocker", note: "Too vague" }] } });
+    return item.id;
+  }
+
+  it("the Creator keeps the video, marked carried; approving then needs 'keep this video', which is recorded", async () => {
+    const key = await clip();
+    const id = await reelInReview({ videoKey: key });
+    await creatorAgent.run(agentCtx(), { itemId: id });
+    const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } });
+    expect(v2.body).toMatchObject({ videoKey: key, videoCarried: true });
+    await qualityAgent.run(agentCtx(), { itemId: id });
+    await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
+    who.userId = approver.id;
+    const state = await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["content.approve"]), approver.id);
+    expect(state).toMatchObject({ hasVideo: true, videoCarried: true });
+
+    const refused = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true });
+    expect(refused.status).toBe(409);
+    expect((await problem(refused)).code).toBe("approval.keepVideo");
+    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, keepVideo: true });
+    expect(ok.status, JSON.stringify(await ok.clone().json())).toBe(200);
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { entityId: id, action: "content.approved" } });
+    expect(audit.metadata).toMatchObject({ version: 2, keepVideo: true });
+  });
+
+  it("choosing a new video clears the mark; a text edit keeps it", async () => {
+    const id = await reelInReview({ videoKey: await clip(), videoCarried: true });
+    expect((await edit(id, 1, { caption: "New words." })).status).toBe(200);
+    expect((await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } })).body).toMatchObject({ videoCarried: true });
+    const next = await clip();
+    expect((await edit(id, 2, { caption: "New words.", videoKey: next })).status).toBe(200);
+    const v3 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 3 } });
+    expect(v3.body).toMatchObject({ videoKey: next });
+    expect(v3.body).not.toHaveProperty("videoCarried");
+  });
+
+  it("the Creator doesn't carry a video to any other channel", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST post rewrite", channel: "INSTAGRAM_POST", status: "DRAFT_REVIEW", brief: { keyMessage: "Oil twice a year" } } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, videoKey: await clip() } } });
+    await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "BLOCKER", results: [{ check: "Hook", status: "blocker", note: "Too vague" }] } });
+    await creatorAgent.run(agentCtx(), { itemId: item.id });
+    const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: item.id, version: 2 } });
+    expect(v2.body).not.toHaveProperty("videoKey");
+    expect(v2.body).not.toHaveProperty("videoCarried");
+  });
+});
+
+describe("Quality on a reel with no video", () => {
+  it("blocks a non-Studio reel, as a person's blocker that starts no rewrite; a Studio reel and the Creator's own check aren't asked", async () => {
+    const reel = { ...body, caption: "Oak table." };
+    const rows = checkDraft("INSTAGRAM_REEL", reel, undefined, { studio: false });
+    expect(rows).toContainEqual({ check: "Video", status: "blocker", note: expect.stringMatching(/no video/), person: true });
+    expect(personOnlyBlockers(rows)).toBe(true);
+    expect(checkDraft("INSTAGRAM_REEL", reel, undefined, { studio: true }).some((r) => r.check === "Video")).toBe(false);
+    expect(checkDraft("INSTAGRAM_REEL", reel).some((r) => r.check === "Video")).toBe(false);
+    expect(checkDraft("INSTAGRAM_REEL", { ...reel, videoKey: "k" }, undefined, { studio: false }).some((r) => r.check === "Video")).toBe(false);
+
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST reel quality", channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW" } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: reel } });
+    await qualityAgent.run(agentCtx(), { itemId: item.id });
+    const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: item.id } } });
+    expect(check.overall).toBe("BLOCKER");
+    expect(check.results).toContainEqual(expect.objectContaining({ check: "Video", status: "blocker", person: true }));
   });
 });

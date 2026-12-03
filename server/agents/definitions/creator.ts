@@ -271,7 +271,10 @@ export const creatorAgent: AgentDefinition = {
       const photoKeys = [...new Set([...switchedIn.map((p) => p.key), ...chosen, ...draft.photoKeys.filter((k) => !switchNow || !fromOld(k))])].slice(0, max);
       // The pin's destination is the person's, not the writer's: a rewrite keeps it.
       const pinLink = item.channel === "PINTEREST_PIN" ? (last?.body as { pinLink?: string } | undefined)?.pinLink : undefined;
-      const body = { ...draft, ...(pinLink ? { pinLink } : {}), photoKeys, hashtags: draft.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)), productIds };
+      // A reel's video is the person's too: a rewrite keeps it, marked so the approver says whether it still goes with
+      // the new text (decide's keepVideo) or chooses a new one (owner's call, 2026-12-03).
+      const videoKey = item.channel === "INSTAGRAM_REEL" ? (last?.body as { videoKey?: string } | undefined)?.videoKey : undefined;
+      const body = { ...draft, ...(pinLink ? { pinLink } : {}), ...(videoKey ? { videoKey, videoCarried: true } : {}), photoKeys, hashtags: draft.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)), productIds };
       const version = (last?.version ?? 0) + 1;
       const names = alternatives.filter((c) => productIds.includes(c.id)).map((c) => c.name);
       // Writing takes a while: if someone edited, approved or scheduled the post meanwhile, keep their work.

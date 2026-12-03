@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Storage: objects in memory with an ETag; ranged reads and copies honour If-Match. Every read is recorded.
 const store = vi.hoisted(() => ({ objects: new Map<string, { bytes: Buffer; etag: string }>(), reads: [] as [number, number][], copies: [] as string[], announced: 0 }));
@@ -27,7 +27,7 @@ vi.mock("@/server/storage/media", async (orig) => ({
 }));
 
 import { prisma } from "@/server/db/prisma";
-import { createYouTubeUploadSlot, verifyYouTubeUpload } from "@/server/youtube/uploads";
+import { createYouTubeUploadSlot, REEL_UPLOAD_KIND, verifyYouTubeUpload } from "@/server/youtube/uploads";
 import { verifyUpload } from "@/server/stories/uploads";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { PublishingError } from "@/server/services/publishing";
@@ -49,8 +49,8 @@ afterEach(() => {
 });
 
 /** A slot, then the browser's PUT (into the fake storage). */
-async function uploaded(file: Buffer, contentType = "video/mp4") {
-  const slot = await createYouTubeUploadSlot(scope, { contentType, bytes: file.length, rightsConfirmed: true });
+async function uploaded(file: Buffer, contentType = "video/mp4", kind?: typeof REEL_UPLOAD_KIND) {
+  const slot = await createYouTubeUploadSlot(scope, { contentType, bytes: file.length, rightsConfirmed: true }, kind);
   const row = await prisma.mediaUpload.findUniqueOrThrow({ where: { id: slot.uploadId } });
   store.objects.set(row.key, { bytes: file, etag: `"${row.id}"` });
   return { slot, key: row.key };
@@ -111,5 +111,37 @@ describe("checking a YouTube upload", () => {
     const { slot } = await uploaded(mp4({ seconds: 60, width: 1920, height: 1080 }));
     await expect(verifyUpload(scope, slot.uploadId)).rejects.toThrow(/not found/i);
     expect((await prisma.mediaUpload.findUniqueOrThrow({ where: { id: slot.uploadId } })).status).toBe("PENDING");
+  });
+});
+
+describe("a reel's video (kind reel): Instagram's Reel limits, checked at upload", () => {
+  // Ten slots an hour per brand, shared with the YouTube uploads above.
+  beforeEach(() => prisma.rateLimitBucket.deleteMany({}));
+  it("takes a vertical clip of 3 s to 15 min, kept as a reel upload", async () => {
+    const { slot } = await uploaded(mp4({ seconds: 15, width: 1080, height: 1920 }), "video/mp4", REEL_UPLOAD_KIND);
+    expect(await verifyYouTubeUpload(scope, slot.uploadId, REEL_UPLOAD_KIND)).toMatchObject({ status: "VERIFIED", key: expect.stringMatching(/\.mp4$/) });
+    expect(await prisma.mediaUpload.findUniqueOrThrow({ where: { id: slot.uploadId } })).toMatchObject({ kind: "reel", status: "VERIFIED" });
+  });
+
+  it("refuses a file over 300 MB before any upload", async () => {
+    await expect(createYouTubeUploadSlot(scope, { contentType: "video/mp4", bytes: 300_000_001, rightsConfirmed: true }, REEL_UPLOAD_KIND)).rejects.toThrow(/300 MB/);
+    await expect(createYouTubeUploadSlot(scope, { contentType: "image/jpeg", bytes: 10, rightsConfirmed: true }, REEL_UPLOAD_KIND)).rejects.toThrow(/MP4 or MOV/);
+  });
+
+  it.each([
+    [{ seconds: 2, width: 1080, height: 1920 }, /at least 3 seconds/],
+    [{ seconds: 901, width: 1080, height: 1920 }, /up to 15 minutes/],
+    [{ seconds: 30, width: 3840, height: 2160 }, /1920 pixels wide/],
+  ])("refuses %j and deletes it", async (clip, reason) => {
+    const { slot, key } = await uploaded(mp4(clip), "video/mp4", REEL_UPLOAD_KIND);
+    expect(await verifyYouTubeUpload(scope, slot.uploadId, REEL_UPLOAD_KIND)).toMatchObject({ status: "REJECTED", code: "youtube.clip", reason: expect.stringMatching(reason) });
+    expect(store.objects.has(key)).toBe(false);
+  });
+
+  it("a reel upload isn't checked as a YouTube one, nor the other way round", async () => {
+    const reel = await uploaded(mp4({ seconds: 15, width: 1080, height: 1920 }), "video/mp4", REEL_UPLOAD_KIND);
+    await expect(verifyYouTubeUpload(scope, reel.slot.uploadId)).rejects.toThrow(/not found/i);
+    const yt = await uploaded(mp4({ seconds: 15, width: 1080, height: 1920 }));
+    await expect(verifyYouTubeUpload(scope, yt.slot.uploadId, REEL_UPLOAD_KIND)).rejects.toThrow(/not found/i);
   });
 });

@@ -115,6 +115,32 @@ export function youtubeProblem(p: { title: string; description: string; privacy:
   return null;
 }
 
+/**
+ * A clip uploaded for an Instagram Reel (its own upload kind, server/youtube/uploads.ts). Meta's Reel specifications
+ * for media_type=REELS (read 2026-12-03):
+ * https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+ * MOV or MP4; 300MB maximum; 3 seconds to 15 minutes; at most 1920 columns (horizontal pixels); an aspect ratio
+ * between 0.01:1 and 10:1 (9:16 recommended). Checked from the container header (mp4-probe.ts): the type, the size,
+ * the length, the picture size and the tracks. Not checked, as they need the file decoded: HEVC or H.264 video
+ * (progressive, closed GOP, 4:2:0), AAC audio (48 kHz at most, mono or stereo), 23 to 60 FPS, 25 Mbps video and
+ * 128 kbps audio, no edit lists, the moov atom at the front. A clip that fails those is refused by Instagram when it
+ * is posted, with nothing posted. 300MB is read as decimal megabytes, the stricter reading.
+ */
+export const REEL_LIMITS = { uploadBytesMax: 300_000_000, secondsMin: 3, secondsMax: 15 * 60, widthMax: 1920, ratioMin: 0.01, ratioMax: 10 } as const;
+/** What a clip uploaded for a Reel must be (REEL_LIMITS), as measured from its container, or null. */
+export function reelClipProblem(m: { durationSec: number; width: number; height: number; videoTracks: number; audioTracks: number }): string | null {
+  if (m.videoTracks !== 1) return "The video needs exactly one video track.";
+  if (m.audioTracks > 1) return "The video can have at most one audio track.";
+  if (!(m.durationSec > 0)) return "That video's length couldn't be read.";
+  if (m.durationSec < REEL_LIMITS.secondsMin) return `A reel lasts at least ${REEL_LIMITS.secondsMin} seconds.`;
+  if (m.durationSec > REEL_LIMITS.secondsMax) return "A reel can be up to 15 minutes.";
+  if (!(m.width > 0 && m.height > 0)) return "That video's picture size couldn't be read.";
+  if (m.width > REEL_LIMITS.widthMax) return `Instagram takes reels up to ${REEL_LIMITS.widthMax} pixels wide. Export it at 1080 × 1920.`;
+  const ratio = m.width / m.height;
+  if (ratio < REEL_LIMITS.ratioMin || ratio > REEL_LIMITS.ratioMax) return "Instagram doesn't take a picture that shape. Export it at 9:16 (1080 × 1920).";
+  return null;
+}
+
 /** What a clip uploaded for YouTube must be, as measured from its container (server/youtube/mp4-probe.ts), or null. */
 export function youtubeClipProblem(m: { durationSec: number; width: number; height: number; videoTracks: number; audioTracks: number }): string | null {
   if (m.videoTracks !== 1) return "The video needs exactly one video track.";

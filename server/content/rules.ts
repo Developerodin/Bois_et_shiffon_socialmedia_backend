@@ -25,7 +25,8 @@ export type DraftBody = {
 };
 export type CheckStatus = "pass" | "warn" | "blocker";
 /** `fix`: what to change (Quality's AI and product rows; older checks have none). */
-export type CheckResult = { check: string; status: CheckStatus; note: string; fix?: string };
+/** `person`: only a person can clear it (rewrite-cap.ts), as product-checks.ts marks its own. */
+export type CheckResult = { check: string; status: CheckStatus; note: string; fix?: string; person?: true };
 
 export const LIMITS = CAPTION_LIMITS;
 
@@ -49,9 +50,13 @@ const CTA = /\b(commentez|commente|enregistrez|enregistre|partagez|dÃ©couvrez|dÃ
  * the post" warning then names only links outside it, so the Creator isn't told to take allowed links out. Without it,
  * every link is named (the Creator's own validate reads blockers only).
  */
-export function checkDraft(channel: ContentChannel, body: DraftBody, links?: LinkAllowance): CheckResult[] {
+/**
+ * `post.studio`: given by Quality (the post's own flag). A non-Studio reel with no video is a blocker only a person can
+ * clear (they choose the video), so it isn't asked of the Creator's own draft check, which passes no post.
+ */
+export function checkDraft(channel: ContentChannel, body: DraftBody, links?: LinkAllowance, post?: { studio: boolean }): CheckResult[] {
   const out: CheckResult[] = [];
-  const add = (check: string, status: CheckStatus, note: string) => out.push({ check, status, note });
+  const add = (check: string, status: CheckStatus, note: string, person?: true) => out.push({ check, status, note, ...(person ? { person } : {}) });
   const caption = body.caption.trim();
   const firstLine = caption.split("\n")[0] ?? "";
   const text = `${body.hook}\n${caption}\n${(body.slides ?? []).join("\n")}\n${(body.script ?? []).join("\n")}`.toLowerCase();
@@ -93,6 +98,8 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2) add("Reel script", "blocker", "A Reel needs a beat-by-beat script.");
   // No AI looks at the video itself, so this stays open for the person sending it (the brief: unresolved checks stay visible).
   if (channel === "INSTAGRAM_REEL" && body.videoKey) add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
+  // `person`: a rewrite can't add a video (rewrite-cap.ts personOnlyBlockers), so this alone starts no Creator run.
+  if (channel === "INSTAGRAM_REEL" && post && !post.studio && !body.videoKey) add("Video", "blocker", "The reel has no video. Choose one in Approval and publishing.", true);
   const youtube = channel === "YOUTUBE_VIDEO";
   if (youtube) {
     const y = body.youtube ?? {};
