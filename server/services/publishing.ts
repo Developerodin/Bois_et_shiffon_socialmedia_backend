@@ -747,6 +747,8 @@ export async function schedulePublication(input: {
       if (links.some((l) => !l)) throw new PublishingError("Image links must be public https:// addresses", 400);
       const media = input.mediaKeys ?? [];
       if (media.some((k) => !ownMediaKey(input, k))) throw new PublishingError("Unknown image", 400);
+      // Each approved picture once: a repeated key would post a carousel the approval never saw.
+      if (new Set(media).size !== media.length) throw new PublishingError("Each picture can be posted once", 400);
       // Only the approved version's pictures (photoKeys) go out: the approval covered them, not other files or links. A
       // draft that names none (an older one) posts none; its pictures are added as a new draft that is approved again.
       const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
@@ -758,6 +760,8 @@ export async function schedulePublication(input: {
       // A studio reel posts the video that was approved, from our storage, signed at posting time.
       const videoKey = item.studio ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
       if (item.studio && input.videoUrl?.trim()) throw new PublishingError("This reel posts its own video", 400);
+      // Only a Reel takes a video: on any other channel a video link would go out in place of the approved pictures.
+      if (!req.needsVideo && input.videoUrl?.trim()) throw new PublishingError("This post doesn't take a video", 400);
       if (item.studio && !videoKey) throw new PublishingError("This reel has no video yet", 400);
       const videoUrl = input.videoUrl?.trim() ? https(input.videoUrl) : null;
       if (input.videoUrl?.trim() && !videoUrl) throw new PublishingError("The video link must be a public https:// address", 400);
@@ -882,7 +886,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   if (!storyT) {
     const t = a.target as Target;
     const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
-    if (t.links?.length || t.imageUrl || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
+    const videoOff = item.channel !== "INSTAGRAM_REEL" && item.channel !== "YOUTUBE_VIDEO" && Boolean(t.videoUrl);
+    if (t.links?.length || t.imageUrl || videoOff || new Set(t.media ?? []).size !== (t.media ?? []).length || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
       await fail("This post's pictures aren't the approved draft's. Nothing was posted. Add them to the post as a new draft, approve it, then publish again.", "APPROVED");
       return;
     }

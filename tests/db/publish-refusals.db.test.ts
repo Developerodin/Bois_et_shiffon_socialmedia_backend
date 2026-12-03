@@ -139,6 +139,8 @@ describe("a publish refused for a reason outside the post", () => {
       { boardId: null, media: [photo()], links: ["https://elsewhere.example/x.jpg"] },
       { boardId: null, imageUrl: "https://elsewhere.example/y.jpg" },
       { boardId: null, media: [photo(), `${ws}/${brand}/other.jpg`] },
+      { boardId: null, media: [photo()], videoUrl: "https://elsewhere.example/v.mp4" },
+      { boardId: null, media: [photo(), photo()] },
     ]) {
       const itemId = await approvedPost("FACEBOOK_POST", [photo()]);
       const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] });
@@ -148,6 +150,14 @@ describe("a publish refused for a reason outside the post", () => {
       expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("a post that isn't a Reel refuses a video link, and each picture goes once", async () => {
+    const conn = await account("META");
+    const itemId = await approvedPost("FACEBOOK_POST", [photo()]);
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()], videoUrl: "https://elsewhere.example/v.mp4" })).rejects.toMatchObject({ status: 400 });
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo(), photo()] })).rejects.toMatchObject({ status: 400 });
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: itemId } })).toBe(0);
   });
 
   describe("an Instagram story", () => {
