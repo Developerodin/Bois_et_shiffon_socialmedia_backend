@@ -23,7 +23,7 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["ideas ready", flow("ideas"), "action", { label: "Review ideas", href: wf }],
   ["plan ready", flow("plan"), "action", { label: "Review plan", href: wf }],
   ["briefs ready", flow("briefs"), "action", { label: "Review briefs", href: wf }],
-  ["drafts ready", flow("drafts"), "success", { label: "Review drafts", href: wf }],
+  ["drafts ready", flow("drafts"), "action", { label: "Review drafts", href: wf }],
   ["finished, no drafts waiting", flow("drafts", 0), "success", { label: "View workflow", href: wf }],
   ["drafts blocked", flow("blocked"), "action", { label: "Fix issues", href: wf }],
   ["step failed", flow("failed"), "error", { label: "View error", href: wf }],
