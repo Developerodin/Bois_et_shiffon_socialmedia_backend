@@ -19,7 +19,7 @@ import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
-import { getMediaRange, mediaSize, signedMediaUrl } from "@/server/storage/media";
+import { getMediaRange, mediaExists, mediaSize, signedMediaUrl } from "@/server/storage/media";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
@@ -239,7 +239,8 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 /** Per-post lock shared by people (edit, approve, publish) and agents (Creator, Quality). */
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
-export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; youtube?: Partial<YouTubeSettings> };
+/** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (verifiedClip). */
+export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings> };
 
 /**
  * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
@@ -456,6 +457,17 @@ export const ownVideoKey = (scope: { workspaceId: string; brandId: string }, key
   const prefix = `${scope.workspaceId}/${scope.brandId}/`;
   return key.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|mov)$/.test(key.slice(prefix.length)) && !key.includes("..");
 };
+/**
+ * A non-Studio reel's video (owner's rule, 2026-12-03): this brand's own key, with a VERIFIED reel upload of this
+ * brand behind it (kind "reel": checked against Instagram's Reel limits when uploaded, youtube/uploads.ts).
+ * Asked when a draft names it, when scheduling and again just before posting. A Studio reel's render has no upload
+ * row: its video is the one the reel page made (render.ts), so this isn't asked of it.
+ */
+export async function verifiedClip(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, key: unknown) {
+  if (typeof key !== "string" || !ownVideoKey(scope, key)) return false;
+  const row = await db.mediaUpload.findFirst({ where: { key, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: "reel" }, select: { id: true } });
+  return row !== null;
+}
 // A person can edit until the post is handed to a platform; a scheduled post must be cancelled first.
 export const EDITABLE = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
 
@@ -484,6 +496,7 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
     altText: raw.altText.trim(),
     ...(raw.pinLink?.trim() ? { pinLink: raw.pinLink.trim() } : {}),
     ...(raw.photoKeys === undefined ? {} : { photoKeys: [...new Set(raw.photoKeys)] }),
+    ...(raw.videoKey === undefined ? {} : { videoKey: raw.videoKey.trim() }),
   };
   if (!body.caption) throw new PublishingError("The caption can't be empty", 400);
   if (body.photoKeys?.some((k) => !ownMediaKey(scope, k))) throw new PublishingError("Unknown image", 400);
@@ -505,6 +518,15 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if ((latest?.version ?? 0) !== input.version) throw new PublishingError("Someone saved a newer draft while you were editing. Copy your changes, reload and try again.", 409, "draft.changed");
     if (item.status === "SCHEDULED") throw new PublishingError("This post is scheduled. Cancel it first, then edit.");
     if (!EDITABLE.includes(item.status)) throw new PublishingError("A published post can't be edited");
+    // A video named on the draft: the version's own (an app sending the whole body back) carries over; another one is
+    // taken only by a non-Studio reel, and only as a verified clip of this brand. Being in the body, a new video makes
+    // a new version, which goes through Quality and needs a fresh approval.
+    const hadVideo = (latest?.body as { videoKey?: unknown } | undefined)?.videoKey;
+    const newVideo = body.videoKey !== undefined && body.videoKey !== hadVideo;
+    if (newVideo) {
+      if (item.channel !== "INSTAGRAM_REEL" || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
+      if (!(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError("Choose a video uploaded and checked for this brand", 400, "reel.videoUnknown");
+    }
     // A studio reel's plan is its scenes: hook and script follow them whatever was sent, and the caption keeps the plan's
     // limits (plan.ts), or the new version would stop parsing as a plan and the reel page would lose it.
     const scenes = (latest?.body as { scenes?: { onScreenText?: string; voiceText: string }[] } | undefined)?.scenes;
@@ -519,6 +541,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
     const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
+    // A new video chosen settles a video the Creator carried over from an earlier draft (videoCarried, decide).
+    if (newVideo) delete merged.videoCarried;
     if (item.channel === "YOUTUBE_VIDEO") {
       merged.youtube = mergeYouTube((latest?.body as { youtube?: unknown } | undefined)?.youtube, input.body.youtube);
       const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
@@ -528,10 +552,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
     // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
     const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
-    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, needsConfirmation: undefined });
+    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined });
     if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
     else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
-    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys)) throw new PublishingError("Nothing changed", 400);
+    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey) throw new PublishingError("Nothing changed", 400);
     // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
     const had = (before.photoKeys as string[] | undefined) ?? [];
     if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
@@ -565,6 +589,11 @@ export async function decide(input: {
   override?: boolean;
   /** CHANGES_REQUESTED: the Creator may link another product instead. */
   switchProducts?: boolean;
+  /**
+   * APPROVED on a reel version whose video the Creator carried over from an earlier draft (body.videoCarried): the
+   * approver says to keep that video (owner's call, 2026-12-03). Without it, such an approval is refused.
+   */
+  keepVideo?: boolean;
   /**
    * Decided as the client (the route's `clientReviewer`): kept on the decision (the writer labels a client's note,
    * examples skip a client's approvals, the apps say "by client"), and limits what they can send back.
@@ -612,6 +641,10 @@ export async function decide(input: {
     let productOverride: ProductOverride | undefined;
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
+      // A rewrite kept the earlier draft's video: approving says whether that video still goes with the new text.
+      if ((latest.body as { videoCarried?: unknown } | null)?.videoCarried === true && !input.keepVideo) {
+        throw new PublishingError("The rewrite kept the earlier draft's video. Say to keep this video, or choose a new one.", 409, "approval.keepVideo");
+      }
       // The four-eyes rule (ownDraftNeedsOther), judged above on the same version.
       if (latest.createdBy === input.userId && !item.studio && otherApprover) {
         throw new PublishingError(OWN_DRAFT_REFUSAL, 403);
@@ -654,7 +687,7 @@ export async function decide(input: {
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
         action: `content.${input.verdict.toLowerCase()}`, entityType: "ContentItem", entityId: item.id,
-        metadata: { version: latest.version, packageHash: decision.packageHash },
+        metadata: { version: latest.version, packageHash: decision.packageHash, ...(input.verdict === "APPROVED" && input.keepVideo ? { keepVideo: true } : {}) },
       },
     });
     if (productOverride) {
@@ -757,20 +790,18 @@ export async function schedulePublication(input: {
       if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
       if (count > req.maxImages) throw new PublishingError(req.maxImages === 0 ? "Reels take a video, not images" : `This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
       if (req.provider === "INSTAGRAM" && media.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
-      // A studio reel posts the video that was approved, from our storage, signed at posting time.
-      const videoKey = item.studio ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
-      if (item.studio && input.videoUrl?.trim()) throw new PublishingError("This reel posts its own video", 400);
-      // Only a Reel takes a video: on any other channel a video link would go out in place of the approved pictures.
-      if (!req.needsVideo && input.videoUrl?.trim()) throw new PublishingError("This post doesn't take a video", 400);
-      if (item.studio && !videoKey) throw new PublishingError("This reel has no video yet", 400);
-      const videoUrl = input.videoUrl?.trim() ? https(input.videoUrl) : null;
-      if (input.videoUrl?.trim() && !videoUrl) throw new PublishingError("The video link must be a public https:// address", 400);
-      if (req.needsVideo && !videoUrl && !videoKey) throw new PublishingError("A Reel needs a video link", 400);
+      // A reel posts the video on its approved draft (videoKey), from our storage, signed at posting time; no channel
+      // takes a video link at publish time (the approval never saw it). A non-Studio reel's video must still be a
+      // verified clip of this brand (verifiedClip); a Studio reel's is its render.
+      if (input.videoUrl?.trim()) throw new PublishingError(item.studio ? "This reel posts its own video" : req.needsVideo ? "A reel posts the video on its approved draft. To use another video, add it to the post as a new draft." : "This post doesn't take a video", 400, "video.notApproved");
+      const videoKey = req.needsVideo ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
+      if (req.needsVideo && !videoKey) throw new PublishingError("This reel has no video yet", 400, "reel.noVideo");
+      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError("This reel's video isn't a checked upload of this brand. Add the video again as a new draft.", 400, "reel.videoUnknown");
       const imageUrl = links[0] ?? null;
       if (req.needsBoard && !input.boardId) throw new PublishingError("Choose a board", 400);
       const limit = TEXT_LIMIT[item.channel];
       if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(`The text is over this channel's ${limit}-character limit`, 400);
-      target = { boardId: input.boardId ?? null, imageUrl, media, links: links as string[], videoUrl, videoKey } satisfies Target;
+      target = { boardId: input.boardId ?? null, imageUrl, media, links: links as string[], videoUrl: null, videoKey } satisfies Target;
     }
 
     const live = await tx.publicationAttempt.findFirst({ where: { contentVersionId: latest.id, connectionId: conn.id, status: LIVE } });
@@ -886,8 +917,15 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   if (!storyT) {
     const t = a.target as Target;
     const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
-    const videoOff = item.channel !== "INSTAGRAM_REEL" && item.channel !== "YOUTUBE_VIDEO" && Boolean(t.videoUrl);
-    if (t.links?.length || t.imageUrl || videoOff || new Set(t.media ?? []).size !== (t.media ?? []).length || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
+    // The video too: never a link (attempts booked before that rule may carry one), and a reel's must be the one its
+    // approved draft names, still a verified clip of this brand for a non-Studio reel.
+    const reel = item.channel === "INSTAGRAM_REEL";
+    const approvedVideo = reel ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
+    if (t.videoUrl || (reel && (!approvedVideo || t.videoKey !== approvedVideo || (!item.studio && !(await verifiedClip(prisma, a, approvedVideo)))))) {
+      await fail("This post's video isn't the approved draft's. Nothing was posted. Add the video to the post as a new draft, approve it, then publish again.", "APPROVED");
+      return;
+    }
+    if (t.links?.length || t.imageUrl || new Set(t.media ?? []).size !== (t.media ?? []).length || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
       await fail("This post's pictures aren't the approved draft's. Nothing was posted. Add them to the post as a new draft, approve it, then publish again.", "APPROVED");
       return;
     }
@@ -942,11 +980,20 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id) };
   }
+  // A non-Studio reel's video must be in storage before Instagram is asked to fetch it: a signed link is made for any
+  // key, so a missing file would only show as Instagram's refusal. Missing: stop, nothing sent, someone attaches it again.
+  if (item.channel === "INSTAGRAM_REEL" && !item.studio && target.videoKey) {
+    const stored = await mediaExists(target.videoKey).catch(() => null);
+    if (!stored) {
+      await fail(stored === false ? "The approved video is missing from storage. Nothing was posted. Add the video to the post again as a new draft, approve it, then publish again." : "Couldn't check the approved video in storage. Nothing was posted. Try again.", "APPROVED");
+      return;
+    }
+  }
   await deliver(conn, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube ? null : target.videoKey ? await signedMediaUrl(target.videoKey, 3600) : (target.videoUrl ?? null), boardId: target.boardId, beforePublish, youtube },
+      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
   });
@@ -1342,8 +1389,8 @@ export async function markDone(input: AttemptRef) {
 }
 
 /** Everything the post view needs: history, whether approval still holds, and where it can go. */
-/** A YouTube post's video as a signed link; null when it has none or storage can't sign it. */
-async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, body: unknown) {
+/** A YouTube post's or non-Studio reel's video as a signed link; null when it has none or storage can't sign it. */
+async function draftVideoUrl(scope: { workspaceId: string; brandId: string }, body: unknown) {
   const key = (body as { videoKey?: unknown } | undefined)?.videoKey;
   return typeof key === "string" && ownVideoKey(scope, key) ? signedMediaUrl(key, 3600).catch(() => null) : null;
 }
@@ -1447,8 +1494,16 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // still refuses on its own; this only lets the app say so before Approve is pressed.
     approveRefusal: ownDraft ? OWN_DRAFT_REFUSAL : null,
     requirements: { ...req, studio: item.studio },
-    // A YouTube post's video, so the approver watches what goes out (signed for an hour, like the reel page's).
-    ...(item.channel === "YOUTUBE_VIDEO" ? { videoUrl: await youtubeVideoUrl(scope, latest?.body) } : {}),
+    // A YouTube post's or non-Studio reel's video, so the approver watches what goes out (signed for an hour, like the
+    // reel page's, which shows a Studio reel's own). `hasVideo`: the draft names one, so a null link means it couldn't be shown.
+    ...(item.channel === "YOUTUBE_VIDEO" || (item.channel === "INSTAGRAM_REEL" && !item.studio)
+      ? {
+          videoUrl: await draftVideoUrl(scope, latest?.body),
+          hasVideo: typeof (latest?.body as { videoKey?: unknown } | undefined)?.videoKey === "string",
+          // The Creator carried the video over from an earlier draft: approving asks to keep it (decide's keepVideo).
+          videoCarried: (latest?.body as { videoCarried?: unknown } | undefined)?.videoCarried === true,
+        }
+      : {}),
     // Where it can go: for people who publish (attempts below still name their account).
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
