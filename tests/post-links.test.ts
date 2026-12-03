@@ -264,3 +264,24 @@ describe("Quality's link rows use the same allowance", () => {
     expect(pinLinkRow("https://boisetchiffons.fr'@evil.ru", BC)?.status).toBe("warn");
   });
 });
+
+describe("long model output", () => {
+  it("refuses a token over 2,000 characters outright", () => {
+    const long = `https://www.boisetchiffons.fr/${"a".repeat(2_100)}`;
+    expect(refusedLinks(long, BC)).toEqual([`${long.slice(0, 60)}…`]);
+    expect(refusedLinks(`https://www.boisetchiffons.fr/${"a".repeat(1_900)}`, BC)).toEqual([]);
+  });
+  it.each([
+    ["one 100 KB token", "a.".repeat(50_000)],
+    ["100 KB of 1,999-character tokens", Array.from({ length: 50 }, () => `${"a-.".repeat(666)}a`).join(" ")],
+    ["100 KB of dotted labels", Array.from({ length: 50 }, () => `@${"x.".repeat(999)}`).join(" ")],
+    ["100 KB of digit groups", Array.from({ length: 50 }, () => "1.".repeat(999)).join(" ")],
+    ["100 KB of punctuation runs", Array.from({ length: 50 }, () => `${".,".repeat(999)}x`).join(" ")],
+    ["100 KB of scheme-like letters", Array.from({ length: 50 }, () => "a".repeat(1_999)).join(" ")],
+  ])("scans %s in well under 50 ms", (_, text) => {
+    refusedLinks(text, BC); // warm up
+    const start = performance.now();
+    refusedLinks(text, BC);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+});

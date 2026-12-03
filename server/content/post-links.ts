@@ -27,7 +27,6 @@ import { TLDS } from "@/server/content/tlds";
  * there is how injected text reaches customers. Re-exported by server/content/rules.ts.
  */
 export const POST_LINK = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|fr|net|org|io|co|shop|store|be|ch|ca|eu|uk|de|info|biz|xyz|link|example)\b(?:\/[^\s"'<>)\]]*)?/gi;
-const POST_LINK_ONE = new RegExp(POST_LINK.source, "i");
 
 /**
  * The hosts and product pages a post may link, and `handles`: the brand's own connected account names (lower-case, no
@@ -37,11 +36,19 @@ export type LinkAllowance = { siteHost: string | null; productKeys: string[]; ha
 export type LinkVerdict = "product" | "site" | "refused";
 
 // Sentence punctuation after a link ("…/table." "(…/table)"), and the openers before one.
-const TRAILING = /[.,;:!?)\]}»"'’”>]+$/;
-const LEADING = /^[(\[{«"'‘“<]+/;
+const TRAILING = new Set(".,;:!?)]}»\"'’”>");
+const LEADING = new Set("([{«\"'‘“<");
 
 /** A link as written, without the sentence punctuation around it. */
-export const cleanLink = (raw: string) => raw.trim().replace(LEADING, "").replace(TRAILING, "");
+export function cleanLink(raw: string) {
+  // A loop, not a "[…]+$" pattern: that one re-scans every run of punctuation from each start (slow on long tokens).
+  const t = raw.trim();
+  let start = 0;
+  let end = t.length;
+  while (start < end && LEADING.has(t[start]!)) start++;
+  while (end > start && TRAILING.has(t[end - 1]!)) end--;
+  return t.slice(start, end);
+}
 
 const SAFE = /^[\x21-\x7e]+$/; // printable ASCII, no spaces
 // What may follow the host: a plain path, query and fragment. Commas, brackets, pipes, stars and the like are refused, so
@@ -178,7 +185,8 @@ const normalise = (t: string) => t.normalize("NFKC").replace(/[。．｡․]/g, 
 // "B&C.fr". "e.g.", "1.5", "12.30", "Merci.Bonne" and "fin.merci" end in no TLD.
 // ponytail: a missing space after a full stop before a word that is a TLD ("…la table.Love") reads as a link and is
 // refused (fail closed); the Creator is asked again.
-const SCHEMEISH = /[a-z][a-z0-9+.-]*:\/\/|^\/\/[a-z0-9]|\b(?:https?|javascript|data|vbscript|file|mailto|tel|sms|blob|intent|ftp):/i;
+// The scheme part is bounded (no real scheme is longer), so a long token isn't re-scanned from every letter.
+const SCHEMEISH = /[a-z][a-z0-9+.-]{0,31}:\/\/|^\/\/[a-z0-9]|\b(?:https?|javascript|data|vbscript|file|mailto|tel|sms|blob|intent|ftp):/i;
 const IPV4 = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/;
 // A label after a dot, not followed by more of a label or by another dotted label ("bois.et.chiffons" ends in
 // "chiffons", not "et").
@@ -200,8 +208,11 @@ export function linkLike(token: string, handles: readonly string[] = []) {
   const handle = HANDLE.exec(t);
   if (handle) return handle[1]!.includes(".") && !handles.includes(handle[1]!.toLowerCase()) && endsInTld(handle[1]!);
   if (ABBREVIATIONS.has(t.toLowerCase())) return false;
-  return POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || endsInTld(t);
+  // POST_LINK's endings are all TLDs, so endsInTld covers its bare domains; "www." is checked on its own.
+  return /\bwww\./i.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || endsInTld(t);
 }
+
+const MAX_TOKEN = 2_000;
 
 /**
  * refusedLinks(text, allowance) → every link-like token of the text (whole, as written, punctuation around it off)
@@ -210,6 +221,11 @@ export function linkLike(token: string, handles: readonly string[] = []) {
  */
 export function refusedLinks(text: string, allow: LinkAllowance | null | undefined): string[] {
   const out = new Set<string>();
-  for (const token of text.split(/\s+/)) if (linkLike(token, allow?.handles) && linkVerdict(token, allow) === "refused") out.add(cleanLink(token));
+  // A token longer than any real link is refused as it stands, before a pattern reads it, so long model output can't
+  // make the scan slow (fail closed: no post needs a 2,000-character word).
+  for (const token of text.split(/\s+/)) {
+    if (token.length > MAX_TOKEN) out.add(`${token.slice(0, 60)}…`);
+    else if (linkLike(token, allow?.handles) && linkVerdict(token, allow) === "refused") out.add(cleanLink(token));
+  }
   return [...out];
 }
