@@ -126,8 +126,9 @@ function toDto(r: Row): NotificationDto {
       : null;
   const workflow = workflowOf(r);
   const count = r.count ?? 1;
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const postDate = postDateOf(r);
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, postDate });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -141,6 +142,15 @@ function workflowOf(r: Row): NotificationDto["workflow"] {
     ...(d.stage ? { stage: d.stage } : {}),
     input: { productMode: i.productMode ?? "catalogue", productIds: i.productIds ?? [], targets: i.targets ?? [], ...(i.start ? { start: i.start } : {}) },
   };
+}
+
+/** A POST_DATE notice's post and dates, as stored when written (server/services/post-date.ts). */
+function postDateOf(r: Row): NotificationDto["postDate"] {
+  const d = r.workflowData as unknown as { itemId?: unknown; title?: unknown; op?: unknown; from?: unknown; to?: unknown; timeZone?: unknown } | null;
+  if (r.kind !== "POST_DATE" || !d || typeof d.itemId !== "string") return null;
+  const iso = (v: unknown) => (typeof v === "string" ? v : null);
+  const op = d.op === "move" || d.op === "clear" ? d.op : "set";
+  return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", op, from: iso(d.from), to: iso(d.to), timeZone: typeof d.timeZone === "string" ? d.timeZone : "UTC" };
 }
 
 /** Unread notifications, counted up to 100. */

@@ -16,6 +16,8 @@ export type NotificationMetaInput = {
   taskId: string | null;
   workflow: { id: string; event: WorkflowNoticeEvent; count: number } | null;
   alert: { kind?: string; seoUrl?: string } | null;
+  /** POST_DATE notices: the post whose date changed (optional: older callers don't send it). */
+  postDate?: { itemId: string } | null;
 };
 
 const q = encodeURIComponent;
@@ -72,6 +74,12 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
   if (n.kind === "SEO_ALERT") {
     const href = n.count === 1 && n.alert?.seoUrl ? `/performance/url?u=${q(n.alert.seoUrl)}` : "/performance?tab=search";
     return { category: "info", action: { label: "View insights", href } };
+  }
+  // A date change on an approved or scheduled post: one opens the post over the calendar (the bell switches to its
+  // brand first, as for every notice), a group opens the calendar.
+  if (n.kind === "POST_DATE") {
+    if (n.count > 1) return { category: "activity", action: { label: "Open calendar", href: "/calendar" } };
+    return { category: "activity", action: n.postDate?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.postDate.itemId)}` } : null };
   }
   const category = TASK_CATEGORY[n.kind] ?? "activity";
   if (!n.taskId) return { category, action: null };

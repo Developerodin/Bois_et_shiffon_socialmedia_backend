@@ -117,6 +117,11 @@ export type NotificationDto = {
    * names it, so it never widens to every WORKFLOW notice. Optional: servers before this field don't send it.
    */
   workflowId?: string | null;
+  /**
+   * POST_DATE notices (null or absent for the others): the post whose planned date changed, from when to when (ISO,
+   * null = no date), the zone it was set in, and whether it was a scheduled post's Move. Fixed when written.
+   */
+  postDate?: { itemId: string; title: string; op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;

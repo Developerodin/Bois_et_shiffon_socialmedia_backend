@@ -186,7 +186,9 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const ads = Prisma.sql`(n.kind = 'AD_ALERT' AND n."adAlertId" IS NOT NULL AND ${alertBrandsSql(own, access, AD_ALERT_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   const seo = Prisma.sql`(n.kind = 'SEO_ALERT' AND n."seoAlertId" IS NOT NULL AND ${alertBrandsSql(own, access, SEO_ALERT_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   const workflow = Prisma.sql`(n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND ${alertBrandsSql(own, access, WORKFLOW_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow})`;
+  // A post's date change (POST_DATE): while they still read the brand.
+  const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate})`;
 }
 
 /**
