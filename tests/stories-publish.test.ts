@@ -48,6 +48,7 @@ vi.mock("@/server/db/prisma", () => {
     brandProfile: { findFirst: async () => null },
     user: { findMany: async () => [] },
     contentVersion: { findMany: async () => [] },
+    job: { updateMany: async () => ({ count: 0 }) },
   };
   prisma.$transaction = async (arg: unknown) => (typeof arg === "function" ? (arg as (tx: Row) => unknown)(prisma) : Promise.all(arg as unknown[]));
   return { prisma };

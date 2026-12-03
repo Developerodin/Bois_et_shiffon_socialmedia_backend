@@ -172,12 +172,15 @@ describe("cancel in one transaction", () => {
     expect((await send(id, { action: "cancel", attemptId })).status).toBe(500);
     expect((await bookings(id)).map((a) => a.status)).toEqual(["SCHEDULED"]);
     expect(await status(id)).toBe("SCHEDULED");
+    expect((await prisma.job.findUnique({ where: { idempotencyKey: `publish:${attemptId}` } }))?.status).toBe("PENDING");
     expect(await prisma.auditEvent.count({ where: { entityId: attemptId, action: "content.publish.cancel" } })).toBe(0);
     // With the fault gone the same cancel goes through.
     await prisma.$executeRaw`DROP TRIGGER test_fault ON "ContentItem"`;
     expect((await send(id, { action: "cancel", attemptId })).status).toBe(200);
     expect((await bookings(id)).map((a) => a.status)).toEqual(["CANCELLED"]);
     expect(await status(id)).toBe("APPROVED");
+    // Its job is retired with it, so the queue keeps no dead job.
+    expect(await prisma.job.findUnique({ where: { idempotencyKey: `publish:${attemptId}` } })).toMatchObject({ status: "COMPLETED", lastError: "Cancelled" });
   });
 
   it("a partly posted story's cancel that fails at the audit write rolls back: the attempt stays booked", async () => {

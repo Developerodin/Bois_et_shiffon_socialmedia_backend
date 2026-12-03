@@ -1248,6 +1248,9 @@ export async function settlePublication(input: {
     await lock(tx, found.contentItemId);
     const a = await tx.publicationAttempt.findFirst({ where });
     if (!a) throw new PublishingError("Not found", 404);
+    // A cancelled booking's job, if not yet picked up, is retired with it (as Move does); one already picked up finds
+    // the attempt no longer SCHEDULED and posts nothing. Called only once the compare-and-set below has won.
+    const retireJob = () => tx.job.updateMany({ where: { idempotencyKey: `publish:${a.id}`, status: "PENDING" }, data: { status: "COMPLETED", lastError: "Cancelled", updatedAt: new Date() } });
     const st = storyTargetOf(a.target);
     // A story is settled frame by frame (settleFrame): "it didn't post" could otherwise let posted frames go out again.
     if (st && input.action !== "cancel") throw new PublishingError("Say whether the unconfirmed frame appeared", 409, "story.settleFrame");
@@ -1255,6 +1258,7 @@ export async function settlePublication(input: {
     if (st && postedCount(st.progress)) {
       const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "SCHEDULED" }, data: { status: "PARTIAL" } });
       if (count !== 1) throw new PublishingError("It's no longer scheduled");
+      await retireJob();
       await tx.auditEvent.create({
         data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: "content.publish.cancel", entityType: "PublicationAttempt", entityId: a.id, metadata: { posted: postedCount(st.progress), total: st.frames } },
       });
@@ -1266,6 +1270,7 @@ export async function settlePublication(input: {
       data: { status: to, ...(to === "PUBLISHED" ? { publishedAt: new Date(), externalUrl, error: null } : {}), ...(to === "FAILED" ? { error: "Checked: it didn't post. You can publish again." } : {}) },
     });
     if (count !== 1) throw new PublishingError(input.action === "cancel" ? "It's no longer scheduled" : "This was already settled");
+    if (input.action === "cancel") await retireJob();
     await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: to === "PUBLISHED" ? "PUBLISHED" : "APPROVED" } });
     await tx.auditEvent.create({
       data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: `content.publish.${input.action}`, entityType: "PublicationAttempt", entityId: a.id, metadata: {} },
