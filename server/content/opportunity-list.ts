@@ -3,13 +3,12 @@ import { z } from "zod";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
 import { ideasInWorkflow, notHeldIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
-import type { PlatformKey } from "@/shared";
+import { IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, type IdeaFacets, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string };
 
-/** A page of ideas (the Ideas panel's Load more); `limit` may ask for up to IDEAS_MAX_PAGE. */
-export const IDEAS_PAGE = 30;
-export const IDEAS_MAX_PAGE = 100;
+/** A page of ideas (the Ideas panel's Load more) and the most `limit` asks: shared/ideas.ts. */
+const IDEAS_PAGE = IDEAS_PAGE_SIZE;
 /** The list a request without paging parameters gets (every caller before paging): the best 100, no cursor, no facets. */
 const LEGACY_TAKE = 100;
 
@@ -82,19 +81,6 @@ export const ideasWhere = (s: Scope, status: IdeaStatusFilter, platforms: Platfo
   AND: [channelsWhere(platforms)],
 });
 
-export type IdeaFacets = {
-  /** Each platform the brand's ideas in this status set are on, with how many ideas are on it (an idea once per platform). */
-  platforms: { key: PlatformKey; count: number }[];
-  /** Ideas in this status set on no platform. */
-  unassigned: number;
-  /** The brand's shortlisted ideas, whatever the filters. */
-  shortlisted: number;
-  /** Of those, the ones no workflow holds (notHeldIdeas): what "Plan posts" can plan now. */
-  shortlistedFree: number;
-  /** The brand's ideas of any status, whatever the filters (none yet, or none in this view). */
-  ideas: number;
-};
-
 /**
  * The facet counts for a status set, ignoring the platform selection. One grouped query for the platforms (channels
  * unnested, joined to the platform map, counted DISTINCT per idea so Instagram post + carousel counts once).
@@ -125,13 +111,7 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<Id
 }
 
 export type IdeaRow = Opportunity & { inWorkflow: boolean };
-export type IdeasPage = {
-  opportunities: IdeaRow[];
-  nextCursor: string | null;
-  /** First page only (no cursor): the ideas matching every filter, and the facet counts unless facets=0 (a poll). */
-  total?: number;
-  facets?: IdeaFacets;
-};
+export type IdeasPage = SharedIdeasPage<IdeaRow>;
 
 /**
  * A page of the brand's ideas, best first, filtered on the server before paging, so a filter never applies to only the

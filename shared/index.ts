@@ -31,3 +31,4 @@ export * from "./crm";
 export * from "./competitors";
 export * from "./api/upcoming";
 export * from "./seo-url";
+export * from "./ideas";
