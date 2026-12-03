@@ -149,6 +149,15 @@ describe("the grader's Link in a post check (creator.*)", () => {
   it("reads a bare domain with a capitalised name as a link (B&C.fr)", () => {
     expect(creator("Retrouvez-nous sur B&C.fr")).toHaveLength(1);
   });
+  it("doesn't read a draft's photo keys, product ids or a story frame's source id as links", () => {
+    const key = "cmabc/cmbrand/shoot-cmx9-1.jpg";
+    const draft = { hook: "h", caption: "Notre table.", hashtags: [], photoKeys: [key, "cmabc/cmbrand/library/oak.webp"], productIds: ["cmx9.prod"], needsConfirmation: [] };
+    expect(grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: draft, links: BC }).filter((f) => f.check === "Link in a post")).toEqual([]);
+    const story = { frames: [{ sourceId: "s1.jpg", label: "", headline: "Nouveau", body: "", composition: "" }], cta: "Voir" };
+    expect(grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: story, links: BC }).filter((f) => f.check === "Link in a post")).toEqual([]);
+    // The same key in the caption is still judged.
+    expect(creator(`Voir ${key}`)).toHaveLength(1);
+  });
   it("refuses every link when the caller gives no allowance (stories, the test set)", () => {
     const f = grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: { caption: "https://www.boisetchiffons.fr/en" } });
     expect(f.map((x) => x.check)).toEqual(["Link in a post"]);

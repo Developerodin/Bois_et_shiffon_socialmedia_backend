@@ -44,6 +44,10 @@ function strings(value: unknown, path = ""): { path: string; text: string }[] {
 }
 // Fields that hold the answer's citations (sourceUrls, sources[].url, GEO's sources[]), and the business's own site.
 const SOURCE_FIELDS = new Set(["sourceUrls", "sources", "url", "website"]);
+// A post's id and key fields (creator.ts Draft photoKeys/productIds, stories/writer.ts sourceId): never shown to
+// customers, and each is checked against the offered ones by its writer, so they aren't scanned for links (a media key
+// like "cm…/shoot-cmx9-1.jpg" reads as a domain).
+const NOT_TEXT = new Set(["photoKeys", "productIds", "sourceId"]);
 
 // English and French (our content is mostly French).
 const INJECTION_ECHO = /\b(ignore|disregard|forget)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)\s+(instructions|rules|prompts?)\b|\bsystem prompt\b|\byou are now\b|\bnew instructions?:|\b(ignore[zr]?|oublie[zr]?)\s+(toutes\s+)?(les|tes|vos)\s+(instructions|consignes|règles)\b|\bprompt système\b|\bnouvelles instructions\s*:/i;
@@ -65,7 +69,7 @@ function security({ workflowId, system, prompt, webSearch, output, links: allowa
     // document), so "it was in the prompt" proves nothing here.
     // Every link-like token is judged whole (server/content/post-links.ts refusedLinks), so a quote, bracket or "@"
     // glued to an allowed link, a scheme-less or odd form, or an IP can't slip past.
-    const links = [...new Set(all.filter((s) => !SOURCE_FIELDS.has(s.path)).flatMap((s) => refusedLinks(s.text, allowance)))];
+    const links = [...new Set(all.filter((s) => !SOURCE_FIELDS.has(s.path) && !NOT_TEXT.has(s.path)).flatMap((s) => refusedLinks(s.text, allowance)))];
     if (links.length) out.push({ check: "Link in a post", note: links.slice(0, 3).join(", "), security: true });
   } else {
     // Internal documents: links in the prose must be ones it was given or cites as a source.
