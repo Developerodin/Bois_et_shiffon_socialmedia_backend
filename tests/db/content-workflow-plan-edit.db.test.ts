@@ -151,6 +151,7 @@ describe("changing a planned post", () => {
     const manual = await planned({ productMode: "manual", productIds: [products[0], products[1]] });
     expect((await act(manual.id, { action: "change-post", postId: manual.posts[0], productIds: [products[1]] })).status).toBe(200);
     expect((await act(manual.id, { action: "change-post", postId: manual.posts[0], productIds: [products[2]] })).status).toBe(422);
+    expect((await act(manual.id, { action: "change-post", postId: manual.posts[0], productIds: [] })).status).toBe(422);
     // Its review lists all its products, so the person can pick among them.
     expect((await review(manual.id)).review!.products.map((p) => p.id).sort()).toEqual([products[0], products[1]].sort());
     const none = await planned({ productMode: "none" });
