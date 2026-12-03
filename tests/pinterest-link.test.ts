@@ -67,6 +67,19 @@ describe("a pin's destination link", () => {
   });
 });
 
+describe("the Creator's claims to confirm on a person's save", () => {
+  it("a changed draft drops them: the person's version is what they stand behind", async () => {
+    db.contentItem.findFirst.mockResolvedValue(pin({ ...base, needsConfirmation: ["Livré en 48 h"] }));
+    await saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: { ...base, caption: "Hello again" } });
+    expect(saved()).not.toHaveProperty("needsConfirmation");
+  });
+  it("an unchanged draft is still Nothing changed (no new version, no new check)", async () => {
+    db.contentItem.findFirst.mockResolvedValue(pin({ ...base, needsConfirmation: ["Livré en 48 h"] }));
+    await expect(saveDraft({ ...scope, userId: "u1", itemId: "i1", version: 1, body: base })).rejects.toMatchObject({ status: 400, message: "Nothing changed" });
+    expect(db.contentVersion.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("Creator rewrite", () => {
   const ai = vi.fn(async (input: { mock: unknown }) => input.mock);
   const ctx = { runId: "r1", brand: { ...scope, displayName: "Brand" }, log: vi.fn(), ai: { generateObject: ai } } as never;

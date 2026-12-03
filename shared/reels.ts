@@ -59,7 +59,8 @@ export type ReelSummary = {
   seconds: number | null; price: number | null; thumbUrl: string | null; videoUrl: string | null;
 };
 export type ChatTurn = { role: "user" | "assistant"; text: string; at: string; requestId?: string };
-export type CheckResult = { check: string; status: "pass" | "warn" | "blocker"; note: string };
+/** `fix`: what to change, on Quality's AI and product rows since 2026-12-03 (older checks have none). */
+export type CheckResult = { check: string; status: "pass" | "warn" | "blocker"; note: string; fix?: string };
 /** One caption line over [start, end) seconds from the video's start. */
 export type CaptionCue = { start: number; end: number; text: string };
 export type ReelDetail = {

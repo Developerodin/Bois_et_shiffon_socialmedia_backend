@@ -19,9 +19,12 @@ export type DraftBody = {
   youtube?: Partial<YouTubeSettings>; // a YouTube post's title, privacy, made for kids, Short and tags
   aiDisclosure?: boolean;
   language?: string;
+  pinLink?: string; // a Pin's destination, the person's (the Creator keeps it)
+  needsConfirmation?: string[]; // the Creator's claims to confirm (since prompt 13); a person's edit drops it
 };
 export type CheckStatus = "pass" | "warn" | "blocker";
-export type CheckResult = { check: string; status: CheckStatus; note: string };
+/** `fix`: what to change (Quality's AI and product rows; older checks have none). */
+export type CheckResult = { check: string; status: CheckStatus; note: string; fix?: string };
 
 export const LIMITS = CAPTION_LIMITS;
 

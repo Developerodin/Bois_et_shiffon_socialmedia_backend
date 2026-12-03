@@ -498,7 +498,11 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       const problem = youtubeProblem({ ...(merged.youtube as YouTubeSettings), description: postText(merged as Body) });
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
     }
-    if (latest && JSON.stringify(merged) === JSON.stringify(latest.body)) throw new PublishingError("Nothing changed", 400);
+    // The Creator's claims to confirm are the person's to settle: their own version is what they stand behind. Taken
+    // off for the comparison too, so saving an unchanged draft is still "Nothing changed".
+    delete merged.needsConfirmation;
+    const { needsConfirmation: _was, ...before } = (latest?.body as Record<string, unknown> | undefined) ?? {};
+    if (latest && JSON.stringify(merged) === JSON.stringify(before)) throw new PublishingError("Nothing changed", 400);
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({

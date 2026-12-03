@@ -53,6 +53,20 @@ export async function workflowProductModes(scope: Scope, ids: (string | null)[])
   return new Map(rows.map((r) => [r.id, (r.input as WorkflowInput).productMode]));
 }
 
+/**
+ * The product mode and chosen products (manual mode's locked set) of each workflow named, by workflow id: what
+ * Quality's product identity and presence rows judge a workflow's post against.
+ */
+export async function workflowProductScopes(scope: Scope, ids: (string | null)[]): Promise<Map<string, { mode: WorkflowProductMode; productIds: string[] }>> {
+  const wanted = [...new Set(ids.filter((id): id is string => !!id))];
+  if (!wanted.length) return new Map();
+  const rows = await prisma.contentWorkflow.findMany({ where: { id: { in: wanted }, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true, input: true } });
+  return new Map(rows.map((r) => {
+    const input = r.input as WorkflowInput;
+    return [r.id, { mode: input.productMode, productIds: input.productIds ?? [] }];
+  }));
+}
+
 /** Checked before each paid step and before chaining: a cancel stops the workflow's next AI call. */
 export async function workflowCancelled(scope: Scope, id: string) {
   return (await workflowContext(scope, id))?.status === "CANCELLED";

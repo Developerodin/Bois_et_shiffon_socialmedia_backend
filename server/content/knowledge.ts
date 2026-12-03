@@ -4,6 +4,7 @@ import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { prisma } from "@/server/db/prisma";
 import { covers, offerState } from "@/server/content/offer-checks";
+import { linkKey } from "@/server/content/post-links";
 import { byExternalId, handleOf, type LinkedProduct } from "@/server/content/product-checks";
 import { BrandAssets } from "@/server/research/brand-assets";
 import { BrandSummary, contentLanguageOf, Preferences } from "@/server/research/brand-summary";
@@ -84,24 +85,31 @@ export async function liveOfferFor(scope: { workspaceId: string; brandId: string
 }
 
 const MAX_VARIANTS = 20;
+const DESCRIPTION_CHARS = 300;
 /**
- * Facts per linked product for the Creator and Quality prompts: link id, name, stock state, the person-entered facts and each
- * variant's title and prices (up to 20, then the min–max range). `brief`: only id, name, category and price range
- * (the Creator's switch alternatives). One-line JSON, so it can sit after the prompt's last "---" divider without
- * making a new one; labelled as catalogue data by the caller.
+ * Facts per linked product for the Creator and Quality prompts: link id, name, its page (`url`, only when it is a plain
+ * https link: server/content/post-links.ts, the one link a post may name for it), stock state, a short description
+ * (from `descriptions`, read by `shortDescriptions`), the person-entered facts and each variant's title and prices (up
+ * to 20, then the min–max range). `brief`: only id, name, url, category and price range (the Creator's switch
+ * alternatives). One-line JSON, so it can sit after the prompt's last "---" divider without making a new one; labelled
+ * as catalogue data by the caller.
  */
-export function productFacts(linked: LinkedProduct[], brief = false) {
+export function productFacts(linked: LinkedProduct[], brief = false, descriptions?: Map<string, string>) {
   const num = (v: { toString(): string } | string | number | null) => (v === null ? null : Number(v.toString()));
   return JSON.stringify(
     linked.map(({ id, name, state, row, group }) => {
       const prices = group.flatMap((r) => [num(r.price), num(r.compareAtPrice)]).filter((n): n is number => n !== null);
       const priceRange = prices.length ? [Math.min(...prices), Math.max(...prices)] : null;
-      if (brief) return { id, name, category: row?.category ?? null, currency: row?.currency ?? null, priceRange };
+      const url = row?.url && linkKey(row.url) ? row.url : null;
+      if (brief) return { id, name, url, category: row?.category ?? null, currency: row?.currency ?? null, priceRange };
+      const description = row ? descriptions?.get(row.id) : undefined;
       return {
         id,
         name,
         stock: state,
         ...(row && {
+          url,
+          ...(description ? { description } : {}),
           category: row.category, materials: row.materials, dimensions: row.dimensions, certifications: row.certifications, currency: row.currency,
           variants: group.length > MAX_VARIANTS
             ? { count: group.length, priceRange }
@@ -110,6 +118,18 @@ export function productFacts(linked: LinkedProduct[], brief = false) {
       };
     }),
   );
+}
+
+/**
+ * The live linked rows' descriptions, cut to 300 characters on a word: one small read, since `linkedProducts` leaves
+ * descriptions out (up to 5,000 characters per variant row). Keyed by row id, for `productFacts`.
+ */
+export async function shortDescriptions(scope: { workspaceId: string; brandId: string }, linked: LinkedProduct[]): Promise<Map<string, string>> {
+  const ids = [...new Set(linked.flatMap((l) => (l.row ? [l.row.id] : [])))];
+  if (!ids.length) return new Map();
+  const rows = await prisma.product.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: ids } }, select: { id: true, description: true } });
+  const cut = (t: string) => (t.length <= DESCRIPTION_CHARS ? t : `${t.slice(0, DESCRIPTION_CHARS).replace(/\s+\S*$/, "")}…`);
+  return new Map(rows.flatMap((r) => (r.description?.trim() ? [[r.id, cut(r.description.trim().replace(/\s+/g, " "))] as const] : [])));
 }
 
 /**
