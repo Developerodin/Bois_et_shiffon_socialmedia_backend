@@ -112,6 +112,11 @@ export type NotificationDto = {
     stage?: WorkflowStage;
     input: Pick<StartWorkflowRequest, "productMode" | "productIds" | "targets" | "start">;
   } | null;
+  /**
+   * The notice's workflow id, also when `workflow` is null (its workflow's details couldn't be read): a group mark-read
+   * names it, so it never widens to every WORKFLOW notice. Optional: servers before this field don't send it.
+   */
+  workflowId?: string | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;
