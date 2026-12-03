@@ -1,0 +1,81 @@
+import type { WorkflowNoticeEvent } from "./contract/content-workflow";
+
+/**
+ * What kind of notice it is, for its icon and tone in the bell: done well (success), waiting on the person (action),
+ * something broke (error), worth knowing (info), or something just happened (activity).
+ */
+export const NOTIFICATION_CATEGORIES = ["success", "action", "error", "info", "activity"] as const;
+export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
+/** The one thing a notice offers: its words and where it opens (an app path). */
+export type NotificationAction = { label: string; href: string };
+
+/** The few notice fields the mapping reads; the stored kind and the workflow's stored event, never the text. */
+export type NotificationMetaInput = {
+  kind: string;
+  count: number;
+  taskId: string | null;
+  workflow: { id: string; event: WorkflowNoticeEvent; count: number } | null;
+  alert: { kind?: string; seoUrl?: string } | null;
+};
+
+const q = encodeURIComponent;
+/** The task list a group of task notices opens: review requests Approvals, overdue Overdue, the rest My tasks. */
+const groupView = (kind: string) => (kind === "REVIEW_REQUESTED" ? "approvals" : kind === "TASK_OVERDUE" ? "overdue" : "mine");
+
+const TASK_CATEGORY: Record<string, NotificationCategory> = {
+  TASK_ASSIGNED: "action",
+  REVIEW_REQUESTED: "action",
+  TASK_OVERDUE: "action",
+  TASK_RECHECK: "action",
+  TASK_CHANGES_REQUESTED: "action",
+  TASK_APPROVED: "success",
+};
+
+/** A workflow event's category and action label. Drafts waiting for approval need action; finished with none waiting is success. */
+function workflowMeta(event: WorkflowNoticeEvent, count: number): { category: NotificationCategory; label: string } {
+  switch (event) {
+    case "ideas":
+      return { category: "action", label: "Review ideas" };
+    case "plan":
+      return { category: "action", label: "Review plan" };
+    case "briefs":
+      return { category: "action", label: "Review briefs" };
+    case "drafts":
+      return count ? { category: "action", label: "Review drafts" } : { category: "success", label: "View workflow" };
+    case "blocked":
+      return { category: "action", label: "Fix issues" };
+    case "failed":
+      return { category: "error", label: "View error" };
+    case "attention":
+      return { category: "action", label: "View workflow" };
+    case "cancelled":
+      return { category: "activity", label: "View workflow" };
+    default:
+      // An event this build doesn't know (a newer server wrote it): still a row with a way in, never an error.
+      return { category: "activity", label: "View workflow" };
+  }
+}
+
+/**
+ * A notice's category and its one action, from its stored kind and (WORKFLOW) its stored event. The list endpoint
+ * returns both, so the bell never guesses. Workflow actions open the workflow on the calendar (`?workflow=`, which
+ * opens its dialog at the stage it waits on); a notice stores no post id, so "Fix issues" opens the workflow too.
+ * A SEO alert's link is shown by the web only with the `data` flag. A grouped task notice opens its task list.
+ */
+export function notificationMeta(n: NotificationMetaInput): { category: NotificationCategory; action: NotificationAction | null } {
+  if (n.kind === "WORKFLOW" && n.workflow) {
+    const m = workflowMeta(n.workflow.event, n.workflow.count);
+    return { category: m.category, action: { label: m.label, href: `/calendar?workflow=${q(n.workflow.id)}` } };
+  }
+  if (n.kind === "WORKFLOW") return { category: "activity", action: null };
+  if (n.kind === "AD_ALERT") return { category: "info", action: { label: "View insights", href: "/performance?tab=ads" } };
+  if (n.kind === "SEO_ALERT") {
+    const href = n.count === 1 && n.alert?.seoUrl ? `/performance/url?u=${q(n.alert.seoUrl)}` : "/performance?tab=search";
+    return { category: "info", action: { label: "View insights", href } };
+  }
+  const category = TASK_CATEGORY[n.kind] ?? "activity";
+  if (!n.taskId) return { category, action: null };
+  return n.count > 1
+    ? { category, action: { label: "Open tasks", href: `/tasks?view=${groupView(n.kind)}` } }
+    : { category, action: { label: "Open task", href: `/tasks?task=${q(n.taskId)}` } };
+}
