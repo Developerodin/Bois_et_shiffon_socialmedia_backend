@@ -268,6 +268,7 @@ describe("the bell", () => {
     expect(page.notifications).toHaveLength(1);
     expect(page.notifications[0]).toMatchObject({
       kind: "WORKFLOW", brandId: brand, taskId: null, alert: null, count: 1,
+      workflowId: wf.id, category: "action", action: { label: "Review plan", href: `/calendar?workflow=${wf.id}` },
       workflow: { id: wf.id, event: "plan", count: 1, input: { productMode: "none", productIds: [], targets: [{ channel: "INSTAGRAM_POST", connectionId: null }] } },
     });
     expect(await countUnread(user.starter, ws)).toBe(1);
