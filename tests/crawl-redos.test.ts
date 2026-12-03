@@ -15,6 +15,9 @@ const pages: [string, string][] = [
   ["<script", "<script x"],
   ["< unclosed", "<a "],
 ].map(([label, unit]) => [label, unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB)]);
+// An unclosed "@type" array, again and again, inside one JSON-LD block.
+const ldOpen = "<script type=\"application/ld+json\">";
+pages.push(["@type [ in JSON-LD", ldOpen + "\"@type\":[".repeat(Math.floor((MB - 40) / 9)) + "</script>"]);
 
 describe("crawler parsing on 1 MB adversarial pages", () => {
   for (const [label, html] of pages) {
