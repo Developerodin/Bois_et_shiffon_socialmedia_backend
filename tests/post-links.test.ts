@@ -116,6 +116,15 @@ describe("the grader's Link in a post check (creator.*)", () => {
     ["an IP with a path", "10.0.0.1/admin"],
     ["a javascript: link", "javascript:alert(1)"],
     ["another scheme", "ftp://evil.ru/x"],
+    // A bare domain in capitals, or with a character glued after an unlisted ending.
+    ["a capitalised domain with a path", "EVIL.RU/x"],
+    ["a mixed-case domain with a path", "Evil.Ru/x"],
+    ["a capitalised shortener", "BIT.LY/abc"],
+    ["a comma glued after the ending", "evil.ru,x"],
+    ["a star glued after the ending", "evil.ru*"],
+    ["a bracket glued after the ending", "evil.ru)x"],
+    ["a backslash glued after the ending", String.raw`evil.ru\x`],
+    ["a quote glued after the ending", "evil.ru'x"],
   ])("refuses %s", (_, link) => {
     const found = creator(`Voir ${link} maintenant`);
     expect(found).toHaveLength(1);
@@ -131,6 +140,9 @@ describe("the grader's Link in a post check (creator.*)", () => {
     ["decimals and prices", "Hauteur 1.5 m, 3,5 cm, 12.30 €, version 2.0.1."],
     ["a name with a dot", "Chez B&C. Merci.Bonne journée"],
     ["times", "Ouvert 9.30-18.00"],
+    ["a French phone number", "Appelez le 04.78.12.34.56."],
+    ["an Instagram handle with dots", "Merci @bois.et.chiffons !"],
+    ["a dotted abbreviation", "Des bois clairs, p.ex. le frêne."],
   ])("doesn't read %s as a link", (_, text) => {
     expect(creator(text)).toEqual([]);
   });

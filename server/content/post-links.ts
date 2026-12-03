@@ -146,16 +146,24 @@ export function linkVerdict(raw: string, allow: LinkAllowance | null | undefined
 export const postLinks = (text: string) => text.match(POST_LINK) ?? [];
 
 // Tokens that only look like links, beyond POST_LINK: any "scheme://", "//host", a known scheme with one slash or none
-// ("https:/evil.ru", "javascript:"), or an IPv4 address; and a dotted name ending in 2+ lower-case letters ("evil.ru/x",
-// "bit.ly/abc", "C.fr"). "e.g.", "1.5", "3,5 cm", "12.30" and "Merci.Bonne" match none of them.
+// ("https:/evil.ru", "javascript:"), an IPv4 address that isn't part of a longer dotted number (a French phone number
+// "04.78.12.34.56" isn't one), and a dotted name: a 2+ letter lower-case ending not followed by another letter, digit or
+// hyphen ("evil.ru/x", "evil.ru,x", "evil.ru\x", "bit.ly/abc", "C.fr"), or any case when a path or port follows
+// ("EVIL.RU/x"). "e.g.", "1.5", "3,5 cm", "12.30" and "Merci.Bonne" match none of them.
+// ponytail: fail closed: a lower-case typo like "fin.merci" reads as a link and is refused; the Creator is asked again.
 const SCHEMEISH = /[a-z][a-z0-9+.-]*:\/\/|^\/\/[a-z0-9]|\b(?:https?|javascript|data|vbscript|file|mailto|tel|sms|blob|intent|ftp):/i;
-const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/;
-const DOMAINISH = /[A-Za-z0-9-]\.[a-z]{2,24}(?:$|[/?#:])/;
+const IPV4 = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/;
+const DOMAINISH = /[A-Za-z0-9-]\.[a-z]{2,24}(?![A-Za-z0-9-])|[A-Za-z0-9-]\.[A-Za-z]{2,24}[/?#:\\]/;
+// Not links: an Instagram mention ("@bois.et.chiffons" names an account; dots are allowed in handles) and the common
+// dotted abbreviations that look like a domain ("p. ex." written "p.ex.").
+const HANDLE = /^@[A-Za-z0-9._]{1,30}$/;
+const ABBREVIATIONS = new Set(["p.ex", "e.g", "i.e", "n.b", "p.s"]);
 
 /** A whitespace-separated token reads as a link (to be judged), even one POST_LINK wouldn't pick up. */
 export function linkLike(token: string) {
   const t = cleanLink(token);
-  return !!t && (POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || DOMAINISH.test(t));
+  if (!t || HANDLE.test(t) || ABBREVIATIONS.has(t.toLowerCase())) return false;
+  return POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || DOMAINISH.test(t);
 }
 
 /**
