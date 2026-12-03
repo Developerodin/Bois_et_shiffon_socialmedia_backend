@@ -62,6 +62,8 @@ describe("ideas query", () => {
     expect(q("limit=2.5")).toMatch(/limit/);
     expect(q("cursor=nope")).toMatch(/cursor/);
     expect(q(`cursor=${Buffer.from(JSON.stringify({ s: "x" })).toString("base64url")}`)).toMatch(/cursor/);
+    expect(q(`cursor=${Buffer.from(JSON.stringify({ s: 1e12, at: new Date(0).toISOString(), id: "a" })).toString("base64url")}`)).toMatch(/cursor/);
+    expect(q(`cursor=${"A".repeat(401)}`)).toMatch(/cursor/);
     const good = Buffer.from(JSON.stringify({ s: 5, at: new Date(0).toISOString(), id: "abc" })).toString("base64url");
     expect(q(`cursor=${good}`)).toMatchObject({ cursor: { s: 5, id: "abc" } });
   });

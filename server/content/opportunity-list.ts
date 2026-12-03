@@ -20,8 +20,12 @@ const LEGACY_TAKE = 100;
 const STATUS_SETS = { open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"], shortlisted: ["SHORTLISTED"] } as const satisfies Record<string, readonly OpportunityStatus[]>;
 export type IdeaStatusFilter = keyof typeof STATUS_SETS;
 
-/** A page's last sort key: (score desc, createdAt desc, id desc). Every part is fixed once an idea exists, so pages never overlap or skip. */
-const Cursor = z.object({ s: z.number().int(), at: z.string().datetime(), id: z.string().min(1).max(64) });
+/**
+ * A page's last sort key: (score desc, createdAt desc, id desc). Not fixed: Scout's dedupe rewrites a NEW idea's score
+ * when it finds it again (scout.ts), so an idea can move between pages while someone pages; the panel de-duplicates and
+ * starts its pages over after a Scout run. score is 0-100, so a tampered cursor out of range is a 400.
+ */
+const Cursor = z.object({ s: z.number().int().min(0).max(100), at: z.string().datetime(), id: z.string().min(1).max(64) });
 type CursorKey = z.infer<typeof Cursor>;
 const toCursor = (o: Pick<Opportunity, "score" | "createdAt" | "id">) => Buffer.from(JSON.stringify({ s: o.score, at: o.createdAt.toISOString(), id: o.id })).toString("base64url");
 function fromCursor(s: string): CursorKey | null {
@@ -46,8 +50,9 @@ export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const platforms = parsePlatformSelection(params.get("platforms"), params.get("unassigned"));
   if (typeof platforms === "string") return platforms;
   const rawCursor = params.get("cursor");
+  if (rawCursor && rawCursor.length > 400) return "cursor: invalid";
   const cursor = rawCursor ? fromCursor(rawCursor) : null;
-  if (rawCursor && (!cursor || rawCursor.length > 400)) return "cursor: invalid";
+  if (rawCursor && !cursor) return "cursor: invalid";
   const rawLimit = params.get("limit");
   const limit = rawLimit === null ? IDEAS_PAGE : Number(rawLimit);
   if (!Number.isInteger(limit) || limit < 1 || limit > IDEAS_MAX_PAGE) return `limit: 1 to ${IDEAS_MAX_PAGE}`;
