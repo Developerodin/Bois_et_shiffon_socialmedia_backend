@@ -6,7 +6,8 @@ import { brandTimeZone, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { TX } from "@/server/services/publishing";
-import { CRM_LIMITS, MESSAGE_MEDIA, type ConversationDto, type ConversationMessageDto, type ConversationRow, type FollowUpState } from "@/shared";
+import { fromCursor, toCursor } from "@/server/tasks/cursor";
+import { CRM_LIMITS, MESSAGE_MEDIA, type ConversationDto, type ConversationMessageDto, type ConversationPage, type ConversationRow, type FollowUpState } from "@/shared";
 
 /**
  * Conversations and logged messages (plan 2026-11-27-crm, Task A5). inbox.read for everything; anything that sets or
@@ -219,9 +220,42 @@ export async function updateConversation(s: CrmScope, conversationId: string, pa
   return getConversation(s, conversationId, now);
 }
 
-/** A customer's conversations, latest first (the customer page; inbox.read holders only). */
+/** A customer's latest 50 conversations (the customer page; inbox.read holders only): the list's first page. */
 export async function customerConversations(s: CrmScope, customerId: string, now = new Date()) {
-  const rows = await prisma.conversation.findMany({ where: { customerId, ...brandWhere(s) }, include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: 50 });
+  return (await listConversations(s, { customerId }, now)).conversations;
+}
+
+/** A page of conversations is keyed on (lastMessageAt desc, id desc): the queue (follow-ups.ts) and the list below. */
+const Cursor = z.object({ at: z.string().datetime(), id: z.string() });
+/** The rows after `cursor` (none without one); a bad cursor is a 400. */
+export function afterCursor(cursor: string | undefined): Prisma.ConversationWhereInput[] {
+  if (!cursor) return [];
+  const after = fromCursor(Cursor, cursor);
+  return [{ OR: [{ lastMessageAt: { lt: new Date(after.at) } }, { lastMessageAt: new Date(after.at), id: { lt: after.id } }] }];
+}
+export const nextCursorOf = (c: { lastMessageAt: Date; id: string } | undefined, more: boolean) => (more && c ? toCursor({ at: c.lastMessageAt.toISOString(), id: c.id }) : null);
+
+/**
+ * `customerId` and `cursor` only. No subject search here: a term in a URL ends up in access logs. If one is needed,
+ * make it `POST …/conversations/search` with `{ q }`, rate-limited like `customers/search`.
+ */
+export const ConversationListQuery = z.object({ customerId: id.optional(), cursor: z.string().max(400).optional() });
+
+/** The list's filter: this brand's conversations, or a customer's (another brand's id finds none, as an unknown one). */
+export function conversationListWhere(s: { workspaceId: string; brandId: string }, query: z.infer<typeof ConversationListQuery>): Prisma.ConversationWhereInput {
+  return { ...brandWhere(s), ...(query.customerId ? { customerId: query.customerId } : {}), AND: afterCursor(query.cursor) };
+}
+
+/**
+ * Conversations, latest message first, 50 a page (inbox.read), a customer's or all of the brand's. The customer shows
+ * by name and id only, as on the queue. Not audited: the queue lists the same rows unaudited.
+ * ponytail: a customer's page uses the (customerId, lastMessageAt) index. The unfiltered listing has no index of its
+ * own (the queue's starts with closedAt) and sorts the brand's conversations; nothing calls it today. Once a UI lists
+ * without a customer, add an index on [brandId, lastMessageAt desc, id].
+ */
+export async function listConversations(s: CrmScope, query: z.infer<typeof ConversationListQuery>, now = new Date()): Promise<ConversationPage> {
+  const rows = await prisma.conversation.findMany({ where: conversationListWhere(s, query), include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: CRM_LIMITS.pageSize + 1 });
+  const page = rows.slice(0, CRM_LIMITS.pageSize);
   const today = await brandToday(s, now);
-  return rows.map((c) => toConversationRow(c, now, today));
+  return { conversations: page.map((c) => toConversationRow(c, now, today)), nextCursor: nextCursorOf(page.at(-1), rows.length > page.length) };
 }
