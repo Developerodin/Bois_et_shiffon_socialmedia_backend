@@ -2574,3 +2574,24 @@ the dev DB. Left:
 **Gotchas learned today:**
 - Worktrees share `node_modules` through junctions, so `prisma generate` in one changes the client for all. It fails with EPERM while a dev server holds the engine DLL: stop 3101, generate, restart.
 - `next build` in a junction worktree writes a stray `Social Media Agent/apps/*/node_modules` folder inside the worktree. Never `git add -A` there.
+
+### Added later on 2026-12-03 (after the section above)
+- **Media guard:** a `videoUrl` is refused on every post that isn't a Reel, and repeated `mediaKeys` are refused. Both are checked at scheduling and again at posting.
+- **Small fixes merged:**
+  - a PNG-only Instagram carousel can swap in JPEGs; the PNGs come off the new draft;
+  - Quality reads product links once per run;
+  - close buttons are 44 px on touch;
+  - the assistant panel is `role=dialog` only while open;
+  - New post uses the brand zone, read from the campaigns list, the only web read that carries it today;
+  - the `e2e-1203` workflow-states walk is merged, its seed refuses non-local databases, and it passes 26/26 on `sma_local`.
+- **Web fix:** opening Edit on a draft no longer counts as unsaved changes. The saved body's `photoKeys` made it always "dirty", so every reload asked first.
+- **Post editor:**
+  - the review is in `docs/reviews/2026-12-03-post-editor-review.md`;
+  - the owner approved architecture A + C: the review drawer stays, and a full-page editor is added, driven by one shared `CHANNEL_SPEC`;
+  - order of work: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then B-S8, then dates (B-F1–F3), then the shell, `PostView` and `CHANNEL_SPEC`, then the UI;
+  - an implementation plan and a four-lens review of it are being written.
+- **Owner request: a site-styled "unsaved changes" bar instead of the browser's "Reload site?" box.**
+  - The browser's own prompt can't be replaced for toolbar reload or tab close.
+  - What we can do: a styled bar while there are unsaved changes, a styled dialog in place of `window.confirm` for in-app navigation, and an intercept of F5 and Ctrl/Cmd+R while dirty.
+  - It's its own small change, in the plan.
+- **Tomorrow's list above:** items 6 and 7 are done.
