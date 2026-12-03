@@ -1,4 +1,5 @@
 import type { IntegrationProvider } from "@prisma/client";
+import { classify as graphRefusal } from "@/server/data/post-metrics";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
@@ -41,7 +42,40 @@ export type StoryPayload = {
 };
 export type Published = { externalId: string; externalUrl: string | null };
 
-export class PublishRefused extends Error {}
+export class PublishRefused extends Error {
+  /** The platform's own answer (HTTP status, JSON body) when the refusal is one; read by refusalKind, never shown. */
+  constructor(message: string, readonly answer?: { status: number; body: unknown }) {
+    super(message);
+  }
+}
+
+/**
+ * What a refusal asks of a person beyond fixing the post, or null.
+ * - "reconnect" (Facebook, Instagram, Threads): Meta no longer lets the app act for this account. Graph's token errors
+ *   are post-metrics' classify (190, 102, HTTP 401: the same rule analytics and ads use); publishing adds error 200 of
+ *   type OAuthException ("(#200) Cannot call API for app X on behalf of user Y": the app is in development mode and the
+ *   person has no role on it, or lost it) and "App not active". Narrow on purpose: the account is marked for reconnect,
+ *   which stops every post booked on it.
+ * - "pinterest-trial": the Pinterest app is on Trial access, which may only create Pins in Pinterest's API Sandbox
+ *   ("403 Apps with Trial access may not create Pins in production"). Standard access (Pinterest's review) ends it; until
+ *   then PINTEREST_API_BASE can point at the sandbox for testing (see pinterest-api.ts).
+ */
+export type RefusalKind = "reconnect" | "pinterest-trial";
+const META_APP_REFUSED = /cannot call api for app|app not active/i;
+const PINTEREST_TRIAL = /\b(trial|standard) access\b/i;
+export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalKind | null {
+  if (!(e instanceof PublishRefused) || !e.answer) return null;
+  const { status, body } = e.answer;
+  if (provider === "PINTEREST") {
+    const message = String((body as { message?: unknown } | null)?.message ?? "");
+    return status === 403 && PINTEREST_TRIAL.test(message) ? "pinterest-trial" : null;
+  }
+  if (provider !== "META" && provider !== "INSTAGRAM" && provider !== "THREADS") return null;
+  if (graphRefusal(status, body) === "reconnect") return "reconnect";
+  const err = (body as { error?: { code?: unknown; type?: unknown; message?: unknown } } | null)?.error;
+  if (err?.code === 200 && err.type === "OAuthException") return "reconnect";
+  return META_APP_REFUSED.test(String(err?.message ?? "")) ? "reconnect" : null;
+}
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   // A caller's signal (an overall deadline) cuts the call short too; 30 s is the most any one call waits.
@@ -49,7 +83,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
   const body = (await res.json().catch(() => ({}))) as T & { error?: { message?: string }; message?: string };
   if (res.status >= 400 && res.status < 500) {
-    throw new PublishRefused(`${res.status} ${body.error?.message ?? body.message ?? "refused"}`.slice(0, 300));
+    throw new PublishRefused(`${res.status} ${body.error?.message ?? body.message ?? "refused"}`.slice(0, 300), { status: res.status, body });
   }
   if (!res.ok) throw new ProviderError(`${res.status} ${body.error?.message ?? body.message ?? "platform error"}`.slice(0, 300));
   return body;

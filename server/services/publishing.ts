@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused } from "@/server/integrations/publishers";
+import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind, type RefusalKind } from "@/server/integrations/publishers";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
@@ -133,6 +133,37 @@ function readyFrames(body: unknown) {
 const BUSINESS_ONLY = "Instagram only lets business accounts post stories this way. Post it by hand, or switch the account to Business.";
 // ponytail: Graph's wording for a non-business account isn't documented for stories; matched loosely, checked on the first live run.
 const NOT_BUSINESS = /business|professional account|creator account/i;
+
+/**
+ * A refusal that needs a person outside the post (refusalKind), in plain words instead of the platform's text: Meta's
+ * names the app and user ids, which stay in the server log (logRefusal). `code` is the attempt's errorCode (in its
+ * target, as a story's), returned by releaseState so the apps can offer Reconnect or say why Pinterest can't post.
+ */
+const META_NAME: Partial<Record<IntegrationProvider, string>> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads" };
+export const REFUSAL: Record<RefusalKind, { code: string; message: (provider: IntegrationProvider) => string }> = {
+  reconnect: {
+    code: "connection.reconnect",
+    message: (p) => `${META_NAME[p] ?? "The account"} needs reconnecting — Meta refused this account for our app (the app may not be active for it, or the person lost their role). An admin can add them to the Meta app, then reconnect.`,
+  },
+  "pinterest-trial": {
+    code: "pinterest.trialAccess",
+    message: () => "Pinterest hasn't approved live posting for this app yet (Trial access). An admin needs Standard access; until then, Pinterest posts can't go out.",
+  },
+};
+/** The platform's own words for a refusal, for the server log only (the message never carries a URL or a token). */
+function logRefusal(attemptId: string, provider: IntegrationProvider, e: PublishRefused) {
+  const err = (e.answer?.body as { error?: { code?: unknown; type?: unknown; error_subcode?: unknown } } | null)?.error;
+  console.warn("[publish] refused", attemptId, provider, e.message, err ? { code: err.code, type: err.type, subcode: err.error_subcode } : "");
+}
+/**
+ * The same, for an attempt refused before its code was kept: its stored text read as refusalKind would have. Only the
+ * two refusals whose raw text people saw (2026-12); others keep their text.
+ */
+function storedRefusal(provider: IntegrationProvider, error: string | null): RefusalKind | null {
+  if (!error) return null;
+  if (provider === "PINTEREST") return /^403 .*\b(trial|standard) access\b/i.test(error) ? "pinterest-trial" : null;
+  return META_NAME[provider] && /^4\d\d .*(cannot call api for app|app not active)/i.test(error) ? "reconnect" : null;
+}
 
 // The posted text lives in server/content/post-text.ts (the Quality rules count the same characters).
 export { postText };
@@ -909,6 +940,16 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     if (e instanceof PublishStopped) return void (await finish("FAILED", { error: "Publishing stopped before posting. Nothing was posted. Try again." }, "APPROVED"));
     const msg = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
     if (e instanceof PublishRefused) {
+      const kind = refusalKind(a.provider, e);
+      if (kind) {
+        // In plain words with a code; Meta's text (app and user ids) goes to the log only. Never a YouTube attempt
+        // (refusalKind), so a.target is still the row's (only a YouTube upload rewrites it midway).
+        logRefusal(a.id, a.provider, e);
+        const { code, message } = REFUSAL[kind];
+        if (kind === "reconnect") await markReconnect(conn.id, message(a.provider));
+        await finish("FAILED", { error: message(a.provider), target: { ...(a.target as object), errorCode: code } }, "APPROVED");
+        return;
+      }
       // The platform no longer accepts this token: say so on the account, not just on this post.
       if (/^401 |access token|OAuthException/i.test(msg)) await markReconnect(conn.id, `The platform rejected the access (${msg.slice(0, 120)}). Reconnect ${conn.displayName}.`);
       await finish("FAILED", { error: msg }, "APPROVED");
@@ -983,7 +1024,12 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       duration = limit.config.quota_duration;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
-      if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
+      if (refusalKind(a.provider, e) === "reconnect") {
+        logRefusal(a.id, a.provider, e as PublishRefused);
+        await markReconnect(conn!.id, REFUSAL.reconnect.message(a.provider));
+        await fail(REFUSAL.reconnect.message(a.provider), "APPROVED", REFUSAL.reconnect.code);
+      }
+      else if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
       else await fail("Couldn't read Instagram's daily limit. Nothing was posted. Try again.", "APPROVED", "story.limitUnknown");
       return;
     }
@@ -1027,8 +1073,12 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       const link = res.externalId === first ? res.externalUrl : await instagramPermalink(first, account).catch(() => null);
       await finishStory("PUBLISHED", { externalId: first, externalUrl: safeHttpUrl(link)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
     } catch (e) {
-      const msg = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
-      if (e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(msg)) await markReconnect(conn!.id, `The platform rejected the access (${msg.slice(0, 120)}). Reconnect ${conn!.displayName}.`);
+      const reconnect = refusalKind(a.provider, e) === "reconnect";
+      if (reconnect) logRefusal(a.id, a.provider, e as PublishRefused);
+      // Meta's refusal in plain words (its text names app and user ids: logged above, never stored).
+      const msg = reconnect ? REFUSAL.reconnect.message(a.provider) : e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
+      if (reconnect) await markReconnect(conn!.id, msg);
+      else if (e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(msg)) await markReconnect(conn!.id, `The platform rejected the access (${msg.slice(0, 120)}). Reconnect ${conn!.displayName}.`);
       const inFlight = progress.find((f) => f.state === "publishing");
       // A publish call whose answer we didn't get: that frame may be out. A person checks it (settleFrame).
       if (inFlight && !(e instanceof PublishRefused)) {
@@ -1038,8 +1088,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       // Instagram refused that frame's publish: it isn't out.
       if (inFlight) progress = withFrame(progress, inFlight.i, { state: "not-posted" });
       const posted = postedCount(progress);
-      if (!posted && e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
-      else await fail(posted ? `The next frame wasn't posted (${msg}).` : msg, "APPROVED", posted ? "story.partlyPosted" : "story.refused");
+      if (!posted && !reconnect && e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
+      else await fail(posted ? `The next frame wasn't posted (${msg}).` : msg, "APPROVED", reconnect ? REFUSAL.reconnect.code : posted ? "story.partlyPosted" : "story.refused");
     }
   }
 }
@@ -1378,8 +1428,13 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     attempts: attempts.map((a) => {
       // A story attempt also says which frames are out (0-based `i`), how many there are, and its refusal's code.
       const st = storyTargetOf(a.target);
-      const story = st ? { frames: st.frames, progress: st.progress, code: st.errorCode ?? null } : {};
-      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error: a.error, by: who(a.createdByUserId), ...story };
+      const story = st ? { frames: st.frames, progress: st.progress } : {};
+      // Every attempt's refusal code (a story's, or a refusal that needs a person: REFUSAL); an older refusal of those
+      // kinds, stored before its code, is read from its text and worded the same (no raw ids shown).
+      const old = a.status === "FAILED" && !(a.target as { errorCode?: unknown } | null)?.errorCode ? storedRefusal(a.provider, a.error) : null;
+      const code = old ? REFUSAL[old].code : ((a.target as { errorCode?: string } | null)?.errorCode ?? null);
+      const error = old ? REFUSAL[old].message(a.provider) : a.error;
+      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), ...story, code };
     }),
     productIssues,
     // The post's campaign in brand time (`ends` null: a standing priority); null when it has none.
