@@ -2595,3 +2595,18 @@ the dev DB. Left:
   - What we can do: a styled bar while there are unsaved changes, a styled dialog in place of `window.confirm` for in-app navigation, and an intercept of F5 and Ctrl/Cmd+R while dirty.
   - It's its own small change, in the plan.
 - **Tomorrow's list above:** items 6 and 7 are done.
+- **Date editor fix (web):**
+  - separate date and 24-hour `HH:mm` time fields;
+  - "Enter a valid date" for a bad year or date, and the clock-change message only for real DST gaps;
+  - "New date (not saved yet)" while editing, and "Saved · Thu, 3 Dec 2026 · 14:30 IST";
+  - the zone is shown with its offset.
+  - Checked: 14:30 Kolkata stores 09:00Z, and 14:30 Paris stores 13:30Z.
+  - Still open:
+    - `release-panel.tsx:610`, `:863` and `crm/follow-ups/log-message.tsx:51` still accept six-digit years;
+    - New post from a day in a Paris-zone brand prefills 05:30 (pre-existing).
+- **Started on branches, not merged:**
+  - `reels-strict-video` (PR-0);
+  - `approval-pinned` (PR-3 and PR-4);
+  - `unsaved-bar` (PR-U).
+  - The four-lens review of the post editor plan is in progress; its output goes to `docs/reviews/2026-12-03-post-editor-plan-review.md`.
+- **The master plan catalogue:** `docs/PLANS_CATALOGUE.md`.
