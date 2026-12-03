@@ -209,7 +209,7 @@ export const creatorAgent: AgentDefinition = {
       // The links this post may carry: the brand's site and the pages of the products it is written about (the
       // alternatives on a switch) on the brand's own hosts, from the database, never from the prompt (server/ai/graders.ts).
       const linkable = switchNow ? alternativeLinks : links;
-      const allowedLinks = linkAllowance(sources.websiteUrl, linkable.flatMap((l) => (l.row ? [l.row.url] : [])), sources.storeHosts);
+      const allowedLinks = linkAllowance(sources.websiteUrl, linkable.flatMap((l) => (l.row ? [l.row.url] : [])), sources.storeHosts, sources.handles);
       // Catalogue data goes last, as one-line JSON: no new "---" divider, so the cached start stays the brand knowledge.
       const products = switchNow
         ? alternatives.length

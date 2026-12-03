@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { grade } from "@/server/ai/graders";
-import { cleanLink, linkAllowance, linkKey, linkVerdict, productPageKey, pageUrl, postLinks, siteHostOf } from "@/server/content/post-links";
+import { cleanLink, linkAllowance, linkKey, linkVerdict, productPageKey, pageUrl, postLinks, refusedLinks, siteHostOf } from "@/server/content/post-links";
 import { checkDraft } from "@/server/content/rules";
 import { pinLinkRow } from "@/server/content/product-checks";
 
@@ -126,6 +126,23 @@ describe("the grader's Link in a post check (creator.*)", () => {
     ["braces in the path", "https://boisetchiffons.fr/x{evil.ru}y"],
     ["a second link after a square bracket", "https://boisetchiffons.fr/x]https://evil.ru"],
     ["dot-comma in the path", "https://boisetchiffons.fr/.,evil.ru"],
+    // N2: any case, any real TLD, other scripts, and dots or splits that only look different.
+    ["a capitalised bare domain", "EVIL.RU"],
+    ["a mixed-case bare domain", "Evil.Ru"],
+    ["an unlisted ending", "EVIL.APP"],
+    ["a domain as a hashtag", "#EVIL.RU"],
+    ["a Cyrillic domain", "пример.рф"],
+    ["a punycode domain", "xn--e1afmkfd.xn--p1ai"],
+    ["an ideographic full stop", "evil\u3002ru"],
+    ["a fullwidth full stop", "evil\uFF0Eru"],
+    ["a small full stop", "evil\uFE52ru"],
+    ["a one-dot leader", "evil\u2024ru"],
+    ["a zero-width space before the dot", "evil\u200B.ru"],
+    ["a soft hyphen in the name", "ev\u00ADil.ru/x"],
+    // Mentions that read as a domain.
+    ["a mention ending in a TLD", "@evil.ru"],
+    ["a capitalised mention ending in a TLD", "@EVIL.RU"],
+    ["a mention ending in a city TLD", "@shop.paris"],
     // A bare domain in capitals, or with a character glued after an unlisted ending.
     ["a capitalised domain with a path", "EVIL.RU/x"],
     ["a mixed-case domain with a path", "Evil.Ru/x"],
@@ -160,6 +177,22 @@ describe("the grader's Link in a post check (creator.*)", () => {
   ])("doesn't read %s as a link", (_, text) => {
     expect(creator(text)).toEqual([]);
   });
+  it.each([
+    ["sentences with no space after the full stop", "Une table solide.Merci.Bonne journée, fin.merci"],
+    ["abbreviations", "e.g. i.e. p.ex. N.B. etc."],
+    ["prices, sizes and versions", "Prix 1.299,00 €, 12.99€, 80.5 cm, v2.0.1"],
+    ["times", "De 9.30 à 18.00, 9h30"],
+    ["a plain mention and hashtags", "Merci @boisetchiffons #tablebasse #bois.massif"],
+    ["a dotted mention that isn't a domain", "Merci @bois.et.chiffons !"],
+  ])("doesn't refuse %s", (_, text) => {
+    expect(creator(text)).toEqual([]);
+  });
+  it("allows the brand's own connected account even when it reads as a domain", () => {
+    const own = linkAllowance("https://www.boisetchiffons.fr/en", [], [], ["@Shop.Paris"]);
+    expect(refusedLinks("Suivez @shop.paris et @SHOP.PARIS", own)).toEqual([]);
+    expect(refusedLinks("Suivez @other.paris", own)).toEqual(["@other.paris"]);
+    expect(refusedLinks("Suivez @shop.paris", BC)).toEqual(["@shop.paris"]);
+  });
   it("reads a bare domain with a capitalised name as a link (B&C.fr)", () => {
     expect(creator("Retrouvez-nous sur B&C.fr")).toHaveLength(1);
   });
@@ -169,8 +202,9 @@ describe("the grader's Link in a post check (creator.*)", () => {
     expect(grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: draft, links: BC }).filter((f) => f.check === "Link in a post")).toEqual([]);
     const story = { frames: [{ sourceId: "s1.jpg", label: "", headline: "Nouveau", body: "", composition: "" }], cta: "Voir" };
     expect(grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: story, links: BC }).filter((f) => f.check === "Link in a post")).toEqual([]);
-    // The same key in the caption is still judged.
-    expect(creator(`Voir ${key}`)).toHaveLength(1);
+    // A key isn't a domain (".jpg" is no TLD), but a domain in the caption is still judged.
+    expect(creator(`Voir ${key}`)).toEqual([]);
+    expect(creator("Voir evil.ru/shoot-cmx9-1.jpg")).toHaveLength(1);
   });
   it("refuses every link when the caller gives no allowance (stories, the test set)", () => {
     const f = grade({ workflowId: "creator.draft", system: "s", prompt: "p", webSearch: false, output: { caption: "https://www.boisetchiffons.fr/en" } });

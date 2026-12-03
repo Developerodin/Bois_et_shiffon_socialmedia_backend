@@ -115,7 +115,7 @@ export const qualityAgent: AgentDefinition = {
       const confirm = confirmRow(body.needsConfirmation);
       // What this post may link, as the Creator's security check allows it (server/content/post-links.ts): the
       // "Link in the post" warning and the pin link row name only links outside it.
-      const allowance = linkAllowance(sources.websiteUrl, links.flatMap((l) => (l.row ? [l.row.url] : [])), sources.storeHosts);
+      const allowance = linkAllowance(sources.websiteUrl, links.flatMap((l) => (l.row ? [l.row.url] : [])), sources.storeHosts, sources.handles);
       const pinRow = pinLink ? pinLinkRow(pinLink, allowance) : null;
       const rules: CheckResult[] = [
         ...(story ? checkStory(story) : checkDraft(item.channel as ContentChannel, body, allowance)), ...products, ...offers,

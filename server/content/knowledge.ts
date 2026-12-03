@@ -122,16 +122,28 @@ export function productFacts(linked: LinkedProduct[], brief = false, description
 }
 
 /**
- * What links a post of this brand may carry, read from trusted data: its website field and the hosts of its ACTIVE
- * Shopify connections (the store its product pages may live on). Build each post's allowance from it with
- * post-links.ts `linkAllowance(websiteUrl, the post's product urls, storeHosts)`.
+ * What links a post of this brand may carry, read from trusted data: its website field, the hosts of its ACTIVE
+ * Shopify connections (the store its product pages may live on) and its connected Instagram, Threads and Facebook
+ * account names (a post may mention them, "@bois.et.chiffons"). Build each post's allowance from it with post-links.ts
+ * `linkAllowance(websiteUrl, the post's product urls, storeHosts, handles)`.
+ * ponytail: a store connected through Shopify MCP (an admin-only form, mcpStoreHost) is trusted as typed; the connect
+ * check only proves it answers as a Shopify catalogue.
  */
-export async function linkSources(scope: { workspaceId: string; brandId: string }): Promise<{ websiteUrl: string | null; storeHosts: string[] }> {
-  const [profile, stores] = await Promise.all([
+export async function linkSources(scope: { workspaceId: string; brandId: string }): Promise<{ websiteUrl: string | null; storeHosts: string[]; handles: string[] }> {
+  const [profile, connections] = await Promise.all([
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true } }),
-    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "ACTIVE" }, select: { externalAccountId: true } }),
+    prisma.integrationConnection.findMany({
+      where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: { in: ["SHOPIFY", "INSTAGRAM", "THREADS", "META"] }, status: "ACTIVE" },
+      select: { provider: true, externalAccountId: true, displayName: true },
+    }),
   ]);
-  return { websiteUrl: profile?.websiteUrl ?? null, storeHosts: stores.map((s) => s.externalAccountId.toLowerCase()) };
+  return {
+    websiteUrl: profile?.websiteUrl ?? null,
+    storeHosts: connections.filter((c) => c.provider === "SHOPIFY").map((c) => c.externalAccountId.toLowerCase()),
+    // Instagram and Threads store "@username" as the display name (integrations/providers.ts); a Facebook Page's is its
+    // name, so only "@" ones count.
+    handles: connections.filter((c) => c.provider !== "SHOPIFY" && c.displayName.startsWith("@")).map((c) => c.displayName.slice(1).toLowerCase()),
+  };
 }
 
 /**

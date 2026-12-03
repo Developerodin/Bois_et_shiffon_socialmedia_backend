@@ -19,6 +19,8 @@
  * ponytail: a domain-looking typo ("fin.merci") reads as a link and is refused; the Creator is asked again.
  */
 
+import { TLDS } from "@/server/content/tlds";
+
 /**
  * A link in post text: with a scheme, www., or a bare domain with a common ending. Posts carry no links (Instagram
  * doesn't make caption links clickable; links go in the bio or the post's link field), and a link the brand didn't put
@@ -27,8 +29,11 @@
 export const POST_LINK = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|fr|net|org|io|co|shop|store|be|ch|ca|eu|uk|de|info|biz|xyz|link|example)\b(?:\/[^\s"'<>)\]]*)?/gi;
 const POST_LINK_ONE = new RegExp(POST_LINK.source, "i");
 
-/** The hosts and product pages a post may link. Absent allowance = no link passes (today's rule, and the default). */
-export type LinkAllowance = { siteHost: string | null; productKeys: string[] };
+/**
+ * The hosts and product pages a post may link, and `handles`: the brand's own connected account names (lower-case, no
+ * "@"), which a post may mention even when they look like a domain. Absent allowance = no link passes.
+ */
+export type LinkAllowance = { siteHost: string | null; productKeys: string[]; handles?: string[] };
 export type LinkVerdict = "product" | "site" | "refused";
 
 // Sentence punctuation after a link ("…/table." "(…/table)"), and the openers before one.
@@ -128,14 +133,19 @@ export function siteHostOf(websiteUrl: string | null | undefined): string | null
  * its ACTIVE SHOPIFY connections' hosts, e.g. "brand.myshopify.com"). A product page on any other host isn't the
  * brand's to vouch for: it is left out (and productFacts then gives the Creator no url for it).
  */
-export function linkAllowance(websiteUrl: string | null | undefined, productUrls: (string | null | undefined)[], storeHosts: string[] = []): LinkAllowance {
+export function linkAllowance(
+  websiteUrl: string | null | undefined,
+  productUrls: (string | null | undefined)[],
+  storeHosts: string[] = [],
+  handles: string[] = [],
+): LinkAllowance {
   const siteHost = siteHostOf(websiteUrl);
   const hosts = new Set([...(siteHost ? [siteHost] : []), ...storeHosts.map(bareHost)]);
   const productKeys = productUrls.flatMap((url) => {
     const u = url ? parse(url) : null;
     return u && hosts.has(bareHost(u.hostname)) ? [keyOf(u, true)] : [];
   });
-  return { siteHost, productKeys: [...new Set(productKeys)] };
+  return { siteHost, productKeys: [...new Set(productKeys)], handles: [...new Set(handles.map((h) => h.trim().replace(/^@/, "").toLowerCase()).filter(Boolean))] };
 }
 
 /** "product": one of the allowed product pages; "site": elsewhere on the brand's own site; else "refused". */
@@ -149,25 +159,41 @@ export function linkVerdict(raw: string, allow: LinkAllowance | null | undefined
 /** Every link in a text, as written (POST_LINK: with a scheme, "www." or a bare domain). */
 export const postLinks = (text: string) => text.match(POST_LINK) ?? [];
 
+// A token as a reader sees it: compatibility forms folded (fullwidth letters and dots), the other characters that
+// read as a full stop ("。" "．" "｡" "․") made ".", and invisible format characters (zero-width spaces, soft hyphens)
+// taken out, so "evil。ru" or "evil<ZWSP>.ru" are judged as "evil.ru".
+const normalise = (t: string) => t.normalize("NFKC").replace(/[。．｡․]/g, ".").replace(/\p{Cf}/gu, "");
+
 // Tokens that only look like links, beyond POST_LINK: any "scheme://", "//host", a known scheme with one slash or none
 // ("https:/evil.ru", "javascript:"), an IPv4 address that isn't part of a longer dotted number (a French phone number
-// "04.78.12.34.56" isn't one), and a dotted name: a 2+ letter lower-case ending not followed by another letter, digit or
-// hyphen ("evil.ru/x", "evil.ru,x", "evil.ru\x", "bit.ly/abc", "C.fr"), or any case when a path or port follows
-// ("EVIL.RU/x"). "e.g.", "1.5", "3,5 cm", "12.30" and "Merci.Bonne" match none of them.
-// ponytail: fail closed: a lower-case typo like "fin.merci" reads as a link and is refused; the Creator is asked again.
+// "04.78.12.34.56" isn't one), and a dotted name whose last label is a real top-level domain (IANA's list, tlds.ts), in
+// any case and any script: "evil.ru", "EVIL.APP", "evil.ru,x", "bit.ly/abc", "пример.рф", "xn--e1afmkfd.xn--p1ai",
+// "B&C.fr". "e.g.", "1.5", "12.30", "Merci.Bonne" and "fin.merci" end in no TLD.
+// ponytail: a missing space after a full stop before a word that is a TLD ("…la table.Love") reads as a link and is
+// refused (fail closed); the Creator is asked again.
 const SCHEMEISH = /[a-z][a-z0-9+.-]*:\/\/|^\/\/[a-z0-9]|\b(?:https?|javascript|data|vbscript|file|mailto|tel|sms|blob|intent|ftp):/i;
 const IPV4 = /(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/;
-const DOMAINISH = /[A-Za-z0-9-]\.[a-z]{2,24}(?![A-Za-z0-9-])|[A-Za-z0-9-]\.[A-Za-z]{2,24}[/?#:\\]/;
-// Not links: an Instagram mention ("@bois.et.chiffons" names an account; dots are allowed in handles) and the common
-// dotted abbreviations that look like a domain ("p. ex." written "p.ex.").
-const HANDLE = /^@[A-Za-z0-9._]{1,30}$/;
+// A label after a dot, not followed by more of a label or by another dotted label ("bois.et.chiffons" ends in
+// "chiffons", not "et").
+const LAST_LABEL = /(?<=[\p{L}\p{N}-])\.([\p{L}\p{N}-]{2,63})(?![\p{L}\p{N}-]|\.[\p{L}\p{N}])/gu;
+const endsInTld = (t: string) => [...t.matchAll(LAST_LABEL)].some((m) => TLDS.has(m[1]!.toLowerCase()));
+// An Instagram, Threads or Facebook mention: "@name", dots allowed. It names an account, so it is a link only when it
+// reads as a domain (its last label is a TLD: "@evil.ru", "@shop.paris") and isn't one of the brand's own accounts.
+const HANDLE = /^@([A-Za-z0-9._]{1,30})$/;
+// Common dotted abbreviations that look like a name ("p. ex." written "p.ex.").
 const ABBREVIATIONS = new Set(["p.ex", "e.g", "i.e", "n.b", "p.s"]);
 
-/** A whitespace-separated token reads as a link (to be judged), even one POST_LINK wouldn't pick up. */
-export function linkLike(token: string) {
-  const t = cleanLink(token);
-  if (!t || HANDLE.test(t) || ABBREVIATIONS.has(t.toLowerCase())) return false;
-  return POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || DOMAINISH.test(t);
+/**
+ * A whitespace-separated token reads as a link (to be judged), even one POST_LINK wouldn't pick up. `handles`: the
+ * brand's own account names (LinkAllowance.handles), which a post may mention.
+ */
+export function linkLike(token: string, handles: readonly string[] = []) {
+  const t = cleanLink(normalise(cleanLink(token)));
+  if (!t) return false;
+  const handle = HANDLE.exec(t);
+  if (handle) return handle[1]!.includes(".") && !handles.includes(handle[1]!.toLowerCase()) && endsInTld(handle[1]!);
+  if (ABBREVIATIONS.has(t.toLowerCase())) return false;
+  return POST_LINK_ONE.test(t) || SCHEMEISH.test(t) || IPV4.test(t) || endsInTld(t);
 }
 
 /**
@@ -177,6 +203,6 @@ export function linkLike(token: string) {
  */
 export function refusedLinks(text: string, allow: LinkAllowance | null | undefined): string[] {
   const out = new Set<string>();
-  for (const token of text.split(/\s+/)) if (linkLike(token) && linkVerdict(token, allow) === "refused") out.add(cleanLink(token));
+  for (const token of text.split(/\s+/)) if (linkLike(token, allow?.handles) && linkVerdict(token, allow) === "refused") out.add(cleanLink(token));
   return [...out];
 }

@@ -124,7 +124,7 @@ describe("Quality's product rows on a manual workflow's post", () => {
     const draft = calls.find((c) => c.schemaName === "content_draft")!;
     expect(draft.prompt).toContain('"url":"https://www.oak.example/products/oak-table"');
     expect(draft.prompt).toContain('"description":"Oak table, solid wood."');
-    expect(draft.links).toEqual({ siteHost: "oak.example", productKeys: ["oak.example/products/oak-table"] });
+    expect(draft.links).toEqual({ siteHost: "oak.example", productKeys: ["oak.example/products/oak-table"], handles: [] });
 
     // A person links the walnut shelf's page in the caption and swaps the product (as an approver's switch would).
     const v1 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: post.id } });

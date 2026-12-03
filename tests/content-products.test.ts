@@ -230,17 +230,21 @@ describe("Creator links and claims to confirm", () => {
     db.contentItem.findMany.mockResolvedValue([item()]);
     await creatorAgent.run(ctx, {});
     const call = ai.mock.calls[0][0] as unknown as { links: unknown; prompt: string };
-    expect(call.links).toEqual({ siteHost: "brand.example", productKeys: [] });
+    expect(call.links).toEqual({ siteHost: "brand.example", productKeys: [], handles: [] });
     expect(call.prompt).not.toContain("https://shop.example/products/p1");
   });
   it("gives the model the brand's site and its store's product pages as the only links, and stores needsConfirmation", async () => {
     site();
-    db.integrationConnection.findMany.mockResolvedValue([{ externalAccountId: "shop.example" }]);
+    db.integrationConnection.findMany.mockResolvedValue([
+      { provider: "SHOPIFY", externalAccountId: "shop.example", displayName: "shop.example" },
+      { provider: "INSTAGRAM", externalAccountId: "1784", displayName: "@Brand.Example" },
+      { provider: "META", externalAccountId: "99", displayName: "Brand Example" },
+    ]);
     db.contentItem.findMany.mockResolvedValue([item()]);
     ai.mockImplementationOnce(async ({ mock }) => ({ ...(mock as object), needsConfirmation: ["Livré en 48 h"] }));
     await creatorAgent.run(ctx, {});
     const call = ai.mock.calls[0][0] as unknown as { links: unknown; prompt: string };
-    expect(call.links).toEqual({ siteHost: "brand.example", productKeys: ["shop.example/products/p1"] });
+    expect(call.links).toEqual({ siteHost: "brand.example", productKeys: ["shop.example/products/p1"], handles: ["brand.example"] });
     expect(call.prompt).toContain('"url":"https://shop.example/products/p1"');
     expect((savedBody() as unknown as { needsConfirmation: string[] }).needsConfirmation).toEqual(["Livré en 48 h"]);
   });
