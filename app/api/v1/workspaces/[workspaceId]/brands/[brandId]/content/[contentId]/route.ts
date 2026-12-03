@@ -9,6 +9,7 @@ import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
@@ -65,11 +66,14 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("setOwner"), userId: z.string().min(1).max(100).nullable() }),
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
   z.object({ action: z.literal("planBoard"), board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).nullable() }),
+  // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
+  // `timeZone`: their browser zone, used when the brand has none. Permission depends on the status: setPostDate checks it.
+  z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
 ]);
 
-const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", delete: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -120,6 +124,11 @@ export async function POST(request: Request, context: Params) {
     if (body.action === "planBoard") {
       await setPlannedBoard(scope, itemId, body.board);
       return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
+    }
+    if (body.action === "set-date") {
+      const change = await setPostDate({ ...scope, perms: scope.perms, itemId, from: body.from ? new Date(body.from) : null, to: body.scheduledFor ? new Date(body.scheduledFor) : null, requestId: body.requestId, timeZone: body.timeZone });
+      const state = await releaseState(scope, itemId, scope.perms, scope.userId);
+      return Response.json({ ...state, dateChange: { from: change.from, to: change.to, timeZone: change.timeZone, warnings: change.warnings, replayed: change.replayed } });
     }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);

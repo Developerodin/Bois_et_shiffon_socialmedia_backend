@@ -7,6 +7,7 @@ import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal"
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
@@ -1331,13 +1332,16 @@ async function youtubeVideoUrl(scope: { workspaceId: string; brandId: string }, 
 /** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). */
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
     // Only where Approve shows (awaiting approval, or approved and stopped by an issue: approve anyway): the panel
     // polls, and every other status would read every member for nothing.
     perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
+    // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
+    prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
+    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
@@ -1373,7 +1377,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, select: { id: true, displayName: true } })
     : [];
-  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId)])];
+  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...dateEvents.flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
   const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } });
   // "approved anyway: <names>": the products each override listed, named as linkedProducts names them, then its ended offers.
   const productNames = new Map(linked.map((l) => [l.id, l.name]));
@@ -1397,6 +1401,17 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Scheduling still checks whichever account is chosen.
     plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
+    // The planned date's controls: free (set, change, clear), move (scheduled) or final; why this person can't; the
+    // brand's zone (null: the app shows the browser's); every change so far (append-only audit rows).
+    date: {
+      mode: postDateMode(item.status),
+      refusal: postDateRefusal(item.status, perms),
+      timeZone: brandZone,
+      history: dateEvents.map((e): PostDateChange => {
+        const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string };
+        return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
+      }),
+    },
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server
