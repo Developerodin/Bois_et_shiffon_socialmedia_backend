@@ -8,7 +8,6 @@ import { prisma } from "@/server/db/prisma";
 import { refundCharge } from "@/server/services/credits";
 import { PublishingError } from "@/server/services/publishing";
 import { type SourceRef, STORY_LIMITS, type StoryBody, type StoryFrameInput, type StoryInput } from "@/server/stories/body";
-import { STORY_MEDIA_CHECKS } from "@/server/stories/checks";
 import { textFits } from "@/server/stories/render";
 import { listStorySources } from "@/server/stories/sources";
 
@@ -50,11 +49,7 @@ export function changeRequest(note: string | null | undefined, fromClient?: bool
     : `\nThe approver asked for these changes (do exactly this):\n${note}\n`;
 }
 
-/** Whether a check's blockers are all about the frames' media (no photo, wrong file, rights): rewriting text can't fix them. */
-export function onlyMediaBlockers(results: { check: string; status: string }[]): boolean {
-  const blockers = results.filter((r) => r.status === "blocker");
-  return blockers.length > 0 && blockers.every((r) => (STORY_MEDIA_CHECKS as readonly string[]).includes(r.check));
-}
+export { onlyMediaBlockers } from "@/server/stories/media-checks";
 
 /** Our own hard rules for a written story; null when it passes. `sources`: the offered ids (first write only). */
 function storyDraftProblems(d: Draft, opts: { count: [number, number]; sources?: Set<string> }): string | null {

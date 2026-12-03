@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { onlyMediaBlockers } from "@/server/stories/writer";
+import { onlyMediaBlockers } from "@/server/stories/media-checks";
 
 /**
  * The rewrite cap (owner answer 4, 2026-11-27): after a Quality blocker the Creator rewrites a draft by itself at most
