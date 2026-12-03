@@ -1,5 +1,6 @@
 import type { Product } from "@prisma/client";
 import { z } from "zod";
+import { linkKey, linkVerdict, productPageKey, type LinkAllowance } from "@/server/content/post-links";
 import { byExternalId, groupKey, handleOf, personOwned, productName, REMOVED_PRODUCT_NAME } from "@/shared";
 
 export { byExternalId, groupKey, handleOf, productName, REMOVED_PRODUCT_NAME };
@@ -51,6 +52,10 @@ export type ProductCheckResult = {
   check: string;
   status: "pass" | "warn" | "blocker";
   note: string;
+  /** What to change, for a person or the Creator (shown under the note). */
+  fix?: string;
+  /** Only a person can fix it (the post's products or its pin's link, which the Creator keeps as they are). */
+  person?: true;
   kind?: "availability" | "price";
   productId?: string;
   field?: PriceField;
@@ -232,6 +237,106 @@ export function gateIssues(linked: LinkedProduct[], snapshot: Snapshot, override
     else if (verdict === "unknown") issues.push({ productId: link.id, kind: "price", message: `Price of ${link.name} unknown`, refuses: false, overridable: false });
   }
   return issues;
+}
+
+/*
+ * Phase 5 rows (docs/superpowers/plans/2026-11-27-product-aware-content-workflow.md, "New deterministic Quality
+ * rows"): the post's products against its workflow, its product links against the catalogue, and the Creator's
+ * needsConfirmation. Pure; Quality reads the rows they need.
+ */
+
+const listNames = (links: { name: string }[]) => [...new Set(links.map((l) => l.name))].join(", ");
+
+/**
+ * productIdentityRow(linked, locked) → a manual workflow's post may feature only the products the person chose for
+ * it (`locked`, the workflow's productIds): any other linked product is a blocker. Null outside a manual workflow
+ * (`locked` null) or when the post links nothing (productPresentRow speaks for that).
+ */
+export function productIdentityRow(linked: LinkedProduct[], locked: string[] | null): ProductCheckResult | null {
+  if (!locked || !linked.length) return null;
+  const allowed = new Set(locked);
+  const other = linked.filter((l) => !allowed.has(l.id));
+  return other.length
+    ? { check: "Product identity", status: "blocker", note: `${listNames(other)} ${other.length === 1 ? "isn't" : "aren't"} among this workflow's chosen products`, fix: "Change the post's product to one the workflow was started with.", person: true }
+    : { check: "Product identity", status: "pass", note: "Only this workflow's chosen products" };
+}
+
+/**
+ * productPresentRow(linked, focused) → a product-focused post (planned with products, or in a manual workflow) must
+ * still feature at least one live catalogue product: none linked, or every one gone, is a blocker (also after an
+ * approver's switch found no product in stock: a person picks one or drops the post). Null for a brand post (owner
+ * answer 3: a product is optional).
+ */
+export function productPresentRow(linked: LinkedProduct[], focused: boolean): ProductCheckResult | null {
+  if (!focused) return null;
+  const live = linked.filter((l) => l.row);
+  if (live.length) return { check: "Product present", status: "pass", note: `Features ${listNames(live)}` };
+  return {
+    check: "Product present",
+    status: "blocker",
+    note: linked.length ? `This post was planned around ${listNames(linked)}, no longer in the catalogue` : "This post was planned around a product but links none",
+    fix: "Link a product from the catalogue to the post, or remove the post.",
+    person: true,
+  };
+}
+
+/** A catalogue row a link in the post points at (a live row whose url has the same productPageKey). */
+export type CatalogueLink = { id: string; url: string; name: string };
+
+/**
+ * productLinkRows(links, linked, catalogue) → for each link (in the text, or the pin's) that is a catalogue product's
+ * page (productPageKey: the query doesn't matter): a pass when it is one of the post's linked products' pages, a blocker when it is another product's. Links that
+ * aren't product pages get no row here (the "Link in the post" warning and the security grader cover them). A pin
+ * link's blocker is the person's to fix (the Creator keeps the pin's link). One row per distinct link.
+ */
+export function productLinkRows(links: { url: string; pin: boolean }[], linked: LinkedProduct[], catalogue: CatalogueLink[]): ProductCheckResult[] {
+  const ownPages = new Map<string, LinkedProduct>();
+  for (const l of linked) for (const r of l.row ? [l.row, ...l.group] : []) {
+    const key = productPageKey(r.url);
+    if (key && !ownPages.has(key)) ownPages.set(key, l);
+  }
+  const pages = new Map(catalogue.flatMap((c) => (productPageKey(c.url) ? [[productPageKey(c.url)!, c] as const] : [])));
+  const rows: ProductCheckResult[] = [];
+  const seen = new Set<string>();
+  for (const { url, pin } of links) {
+    const key = productPageKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const own = ownPages.get(key);
+    const where = pin ? "The pin's link" : "The link";
+    if (own) {
+      rows.push({ check: "Product link", status: "pass", note: `${where} goes to ${own.name}'s page`, productId: own.id });
+      continue;
+    }
+    const other = pages.get(key);
+    if (!other) continue;
+    const right = linked.find((l) => l.row && linkKey(l.row.url));
+    const fix = right ? `Link ${right.name}'s page (${right.row!.url}) instead, or take the link out.` : "Take the link out, or link the product it shows to the post.";
+    rows.push({ check: "Product link", status: "blocker", note: `${where} ${url} is the page of ${other.name}, which this post isn't about`, fix, ...(pin ? { person: true as const } : {}) });
+  }
+  return rows;
+}
+
+/**
+ * pinLinkRow(pinLink, allowance) → a warning when the pin leads somewhere other than the brand's own site or one of the
+ * post's product pages (owner decision 2026-12-03: those two are fine). A person sets the pin's link, so it warns
+ * rather than blocks; another catalogue product's page is productLinkRows' blocker instead. Null when it is fine.
+ */
+export function pinLinkRow(pinLink: string, allowance: LinkAllowance): ProductCheckResult | null {
+  if (linkVerdict(pinLink, allowance) !== "refused") return null;
+  return {
+    check: "Pin link",
+    status: "warn",
+    note: `The pin leads to ${pinLink}, which is neither the brand's site nor a page of this post's products`,
+    fix: "Check the destination is right, or link the brand's site or the product's page instead.",
+  };
+}
+
+/** confirmRow(needsConfirmation) → the Creator's list of claims to confirm, as one warning; null when it listed none. */
+export function confirmRow(needsConfirmation: unknown): ProductCheckResult | null {
+  const items = (Array.isArray(needsConfirmation) ? needsConfirmation : []).filter((x): x is string => typeof x === "string" && !!x.trim()).map((x) => x.trim());
+  if (!items.length) return null;
+  return { check: "Needs confirmation", status: "warn", note: items.slice(0, 10).join("; "), fix: "Confirm each point before approving, or take it out of the draft." };
 }
 
 /** What the Brief writer ranks: the ranking fields of active rows, read with `RANK_SELECT`. */

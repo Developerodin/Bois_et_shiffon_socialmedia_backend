@@ -4,6 +4,8 @@ const db = vi.hoisted(() => {
   const d = {
     contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
+    brandProfile: { findFirst: vi.fn(async () => null) },
+    integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
     $transaction: vi.fn(),
   };
   d.$transaction.mockImplementation(async (fn: (tx: typeof d) => unknown) => fn(d));

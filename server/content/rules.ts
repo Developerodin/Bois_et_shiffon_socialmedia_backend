@@ -1,5 +1,6 @@
 import type { ContentChannel } from "@prisma/client";
 import { CAPTION_LIMITS, CHANNEL_TEXT_MAX, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 
 /**
@@ -19,9 +20,12 @@ export type DraftBody = {
   youtube?: Partial<YouTubeSettings>; // a YouTube post's title, privacy, made for kids, Short and tags
   aiDisclosure?: boolean;
   language?: string;
+  pinLink?: string; // a Pin's destination, the person's (the Creator keeps it)
+  needsConfirmation?: string[]; // the Creator's claims to confirm (since prompt 13); a person's edit drops it
 };
 export type CheckStatus = "pass" | "warn" | "blocker";
-export type CheckResult = { check: string; status: CheckStatus; note: string };
+/** `fix`: what to change (Quality's AI and product rows; older checks have none). */
+export type CheckResult = { check: string; status: CheckStatus; note: string; fix?: string };
 
 export const LIMITS = CAPTION_LIMITS;
 
@@ -35,17 +39,17 @@ export const SLOP = [
   "delve", "in today's fast-paced world", "elevate your", "game-changer", "unlock the", "seamless", "look no further",
 ];
 
-/**
- * A link in post text: with a scheme, www., or a bare domain with a common ending. Posts carry no links (Instagram
- * doesn't make caption links clickable; links go in the bio or the post's link field), and a link the brand didn't
- * put there is how injected text reaches customers. Also used by the per-call security check (server/ai/graders.ts).
- * ponytail: a fixed list of endings; an unusual one without a scheme (shop.paris) passes.
- */
-export const POST_LINK = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]]+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|fr|net|org|io|co|shop|store|be|ch|ca|eu|uk|de|info|biz|xyz|link|example)\b(?:\/[^\s"'<>)\]]*)?/gi;
+// POST_LINK lives with the other link rules (server/content/post-links.ts); kept importable from here.
+export { POST_LINK };
 
 const CTA = /\b(commentez|commente|enregistrez|enregistre|partagez|découvrez|découvre|écrivez|écris|dm|cliquez|lien en bio|shop|comment|save|share|tap|link in bio|réservez|visitez)\b/gi;
 
-export function checkDraft(channel: ContentChannel, body: DraftBody): CheckResult[] {
+/**
+ * `links`: what this post may link (server/content/post-links.ts; Quality passes the post's allowance): the "Link in
+ * the post" warning then names only links outside it, so the Creator isn't told to take allowed links out. Without it,
+ * every link is named (the Creator's own validate reads blockers only).
+ */
+export function checkDraft(channel: ContentChannel, body: DraftBody, links?: LinkAllowance): CheckResult[] {
   const out: CheckResult[] = [];
   const add = (check: string, status: CheckStatus, note: string) => out.push({ check, status, note });
   const caption = body.caption.trim();
@@ -99,10 +103,11 @@ export function checkDraft(channel: ContentChannel, body: DraftBody): CheckResul
     else add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
   }
   if (!body.altText?.trim() && channel !== "THREADS_POST" && !youtube) add("Alt text", "warn", "Describe the image for screen readers and search.");
-  // A warning, not a blocker: a person may add the brand's own link on purpose; the approver sees which link it is.
-  const links = [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];
+  // A warning, not a blocker: a person may add a link on purpose; the approver sees which link it is.
+  const written = [body.hook, body.caption, ...(body.hashtags ?? []), ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? "", body.altText ?? ""].join("\n");
+  const named = links ? refusedLinks(written, links) : [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];
   // A YouTube description's links are clickable and expected there.
-  if (links.length && !youtube) add("Link in the post", "warn", `Check you meant to include ${links.slice(0, 3).join(", ")}: posts normally carry no links.`);
+  if (named.length && !youtube) add("Link in the post", "warn", `Check you meant to include ${named.slice(0, 3).join(", ")}: posts normally carry no links${links ? " other than the brand's site and its products' pages" : ""}.`);
 
   return out;
 }

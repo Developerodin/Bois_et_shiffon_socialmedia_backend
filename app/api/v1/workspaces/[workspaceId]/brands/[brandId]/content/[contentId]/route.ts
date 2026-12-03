@@ -10,6 +10,7 @@ import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { registerManualPost } from "@/server/services/manual-post";
+import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
 import { parseStoryInput } from "@/server/stories/body";
 import { deleteStory, duplicateStory, failStoryStart, reopenStoryWrite, saveStoryVersion, STORY_START_NOTE, storyView } from "@/server/stories/service";
@@ -145,7 +146,12 @@ export async function POST(request: Request, context: Params) {
     } else if (body.action === "rewrite") {
       const item = await prisma.contentItem.findFirst({
         where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, studio: false },
-        select: { status: true, channel: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true } } } } },
+        select: {
+          status: true,
+          channel: true,
+          versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
+          decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } },
+        },
       });
       const latest = item?.versions[0];
       const story = item?.channel === "INSTAGRAM_STORY";
@@ -157,6 +163,12 @@ export async function POST(request: Request, context: Params) {
       const unchecked = item.status === "DRAFT_REVIEW" && latest && !latest.checks[0];
       // The writer leaves YouTube posts alone (creator.ts): only their missing check can be asked for again.
       if (item.channel === "YOUTUBE_VIDEO" && !unchecked) throw new PublishingError("Edit the YouTube post to fix it.", 409);
+      // Blockers only a person can fix (or a story's media): the Creator would skip it. Not when an approver sent it
+      // back: the Creator rewrites that from their note.
+      const sentBack = item.decisions[0]?.verdict === "CHANGES_REQUESTED" && item.decisions[0].contentVersionId === latest?.id;
+      if (item.status === "DRAFT_REVIEW" && latest?.checks[0]?.overall === "BLOCKER" && !sentBack && rewriteCantHelp(item.channel, latest.checks[0].results)) {
+        throw new PublishingError("A new draft can't fix this: it needs a person (see the findings).", 409);
+      }
       // A story with no version whose charge was refunded pays again (5 credits, once per retry); anything else is free.
       const chargeId = story && !unchecked ? await reopenStoryWrite(scope, itemId) : null;
       try {

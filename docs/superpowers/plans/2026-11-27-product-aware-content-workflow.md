@@ -180,7 +180,7 @@ Reusing AgentRun alone can't hold the targets, product scope, schedule preferenc
 - **Anti-fabrication additions** (bump `CONTENT_PROMPT_VERSION` to 13):
   - "Facts not in the linked product facts → omit or add to `questions`" (Brief writer);
   - the Creator gets a `needsConfirmation: string[]` field, stored in the body;
-  - a Pin link may only be a linked product's `url`.
+  - a Pin link may be the brand's own site or a linked product's `url` (owner decision 2026-12-03); any other destination gets a **Pin link** warning row (not a blocker: a person sets it), judged by `linkVerdict` with the same allowance as the security grader (`server/content/post-links.ts`). Another catalogue product's page stays the URL validity blocker below.
 - **New deterministic Quality rows** (pure, in `product-checks.ts`):
   1. **Product identity:** `body.productIds` ⊆ the workflow's locked set (blocker in manual mode).
   2. **Product present:** a product-focused post (workflow `productMode≠none`) has at least one live linked id (blocker).

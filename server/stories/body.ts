@@ -62,8 +62,8 @@ export function storySlides(body: Pick<StoryBody, "frames" | "cta">): string[] {
   return [...frames, body.cta].filter(Boolean);
 }
 
-/** The story check row that says who confirmed each frame's rights (stories/checks.ts). */
-export const ASSET_RIGHTS = "Asset rights";
+import { ASSET_RIGHTS } from "@/server/stories/media-checks";
+export { ASSET_RIGHTS };
 
 /** TEAM_MEMBER inside a sentence ("Confirmed by a team member"). */
 const MID_SENTENCE_TEAM_MEMBER = TEAM_MEMBER.toLowerCase();
