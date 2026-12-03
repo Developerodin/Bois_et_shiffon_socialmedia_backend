@@ -31,6 +31,7 @@ beforeAll(async () => {
     records: ["brand.read", "crm.manage"],
     both: ["brand.read", "crm.manage", "inbox.read"],
     viewer: ["brand.read", "analytics.read"],
+    admin: ["brand.read", "crm.manage", "inbox.read", "members.manage"],
   };
   for (const [slug, permissions] of Object.entries(roles)) {
     const role = await prisma.role.create({ data: { workspaceId: ws, slug, name: slug, permissions } });
@@ -50,6 +51,8 @@ const get = (path: string) => new Request(`${base()}/${path}`);
 const post = (path: string, body: unknown) => new Request(`${base()}/${path}`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers: { "content-type": "application/json" } });
 const ctx = <T extends object>(extra?: T) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, ...(extra ?? {}) }) as Promise<{ workspaceId: string; brandId: string } & T> });
 const as = (slug: string) => (who.userId = users[slug]!);
+
+type Page = { conversations: { id: string }[]; nextCursor: string | null };
 
 describe("CRM routes", () => {
   it("inbox.read only: the queue and counts, not customers or deals", async () => {
@@ -102,11 +105,42 @@ describe("CRM routes", () => {
     expect(await bad.text()).not.toContain("0612");
     expect((await customers(get("crm/customers?cursor=%%%"), ctx())).status).toBe(400);
     expect((await listConversations(get("crm/conversations?cursor=%%%"), ctx())).status).toBe(400);
-    const short = await listConversations(get("crm/conversations?q=Z"), ctx());
-    expect(short.status).toBe(400);
-    expect(await short.text()).not.toContain("Z\"");
-    // Another brand's or an unknown customer: an empty page, the same answer for both.
+    // An unknown customer: an empty page, the same answer as another brand's (below).
     const none = await listConversations(get("crm/conversations?customerId=nope"), ctx());
     expect(((await none.json()) as { conversations: unknown[] }).conversations).toEqual([]);
+  });
+
+  it("a workspace owner or admin erases a company: 204, and it's gone", async () => {
+    as("admin");
+    const made = await createCompany(post("crm/companies", { name: "Erased Co" }), ctx());
+    const companyId = ((await made.json()) as { company: { id: string } }).company.id;
+    expect((await eraseCompany(post(`crm/companies/${companyId}/erase`, {}), ctx({ companyId }))).status).toBe(204);
+    expect(await prisma.company.count({ where: { id: companyId } })).toBe(0);
+  });
+
+  it("another brand's customer lists an empty page, though they have conversations", async () => {
+    const other = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "B2" } })).id;
+    const theirs = await prisma.customer.create({ data: { workspaceId: ws, brandId: other, displayName: "Elsewhere" } });
+    await prisma.conversation.create({ data: { workspaceId: ws, brandId: other, channel: "LOGGED", customerId: theirs.id, lastMessageAt: new Date(), lastFromCustomer: true } });
+    as("inbox");
+    const r = await listConversations(get(`crm/conversations?customerId=${theirs.id}`), ctx());
+    expect(r.status).toBe(200);
+    expect((await r.json()) as Page).toEqual({ conversations: [], nextCursor: null });
+  });
+
+  it("pages through 51 conversations with the same lastMessageAt: 50, then 1, none twice", async () => {
+    const tied = await prisma.customer.create({ data: { workspaceId: ws, brandId: brand, displayName: "Tied" } });
+    const at = new Date("2026-11-01T09:00:00.000Z");
+    await prisma.conversation.createMany({ data: Array.from({ length: 51 }, () => ({ workspaceId: ws, brandId: brand, channel: "LOGGED" as const, customerId: tied.id, lastMessageAt: at, lastFromCustomer: true })) });
+    as("inbox");
+    const first = (await (await listConversations(get(`crm/conversations?customerId=${tied.id}`), ctx())).json()) as Page;
+    expect(first.conversations).toHaveLength(50);
+    expect(first.nextCursor).not.toBeNull();
+    const second = (await (await listConversations(get(`crm/conversations?customerId=${tied.id}&cursor=${encodeURIComponent(first.nextCursor!)}`), ctx())).json()) as Page;
+    expect(second.conversations).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+    const ids = [...first.conversations, ...second.conversations].map((c) => c.id);
+    expect(new Set(ids).size).toBe(51);
+    expect(ids).toEqual([...ids].sort().reverse());
   });
 });

@@ -3,8 +3,8 @@ import { ConversationCreate, ConversationListQuery, createConversation, listConv
 import { bodyOf, crmRoute, json } from "@/server/crm/route";
 
 /**
- * Conversations, latest first, 50 a page: `?customerId=&q=&cursor=` (inbox.read, as the queue). `q` matches the
- * subject only (at least 2 characters); the customer shows by name and id, never their contact details.
+ * Conversations, latest first, 50 a page: `?customerId=&cursor=` (inbox.read, as the queue). The customer shows by name
+ * and id, never their contact details. No search term in the URL (conversationListWhere).
  */
 export const GET = crmRoute(["inbox.read"], async (scope, _p, request) => {
   const query = ConversationListQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));

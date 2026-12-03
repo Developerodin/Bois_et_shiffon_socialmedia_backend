@@ -220,11 +220,9 @@ export async function updateConversation(s: CrmScope, conversationId: string, pa
   return getConversation(s, conversationId, now);
 }
 
-/** A customer's conversations, latest first (the customer page; inbox.read holders only). */
+/** A customer's latest 50 conversations (the customer page; inbox.read holders only): the list's first page. */
 export async function customerConversations(s: CrmScope, customerId: string, now = new Date()) {
-  const rows = await prisma.conversation.findMany({ where: { customerId, ...brandWhere(s) }, include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: 50 });
-  const today = await brandToday(s, now);
-  return rows.map((c) => toConversationRow(c, now, today));
+  return (await listConversations(s, { customerId }, now)).conversations;
 }
 
 /** A page of conversations is keyed on (lastMessageAt desc, id desc): the queue (follow-ups.ts) and the list below. */
@@ -237,25 +235,23 @@ export function afterCursor(cursor: string | undefined): Prisma.ConversationWher
 }
 export const nextCursorOf = (c: { lastMessageAt: Date; id: string } | undefined, more: boolean) => (more && c ? toCursor({ at: c.lastMessageAt.toISOString(), id: c.id }) : null);
 
-export const ConversationListQuery = z.object({ customerId: id.optional(), q: z.string().max(100).optional(), cursor: z.string().max(400).optional() });
-
 /**
- * The list's filter: this brand's conversations, a customer's (another brand's id finds none, the same answer as an
- * unknown one) and/or a subject containing `q`. Only the subject is searched: matching contact details would give
- * inbox.read the customer search that needs crm.manage, and message text has no index.
+ * `customerId` and `cursor` only. No subject search here: a term in a URL ends up in access logs. If one is needed,
+ * make it `POST …/conversations/search` with `{ q }`, rate-limited like `customers/search`.
  */
+export const ConversationListQuery = z.object({ customerId: id.optional(), cursor: z.string().max(400).optional() });
+
+/** The list's filter: this brand's conversations, or a customer's (another brand's id finds none, as an unknown one). */
 export function conversationListWhere(s: { workspaceId: string; brandId: string }, query: z.infer<typeof ConversationListQuery>): Prisma.ConversationWhereInput {
-  const q = query.q?.trim();
-  if (q && q.length < CRM_LIMITS.searchMin) throw invalid(`Type at least ${CRM_LIMITS.searchMin} characters to search`, "crm.searchShort");
-  // Prisma's `contains` passes % and _ through to ILIKE: typed ones match themselves.
-  const subject = q ? { subject: { contains: q.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" as const } } : {};
-  return { ...brandWhere(s), ...(query.customerId ? { customerId: query.customerId } : {}), ...subject, AND: afterCursor(query.cursor) };
+  return { ...brandWhere(s), ...(query.customerId ? { customerId: query.customerId } : {}), AND: afterCursor(query.cursor) };
 }
 
 /**
- * Conversations, latest message first, 50 a page (inbox.read): a customer's, and/or by subject. The customer shows by
- * name and id only, as on the queue. Not audited: the queue lists the same rows unaudited.
- * ponytail: a subject search scans the brand's conversations (no trigram index); add one past ~50k per brand.
+ * Conversations, latest message first, 50 a page (inbox.read), a customer's or all of the brand's. The customer shows
+ * by name and id only, as on the queue. Not audited: the queue lists the same rows unaudited.
+ * ponytail: a customer's page uses the (customerId, lastMessageAt) index. The unfiltered listing has no index of its
+ * own (the queue's starts with closedAt) and sorts the brand's conversations; nothing calls it today. Once a UI lists
+ * without a customer, add an index on [brandId, lastMessageAt desc, id].
  */
 export async function listConversations(s: CrmScope, query: z.infer<typeof ConversationListQuery>, now = new Date()): Promise<ConversationPage> {
   const rows = await prisma.conversation.findMany({ where: conversationListWhere(s, query), include: withCustomer, orderBy: [{ lastMessageAt: "desc" }, { id: "desc" }], take: CRM_LIMITS.pageSize + 1 });

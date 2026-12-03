@@ -91,7 +91,7 @@ export type ConversationRow = {
 
 export type ConversationMessageDto = { id: string; medium: MessageMedium | null; fromCustomer: boolean; text: string; sentAt: string; loggedById: string | null };
 
-/** GET …/crm/conversations (?customerId, ?q on the subject, ?cursor): latest message first, CRM_LIMITS.pageSize a page. */
+/** GET …/crm/conversations (?customerId, ?cursor): latest message first, CRM_LIMITS.pageSize a page. */
 export type ConversationPage = { conversations: ConversationRow[]; nextCursor: string | null };
 
 export type ConversationDto = ConversationRow & { messages: ConversationMessageDto[]; summary: string | null; summaryThrough: string | null; summaryStale: boolean };
