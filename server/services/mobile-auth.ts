@@ -8,7 +8,7 @@ import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
 import { signInCodeHtml } from "@/server/email/sign-in-code";
-import { AccountFlowError, Password } from "@/server/services/accounts";
+import { AccountFlowError, claimUnverifiedAccount, Password } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { recordApiCall } from "@/server/usage/api-calls";
 
@@ -164,7 +164,7 @@ async function signInVerifiedEmail({ email, name }: { email: string; name: strin
     user = await prisma.user.create({ data: { email, name, emailVerified: new Date() } });
     await provisionGoogleUser({ id: user.id, email, name });
   } else if (!user.emailVerified) {
-    user = await prisma.user.update({ where: { id: user.id }, data: { emailVerified: new Date() } });
+    user = await claimUnverifiedAccount(user.id, provider);
   }
   await prisma.auditEvent.create({
     data: { actorUserId: user.id, action: "auth.login", entityType: "User", entityId: user.id, metadata: { provider, ip: clientIp(request) } },

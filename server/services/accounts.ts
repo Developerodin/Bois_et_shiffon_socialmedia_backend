@@ -218,6 +218,35 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
 
 type Tx = Prisma.TransactionClient;
 
+/**
+ * The first sign-in that proves this email (Google with a verified email, or an email code) on an account whose email
+ * was never verified: anyone could have made that account and set its password (an invite link opened by the inviter),
+ * so the password goes, every other session ends (sessionVersion) and the email counts as verified from now on.
+ * The caller signs in with the returned user, so its own new session carries the new sessionVersion.
+ * Matching on emailVerified: null makes two proven sign-ins at once clear it only once.
+ */
+export async function claimUnverifiedAccount(userId: string, provider: string) {
+  return prisma.$transaction(async (tx) => {
+    const before = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+    const claimed = await tx.user.updateMany({
+      where: { id: userId, emailVerified: null },
+      data: { emailVerified: new Date(), passwordHash: null, sessionVersion: { increment: 1 } },
+    });
+    if (claimed.count === 1) {
+      await tx.auditEvent.create({
+        data: {
+          actorUserId: userId,
+          action: "auth.email_verified_claim",
+          entityType: "User",
+          entityId: userId,
+          metadata: { provider, passwordCleared: Boolean(before?.passwordHash) },
+        },
+      });
+    }
+    return tx.user.findUniqueOrThrow({ where: { id: userId } });
+  });
+}
+
 /** Workspace invite: the invited workspace role. Project invite: Member (never a downgrade) + the project role. */
 export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; roleId: string; brandId: string | null }, userId: string) {
   if (!inv.brandId) {
