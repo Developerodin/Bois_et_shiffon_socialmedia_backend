@@ -163,6 +163,12 @@ describe("GET opportunities, filtered and paged", () => {
     expect(facets.platforms.find((p) => p.key === "instagram")!.count).toBe(expected(OPEN, sel(["instagram"])).length);
   });
 
+  it("facets=0 keeps the total and skips the counts (a background poll)", async () => {
+    const polled = (await get("?status=open&facets=0")).body;
+    expect(polled.total).toBe(expected(OPEN, sel()).length);
+    expect(polled.facets).toBeUndefined();
+  });
+
   it("an empty result is a 200 with nothing, and a brand with no ideas has no options", async () => {
     const none = await get("?status=all&platforms=youtube");
     expect(none.status).toBe(200);

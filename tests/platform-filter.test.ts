@@ -49,10 +49,12 @@ describe("ideas query", () => {
   it("is paged only when a paging or filter parameter is present", () => {
     expect(isPagedRequest(new URLSearchParams(""))).toBe(false);
     expect(isPagedRequest(new URLSearchParams("foo=1"))).toBe(false);
-    for (const p of ["status=all", "platforms=x", "unassigned=1", "cursor=a", "limit=5"]) expect(isPagedRequest(new URLSearchParams(p)), p).toBe(true);
+    for (const p of ["status=all", "platforms=x", "unassigned=1", "cursor=a", "limit=5", "facets=0"]) expect(isPagedRequest(new URLSearchParams(p)), p).toBe(true);
   });
   it("defaults to every status, 30 a page, no cursor", () => {
-    expect(q("limit=30")).toEqual({ status: "all", platforms: { platforms: [], unassigned: false }, cursor: null, limit: 30 });
+    expect(q("limit=30")).toEqual({ status: "all", platforms: { platforms: [], unassigned: false }, cursor: null, limit: 30, facets: true });
+    expect(q("facets=0")).toMatchObject({ facets: false });
+    expect(q("facets=no")).toMatch(/facets/);
   });
   it("refuses a bad status, limit or cursor", () => {
     expect(q("status=NEW")).toMatch(/status/);

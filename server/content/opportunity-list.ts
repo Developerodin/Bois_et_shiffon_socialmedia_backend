@@ -37,9 +37,9 @@ function fromCursor(s: string): CursorKey | null {
   }
 }
 
-export type IdeasQuery = { status: IdeaStatusFilter; platforms: PlatformSelection; cursor: CursorKey | null; limit: number };
+export type IdeasQuery = { status: IdeaStatusFilter; platforms: PlatformSelection; cursor: CursorKey | null; limit: number; facets: boolean };
 
-const PAGED_PARAMS = ["status", "platforms", "unassigned", "cursor", "limit"] as const;
+const PAGED_PARAMS = ["status", "platforms", "unassigned", "cursor", "limit", "facets"] as const;
 /** Paging and filters are opt-in: a request with none of their parameters gets the legacy list (legacyIdeas). */
 export const isPagedRequest = (params: URLSearchParams) => PAGED_PARAMS.some((p) => params.has(p));
 
@@ -56,7 +56,9 @@ export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const rawLimit = params.get("limit");
   const limit = rawLimit === null ? IDEAS_PAGE : Number(rawLimit);
   if (!Number.isInteger(limit) || limit < 1 || limit > IDEAS_MAX_PAGE) return `limit: 1 to ${IDEAS_MAX_PAGE}`;
-  return { status: status as IdeaStatusFilter, platforms, cursor, limit };
+  const facets = params.get("facets");
+  if (facets !== null && facets !== "0" && facets !== "1") return "facets: 0 or 1";
+  return { status: status as IdeaStatusFilter, platforms, cursor, limit, facets: facets !== "0" };
 }
 
 const ORDER = [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }] satisfies Prisma.OpportunityOrderByWithRelationInput[];
@@ -126,7 +128,7 @@ export type IdeaRow = Opportunity & { inWorkflow: boolean };
 export type IdeasPage = {
   opportunities: IdeaRow[];
   nextCursor: string | null;
-  /** First page only (no cursor): the ideas matching every filter, and the facet counts. */
+  /** First page only (no cursor): the ideas matching every filter, and the facet counts unless facets=0 (a poll). */
   total?: number;
   facets?: IdeaFacets;
 };
@@ -142,7 +144,7 @@ export async function listIdeas(s: Scope, q: IdeasQuery): Promise<IdeasPage> {
   const [rows, total, facets] = await Promise.all([
     prisma.opportunity.findMany({ where: { AND: [where, afterCursor(q.cursor)] }, orderBy: ORDER, take: q.limit + 1 }),
     q.cursor ? undefined : prisma.opportunity.count({ where }),
-    q.cursor ? undefined : ideaFacets(s, q.status),
+    q.cursor || !q.facets ? undefined : ideaFacets(s, q.status),
   ]);
   const page = rows.slice(0, q.limit);
   const held = await ideasInWorkflow(s, page);
@@ -150,7 +152,8 @@ export async function listIdeas(s: Scope, q: IdeasQuery): Promise<IdeasPage> {
   return {
     opportunities: page.map((r) => ({ ...r, inWorkflow: held.has(r.id) })),
     nextCursor: rows.length > page.length && last ? toCursor(last) : null,
-    ...(total === undefined ? {} : { total, facets }),
+    ...(total === undefined ? {} : { total }),
+    ...(facets === undefined ? {} : { facets }),
   };
 }
 

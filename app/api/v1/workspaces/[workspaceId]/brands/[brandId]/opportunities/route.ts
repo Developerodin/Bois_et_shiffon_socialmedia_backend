@@ -10,6 +10,7 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
  *   status=open|all|shortlisted (default all) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   cursor=<nextCursor> · limit=1..100 (default 30)
+ *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.
  * Indexes: none added. Every query starts from the brand (the [workspaceId, brandId, status, score] index) and tests
  * `channels &&` on that brand's rows; a GIN index on channels alone spans every brand and the planner wouldn't pick it.
