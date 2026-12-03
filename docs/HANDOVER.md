@@ -2478,3 +2478,99 @@ the dev DB. Left:
    simpler forwarding/BCC address.
 7. **Questions for B&C / AskCart (they unlock B–D):** is B&C's Meta business verified and who admins their Page and
    Instagram; will AskCart send customer records; is B&C's email on Google Workspace.
+
+## Next session: start here (written 2026-12-03 ~16:15 IST)
+
+**Merged to `main` today (both repos):**
+- CRM Phase A extras;
+- workflow polish;
+- plan-post editing, with Remove confirmed and a manual workflow's post keeping at least one product;
+- Phase 5 product checks, the 2-rewrite cap and Needs attention;
+- the strict link allowlist: the verified brand site plus real catalogue product URLs, with Pinterest pins allowed to use the brand site;
+- PDF review items 1, 2, 4 and 5:
+  - item 1: the Ideas platform filter, with server-side paging and counts;
+  - item 2: the review-post header chips;
+  - item 4: Pinterest Trial access;
+  - item 5: Meta reconnect and permission states;
+- the tester's fixes: header fit at 360–390 px, 24-hour times, month cards;
+- the notification panel, part 1;
+- carousel pictures added as a new draft (PDF item 3);
+- post dates.
+
+**Approved-media rule (owner, mandatory):** only the approved version's `photoKeys` are published.
+- `schedulePublication` refuses `imageLinks` and `imageUrl`, and any `mediaKeys` not on the approved version, including on drafts that name none.
+- `executePublication` checks again at posting time, which covers attempts booked before this rule.
+- Hand-written drafts send `photoKeys: []` from their first save.
+- The publish form has no links box and no free uploads any more.
+
+**Post dates:**
+- **What it covers:**
+  - set, change or clear a post's date at every editable stage. This needs `content.create`. No new version, Quality run or approval change.
+  - Move a scheduled post. This needs `publish.execute`. It runs in one transaction under the post's lock, with the old attempt cancelled by compare-and-set, so the attempt id works as the fencing token.
+  - a new attempt and job are created, and Move is refused while an attempt is PUBLISHING, PENDING_VERIFY or PARTIAL.
+  - a partial unique index allows one SCHEDULED attempt per post.
+  - every change goes to an `AuditEvent` (`content.date.*`).
+  - a `POST_DATE` notice goes to the approver.
+  - Add date in the panel header for undated posts.
+  - New post always offers a date.
+- **Past dates:** a draft may have one, with a warning, and it never auto-publishes. A Move refuses past times.
+- **Code:** `server/services/post-date.ts`, `shared/post-date.ts`, `web/components/workspace/post-date-field.tsx`.
+
+**Deploy (EC2, owner). Order matters:**
+1. Migrations `20261203100000_notification_post_date_kind` and `20261203100100_one_scheduled_attempt`. These are **already applied to the Neon dev DB** (2026-12-03 ~16:00), after a duplicate check that found 0 rows. On any other database, run the check first:
+   `SELECT "contentItemId" FROM "PublicationAttempt" WHERE status='SCHEDULED' GROUP BY 1 HAVING count(*)>1` must return nothing.
+2. Run `prisma generate`.
+3. **Start the server, then the web, back to back.** New web on the old server shows unfiltered ideas with no paging.
+4. The old EC2 server tolerates the new enum value and index.
+
+**Environments:** EC2 and local dev share the Neon dev DB, and EC2's worker runs queued jobs with the real OpenAI key. Today that caused 1 Planner call and 2 `quality.review` calls from local testing. Since then, all tests, agent browser checks and reviews use the local Docker Postgres `sma-testdb`:
+- port 55432, user and password `postgres:test`;
+- `sma_local` is a copy of dev, and `sma_local_tpl` is the pristine template;
+- DB tests use fresh `sma_test_*` databases.
+
+**Before customers:** separate the dev, staging and prod databases and workers, and put an environment id on jobs.
+
+**Owner to-dos outside the code:**
+- Meta: app roles for the B&C admins, and Live mode.
+- Pinterest Standard access.
+- Stop or pause the EC2 worker while local testing shares Neon.
+- Separate the environments.
+- Consider rotating `AUTH_SECRET`: a subagent minted local 1-hour session cookies with it for browser checks against `sma_local`. Nothing left the machine.
+
+**Tomorrow, in order:**
+1. **Strict approved video for non-Studio Reels (owner decision):**
+   - record the exact video asset in the draft version;
+   - validate the asset, version, workspace and brand right before publishing;
+   - reject publish-time `videoUrl`;
+   - a changed video makes a new version, re-runs Quality and needs a new approval;
+   - keep Studio and non-Studio Reels publishing working;
+   - test direct API calls, stale versions, cross-brand assets, missing video records and retries.
+2. **Notifications part 2.**
+3. **Post editor:** review the read-only report (scratchpad `post-editor-review.md`, copied below if kept) with the owner before building.
+4. **Calendar drag-and-drop:** it can call the same `set-date` action.
+5. **Post-date follow-ups:**
+   - New post uses the brand zone instead of the browser's;
+   - should New post allow past dates?
+   - the approval line should say when auto-publish is off (review L3: `decide` doesn't compare the date the approver saw);
+   - automatic PENDING_VERIFY reconciliation with the provider, if the owner wants it.
+6. **Review lows:**
+   - a PNG-only Instagram carousel has no room to add JPEGs (`release-panel.tsx` counts unusable pictures);
+   - Quality runs `productsAtLinks` once per post;
+   - the dialog close X is 24 px on touch (`components/ui/dialog.tsx:27`);
+   - the closed assistant `<aside>` stays in the DOM with `role=dialog` on phone.
+7. **`e2e-1203` branch (web `workflow-states.spec.ts`, server seed and unseed):**
+   - update the stage pills, which now read "Writing drafts" and "Checking drafts";
+   - add a database-host guard like `seed-story`'s;
+   - then merge.
+8. **`calendar.spec.ts:249`, Month fills the page:** fails at 1280×720 and on 6-week months at 1440×900. It also fails at 5447581, so it isn't from today. Fix the layout, or revisit the limits.
+9. **Earlier follow-ups:**
+   - a bare own domain without https is refused;
+   - `POST_LINK` is quadratic;
+   - Radix Popover for the bell;
+   - compact month cards at 1280;
+   - the bug 8 layout jump;
+   - mobile's copy of `shared/` is stale.
+
+**Gotchas learned today:**
+- Worktrees share `node_modules` through junctions, so `prisma generate` in one changes the client for all. It fails with EPERM while a dev server holds the engine DLL: stop 3101, generate, restart.
+- `next build` in a junction worktree writes a stray `Social Media Agent/apps/*/node_modules` folder inside the worktree. Never `git add -A` there.
