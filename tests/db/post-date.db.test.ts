@@ -82,7 +82,7 @@ async function setDate(id: string, from: Date | null, to: Date | null | string, 
 
 async function post(status: ContentStatus, opts: { scheduledFor?: Date | null; approved?: boolean; title?: string } = {}) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: opts.title ?? `TEST ${status}`, channel: "FACEBOOK_POST", status, scheduledFor: opts.scheduledFor ?? null } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: users.editor!, body: { hook: "", caption: "Oak.", hashtags: [] } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: users.editor!, body: { hook: "", caption: "Oak.", hashtags: [], photoKeys: [`${ws}/${brand}/oak.jpg`] } } });
   if (opts.approved) {
     await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: users.approver!, packageHash: packageHash(item, version) } });
   }
@@ -91,7 +91,7 @@ async function post(status: ContentStatus, opts: { scheduledFor?: Date | null; a
 /** An approved post booked through the real schedule path, far in the future. */
 async function booked(at = future(400)) {
   const id = await post("APPROVED", { approved: true, scheduledFor: at });
-  const a = await schedulePublication({ workspaceId: ws, brandId: brand, userId: users.approver!, itemId: id, version: 1, connectionId: conn, imageUrl: "https://img.test/a.jpg", runAt: at });
+  const a = await schedulePublication({ workspaceId: ws, brandId: brand, userId: users.approver!, itemId: id, version: 1, connectionId: conn, mediaKeys: [`${ws}/${brand}/oak.jpg`], runAt: at });
   return { id, attemptId: a.id, at };
 }
 const stored = async (id: string) => (await prisma.contentItem.findUniqueOrThrow({ where: { id }, select: { scheduledFor: true, status: true } }));
