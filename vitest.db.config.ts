@@ -28,7 +28,25 @@ export default defineConfig({
     setupFiles: url ? ["tests/db/reset.ts"] : [],
     // Set before Prisma reads .env, which never overrides a variable that is already set.
     // OPENAI_API_KEY empty: Prisma loads .env, which holds the real key, so without this a test could reach OpenAI.
-    env: url ? { DATABASE_URL: url, DATABASE_URL_UNPOOLED: url, OPENAI_API_KEY: "" } : {},
+    // Dummy storage and secret keys: the code under test needs them set (credentials need a 32-byte key), and setting
+    // them here keeps .env's real ones out, so only TEST_DATABASE_URL has to be given. Storage points nowhere.
+    env: url
+      ? {
+          DATABASE_URL: url,
+          DATABASE_URL_UNPOOLED: url,
+          OPENAI_API_KEY: "",
+          CREDENTIALS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+          CREDENTIALS_KEY_VERSION: "1",
+          STORAGE_ACCESS_KEY_ID: "test",
+          STORAGE_SECRET_ACCESS_KEY: "test",
+          STORAGE_ENDPOINT: "http://127.0.0.1:9",
+          STORAGE_REGION: "us-east-1",
+          STORAGE_BUCKET: "media",
+          AUTH_SECRET: "test-auth-secret-not-real-0123456789",
+          CRON_SECRET: "test-cron-secret",
+          OAUTH_STATE_SECRET: "test-oauth-state-secret",
+        }
+      : {},
   },
   resolve: {
     alias: {
