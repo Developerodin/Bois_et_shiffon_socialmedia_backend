@@ -15,6 +15,7 @@ import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workfl
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
+import { parsePostingSlots } from "@/shared";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
 // importing this file (which would load the agent registry before this agent is defined).
@@ -82,6 +83,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const now = new Date();
     // Days and the 09:00 slots are the brand's (its zone, else UTC): a workflow's start day begins at brand-local midnight.
     const timeZone = await brandTimeZone(scope);
+    // The brand's preferred posting days and time (Settings), else each channel's usual days at 09:00.
+    const prefs = parsePostingSlots((await prisma.brandProfile.findFirst({ where: scope, select: { postingSlots: true } }))?.postingSlots);
     // Tomorrow (a campaign over before then gets no posts and costs no AI), or a workflow's later start; 30 days on.
     const schedule = wf?.input.schedule;
     const from = new Date(Math.max(now.getTime() + DAY, schedule ? dayStart(schedule.from, timeZone).getTime() : 0));
@@ -243,15 +246,15 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       // A campaign's posts (a standing priority's too) go no earlier than its start.
       const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime())) : from;
       let when = campaign?.endsAt
-        ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone)
-        : nextSlot(channel, start, taken, 30, undefined, timeZone);
+        ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone, prefs)
+        : nextSlot(channel, start, taken, 30, undefined, timeZone, prefs);
       if (campaign && !when) {
         // An undated campaign post is AI spent on a post nobody scheduled: drop it, its need goes back (an idea's
         // post stays, unlinked, on today's path).
         await ctx.log("WARN", `No free slot for ${campaign.name}`);
         campaign = undefined;
         if (!p.opportunityId) continue;
-        when = nextSlot(channel, from, taken, 30, undefined, timeZone);
+        when = nextSlot(channel, from, taken, 30, undefined, timeZone, prefs);
       }
       if (campaign) needs.set(campaign.id, needs.get(campaign.id)! - 1);
       if (!when) unscheduled++;

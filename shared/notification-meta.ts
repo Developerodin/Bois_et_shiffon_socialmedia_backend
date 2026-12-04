@@ -38,6 +38,8 @@ const TASK_CATEGORY: Record<string, NotificationCategory> = {
 /** A workflow event's category and action label. Drafts waiting for approval need action; finished with none waiting is success. */
 function workflowMeta(event: WorkflowNoticeEvent, count: number): { category: NotificationCategory; label: string } {
   switch (event) {
+    case "started":
+      return { category: "activity", label: "View workflow" };
     case "ideas":
       return { category: "action", label: "Review ideas" };
     case "plan":

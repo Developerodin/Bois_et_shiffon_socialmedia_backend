@@ -9,7 +9,7 @@ import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/wor
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
 import { zoneToday } from "@/server/data/sources";
-import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
+import { notifyWorkflowCancelled, notifyWorkflowSettled, notifyWorkflowStarted } from "@/server/notifications/workflow";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
@@ -310,6 +310,7 @@ export async function startWorkflow(scope: Scope, userId: string | undefined, ra
     await prisma.contentWorkflow.delete({ where: { id: row.id } }).catch(() => null);
     throw e;
   }
+  await notifyWorkflowStarted(scope, row.id, userId);
   return { workflow: await workflowStatus(scope, row.id), repeated: false };
 }
 

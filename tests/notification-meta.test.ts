@@ -20,6 +20,7 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["ads alert", { kind: "AD_ALERT", count: 1, taskId: null, workflow: null, alert: {} }, "info", { label: "View insights", href: "/performance?tab=ads" }],
   ["SEO alert on one page", { kind: "SEO_ALERT", count: 1, taskId: null, workflow: null, alert: { seoUrl: "https://s.test/a b" } }, "info", { label: "View insights", href: "/performance/url?u=https%3A%2F%2Fs.test%2Fa%20b" }],
   ["SEO alerts grouped", { kind: "SEO_ALERT", count: 2, taskId: null, workflow: null, alert: { seoUrl: "https://s.test/a" } }, "info", { label: "View insights", href: "/performance?tab=search" }],
+  ["workflow started", flow("started"), "activity", { label: "View workflow", href: wf }],
   ["ideas ready", flow("ideas"), "action", { label: "Review ideas", href: wf }],
   ["plan ready", flow("plan"), "action", { label: "Review plan", href: wf }],
   ["briefs ready", flow("briefs"), "action", { label: "Review briefs", href: wf }],

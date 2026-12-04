@@ -294,6 +294,9 @@ model BrandProfile {
   catalogSync     Json?
   /// IANA zone every campaign time is entered and shown in (server/content/offer-checks.ts zonedInstant/wallTime)
   timeZone        String?
+  /// Preferred posting days and time for the Planner's slots, in the brand zone: { days: [0..6, 0 = Sunday], time: "HH:MM" }
+  /// (shared/posting-slots.ts); null = each channel's usual days at 09:00 (server/content/calendar.ts)
+  postingSlots    Json?
   /// The Shopify blog articles go to (server/blog/shopify-articles.ts); null = the store's first blog
   shopifyBlogId   String?
   /// The next quote's number for this brand ("Q-0042"); taken and bumped in the quote's create transaction

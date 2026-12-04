@@ -8,7 +8,8 @@ import type { WorkflowNoticeEvent, WorkflowStage, WorkflowView } from "@/shared"
 /**
  * WORKFLOW notices: written when a content workflow reaches a state a person should hear about, from the workflow's
  * real state after a stage run has ended (the engine), a "brief" start that waits for approval at once, or a cancel.
- * Never from a read: polling the workflow writes nothing. A start is no notice (the header's activity shows it).
+ * Never from a read: polling the workflow writes nothing. A start is told once (notifyWorkflowStarted) to the others
+ * who can approve its stages; its starter sees it in the dialog and the header's activity.
  *
  * Dedupe: `WORKFLOW:<userId>:<workflowId>:<event>:<episode>`, unique like every notice's key, written with
  * skipDuplicates. The episode is the workflow's newest run: two runs ending at once (a Creator round and a Quality
@@ -31,7 +32,7 @@ const GATES = { REVIEW_IDEAS: "ideas", REVIEW_PLAN: "plan", REVIEW_BRIEFS: "brie
  * A function, not a constant: read when a notice is written, so a module that mocks the permissions can still load this.
  */
 const actingKeys = (event: WorkflowNoticeEvent): readonly PermissionKey[] | null =>
-  event === "ideas" || event === "plan" || event === "briefs" ? [...WORKFLOW_NOTICE_KEYS, "agents.run"]
+  event === "started" || event === "ideas" || event === "plan" || event === "briefs" ? [...WORKFLOW_NOTICE_KEYS, "agents.run"]
   : event === "drafts" || event === "blocked" ? [...WORKFLOW_NOTICE_KEYS, "content.approve"]
   : null;
 
@@ -118,6 +119,20 @@ export async function notifyWorkflowSettled(scope: Scope, workflowId: string): P
     const newest = await prisma.agentRun.findFirst({ where: { workflowId, brandId: scope.brandId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
     const to = await recipients(scope, notice.event, wf.createdByUserId);
     await write(scope, workflowId, to, data, `${notice.event}:${newest?.id ?? "none"}`);
+  } catch (e) {
+    console.warn("[notifications] couldn't write a workflow notice:", e instanceof Error ? e.message : e);
+  }
+}
+
+/**
+ * A workflow just started (its first stage paid for and queued), told once to the people who can approve its stages
+ * (agents.run, with the bell's read keys) other than whoever started it (`actorId`, shown as who did), so a team hears
+ * that agents are at work before the first review arrives. Called by startWorkflow. Never throws.
+ */
+export async function notifyWorkflowStarted(scope: Scope, workflowId: string, actorId?: string): Promise<void> {
+  try {
+    const to = await recipients(scope, "started", null, actorId);
+    await write(scope, workflowId, to, { event: "started", count: 0 }, "started", actorId);
   } catch (e) {
     console.warn("[notifications] couldn't write a workflow notice:", e instanceof Error ? e.message : e);
   }
