@@ -1441,7 +1441,7 @@ const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META
 
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone, removals] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1450,10 +1450,11 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
+    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true, websiteUrl: true } }),
     // Pictures taken off the draft (saveDraft), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.photo.removed" }, orderBy: { createdAt: "desc" }, take: 20 }),
   ]);
+  const brandZone = brandProfile?.timeZone ?? null;
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
   // longer than 10 min (a slow reel polls its container for up to ~28 min), so this can catch one still running: its
@@ -1532,8 +1533,19 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     textLimit: TEXT_LIMIT[item.channel],
     youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : "This post has no YouTube settings. Edit it first.") : null,
   });
+  // The text exactly as the publisher sends it (executePublication's payload, publishers.ts): the drawer previews this,
+  // so what is approved reads as what goes out. A Pin's title, description and link are cut as Pinterest's publisher
+  // cuts them (100 / 500). Null without a draft.
+  const sentText = latest ? postText(body) : null;
+  const pin = req.provider === "PINTEREST";
+  const posted = sentText === null
+    ? null
+    : pin
+      ? { text: sentText.slice(0, 500), title: (body.pinTitle || body.hook || item.title).slice(0, 100), link: pinDestination(body.pinLink, brandProfile?.websiteUrl) }
+      : { text: sentText };
   return {
     readiness,
+    posted,
     latestVersion: latest?.version ?? null,
     // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
     latestPackageHash: latest ? packageHash(item, latest) : null,

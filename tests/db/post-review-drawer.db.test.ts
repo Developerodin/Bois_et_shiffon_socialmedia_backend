@@ -13,6 +13,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { GET as read, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { packageHash } from "@/server/services/publishing";
 import type { Readiness } from "@/server/services/publish-readiness";
+import { postText } from "@/server/content/post-text";
 
 /**
  * The post review drawer's server side, on a real database: the post view's publishing readiness (worded exactly as
@@ -64,7 +65,7 @@ async function approved(channel: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST", photoK
 const params = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) as never });
 const url = (id: string) => `http://x/api/v1/workspaces/${ws}/brands/${brand}/content/${id}`;
 const post = (id: string, payload: object) => act(new Request(url(id), { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } }), params(id));
-const view = async (id: string) => (await (await read(new Request(url(id)), params(id))).json()) as { readiness: Readiness; approvalValid: boolean; photoRemovals?: { by: string; picture: number; from: number; to: number; at: string }[] };
+const view = async (id: string) => (await (await read(new Request(url(id)), params(id))).json()) as { readiness: Readiness; approvalValid: boolean; photoRemovals?: { by: string; pictures: number[]; from: number; to: number; at: string }[]; posted: { text: string; title?: string; link?: string | null } | null };
 const publish = (id: string, version: number, mediaKeys: string[]) => post(id, { action: "publish", version, connectionId: conn, mediaKeys });
 const title = async (res: Response) => ((await res.json()) as { title?: string }).title;
 
@@ -128,5 +129,21 @@ describe("removing a picture from the drawer", () => {
     const id = await approved("INSTAGRAM_CAROUSEL", [key(1)]);
     expect((await remove(id, 1, [key(1), key(2)])).status).toBe(200);
     expect((await view(id)).photoRemovals).toEqual([]);
+  });
+});
+
+describe("the posted text on the post view", () => {
+  it("is the publisher's text: caption then hashtags", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1), key(2)]);
+    expect((await view(id)).posted).toEqual({ text: postText(body) });
+    expect(postText(body)).toBe(["Oak table.", "#oak"].join(String.fromCharCode(10, 10)));
+  });
+  it("a Pin's title and description are cut as Pinterest's publisher cuts them, with its link", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST pin", channel: "PINTEREST_PIN", status: "APPROVED" } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, caption: "d".repeat(600), hashtags: [], pinTitle: "t".repeat(150), pinLink: "https://shop.example/oak", photoKeys: [key(1)] } } });
+    const { posted } = await view(item.id);
+    expect(posted?.title).toHaveLength(100);
+    expect(posted?.text).toHaveLength(500);
+    expect(posted?.link).toBe("https://shop.example/oak");
   });
 });
