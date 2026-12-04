@@ -57,3 +57,20 @@ describe("nextSlot in the brand's zone", () => {
     expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-11-29T16:00:00Z"), "Asia/Kolkata")?.toISOString()).toBe("2026-11-29T14:00:00.000Z");
   });
 });
+
+describe("nextSlot with the brand's preferred posting days and time", () => {
+  const prefs = { days: [0], time: "18:30" }; // Sundays at 18:30
+  it("dates on the preferred days at the preferred brand-local time, whatever the channel's usual days", () => {
+    // 2026-12-01 is a Tuesday: the next Sunday is 2026-12-06; 18:30 in Paris (UTC+1) is 17:30 UTC.
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, undefined, "Europe/Paris", prefs)?.toISOString()).toBe("2026-12-06T17:30:00.000Z");
+    expect(nextSlot("PINTEREST_PIN", new Date("2026-12-01T00:00:00Z"), new Set(), 30, undefined, "UTC", prefs)?.toISOString()).toBe("2026-12-06T18:30:00.000Z");
+  });
+  it("still skips a taken day and leaves a never-dated channel undated", () => {
+    const taken = new Set([takenKey("INSTAGRAM_POST", new Date("2026-12-06T12:00:00Z"))]);
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), taken, 30, undefined, "UTC", prefs)?.toISOString()).toBe("2026-12-13T18:30:00.000Z");
+    expect(nextSlot("YOUTUBE_VIDEO", new Date("2026-12-01T00:00:00Z"), new Set(), 30, undefined, "UTC", prefs)).toBeNull();
+  });
+  it("uses the preferred time in a campaign window", () => {
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, new Date("2026-12-10T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-01T18:30:00.000Z");
+  });
+});

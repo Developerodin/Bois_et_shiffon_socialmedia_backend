@@ -5,6 +5,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 vi.mock("@/server/services/subscriptions", async (orig) => ({ ...(await orig<object>()), requirePlan: vi.fn(async () => {}) }));
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/route";
 import { plannerAgent } from "@/server/agents/definitions/planner";
@@ -84,5 +85,16 @@ describe("channel variants from one idea", () => {
     await plannerAgent.run(ctx(), { chain: true, workflowId: id });
     const posts = await postsOf(id);
     expect(posts.map((p) => p.channel)).toEqual(["FACEBOOK_POST", "INSTAGRAM_POST", "PINTEREST_PIN"]);
+  });
+
+  it("dates the variants on the brand's preferred posting days and time", async () => {
+    await prisma.brandProfile.upsert({ where: { brandId: brand }, create: { workspaceId: ws, brandId: brand, postingSlots: { days: [0], time: "18:30" } }, update: { postingSlots: { days: [0], time: "18:30" } } });
+    const id = await workflow();
+    await plannerAgent.run(ctx(), { chain: true, workflowId: id });
+    const posts = await postsOf(id);
+    expect(posts).toHaveLength(3);
+    // No zone set: UTC. Every post on a Sunday at 18:30, whatever its channel's usual days.
+    for (const p of posts) expect([p.scheduledFor!.getUTCDay(), p.scheduledFor!.toISOString().slice(11, 16)]).toEqual([0, "18:30"]);
+    await prisma.brandProfile.update({ where: { brandId: brand }, data: { postingSlots: Prisma.DbNull } });
   });
 });
