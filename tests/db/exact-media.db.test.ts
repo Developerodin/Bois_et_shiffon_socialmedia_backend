@@ -219,15 +219,15 @@ describe("no more pictures than the channel posts", () => {
   it("approving a draft with more pictures than the channel posts is refused; a reel with a cover approves", async () => {
     who.userId = approver.id;
     const over = await awaiting("INSTAGRAM_POST", [pic(), pic()]);
-    expect(await problem(await post(over, { action: "decide", version: 1, verdict: "APPROVED", noAutoPublish: true }))).toMatchObject({ status: 409, code: "media.tooMany" });
+    expect(await problem(await post(over, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true }))).toMatchObject({ status: 409, code: "media.tooMany" });
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: over } })).status).toBe("AWAITING_APPROVAL");
     // Too few is left to scheduling: pictures can be added after approval.
     const none = await awaiting("INSTAGRAM_CAROUSEL", [pic()]);
-    expect((await post(none, { action: "decide", version: 1, verdict: "APPROVED", noAutoPublish: true })).status).toBe(200);
+    expect((await post(none, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true })).status).toBe(200);
     const clip = `${ws}/${brand}/clip-${++n}.mp4`;
     await prisma.mediaUpload.create({ data: { workspaceId: ws, brandId: brand, key: clip, kind: "reel", status: "VERIFIED", bytes: 1000, createdBy: editor.id } });
     const reel = await awaiting("INSTAGRAM_REEL", [pic()], { videoKey: clip, script: ["One", "Two"] });
-    expect((await post(reel, { action: "decide", version: 1, verdict: "APPROVED", noAutoPublish: true })).status).toBe(200);
+    expect((await post(reel, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true })).status).toBe(200);
   });
 });
 

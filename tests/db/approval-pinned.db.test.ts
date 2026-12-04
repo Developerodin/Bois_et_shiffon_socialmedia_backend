@@ -65,7 +65,7 @@ async function send(id: string, body: object) {
   }), params(id));
   return { status: res.status, body: (await res.json()) as { title?: string; code?: string } };
 }
-const decideAs = (id: string, version: number, extra: object = {}) => send(id, { action: "decide", version, verdict: "APPROVED", ...extra });
+const decideAs = (id: string, version: number, extra: object = {}) => send(id, { action: "decide", version, verdict: "APPROVED", seenScheduledFor: null, ...extra });
 
 /** A TEST post with v1 by the editor and a passing check; `approved`: an approval of v1 too. */
 async function post(status: ContentStatus, opts: { approved?: boolean; channel?: ContentChannel; title?: string } = {}) {

@@ -105,7 +105,7 @@ async function passAndApprove(id: string, version: number) {
   await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "PASS", results: [] } });
   await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
   who.userId = approver.id;
-  const res = await post(id, { action: "decide", version, verdict: "APPROVED", noAutoPublish: true });
+  const res = await post(id, { action: "decide", version, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true });
   expect(res.status, JSON.stringify(await res.clone().json())).toBe(200);
 }
 
@@ -122,7 +122,7 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     expect(startAgentRun).toHaveBeenCalledWith({ workspaceId: ws, brandId: brand, agentKey: "quality", trigger: "event", input: { itemId: id, version: 2 } });
     // No approval before Quality has passed, and the old one doesn't publish the new video.
     who.userId = approver.id;
-    expect((await problem(await post(id, { action: "decide", version: 2, verdict: "APPROVED" }))).title).toBe("This post isn't waiting for approval");
+    expect((await problem(await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null }))).title).toBe("This post isn't waiting for approval");
     expect((await problem(await publish(id, 1))).title).toBe("A newer draft exists. It needs approval first.");
     expect((await problem(await publish(id, 2))).title).toBe("Only an approved version can be published");
 
@@ -386,10 +386,10 @@ describe("a rewrite of a reel with a video (owner's call: keep the video or choo
     const state = await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["content.approve"]), approver.id);
     expect(state).toMatchObject({ hasVideo: true, videoCarried: true });
 
-    const refused = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true });
+    const refused = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true });
     expect(refused.status).toBe(409);
     expect((await problem(refused)).code).toBe("approval.keepVideo");
-    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, keepVideo: true });
+    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true, keepVideo: true });
     expect(ok.status, JSON.stringify(await ok.clone().json())).toBe(200);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { entityId: id, action: "content.approved" } });
     expect(audit.metadata).toMatchObject({ version: 2, keepVideo: true });
@@ -408,14 +408,14 @@ describe("a rewrite of a reel with a video (owner's call: keep the video or choo
 
     // Ticked while v1 was shown: the server refuses it for v2, whatever version number is sent.
     for (const version of [1, 2]) {
-      const stale = await post(id, { action: "decide", version, verdict: "APPROVED", noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v1) });
+      const stale = await post(id, { action: "decide", version, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v1) });
       expect(stale.status).toBe(409);
       expect((await problem(stale)).code).toBe("approval.stale");
     }
     // Pinned to v2, it still needs its own "keep this video".
-    const unkept = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, packageHash: packageHash(item, v2) });
+    const unkept = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true, packageHash: packageHash(item, v2) });
     expect((await problem(unkept)).code).toBe("approval.keepVideo");
-    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v2) });
+    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v2) });
     expect(ok.status, JSON.stringify(await ok.clone().json())).toBe(200);
   });
 

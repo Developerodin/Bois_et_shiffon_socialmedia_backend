@@ -48,8 +48,8 @@ const item = (status: string, over: object = {}) => ({ id: "i1", ...scope, chann
 const approval = (over: object = {}) => ({ id: "d1", verdict: "APPROVED", contentVersionId: "v2", packageHash: packageHash({ id: "i1", channel: "INSTAGRAM_POST" }, latest), productOverride: null, ...over });
 const product = (id: string, name: string, state: string) => ({ id, row: state === "gone" ? null : { id }, group: [], name, state });
 const campaigns = (...rows: object[]) => db.brand.findFirst.mockResolvedValue({ profile: { timeZone: TZ }, campaigns: rows });
-const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Fine, it ran", override: true, byClient: false });
-const approve = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", byClient: false });
+const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Fine, it ran", override: true, seenScheduledFor: null, byClient: false });
+const approve = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", seenScheduledFor: null, byClient: false });
 const schedule = (runAt: Date) => schedulePublication({ ...scope, userId: "boss", itemId: "i1", version: 2, connectionId: "conn", mediaKeys: ["w1/b1/a.jpg"], runAt });
 
 beforeEach(() => {

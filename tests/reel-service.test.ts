@@ -78,15 +78,22 @@ describe("sendReel", () => {
     expect(m.decide).toHaveBeenCalledTimes(1);
   });
 
-  it("reel approval by a client is marked as client", async () => {
+  it("reel approval by a client is marked as client, and passes the date the page showed on to decide (its token)", async () => {
+    const shown = new Date("2026-12-20T09:00:00.000Z");
     reel("AWAITING_APPROVAL");
-    await sendReel({ ...scope, clientReviewer: true }, "i1", 3);
+    await sendReel({ ...scope, clientReviewer: true }, "i1", 3, shown);
+    reel("AWAITING_APPROVAL");
+    await sendReel(scope, "i1", 3, null);
+    expect(m.decide.mock.calls.map((c) => c[0])).toEqual([
+      { workspaceId: "w1", brandId: "b1", userId: "u1", itemId: "i1", version: 3, verdict: "APPROVED", seenScheduledFor: shown, byClient: true },
+      { workspaceId: "w1", brandId: "b1", userId: "u1", itemId: "i1", version: 3, verdict: "APPROVED", seenScheduledFor: null, byClient: false },
+    ]);
+  });
+
+  it("without the date shown, the approval is left to decide to refuse: no token is made up from the post's own date", async () => {
     reel("AWAITING_APPROVAL");
     await sendReel(scope, "i1", 3);
-    expect(m.decide.mock.calls.map((c) => c[0])).toEqual([
-      { workspaceId: "w1", brandId: "b1", userId: "u1", itemId: "i1", version: 3, verdict: "APPROVED", byClient: true },
-      { workspaceId: "w1", brandId: "b1", userId: "u1", itemId: "i1", version: 3, verdict: "APPROVED", byClient: false },
-    ]);
+    expect(m.decide.mock.calls[0]![0]).toHaveProperty("seenScheduledFor", undefined);
   });
 
   it("names the download after the first 8 characters of the reel id", async () => {
