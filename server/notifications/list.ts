@@ -64,10 +64,10 @@ const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al.
  * The person's unread notices in the workspace as `n`, with the columns the visibility rule and the group pick read.
  * Fenced (OFFSET 0) so the planner reads them through the (userId, workspaceId, readAt) index before any join or
  * LIMIT: without it, the LIMIT over the join made countUnread seq-scan Notification on every bell poll (38 ms at 1M
- * rows, 0 unread).
+ * rows, 0 unread). `withData`: the bell groups also read each notice's data, for what they count (GROUP_KEY); the badge count doesn't.
  */
-const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
-        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt", data FROM "Notification"
+const unreadRows = (userId: string, workspaceId: string, withData = false) => Prisma.sql`(
+        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt"${withData ? Prisma.sql`, data` : Prisma.empty} FROM "Notification"
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
 
@@ -103,7 +103,7 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id,
         (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY})
           + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
-      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
+      FROM ${unreadRows(userId, workspaceId, true)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
       ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC
     ) g JOIN "Notification" n ON n.id = g.id LEFT JOIN "Task" t ON t.id = n."taskId" LEFT JOIN "User" a ON a.id = n."actorId" ${ALERT}

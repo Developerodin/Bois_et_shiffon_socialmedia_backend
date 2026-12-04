@@ -104,7 +104,8 @@ describe("notification API", () => {
     const where = /FROM "Notification" n LEFT JOIN "Task" t ON t\.id = n\."taskId"[\s\S]*LEFT JOIN "AdAlert" al ON al\.id = n\."adAlertId" AND al\."brandId" = n\."brandId"[\s\S]*n\."userId" = \? AND n\."workspaceId" = \? AND TRUE/;
     // The groups pick one id per group from the fenced unread rows, visibility checked there, then join for those ids.
     // WORKFLOW notices group per workflow too (workflowId is NULL for every other kind).
-    expect(groups).toMatch(/DISTINCT ON \(n\.kind, n\."brandId", n\."workflowId"\) n\.id, \(count\(\*\) OVER \(PARTITION BY n\.kind, n\."brandId", n\."workflowId"\)\)/);
+    // One row per kind, business and workflow, counting distinct keys in it (a channel, a post, else each notice).
+    expect(groups).toMatch(/DISTINCT ON \(n\.kind, n\."brandId", n\."workflowId"\) n\.id,\s+\(dense_rank\(\) OVER \(PARTITION BY n\.kind, n\."brandId", n\."workflowId" ORDER BY/);
     expect(groups).toMatch(/"readAt" IS NULL OFFSET 0\s*\) n LEFT JOIN "Task" t ON t\.id = n\."taskId"\s*WHERE n\."userId" = \? AND n\."workspaceId" = \? AND TRUE/);
     expect(groups).toMatch(/\) g JOIN "Notification" n ON n\.id = g\.id LEFT JOIN "Task" t ON t\.id = n\."taskId"[\s\S]*LEFT JOIN "AdAlert" al ON al\.id = n\."adAlertId" AND al\."brandId" = n\."brandId"/);
     expect(list).toMatch(/n\."readAt" IS NOT NULL/);
