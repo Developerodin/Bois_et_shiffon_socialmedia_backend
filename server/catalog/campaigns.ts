@@ -5,8 +5,10 @@ import { campaignKind, wallTime, WallTimeError, zonedInstant } from "@/server/co
 type Scope = { workspaceId: string; brandId: string };
 type Db = Pick<PrismaClient, "brand"> | Prisma.TransactionClient;
 
+import { DEFAULT_TIME_ZONE } from "@/server/brand-zone";
+
 /** The zone used when a brand never set one (campaigns can't be saved without one, so only campaign-less brands). */
-export const DEFAULT_TIME_ZONE = "UTC";
+export { DEFAULT_TIME_ZONE };
 
 /**
  * campaignsById(db, scope, ids) → the brand's campaigns among `ids` (archived included; another brand's id is

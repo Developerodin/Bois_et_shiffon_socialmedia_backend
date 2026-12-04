@@ -50,6 +50,7 @@ beforeEach(() => {
     where.campaignId ? counted : where.opportunityId ? done : existing,
   );
   planning.mockResolvedValue({ campaigns: [campaign()], timeZone: "Europe/Paris" });
+  db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" } as never);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -65,7 +66,7 @@ describe("Planner and campaigns", () => {
       expect(p.scheduledFor!.getTime()).toBeGreaterThanOrEqual(campaign().startsAt.getTime());
       expect(p.scheduledFor!.getTime()).toBeLessThan(campaign().endsAt.getTime());
     }
-    expect(posts[0]!.scheduledFor!.toISOString()).toBe("2026-11-27T09:00:00.000Z"); // a Friday, any weekday inside a window
+    expect(posts[0]!.scheduledFor!.toISOString()).toBe("2026-11-27T08:00:00.000Z"); // a Friday 09:00 Paris, any weekday inside a window
     const prompt = String(ai.mock.calls[0]![0].prompt);
     expect(prompt).toContain('"name":"Black Friday","starts":"2026-11-27 08:00","ends":"2026-11-30 20:00","products":["Product p1"]');
     expect(prompt).toContain('"posts":2');
@@ -118,7 +119,7 @@ describe("Planner and campaigns", () => {
     planning.mockResolvedValue({ campaigns: [campaign({ endsAt: null, offer: null, discountPercent: null, startsAt: new Date("2026-01-01T00:00:00Z") })], timeZone: "Europe/Paris" });
     ai = vi.fn(async () => ({ posts: [post({ channel: "INSTAGRAM_CAROUSEL" })] }));
     await plannerAgent.run(ctx(), {});
-    expect(created()[0]!.scheduledFor!.toISOString()).toBe("2026-11-11T09:00:00.000Z"); // the first Wednesday from tomorrow
+    expect(created()[0]!.scheduledFor!.toISOString()).toBe("2026-11-11T08:00:00.000Z"); // the first Wednesday from tomorrow, 09:00 Paris
 
     vi.clearAllMocks();
     db.contentItem.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => (where.campaignId ? [] : where.opportunityId ? [] : existing));

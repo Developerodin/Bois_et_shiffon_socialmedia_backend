@@ -61,9 +61,10 @@ export const scoutAgent: AgentDefinition = {
     const knowledge = await brandKnowledge(brand.workspaceId, brand.brandId);
     const recent = await prisma.opportunity.findMany({ where: { brandId: brand.brandId }, select: { title: true, status: true }, orderBy: { createdAt: "desc" }, take: 40 });
     const now = new Date();
-    const today = now.toISOString().slice(0, 10);
     // The live and upcoming offers over the scout's 6 weeks: the only offers that exist (besides compare-at prices).
     const { campaigns, timeZone } = await campaignsForPlanning(prisma, brand, now, new Date(now.getTime() + 42 * 86_400_000));
+    // The brand-local day (its zone, else UTC).
+    const today = wallTime(now, timeZone).slice(0, 10);
     const offers = campaigns
       .filter((c) => offerState(c, now) === "live" || offerState(c, now) === "upcoming")
       .map((c) => ({ name: c.name, offer: c.offer, discountPercent: c.discountPercent, starts: wallTime(c.startsAt, timeZone), ends: wallTime(c.endsAt!, timeZone) }));

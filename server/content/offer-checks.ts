@@ -87,6 +87,21 @@ export function zonedInstant(local: string, timeZone: string): Date {
   return new Date(candidates[0]!);
 }
 
+/**
+ * dayStart("2026-03-29", zone) → the first instant of that day in the zone: midnight, or the first real hour when
+ * midnight falls in a spring-forward gap. (post-date.ts dayBounds has the same rule inline.)
+ */
+export function dayStart(day: string, timeZone: string): Date {
+  for (const hm of ["00:00", "01:00"]) {
+    try {
+      return zonedInstant(`${day}T${hm}`, timeZone);
+    } catch (e) {
+      if (!(e instanceof WallTimeError)) throw e;
+    }
+  }
+  return zonedInstant(`${day}T02:00`, timeZone);
+}
+
 // ---------- Campaign kinds and offer state ----------
 
 /** offer (has terms) / campaign (dated, no terms) / priority (no end, no terms). */

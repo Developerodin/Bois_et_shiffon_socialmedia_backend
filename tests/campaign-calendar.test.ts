@@ -28,3 +28,32 @@ describe("nextSlot with a campaign window (until)", () => {
     expect(nextSlot("INSTAGRAM_POST", from, new Set())?.toISOString()).toBe("2026-12-01T09:00:00.000Z"); // Tuesday
   });
 });
+
+describe("nextSlot in the brand's zone", () => {
+  it("gives 09:00 brand-local on the brand-local cadence day", () => {
+    // Monday 2026-11-30 20:00 UTC is already Tuesday 01:30 in Kolkata: Tuesday is an INSTAGRAM_POST day there.
+    const from = new Date("2026-11-30T20:00:00Z");
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, undefined, "Asia/Kolkata")?.toISOString()).toBe("2026-12-01T03:30:00.000Z");
+    // In UTC the same instant is Monday: the next Tuesday 09:00 UTC.
+    expect(nextSlot("INSTAGRAM_POST", from, new Set())?.toISOString()).toBe("2026-12-01T09:00:00.000Z");
+  });
+
+  it("follows the zone's offset across a DST change", () => {
+    // Paris: Tuesday 2026-03-24 09:00 is 08:00 UTC (CET); Tuesday 2026-03-31 09:00 is 07:00 UTC (CEST).
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-03-23T12:00:00Z"), new Set(), 30, undefined, "Europe/Paris")?.toISOString()).toBe("2026-03-24T08:00:00.000Z");
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-03-30T12:00:00Z"), new Set(), 30, undefined, "Europe/Paris")?.toISOString()).toBe("2026-03-31T07:00:00.000Z");
+  });
+
+  it("keys taken days by the brand-local day", () => {
+    const zone = "America/Los_Angeles";
+    // A post at Tuesday 2026-12-01 06:00 UTC is Monday 22:00 in Los Angeles: it takes Monday, not Tuesday.
+    const taken = new Set([takenKey("INSTAGRAM_POST", new Date("2026-12-01T06:00:00Z"), zone)]);
+    expect(taken.has("INSTAGRAM_POST:2026-11-30")).toBe(true);
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-11-30T20:00:00Z"), taken, 30, undefined, zone)?.toISOString()).toBe("2026-12-01T17:00:00.000Z");
+  });
+
+  it("keeps a campaign window's later-of 09:00 and from, brand-local", () => {
+    const from = new Date("2026-11-29T14:00:00Z"); // Sunday 19:30 in Kolkata
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-11-29T16:00:00Z"), "Asia/Kolkata")?.toISOString()).toBe("2026-11-29T14:00:00.000Z");
+  });
+});
