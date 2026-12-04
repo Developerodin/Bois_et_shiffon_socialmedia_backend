@@ -77,7 +77,7 @@ const Action = z.discriminatedUnion("action", [
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
   z.object({ action: z.literal("planBoard"), board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).nullable() }),
   // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
-  // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (dateZone).
+  // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),

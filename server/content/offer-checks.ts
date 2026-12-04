@@ -79,7 +79,7 @@ export function zonedInstant(local: string, timeZone: string): Date {
 
 /**
  * dayStart("2026-03-29", zone) → the first instant of that day in the zone: midnight, or the first real hour when
- * midnight falls in a spring-forward gap. (post-date.ts dayBounds has the same rule inline.)
+ * midnight falls in a spring-forward gap. post-date.ts dayBounds uses it for both ends of a day.
  */
 export function dayStart(day: string, timeZone: string): Date {
   for (const hm of ["00:00", "01:00"]) {

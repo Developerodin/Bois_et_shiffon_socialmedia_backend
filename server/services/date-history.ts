@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { PostDateSource, PostDateWarning } from "@/shared";
-import { resolveBrandZone } from "@/server/brand-zone";
+import { brandZone } from "@/server/brand-zone";
 
 /**
  * A post's planned-date history: one append-only AuditEvent per change (`content.date.set|clear|move`), read back by
@@ -11,15 +11,6 @@ import { resolveBrandZone } from "@/server/brand-zone";
 type Db = Prisma.TransactionClient | PrismaClient;
 
 export const sameInstant = (a: Date | null | undefined, b: Date | null | undefined) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
-
-/**
- * The zone a recorded change is shown in when the caller doesn't pass one: the brand's (resolveBrandZone: UTC when unset or
- * unusable; no browser zone, these writers have none). setPostDate passes its own.
- */
-async function brandDateZone(db: Db, scope: { workspaceId: string; brandId: string }) {
-  const brand = await db.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
-  return resolveBrandZone(brand?.timeZone).timeZone;
-}
 
 /**
  * Records one date change. `approverId`: the person whose approval holds now (the caller knows it, or null); they get a
@@ -46,7 +37,8 @@ export async function recordDateChange(db: Db, input: {
   dedupe?: string;
 }) {
   const op = input.op ?? (input.to ? "set" : "clear");
-  const timeZone = input.timeZone ?? (await brandDateZone(db, input));
+  // Shown in the brand's zone (UTC when unset or unusable; these writers have no browser zone) unless the caller passes it.
+  const timeZone = input.timeZone ?? (await brandZone(input, db)).timeZone;
   const row = await db.auditEvent.create({
     data: {
       workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: `content.date.${op}`, entityType: "ContentItem", entityId: input.item.id,
