@@ -3035,3 +3035,21 @@ Pre-merge lenses are running.
   - a failed workflow's banner and Next line don't offer Try again;
   - "All stages completed" can sit on stale counts.
 - The fix pass is running, then merge.
+
+**Owner answers to the Scout plan's questions (all 9, 2026-12-04 evening):**
+1. **Stale threshold:** 30 days.
+2. **ARCHIVED:** kept as a neutral state, and personalisation comes from decision patterns (see above).
+3. **Evergreen ideas:** NEEDS_REFRESH after 90 days.
+4. **Post-count preview: add one in the drawer.** The Plan button shows "N ideas × M channels = up to X posts", and the wizard keeps its review step.
+5. **Expired idea found again with a new window:** back to To review.
+6. **Embeddings:** not now. Word overlap first; measure missed duplicates later.
+7. **Bulk dismiss:** one optional shared reason.
+8. **Catalogue:** the daily Scout run gets it too.
+9. **NEEDS_REFRESH:** inside To review, with a "Needs a re-check" label and a "Keep as is" action. No separate tab.
+
+**Also decided:** a reworded repeat of a dismissed idea is shown with a warning.
+
+**Mapping for tomorrow:**
+- **`scout-lifecycle`:** add NEEDS_REFRESH to the `review` tab predicate and its count. Its current tabs have no refresh tab, so check.
+- **`scout-ideas`:** the "Needs a re-check" label and Keep as is; the shared optional dismiss reason in the bulk bar; the post-count preview on Plan (capped at the 5-idea limit).
+- **`scout-smart`:** EXPIRED found again with a future window → NEW; the catalogue in the daily run; personalisation.
