@@ -82,4 +82,30 @@ describe("Scout's save path", () => {
     expect(seen.prompt).toContain("Content coverage (counted from the brand's 1 planned and recently published posts");
     expect(seen.prompt).toContain("Underused channels: INSTAGRAM_CAROUSEL, INSTAGRAM_REEL, FACEBOOK_POST, PINTEREST_PIN, THREADS_POST.");
   });
+
+  it("found again by title: NEEDS_REFRESH back to NEW (audited), others keep their status, dismissed untouched", async () => {
+    const old = new Date("2026-01-01T00:00:00Z");
+    const base = { workspaceId: ws, brandId: brand, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND" as const, reason: "r", score: 60, evidenceAt: old };
+    const stale = await prisma.opportunity.create({ data: { ...base, dedupeKey: "velvet-cushions", title: "Velvet cushions", status: "NEEDS_REFRESH" } });
+    const snoozed = await prisma.opportunity.create({ data: { ...base, dedupeKey: "rattan-lamps", title: "Rattan lamps", status: "SNOOZED" } });
+    const gone = await prisma.opportunity.create({ data: { ...base, dedupeKey: "linen-throws", title: "Linen throws", status: "DISMISSED", dismissReason: "Not our style" } });
+    const seen: { prompt?: string } = {};
+    const ctx = {
+      runId: "run-2",
+      brand: { workspaceId: ws, brandId: brand, displayName: "Oak & Co", websiteUrl: null, locales: [] },
+      log: vi.fn(async () => {}),
+      ai: { generateObject: async ({ prompt }: { prompt: string }) => ((seen.prompt = prompt), { opportunities: [idea("Velvet cushions", { summary: "fresh" }), idea("Rattan lamps"), idea("Linen throws")] }) },
+    } as never;
+    const out = (await scoutAgent.run(ctx, {})) as Record<string, unknown>;
+    expect(out).toMatchObject({ created: 0, refreshed: 1, suppressed: 2 });
+    expect(seen.prompt).toContain('{"title":"Linen throws","status":"DISMISSED","dismissReason":"Not our style"}');
+
+    const [a, b, c] = await Promise.all([stale, snoozed, gone].map((o) => prisma.opportunity.findUniqueOrThrow({ where: { id: o.id } })));
+    expect(a).toMatchObject({ status: "NEW", summary: "fresh", statusByUserId: null });
+    expect(a!.evidenceAt.getTime()).toBeGreaterThan(old.getTime());
+    expect(await prisma.auditEvent.count({ where: { entityId: stale.id, action: "opportunity.new" } })).toBe(1);
+    expect(b).toMatchObject({ status: "SNOOZED", summary: "s" });
+    expect(b!.evidenceAt.getTime()).toBeGreaterThan(old.getTime());
+    expect(c).toMatchObject({ status: "DISMISSED", evidenceAt: old });
+  });
 });

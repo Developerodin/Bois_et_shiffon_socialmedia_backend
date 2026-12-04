@@ -162,7 +162,7 @@ export type Action =
   | { do: "merge"; of: Existing } // the same idea, open but not this run's to rewrite: add the new sources only
   | { do: "flag"; of: Existing }; // reads like a planned or dismissed idea, a post or a campaign: saved, noted as a possible repeat
 
-const OPEN = new Set(["NEW", "SHORTLISTED", "SNOOZED"]);
+const OPEN = new Set(["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH"]);
 
 /**
  * decide(new idea, existing things) → what to do with it, by the closest match (duplicates first, then the highest

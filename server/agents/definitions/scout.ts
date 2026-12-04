@@ -1,4 +1,4 @@
-import type { OpportunityStatus } from "@prisma/client";
+import type { OpportunityStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { NothingToDoError } from "@/server/agents/engine";
 import { CONTENT_PROMPT_VERSION, SCOUT_SYSTEM } from "@/server/agents/prompts/content";
@@ -73,7 +73,10 @@ export const scoutAgent: AgentDefinition = {
     const history = await scoutHistory(brand, now);
     // Past ideas and posts go in the prompt as data (JSON, one per line, bounded): their titles came from the model, the
     // web or people, and could carry instructions.
-    const ideaLines = history.ideas.slice(0, 40).map((r) => JSON.stringify({ title: r.title.slice(0, 160), status: r.status })).join("\n");
+    const ideaLines = history.ideas
+      .slice(0, 40)
+      .map((r) => JSON.stringify({ title: r.title.slice(0, 160), status: r.status, ...(r.status === "DISMISSED" && r.dismissReason ? { dismissReason: r.dismissReason.slice(0, 200) } : {}) }))
+      .join("\n");
     // The live and upcoming offers over the scout's 6 weeks: the only offers that exist (besides compare-at prices).
     const { campaigns, timeZone } = await campaignsForPlanning(prisma, brand, now, new Date(now.getTime() + 42 * 86_400_000));
     // The brand-local day (its zone, else UTC).
@@ -153,13 +156,25 @@ export const scoutAgent: AgentDefinition = {
       };
       const existing = await prisma.opportunity.findUnique({ where: { brandId_dedupeKey: { brandId: brand.brandId, dedupeKey: key } } });
       if (existing) {
-        if (existing.status === "NEW" && (!existing.workflowId || existing.workflowId === wf?.id)) {
-          // A workflow takes a NEW idea only when no other workflow has it; a plain run (the daily one) never rewrites a
-          // workflow's idea, which a person may be reviewing. Found again: its evidence is from this run.
-          await prisma.opportunity.update({ where: { id: existing.id }, data: { ...data, evidenceAt: new Date() } });
+        // Found again under the same title, guarded by the status read (a person may change it meanwhile):
+        // - NEW: refreshed, when this run may rewrite it (a workflow takes a NEW idea only when no other workflow has it;
+        //   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing);
+        // - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (audited as the lifecycle's moves are);
+        // - SHORTLISTED, SNOOZED, PLANNED, EXPIRED: evidenceAt only (EXPIRED stays until Scout gives dates);
+        // - DISMISSED: untouched.
+        // ponytail: EXPIRED found again with a new future window should go back to NEW; needs Scout to return dates.
+        const claimable = !existing.workflowId || existing.workflowId === wf?.id;
+        const guard = { id: existing.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: existing.status };
+        if (existing.status === "NEW" && claimable && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, evidenceAt: now } })).count) {
           refreshed++;
           if (o.decision === "HOLD") summary.needsVerification++;
-        } else skip(o.title, ideaRef(existing, wf?.id));
+        } else if (existing.status === "NEEDS_REFRESH" && (await reviveIdea(guard, claimable ? data : { sources: mergeSources(existing.sources, data.sources) }, now))) {
+          refreshed++;
+          if (o.decision === "HOLD") summary.needsVerification++;
+        } else {
+          if (existing.status !== "DISMISSED" && existing.status !== "NEW") await prisma.opportunity.updateMany({ where: guard, data: { evidenceAt: now } });
+          skip(o.title, ideaRef(existing, wf?.id));
+        }
         continue;
       }
       const action = decide({ title: o.title, angle: o.angle, summary: o.summary, channels: data.channels, productIds: data.productIds }, pool);
@@ -169,10 +184,10 @@ export const scoutAgent: AgentDefinition = {
         // Guarded by the status read: a person may have shortlisted, snoozed or dismissed it since; then it is skipped.
         const sources = mergeSources(sourcesOf.get(action.of.ref.id) ?? [], data.sources);
         const guard = { id: action.of.ref.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: (action.of.ref.kind === "idea" ? action.of.ref.status : "NEW") as OpportunityStatus };
-        if (action.do === "refresh" && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, title: undefined, sources } })).count) {
+        if (action.do === "refresh" && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, title: undefined, sources, evidenceAt: now } })).count) {
           refreshed++;
           if (o.decision === "HOLD") summary.needsVerification++;
-        } else if (action.do === "merge" && sources.length > (sourcesOf.get(action.of.ref.id) ?? []).length && (await prisma.opportunity.updateMany({ where: guard, data: { sources } })).count) {
+        } else if (action.do === "merge" && sources.length > (sourcesOf.get(action.of.ref.id) ?? []).length && (await prisma.opportunity.updateMany({ where: guard, data: { sources, evidenceAt: now } })).count) {
           summary.updated++;
         } else {
           skip(o.title, action.of);
@@ -234,7 +249,20 @@ export type RunSummary = {
 };
 
 type Source = { url: string; title: string };
-type HistoryIdea = { id: string; title: string; angle: string; summary: string; status: string; channels: string[]; productIds: string[]; workflowId: string | null; sources: unknown };
+type HistoryIdea = { id: string; title: string; angle: string; summary: string; status: string; channels: string[]; productIds: string[]; workflowId: string | null; sources: unknown; dismissReason: string | null };
+
+/** NEEDS_REFRESH found again: back to NEW with fresh evidence, guarded and audited in one transaction (as idea-lifecycle.ts moves). */
+async function reviveIdea(guard: { id: string; workspaceId: string; brandId: string; status: OpportunityStatus }, data: Prisma.OpportunityUpdateManyMutationInput, now: Date) {
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.opportunity.updateMany({ where: guard, data: { ...data, status: "NEW", statusAt: now, statusByUserId: null, evidenceAt: now } });
+    if (count) {
+      await tx.auditEvent.create({
+        data: { workspaceId: guard.workspaceId, brandId: guard.brandId, actorUserId: null, action: "opportunity.new", entityType: "Opportunity", entityId: guard.id, metadata: { from: guard.status, to: "NEW", reason: "found again by Scout" } },
+      });
+    }
+    return count > 0;
+  });
+}
 
 const ideaRef = (i: Omit<HistoryIdea, "sources">, workflowId: string | undefined): Existing => ({
   title: i.title, angle: i.angle, summary: i.summary, channels: i.channels, productIds: i.productIds,
@@ -261,7 +289,7 @@ async function scoutHistory(brand: { workspaceId: string; brandId: string }, now
   const [ideas, posts] = await Promise.all([
     prisma.opportunity.findMany({
       where: { ...tenant, OR: [{ status: { not: "DISMISSED" } }, { updatedAt: { gte: since } }] },
-      select: { id: true, title: true, angle: true, summary: true, status: true, channels: true, productIds: true, workflowId: true, sources: true },
+      select: { id: true, title: true, angle: true, summary: true, status: true, channels: true, productIds: true, workflowId: true, sources: true, dismissReason: true },
       orderBy: { createdAt: "desc" },
       take: 500,
     }),
