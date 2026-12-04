@@ -26,8 +26,8 @@ async function main() {
   ];
   const user = await prisma.user.upsert({
     where: { email },
-    update: { passwordHash: await bcrypt.hash(password, 12), status: "ACTIVE", deletedAt: null },
-    create: { email, name: "Dev test", passwordHash: await bcrypt.hash(password, 12), status: "ACTIVE" },
+    update: { passwordHash: await bcrypt.hash(password, 12), status: "ACTIVE", deletedAt: null, emailVerified: new Date() },
+    create: { email, name: "Dev test", passwordHash: await bcrypt.hash(password, 12), status: "ACTIVE", emailVerified: new Date() },
   });
   for (const workspaceId of workspaceIds) {
     const owner = await prisma.role.findUnique({ where: { workspaceId_slug: { workspaceId, slug: "owner" } } });

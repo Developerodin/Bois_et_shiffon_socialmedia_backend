@@ -39,11 +39,12 @@ async function main() {
 
   const user = await prisma.user.upsert({
     where: { email: fixture.seedUser.email },
-    update: { name: fixture.seedUser.name, passwordHash },
+    update: { name: fixture.seedUser.name, passwordHash, emailVerified: new Date() },
     create: {
       email: fixture.seedUser.email,
       name: fixture.seedUser.name,
       passwordHash,
+      emailVerified: new Date(),
     },
   });
 
@@ -124,12 +125,13 @@ async function main() {
     const adminHash = await bcrypt.hash(adminPassword, 12);
     const admin = await prisma.user.upsert({
       where: { email: adminEmail },
-      update: { passwordHash: adminHash, status: "ACTIVE", deletedAt: null },
+      update: { passwordHash: adminHash, status: "ACTIVE", deletedAt: null, emailVerified: new Date() },
       create: {
         email: adminEmail,
         name: process.env.SEED_ADMIN_NAME ?? "Platform Admin",
         passwordHash: adminHash,
         status: "ACTIVE",
+        emailVerified: new Date(),
       },
     });
     await prisma.workspaceMember.upsert({

@@ -29,7 +29,7 @@ const email = rawEmail?.trim().toLowerCase();
     }
     const password = randomBytes(18).toString("base64url"); // 24 characters, shown once
     const user = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.create({ data: { email, name: "Platform admin", status: "ACTIVE", isPlatformAdmin: true, passwordHash: await bcrypt.hash(password, 12) } });
+      const u = await tx.user.create({ data: { email, name: "Platform admin", status: "ACTIVE", isPlatformAdmin: true, passwordHash: await bcrypt.hash(password, 12), emailVerified: new Date() } });
       await tx.auditEvent.create({ data: { action: "platform.admin_created", entityType: "User", entityId: u.id, metadata: { email, by: "npm run platform-admin" } } });
       return u;
     });

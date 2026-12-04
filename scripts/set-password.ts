@@ -54,7 +54,7 @@ function askHidden(question: string): Promise<string> {
   if (!ok.success) throw new Error(ok.error.issues[0]?.message ?? "Password rejected");
   if (!fromSeed && (await askHidden("Type it again: ")) !== password) throw new Error("The two didn't match. Nothing changed.");
 
-  await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await bcrypt.hash(password, 12), sessionVersion: { increment: 1 } } });
+  await prisma.user.update({ where: { id: user.id }, data: { passwordHash: await bcrypt.hash(password, 12), sessionVersion: { increment: 1 }, emailVerified: new Date() } });
   await prisma.auditEvent.create({ data: { actorUserId: user.id, action: "auth.password_set_locally", entityType: "User", entityId: user.id, metadata: {} } });
   console.log(`Password changed for ${email}${fromSeed ? " to SEED_OWNER_PASSWORD from apps/server/.env" : ""}. Other sessions are signed out.`);
 })()
