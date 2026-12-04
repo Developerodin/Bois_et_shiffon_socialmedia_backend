@@ -29,6 +29,9 @@ const Action = z.discriminatedUnion("action", [
     action: z.literal("edit"),
     version: z.number().int().min(0),
     body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
+      // The linked products: sent unchanged (the phone sends the whole body back) they carry over; a changed list is checked
+      // by saveDraft (at most MAX_EDIT_PRODUCTS, added ids live in this brand). 20 here so a legacy list still round-trips.
+      productIds: z.array(z.string().min(1).max(100)).max(20).optional(),
       // A non-Studio reel's video: a verified clip of this brand (saveDraft checks it); any other post refuses a new one.
       videoKey: z.string().min(1).max(300).optional(),
       // A YouTube post's settings (checked by saveDraft with youtubeProblem); ignored on other channels.

@@ -11,7 +11,7 @@ import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/pos
 import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
-import { linkedProducts } from "@/server/catalog/linked";
+import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { gateIssues, linkedIds, ProductOverride, snapshotOf } from "@/server/content/product-checks";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -240,7 +240,9 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
 /** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (verifiedClip). */
-export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings> };
+export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings>; productIds?: string[] };
+/** The most products a person may link to one post when they change its products (owner, 2026-12-03). A list kept as it was isn't capped. */
+export const MAX_EDIT_PRODUCTS = 10;
 
 /**
  * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
@@ -538,8 +540,15 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       body.hook = scenes[0]?.onScreenText ?? "";
       body.script = scenes.map((s) => s.voiceText);
     }
+    // The linked products (what the product gate, the card and the calendar filter read): left out or sent unchanged (an
+    // app sending the whole body back), they carry over, archived ones included. A changed list is the person's choice:
+    // at most MAX_EDIT_PRODUCTS, and each added id a live product of this brand, stored as the id posts store
+    // (storedProductIds). Part of the body, so a change makes a new version, re-runs Quality and needs a fresh approval.
+    const hadIds = latest ? linkedIds(latest.body) : item.productIds;
+    const sentIds = input.body.productIds === undefined ? undefined : [...new Set(input.body.productIds)];
+    const newIds = sentIds && !sameSet(sentIds, hadIds) ? await productChange(tx, input, hadIds, sentIds) : undefined;
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
-    const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body };
+    const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
     // A new video chosen settles a video the Creator carried over from an earlier draft (videoCarried, decide).
     if (newVideo) delete merged.videoCarried;
@@ -552,10 +561,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
     // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
     const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
-    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined });
+    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined, productIds: undefined });
     if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
     else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
-    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey) throw new PublishingError("Nothing changed", 400);
+    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey && !newIds) throw new PublishingError("Nothing changed", 400);
     // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
     const had = (before.photoKeys as string[] | undefined) ?? [];
     if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
@@ -566,15 +575,32 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const version = await tx.contentVersion.create({
       data: { contentItemId: item.id, version: (latest?.version ?? 0) + 1, body: merged as Prisma.InputJsonValue, createdBy: input.userId },
     });
-    await tx.contentItem.update({ where: { id: item.id }, data: { status: "DRAFT_REVIEW" } });
+    // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
+    await tx.contentItem.update({ where: { id: item.id }, data: { status: "DRAFT_REVIEW", ...(newIds ? { productIds: newIds } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
-        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status },
+        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
       },
     });
     return version;
   }, TX);
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/**
+ * A person's new product list (saveDraft): ids already linked stay as they are, even archived ones (they are judged by the
+ * product gate, not here); each added one must be a live product of this brand, stored as storedProductIds maps it.
+ */
+async function productChange(tx: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, had: readonly string[], sent: string[]) {
+  if (sent.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
+  const added = sent.filter((id) => !had.includes(id));
+  const stored = added.length ? await storedProductIds(tx, scope, added) : [];
+  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Reload the products and try again.", 400, "product.unknown");
+  const next = [...new Set([...sent.filter((id) => had.includes(id)), ...stored])];
+  if (next.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
+  return next;
 }
 
 export async function decide(input: {
@@ -1469,6 +1495,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const { issues: productIssues, linked, campaigns, timeZone } = gated
     ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds)
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds)) };
+  // The post's products, in every status (the gate reads them only while it matters): the latest draft's, else the
+  // planned ones. One linkedProducts read, skipped when the gate already made it or there are none.
+  const productIds = latest ? linkedIds(latest.body) : item.productIds;
+  const products = gated ? linked : productIds.length ? await linkedProducts(prisma, scope, productIds) : [];
   const req = publishRequirements(item.channel);
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
@@ -1552,6 +1582,12 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), ...story, code };
     }),
     productIssues,
+    // The products the post links, as the catalogue has them now (row: the live row the link reads; null when gone).
+    products: products.map((l) => ({
+      id: l.id, name: l.name, state: l.state,
+      sku: (l.row as { sku?: string | null } | null)?.sku ?? null, url: l.row?.url ?? null, imageUrl: l.row?.imageUrl ?? null,
+      price: l.row?.price?.toString() ?? null, currency: l.row?.currency ?? null, inStock: l.row?.inStock ?? null,
+    })),
     // The post's campaign in brand time (`ends` null: a standing priority); null when it has none.
     campaign: c
       ? {

@@ -1,7 +1,6 @@
 import type { ContentChannel, ContentWorkflowStatus } from "@prisma/client";
 import { z } from "zod";
 import { NothingToDoError } from "@/server/agents/engine";
-import { byExternalId, type LinkedProduct } from "@/server/content/product-checks";
 import { prisma } from "@/server/db/prisma";
 import { CHANNEL_PROVIDER } from "@/server/services/publishing";
 import type { WorkflowProductMode, WorkflowSchedule, WorkflowSource } from "@/shared";
@@ -77,9 +76,3 @@ export async function workflowCancelled(scope: Scope, id: string) {
  * schedule's posts-per-destination counts by it, so Instagram's formats on one account count together.
  */
 export const destinationOf = (t: { channel: ContentChannel; connectionId: string | null }): string => t.connectionId ?? CHANNEL_PROVIDER[t.channel] ?? t.channel;
-
-/**
- * The id a post stores for a linked product: its variant group's first row (by externalId), as the campaign picker
- * stores it, so two variants of one product picked from the paged list are one product. null: no live row.
- */
-export const representativeId = (l: LinkedProduct): string | null => (l.row ? ([...l.group].sort(byExternalId)[0] ?? l.row).id : null);
