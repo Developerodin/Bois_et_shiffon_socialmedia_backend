@@ -12,6 +12,7 @@ import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanP
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
+import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { gateIssues, linkedIds, ProductOverride, snapshotOf } from "@/server/content/product-checks";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -318,6 +319,8 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
     await tx.auditEvent.create({
       data: { workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: input.channel, goal: input.goal, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
+    // The date it was created with starts its date history (no notice: nobody has approved it yet).
+    if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, repeated: false };
   }, TX);
 }
@@ -360,6 +363,8 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     await tx.auditEvent.create({
       data: { workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: input.channel, written: true, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
+    // The date it was created with starts its date history (no notice: nobody has approved it yet).
+    if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
 }
@@ -626,6 +631,14 @@ export async function decide(input: {
    */
   keepVideo?: boolean;
   /**
+   * APPROVED: the planned date the approver was shown (null: none). Another date now gets a 409 "approval.dateChanged"
+   * (owner's call, 2026-12-03: a date changed during review refuses the approval), naming the change, unless
+   * `dateOverride`. Optional: the phone and the reel page send none, and then the date isn't compared.
+   */
+  seenScheduledFor?: Date | null;
+  /** Approve although the date changed since it was shown (the 409's Override): needs content.approveDateChange. */
+  dateOverride?: boolean;
+  /**
    * Decided as the client (the route's `clientReviewer`): kept on the decision (the writer labels a client's note,
    * examples skip a client's approvals, the apps say "by client"), and limits what they can send back.
    */
@@ -644,6 +657,8 @@ export async function decide(input: {
   if (input.switchProducts && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can ask for another product", 400);
   // Checked here, not only in the route: reels and future callers call decide too.
   if (input.override) await requirePermission(input.workspaceId, input.userId, "rules.approve", input.brandId);
+  if (input.dateOverride && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override a date change", 400);
+  if (input.dateOverride) await requirePermission(input.workspaceId, input.userId, "content.approveDateChange", input.brandId);
   // Checked first outside the transaction (and again inside it): a missing post or a decision that can't happen spends
   // no send-back or AI allowance.
   const pre = await loadItem(input, input.itemId);
@@ -670,6 +685,10 @@ export async function decide(input: {
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
     const latest = await assertDecidable(item, loaded, input, tx);
     let productOverride: ProductOverride | undefined;
+    // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody
+    // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
+    const dateMoved = input.verdict === "APPROVED" && input.seenScheduledFor !== undefined && !sameInstant(input.seenScheduledFor, item.scheduledFor);
+    if (dateMoved && !input.dateOverride) throw await dateChangedError(tx, input, item);
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
       // A rewrite kept the earlier draft's video: approving says whether that video still goes with the new text.
@@ -709,6 +728,8 @@ export async function decide(input: {
         ...(productOverride ? { productOverride } : {}),
         switchProducts: Boolean(input.switchProducts),
         byClient,
+        // The planned date when it was decided: what the approval was given for.
+        scheduledFor: item.scheduledFor,
       },
     });
     const status = input.verdict === "APPROVED" ? "APPROVED" : input.verdict === "REJECTED" ? "REJECTED" : "DRAFT_REVIEW";
@@ -718,7 +739,11 @@ export async function decide(input: {
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
         action: `content.${input.verdict.toLowerCase()}`, entityType: "ContentItem", entityId: item.id,
-        metadata: { version: latest.version, packageHash: decision.packageHash, ...(input.verdict === "APPROVED" && input.keepVideo ? { keepVideo: true } : {}) },
+        metadata: {
+          version: latest.version, packageHash: decision.packageHash, scheduledFor: item.scheduledFor?.toISOString() ?? null,
+          ...(input.verdict === "APPROVED" && input.keepVideo ? { keepVideo: true } : {}),
+          ...(dateMoved ? { dateOverride: true, seenScheduledFor: input.seenScheduledFor?.toISOString() ?? null } : {}),
+        },
       },
     });
     if (productOverride) {
@@ -732,6 +757,22 @@ export async function decide(input: {
     }
     return decision;
   }, TX);
+}
+
+/**
+ * decide's refusal when the date changed since the approver saw it: what it is now and who changed it last (the latest
+ * date-history row), so the app can say what happened and offer Reload, or Override to those who may.
+ */
+async function dateChangedError(db: Prisma.TransactionClient, input: { workspaceId: string; brandId: string; seenScheduledFor?: Date | null }, item: { id: string; scheduledFor: Date | null }) {
+  const last = await db.auditEvent.findFirst({ where: { workspaceId: input.workspaceId, brandId: input.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" } });
+  const by = last?.actorUserId ? await db.user.findUnique({ where: { id: last.actorUserId }, select: { name: true, email: true } }) : null;
+  const data: Record<string, string> = {
+    seenScheduledFor: input.seenScheduledFor?.toISOString() ?? "",
+    scheduledFor: item.scheduledFor?.toISOString() ?? "",
+    ...(last ? { changedAt: last.createdAt.toISOString() } : {}),
+    ...(by ? { changedBy: personName(by, { reveal: false }) } : {}),
+  };
+  return new PublishingError("The post's date changed while you were reviewing it. Reload to see the new date, then approve.", 409, "approval.dateChanged", data);
 }
 
 /** The latest version, if the decision can be made on it now; else the reason it can't. */
@@ -856,6 +897,14 @@ export async function schedulePublication(input: {
     const boardName = input.boardName?.trim() || null;
     const replan = req.needsBoard && input.boardId !== item.plannedBoardId ? { plannedBoardId: boardName ? input.boardId : null, plannedBoardName: boardName } : {};
     await tx.contentItem.update({ where: { id: item.id }, data: { status: "SCHEDULED", scheduledFor: runAt, ...(story ? { byHand: false } : {}), ...replan } });
+    // Booking sets the planned date to the run time: recorded in the date history. The approver hears of a future time
+    // someone else chose; Publish now (no runAt) is the post going out, not a new plan, so it sends no notice.
+    if (!sameInstant(item.scheduledFor, runAt)) {
+      await recordDateChange(tx, {
+        workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: item.scheduledFor, to: runAt, source: input.runAt ? "schedule" : "publishNow",
+        attemptId: a.id, version: latest.version, approverId: approval.userId, notify: Boolean(input.runAt) && runAt.getTime() > Date.now(),
+      });
+    }
     await enqueueJob({ type: PUBLISH_JOB, workspaceId: input.workspaceId, brandId: input.brandId, payload: { attemptId: a.id }, runAt, maxAttempts: 1, idempotencyKey: `publish:${a.id}` }, tx);
     return a;
   }, TX);
@@ -1542,8 +1591,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       refusal: postDateRefusal(item.status, perms),
       timeZone: brandZone,
       history: dateEvents.map((e): PostDateChange => {
-        const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string };
-        return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
+        const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string; source?: PostDateChange["source"] };
+        return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString(), ...(m.source ? { source: m.source } : {}) };
       }),
     },
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
@@ -1569,7 +1618,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
-      id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
+      id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, scheduledFor: d.scheduledFor, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
       version: versionOf.get(d.contentVersionId) ?? null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
     })),
     attempts: attempts.map((a) => {

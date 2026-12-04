@@ -3,6 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { wallTime, zonedInstant } from "@/server/content/offer-checks";
 import { currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, TX } from "@/server/services/publishing";
+import { brandDateZone, dateZone, recordDateChange, sameInstant } from "@/server/services/date-history";
 import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
@@ -19,19 +20,7 @@ export const DATE_ACTIONS = ["content.date.set", "content.date.clear", "content.
 export type DateWarning = PostDateWarning;
 export type DateChange = { from: Date | null; to: Date | null; timeZone: string; warnings: DateWarning[]; replayed: boolean };
 
-const validZone = (z: string | null | undefined): z is string => {
-  if (!z) return false;
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: z });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/** The zone a date is shown and judged in: the brand's, else the person's browser zone, else UTC. */
-export const dateZone = (brandZone: string | null | undefined, clientZone: string | null | undefined) =>
-  validZone(brandZone) ? brandZone : validZone(clientZone) ? clientZone : "UTC";
+export { dateZone };
 
 /** The local day `at` falls on in `zone`, as [start, end). A day starting in a DST gap starts at its first real minute. */
 export function dayBounds(at: Date, zone: string): [Date, Date] {
@@ -50,7 +39,7 @@ export function dayBounds(at: Date, zone: string): [Date, Date] {
   return [startOf(day), startOf(next)];
 }
 
-const same = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+const same = sameInstant;
 
 /**
  * Sets (to: a date), clears (to: null) or, for a scheduled post, moves its date. `from` is the date the person saw:
@@ -95,8 +84,7 @@ export async function setPostDate(input: {
     if (mode === "final") throw new PublishingError(POST_DATE_FINAL, 409, "date.final");
     if (!input.perms.has(POST_DATE_PERMISSION[mode])) throw new PublishingError(postDateRefusal(item.status, input.perms)!, 403, "date.forbidden");
     if (!same(item.scheduledFor, input.from)) throw new PublishingError("The date changed meanwhile. Reload the post and try again.", 409, "date.stale");
-    const brand = await tx.brandProfile.findFirst({ where: { workspaceId: input.workspaceId, brandId: input.brandId }, select: { timeZone: true } });
-    const timeZone = dateZone(brand?.timeZone, input.timeZone);
+    const timeZone = await brandDateZone(tx, input, input.timeZone);
     if (same(item.scheduledFor, input.to)) return { from: item.scheduledFor, to: item.scheduledFor, timeZone, warnings: [], replayed: false };
 
     let attemptId: string | undefined;
@@ -120,28 +108,13 @@ export async function setPostDate(input: {
       if (others) warnings.push({ code: "sameDayChannel", message: `Another ${CHAT_CHANNELS[item.channel]} post is already planned for this day.` });
     }
 
-    const op = mode === "move" ? "move" : to ? "set" : "clear";
-    await tx.auditEvent.create({
-      data: {
-        workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: `content.date.${op}`, entityType: "ContentItem", entityId: item.id,
-        metadata: { from: item.scheduledFor?.toISOString() ?? null, to: to?.toISOString() ?? null, timeZone, requestId: input.requestId, status: item.status, warnings, ...(attemptId ? { attemptId } : {}) },
-      },
-    });
-
     // The person who approved an approved or scheduled post hears about it (not when they made the change themselves).
-    if (item.status === "APPROVED" || item.status === "SCHEDULED") {
-      const approval = await currentApproval(item.id, latest, item.channel, tx);
-      if (approval && approval.userId !== input.userId) {
-        await tx.notification.createMany({
-          data: [{
-            userId: approval.userId, workspaceId: input.workspaceId, brandId: input.brandId, kind: "POST_DATE", actorId: input.userId,
-            data: { itemId: item.id, title: item.title, op, from: item.scheduledFor?.toISOString() ?? null, to: to?.toISOString() ?? null, timeZone, version: latest?.version ?? null },
-            dedupeKey: `POST_DATE:${approval.userId}:${item.id}:${input.requestId}`,
-          }],
-          skipDuplicates: true,
-        });
-      }
-    }
+    const approved = item.status === "APPROVED" || item.status === "SCHEDULED";
+    const approval = approved ? await currentApproval(item.id, latest, item.channel, tx) : null;
+    await recordDateChange(tx, {
+      workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: item.scheduledFor, to, op: mode === "move" ? "move" : to ? "set" : "clear",
+      timeZone, requestId: input.requestId, warnings, attemptId, version: latest?.version ?? null, approverId: approval?.userId ?? null, notify: approved,
+    });
     return { from: item.scheduledFor, to, timeZone, warnings, replayed: false };
   }, TX);
 }

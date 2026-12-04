@@ -1,4 +1,5 @@
 import { prisma } from "@/server/db/prisma";
+import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { currentApproval, loadItem, lock, productGate, PublishingError, TX } from "@/server/services/publishing";
 import { isStoryBody } from "@/server/stories/body";
 import { coverUrl, renderedUrl } from "@/server/stories/service";
@@ -37,8 +38,16 @@ export async function setByHand(scope: Scope, itemId: string, at: Date | null) {
     if (item.status === "SCHEDULED" || (await tx.publicationAttempt.findFirst({ where: { contentItemId: item.id, status: "SCHEDULED" }, select: { id: true } }))) {
       throw new PublishingError("This story is scheduled to post by itself. Cancel that first.", 409, "story.cancelScheduledFirst");
     }
-    if (item.status !== "APPROVED" || !(await currentApproval(item.id, latest, item.channel, tx))) throw new PublishingError("Approve the story first.", 409, "story.notApproved");
+    const approval = item.status === "APPROVED" ? await currentApproval(item.id, latest, item.channel, tx) : null;
+    if (!approval) throw new PublishingError("Approve the story first.", 409, "story.notApproved");
     await tx.contentItem.update({ where: { id: item.id }, data: at ? { byHand: true, scheduledFor: at } : { byHand: false } });
+    // Its due time is the planned date: recorded, and the approver hears of a future time someone else set.
+    if (at && !sameInstant(item.scheduledFor, at)) {
+      await recordDateChange(tx, {
+        workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, item, from: item.scheduledFor, to: at, source: "byHand",
+        version: latest?.version ?? null, approverId: approval.userId, notify: at.getTime() > Date.now(),
+      });
+    }
   }, TX);
 }
 

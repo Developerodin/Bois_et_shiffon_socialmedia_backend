@@ -44,7 +44,9 @@ beforeAll(async () => {
   ids.walnut = await product({ source: "WEBSITE", externalId: "w2", title: "Walnut chair — New", url: "https://shop.test/products/walnut-chair?variant=2" });
   for (let i = 0; i < 11; i++) ids[`p${i}`] = await product({ source: "MANUAL", title: `Product ${i}` });
 });
-beforeEach(() => vi.mocked(startAgentRun).mockClear());
+beforeEach(() => {
+  vi.mocked(startAgentRun).mockClear();
+});
 
 const as = (slug: string) => (who.userId = users[slug]!);
 const params = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) });

@@ -22,6 +22,8 @@ vi.mock("@/server/db/prisma", () => {
     approvalDecision: { findFirst: async ({ where }: Row) => copy(db.decisions.filter((d) => match(d, where)).at(-1) ?? null) },
     publicationAttempt: { findFirst: async ({ where }: Row) => copy(db.attempts.find((a) => match(a, where)) ?? null) },
     auditEvent: { create: async ({ data }: Row) => { db.audits.push(copy(data)); return {}; } },
+    // The date history reads the brand's zone (recordDateChange).
+    brandProfile: { findFirst: async () => null },
     // The story link check's account read; records whether it ran inside the transaction.
     integrationConnection: { findMany: async () => { db.accountReads.push(db.inTx); return [{ displayName: "@shop" }]; } },
   };

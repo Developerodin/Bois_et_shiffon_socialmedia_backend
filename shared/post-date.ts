@@ -18,7 +18,12 @@ export function postDateRefusal(status: string, perms: { has(key: string): boole
   return mode === "move" ? "Only people who schedule posts can move a scheduled post." : "Only people who edit posts can change the date.";
 }
 
-/** A planned-date change as the post's history shows it. */
-export type PostDateChange = { op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string; by: string; at: string };
+/**
+ * What made a planned-date change, when it wasn't the date field itself: scheduling (or Publish now), "I posted it", a
+ * story's Post by hand, or creating the post with a date (New post, the Planner).
+ */
+export type PostDateSource = "schedule" | "publishNow" | "manualPost" | "byHand" | "create";
+/** A planned-date change as the post's history shows it. `source`: absent for a change made in the date field. */
+export type PostDateChange = { op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string; by: string; at: string; source?: PostDateSource };
 /** What the server says about a date it just set. */
 export type PostDateWarning = { code: "pastDate" | "sameDayChannel"; message: string };

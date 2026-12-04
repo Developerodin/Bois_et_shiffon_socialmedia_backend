@@ -12,6 +12,7 @@ import { wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
 import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
+import { recordDateChange } from "@/server/services/date-history";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
 // importing this file (which would load the agent registry before this agent is defined).
@@ -261,6 +262,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
         },
       });
       created.push(item.id);
+      // Its planned slot starts its date history (setPostDate's audit rows; no notice, nothing is approved yet).
+      if (when) await recordDateChange(prisma, { workspaceId: brand.workspaceId, brandId: brand.brandId, userId: ctx.userId ?? null, item, from: null, to: when, source: "create" });
       if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
       planned++;
       if (p.opportunityId) ideasPlanned.add(p.opportunityId);

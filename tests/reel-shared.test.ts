@@ -9,6 +9,7 @@ const db = vi.hoisted(() => {
     contentVersion: { create: fn() },
     approvalDecision: { create: fn(), findFirst: fn() },
     auditEvent: { create: fn() },
+    brandProfile: { findFirst: fn() },
     creditEntry: { aggregate: fn(), create: fn(), createMany: fn(), findFirst: fn() },
     integrationConnection: { findFirst: fn() },
     publicationAttempt: { findFirst: fn(), create: fn() },

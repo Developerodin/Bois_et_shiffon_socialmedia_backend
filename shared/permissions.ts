@@ -23,6 +23,8 @@ export const PERMISSIONS = [
   ["content.create", "content", "Create and edit briefs and drafts"],
   ["content.approve", "content", "Approve content for publishing (your own only when nobody else can approve)"],
   ["content.download", "content", "Download post packages and exports"],
+  // Override on the refusal "the date changed while you were reviewing" (decide's dateOverride).
+  ["content.approveDateChange", "content", "Approve a post whose date changed while it was being reviewed"],
   ["publish.execute", "publishing", "Publish or schedule approved content"],
   ["integrations.manage", "publishing", "Connect and disconnect channel accounts"],
   ["inbox.read", "customers", "Read customer messages and reviews"],
