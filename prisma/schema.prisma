@@ -26,6 +26,7 @@ enum BrandStatus {
 
 model User {
   id              String     @id @default(cuid())
+  // Also indexed on lower(email) by a hand-written migration (User_email_lower_idx); keep it out of migrate dev diffs.
   email           String     @unique
   emailVerified   DateTime?
   name            String?

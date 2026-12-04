@@ -82,9 +82,9 @@ export async function createInvitation(input: {
     throw new AccountFlowError("Only owners can invite another owner", 409);
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
-  const already = await prisma.workspaceMember.findFirst({
-    where: { workspaceId: input.workspaceId, user: { email } },
-  });
+  // Found whatever case the account's email is stored in.
+  const existing = await findUserByEmail(email);
+  const already = existing && (await prisma.workspaceMember.findFirst({ where: { workspaceId: input.workspaceId, userId: existing.id } }));
   if (already) throw new AccountFlowError("This person is already a member", 409);
 
   const token = newToken();
@@ -340,7 +340,7 @@ export async function requestPasswordReset(emailRaw: string, ip: string) {
       data: { userId: user.id, tokenHash: token.hash, expiresAt: new Date(Date.now() + RESET_TTL_MS) },
     });
     await queueEmail(tx, {
-      to: email,
+      to: user.email, // the address on the account, not the typed one
       subject: "Reset your password",
       text: `Someone asked to reset the password for this account.\n\nReset it here (valid for 1 hour): ${link}\n\nIf it wasn't you, ignore this email.`,
     });

@@ -6,6 +6,7 @@
  * For accounts whose email can't receive the reset link (local test accounts).
  */
 import bcrypt from "bcryptjs";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { Password } from "@/server/services/accounts";
 
@@ -45,7 +46,7 @@ function askHidden(question: string): Promise<string> {
   const fromSeed = process.argv.includes("--from-seed");
   if (!email) throw new Error("Usage: npm run set-password -w server -- <email> [--from-seed]");
   if (!fromSeed && !process.stdin.isTTY) throw new Error("Run this in a terminal (it asks for the password), or add --from-seed.");
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+  const user = await findUserByEmail(email);
   if (!user) throw new Error(`No account for ${email}`);
 
   const password = fromSeed ? (process.env.SEED_OWNER_PASSWORD ?? "") : await askHidden("New password: ");

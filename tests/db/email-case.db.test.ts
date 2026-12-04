@@ -7,7 +7,8 @@ import { checkPassword } from "@/server/auth/password-check";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hashToken } from "@/server/auth/tokens";
-import { acceptInvitation, previewInvitation, requestPasswordReset } from "@/server/services/accounts";
+import { acceptInvitation, AccountFlowError, createInvitation, previewInvitation, requestPasswordReset } from "@/server/services/accounts";
+import { addToProject } from "@/server/services/project-members";
 import { emailNextStep, sendEmailCode, verifyEmailCode } from "@/server/services/mobile-auth";
 
 /**
@@ -39,6 +40,17 @@ describe("findUserByEmail", () => {
     expect(await findUserByEmail("axb@example.com")).toBeNull();
     expect(await findUserByEmail("a%@example.com")).toBeNull();
   });
+
+  it("decides the match in JS, not with the database's lower(), so a non-ASCII row can't answer for another mailbox", async () => {
+    // Postgres lower('İ') is 'i' (en_US.utf8); JS lowercases it to 'i' + U+0307. Different mailboxes.
+    await mixed("İx@Example.com");
+    expect(await findUserByEmail("ix@example.com")).toBeNull();
+  });
+
+  it("can use an index on lower(email) for the fallback", async () => {
+    const idx = await prisma.$queryRaw<{ indexdef: string }[]>`SELECT indexdef FROM pg_indexes WHERE indexname = 'User_email_lower_idx'`;
+    expect(idx[0]?.indexdef).toMatch(/lower\(email\)/i);
+  });
 });
 
 describe("sign-in finds a mixed-case account", () => {
@@ -67,6 +79,8 @@ describe("sign-in finds a mixed-case account", () => {
     await mixed("Reset.Me@Example.com", { passwordHash: "x" });
     await requestPasswordReset("reset.me@example.com", "10.6.0.4");
     expect(await prisma.passwordResetToken.count({ where: { user: { email: "Reset.Me@Example.com" } } })).toBe(1);
+    // The link goes to the address on the account, whatever casing was typed.
+    expect(await prisma.emailOutbox.count({ where: { to: "Reset.Me@Example.com", subject: "Reset your password" } })).toBe(1);
   });
 
   it("an invitation to a mixed-case account joins that account, not a new one", async () => {
@@ -83,5 +97,35 @@ describe("sign-in finds a mixed-case account", () => {
     await acceptInvitation({ token: "tok-invitee" });
     expect(await prisma.workspaceMember.count({ where: { workspaceId: ws, userId: u.id } })).toBe(1);
     expect(await prisma.user.count({ where: { email: { equals: "invitee@example.com", mode: "insensitive" } } })).toBe(1);
+  });
+});
+
+describe("a mixed-case member is recognised as already there", () => {
+  async function workspace(slug: string) {
+    const ws = (await prisma.workspace.create({ data: { name: "W", slug } })).id;
+    await prisma.role.createMany({ data: SYSTEM_ROLES.map((r) => ({ ...r, workspaceId: ws, isSystem: true })) });
+    const roles = Object.fromEntries((await prisma.role.findMany({ where: { workspaceId: ws } })).map((r) => [r.slug, r.id]));
+    const owner = await mixed(`owner@${slug}.test`);
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: owner.id, roleId: roles.owner! } });
+    return { ws, roles, owner };
+  }
+
+  it("inviting them to the workspace is refused as already a member", async () => {
+    const { ws, roles, owner } = await workspace("w-member-case");
+    const m = await mixed("Mem.Ber@Example.com");
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: m.id, roleId: roles.member! } });
+    const invite = createInvitation({ workspaceId: ws, email: "mem.ber@example.com", roleId: roles.member!, invitedByUserId: owner.id });
+    await expect(invite).rejects.toThrow(AccountFlowError);
+    await expect(invite).rejects.toThrow(/already a member/);
+  });
+
+  it("adding them to a project grants access instead of sending an invitation", async () => {
+    const { ws, roles, owner } = await workspace("w-project-case");
+    const brand = await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "B" } });
+    const m = await mixed("Proj.Mem@Example.com");
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: m.id, roleId: roles.member! } });
+    const res = await addToProject({ workspaceId: ws, brandId: brand.id, actorUserId: owner.id, email: "proj.mem@example.com", roleId: roles.viewer! });
+    expect(res.invited).toBe(false);
+    expect(await prisma.brandMember.count({ where: { brandId: brand.id, userId: m.id } })).toBe(1);
   });
 });
