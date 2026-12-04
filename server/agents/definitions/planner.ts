@@ -260,25 +260,30 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const fromIdea = wf && p.opportunityId ? productsOfIdea.get(p.opportunityId) : undefined;
       const picked = [...new Set((p.productIds ?? []).filter((id) => chosenSet.has(id)))].slice(0, MAX_POST_PRODUCTS);
       const productIds = fromIdea?.length ? fromIdea : liveIds.length ? (picked.length ? picked : liveIds.slice(0, MAX_POST_PRODUCTS)) : [];
-      const item = await prisma.contentItem.create({
-        data: {
-          workspaceId: brand.workspaceId,
-          brandId: brand.brandId,
-          ownerId: ctx.userId ?? null,
-          opportunityId: p.opportunityId || null,
-          campaignId: campaign?.id ?? null,
-          title: p.title,
-          channel: p.channel,
-          pillar: p.pillar,
-          scheduledFor: when,
-          brief: { angle: p.angle },
-          ...(wf ? { workflowId: wf.id, connectionId: targetOf.get(p.channel) ?? null, productIds } : {}),
-        },
+      // The post and the first row of its date history in one transaction: a dropped connection between them would
+      // leave a dated post with no "create" row, and a retry skips this idea's variant, so it would never be written.
+      const item = await prisma.$transaction(async (tx) => {
+        const created = await tx.contentItem.create({
+          data: {
+            workspaceId: brand.workspaceId,
+            brandId: brand.brandId,
+            ownerId: ctx.userId ?? null,
+            opportunityId: p.opportunityId || null,
+            campaignId: campaign?.id ?? null,
+            title: p.title,
+            channel: p.channel,
+            pillar: p.pillar,
+            scheduledFor: when,
+            brief: { angle: p.angle },
+            ...(wf ? { workflowId: wf.id, connectionId: targetOf.get(p.channel) ?? null, productIds } : {}),
+          },
+        });
+        // Its planned slot starts its date history (setPostDate's audit rows; no notice, nothing is approved yet), in the
+        // brand zone read once for the plan.
+        if (when) await recordDateChange(tx, { workspaceId: brand.workspaceId, brandId: brand.brandId, userId: ctx.userId ?? null, item: created, from: null, to: when, source: "create", timeZone });
+        return created;
       });
       created.push(item.id);
-      // Its planned slot starts its date history (setPostDate's audit rows; no notice, nothing is approved yet), in the
-      // brand zone read once for the plan.
-      if (when) await recordDateChange(prisma, { workspaceId: brand.workspaceId, brandId: brand.brandId, userId: ctx.userId ?? null, item, from: null, to: when, source: "create", timeZone });
       if (variant) ownVariants.add(variant);
       if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
       planned++;
