@@ -56,7 +56,7 @@ export const SYSTEM_ROLES: ReadonlyArray<{
     name: "Approver",
     scope: "PROJECT",
     description: "Reviews posts, brand rules and strategy",
-    permissions: [...READ, "context.edit", "context.confirm", "rules.approve", "content.approve", "content.download", "inbox.read", "tasks.read"],
+    permissions: [...READ, "context.edit", "context.confirm", "rules.approve", "content.approve", "content.approveDateChange", "content.download", "inbox.read", "tasks.read"],
   },
   {
     slug: CLIENT_REVIEWER,
