@@ -2851,3 +2851,11 @@ L5 is left: the full page always returns to the Calendar.
 - Phase 4 (scale) follows. None of this is finished today; it carries on 12-05.
 
 **Browser check of the afternoon's work:** still running, in `backups/browser-pm1204/`.
+
+**Content workflow accordion (owner brief ~17:05):** branch `workflow-accordion` (web, `backups/sma-wfacc/`). Presentation, motion and accessibility only; no backend or calendar changes.
+- **Collapsed:** a compact header showing the overall state and one next-action line, with nothing of the expanded body leaking.
+- **Expanded, in order:** summary, next-action banner, the five agent cards, then a separate Analyst row.
+- **Statuses:** distinct and honest. An old failure no longer shows as the current state.
+- **Motion:** expand 220–260 ms, collapse 180–220 ms, content fading with a 5–8 px move, a reduced-motion fallback. Only the panel animates; the calendar reflows.
+- **Behaviour:** accessible (aria-expanded and aria-controls; the hidden body is inert); polling doesn't collapse or remount the panel.
+- **Kept:** the strip stays hidden in Month under 800 px tall.
