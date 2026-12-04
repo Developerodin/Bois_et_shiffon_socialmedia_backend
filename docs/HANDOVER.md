@@ -2694,7 +2694,7 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 
 ## End of day 2026-12-04 (written ~14:30 IST)
 
-**Nothing is pushed.** Server `main` is 82 commits ahead of `origin/main`, counting the commit that adds this note; web `main` is 97 ahead (head `e2c6fe3`). Push only with the owner's explicit yes.
+**Nothing is pushed.** Server `main` is 83 commits ahead of `origin/main`, counting the two docs commits for this note; web `main` is 97 ahead (head `e2c6fe3`). Push only with the owner's explicit yes.
 
 **Merged to main today** (merge commits, oldest first):
 
@@ -2743,6 +2743,7 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 - Drawer, approved post: date "Thu 10 Dec, 10:00 (Paris time; 14:30 your time)", brief, 2 of 2 checks, approval by the approver with both times, "Ready to publish", Publish form prefilled 10:00 Europe/Paris "= 14:30 your time", History and Timeline (Planned, Draft written, Quality checked, Approved, Next: Scheduled; agents list) all render.
 - Drawer, awaiting post: "You're approving v1 to go out Sat 12 Dec, 10:00 (Paris time; 14:30 your time)…", readiness "Only an approved version can be published", Approve / Request changes / Reject in the footer.
 - Bell: 2 unread, the Pinterest disconnected notice and the POST_DATE notice in Paris time with the viewer's.
+- The screenshots show the top of each drawer (the scroll to the end didn't move it); Checks, Publish, History and Timeline were confirmed from the rendered text (`backups/final-1204/logs/p2-out.txt`), not pictured. "Brief ready" shows undated with this fixture; the cause wasn't looked into.
 - No console errors or page errors. Screenshots: `backups/final-1204/shots/01…11`. Servers stopped, DB dropped, worktrees removed.
 
 **Open owner questions:**

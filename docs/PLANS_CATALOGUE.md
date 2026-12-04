@@ -35,7 +35,7 @@ from 12-03 except where a row says otherwise.
 
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
-| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Partly done | 6 of 8 phases, plus 1 partly (12-04) | Phase 4 rest: per-channel variants and preview count (unverified). Phase 8: Analyst notes. Calendar leftovers (time zone done 12-04). Dialog polish. | Owner decisions: double credits, Pinterest board. |
+| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Partly done | 7 of 8 phases, plus 1 partly (12-04) | Phase 4 rest: per-channel variants and preview count (unverified; a retry now keeps an idea's other channels, `9905944`). Calendar leftovers (time zone done 12-04). Dialog polish. | Owner decisions: double credits, Pinterest board. |
 | `2026-11-27-crm.md` | CRM | 11-27 | Partly done | Phase A of 4 phases | Phase B (Instagram/Messenger, 7.5 d), Phase C (AskCart customers, 4 d), Phase D (Gmail, 4 d plus verification) | Meta app roles or review; AskCart customer API; B&C's Google Workspace answer |
 | `2026-11-24-phase-3-crm.md` | CRM, digest, blog, quotes, Google Ads | 11-24 | Partly done | Tier 1 done, Tier 2 superseded, Tier 3 not started | Tier 3, Google Ads, Tasks 17–19 (5 d). No later plan covers it. | Google Ads developer token |
 
@@ -43,7 +43,7 @@ from 12-03 except where a row says otherwise.
 
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
-| `docs/reviews/2026-12-03-post-editor-plan.md` (plus `-review.md`) | Post editor and integrity | 12-03 | **Partly done (12-04)** | 11 of 15 merged or replaced (PR-0, 1, 3, 4, 5, 6, 7, 8, 10, U; PR-2 and PR-9 replaced by the drawer) | PR-11 full-page editor, PR-12 `MediaManager`, PR-13 product picker. Pre-deploy checks (a), (c), (d) on Neon (HANDOVER 12-04). | Owner questions in HANDOVER 12-04 |
+| `docs/reviews/2026-12-03-post-editor-plan.md` (plus `-review.md`) | Post editor and integrity | 12-03 | **Partly done (12-04)** | 12 of 15 merged or replaced (PR-0, 1, 3, 4, 5, 6, 7, 8, 10, U merged; PR-2 and PR-9 replaced by the drawer) | PR-11 full-page editor, PR-12 `MediaManager`, PR-13 product picker. Pre-deploy checks (a), (c), (d) on Neon (HANDOVER 12-04). | Owner questions in HANDOVER 12-04 |
 
 ### Fully done (40 on 12-03, plus 2 on 12-04)
 
@@ -51,7 +51,7 @@ Added 12-04:
 
 | Plan (file) | Area | Date | Done/total | Evidence | Left / note | Blocked by |
 |---|---|---|---|---|---|---|
-| `docs/reviews/2026-12-04-post-review-drawer-plan.md` | Post review drawer | 12-04 | 7/7 (D1–D7) | merge `4f2a8ba` / web `87d8c01` (12-04) | Owner: smaller drawer header on phones; remove a picture's note with the picture. Later: per-picture alt text | none |
+| `docs/reviews/2026-12-04-post-review-drawer-plan.md` | Post review drawer | 12-04 | D1a–D6 merged; D7 folded into the existing footer as planned (unverified) | merge `4f2a8ba` / web `87d8c01` (12-04); review `backups/sma-drawer-premerge-review.md` | Owner: smaller drawer header on phones; remove a picture's note with the picture. Later: per-picture alt text | none |
 | `docs/reviews/2026-12-04-reels-strict-media-spec.md` | Publishing integrity (= post editor PR-0) | 12-04 | 1/1 | merge `91fd610` / web `d7af803` (12-03) | none | none |
 
 From 12-03:
@@ -150,9 +150,9 @@ The four content-workflow child plans are also **Done** within their own scope. 
 | 5 Product-aware Quality, 2-rewrite cap | 8–10 h | Done | merge `3438e85`; `server/content/rewrite-cap.ts`, `product-checks.ts` | none |
 | 6 Entry points and filters | 8–10 h | Done | `caaf867`, web `265e2f5`, `46be4d1` | 3 |
 | 7 Monitoring and retries | 10–12 h, migration | Done (12-04) | Try again and Past workflows (web `76276f0`); per-post timeline, `AgentEvent @@index([entityType, entityId])`, per-row agent and "Stage n of m": merge `8e0d08e` / web `119c00a` | 2 |
-| 8 Analyst loop | 3–4 h | **Not started** | `LearningNote` is read only in `server/agents/definitions/analyst.ts`, not in Scout or the Planner | none |
+| 8 Analyst loop | 3–4 h | Done (12-04) | `learningBlock` (`server/content/knowledge.ts`) feeds the newest notes to the Scout and the Planner: `2c175fb`, in merge `8e0d08e` | none |
 | Owner answer 6: disconnected channel | M | Done (12-04) | `CHANNEL_DISCONNECTED` notice and badge: merge `8e0d08e` / web `119c00a` | none |
-| Calendar leftovers | S | **Partly done (12-04)** | Done: days in the brand's time zone (web `5fa0d8f`, brand time zones `4b28711` / web `1bff5c2`). Left: campaign preset only partly followed (Scout ignores it); preferred days and times; a campaign picker in the wizard; 6-week months at 1440 px; filter row wraps | none |
+| Calendar leftovers | S | **Partly done (12-04)** | Done: days in the brand's time zone (web `5fa0d8f`, brand time zones `4b28711` / web `1bff5c2`). Campaign context for the Scout added in merge `8e0d08e` (whether it fully follows the preset: unverified). Left: preferred days and times; a campaign picker in the wizard; 6-week months at 1440 px; filter row wraps | none |
 | Dialog polish | S | **Partly done** | Crossfade and Planner/Brief writer events merged (`2cbcebd`). Left: server tests for step events (unverified); "workflow started" and "finished" notices; browser push (optional); 390 px header fit (tester fixes on 12-03 cover 360–390 px, unverified); a Playwright pass | none |
 | Reviewer LATER items | S | Not started | handover 11-30 item 9: `notifications/list.ts` comment; 4–8 queries per settle; a possible wrong "failed" notice; `WAITING_FOR` mirrored by hand | none |
 
@@ -220,18 +220,16 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 | Decision | Source |
 |---|---|
 | Double credits: a single Planner run (5) plus Write the briefs (5), against Create with agents (5) | HANDOVER "What is still remaining" item 10 |
-| Start day in the brand's time zone instead of UTC; it also moves the Planner's 09:00 UTC placement | HANDOVER 11-30; post editor Q8 |
 | A Pinterest post's planned board follows the board it is scheduled on | HANDOVER 11-27 batch 1 |
 | CRM: keep accepted quotes through retention; erase and export only for Owner/Admin; Approvers can't start conversations or use AI drafts | HANDOVER CRM item 3; `2026-11-27-crm.md` "Late decisions" |
 | B&C's privacy notice must name this tool, OpenAI and Neon (check Neon's region) | HANDOVER CRM item 3 |
 | Block `crm.read`/`ads.read` for the Client reviewer role, as `tasks.all` is | HANDOVER "Phase 2 in progress" (l.1546) |
 | Social landing: keep the Threads row? Wave's role line "Social & Content"? | `2026-11-27-social.md` open questions |
 | SEO Q7: name the top search queries in the digest email? | `2026-11-26-seo-depth.md` |
-| Post editor Q1–Q9: hook, slides and script; a picture fix before PR-12; bell for auto-publish failures; date changed during review (409 or record); quick edits in the drawer; `/calendar/[postId]/edit` behind a `posteditor` flag; Facebook text limit; brand zone in PR-7; 3 products per post | `2026-12-03-post-editor-plan.md` §6 |
+| From 12-04: Instagram hashtag limit 5 or 30; remove a picture's note with the picture; smaller drawer header on phones; give Approvers `content.approveDateChange` (branch `perms-phone`, unmerged); should a new time in Schedule need re-approval | HANDOVER "End of day 2026-12-04" |
 | Post dates: may New post take past dates? PENDING_VERIFY reconciliation wanted? | HANDOVER 12-03 "Tomorrow" item 5 |
 | UI/UX: button shape (pill or 16 px); persona mapping for built agents; should agents read only confirmed docs; should roles without approve download reels; one word for business, brand and project; and 10 visual items | `2026-11-20-uiux-audit-fixes.md` "Needs owner" |
 | Brief → Creator → Quality pause model for mobile and the monthly automation (they run straight through today "until the owner says otherwise") | `2026-11-27-product-aware-content-workflow.md` answer 2 |
-| A site-styled unsaved-changes bar (PR-U scope: styled bar, styled confirm, F5/Ctrl+R intercept) | HANDOVER 12-03, later section |
 | Approve migrations on EC2: 4 from 11-30 and 2 from 12-03 (with the duplicate-attempt check first) | HANDOVER "Deploy" sections |
 
 ## 4. Outside blockers
@@ -251,18 +249,13 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 
 ## 5. Suggested order of work
 
-1. **Strict approved video for non-Studio Reels** (12-04 spec = post editor PR-0). This is tomorrow's item 1.
+1. ~~Strict approved video for non-Studio Reels~~ (done 12-03). Before deploying today's work: the Neon checks in HANDOVER "End of day 2026-12-04".
 2. **Notifications part 2.** Tomorrow's item 2; no plan file.
-3. **Post editor: review the plan with the owner**, answer §6 Q1–Q9 and run its four-lens review. Then build the integrity PRs in the owner's order:
-   - PR-1, then PR-3 and PR-4, then PR-5;
-   - then PR-6 and PR-7 (fold in the `date-editor-fix` branch);
-   - then PR-2;
-   - then PR-8 and PR-9, PR-10;
-   - then PR-U, PR-11, PR-12 and PR-13.
+3. **Post editor:** only PR-11, PR-12 and PR-13 are left (12-04); the rest is merged or replaced by the drawer.
 4. **Calendar drag-and-drop** on the `set-date` action. Tomorrow's item 4.
 5. **Post-date follow-ups.** Tomorrow's item 5.
 6. Fix `calendar.spec.ts:249` and the date-bound test (tomorrow's items 8 and 9).
-7. Workflow: owner answer 6 (disconnected-channel badge), then Phase 4 variants and preview count, then Phase 7 timeline (migration), then Phase 8 Analyst notes, then the calendar leftovers once the time-zone decision is made.
+7. Workflow: Phase 4 variants and preview count, then the calendar leftovers (answer 6, Phase 7 and Phase 8 done 12-04).
 8. CRM: turn the flag on for B&C (deploy). Then Phase B as soon as B&C's admins have Meta app roles. Phases C and D, and Google Ads, wait on their blockers.
 9. Before customers: separate the environments.
 
