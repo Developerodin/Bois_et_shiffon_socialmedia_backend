@@ -43,16 +43,6 @@ function offsetAt(ms: number, timeZone: string) {
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-/** True when `timeZone` is an IANA zone this runtime knows. */
-export function isTimeZone(timeZone: string) {
-  try {
-    formatter(timeZone);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** The one time formatter: an instant as `"YYYY-MM-DD HH:mm"` wall-clock time in `timeZone`. */
 export function wallTime(instant: Date, timeZone: string) {
   const f = fieldsAt(instant.getTime(), timeZone);
@@ -71,7 +61,7 @@ const DAY_MS = 86_400_000;
  * zonedInstant("2026-11-30T20:00", "Europe/Paris") → the instant that wall-clock time is in the zone. Takes the wall
  * time as if UTC (w), reads the zone's offset at w − 24 h and w + 24 h, and keeps the candidates (w − each offset)
  * whose `wallTime` gives the input back: none → WallTimeError (spring-forward gap); two → the earlier (the first of
- * a fall-back overlap). Throws RangeError for an unknown zone (check with `isTimeZone`).
+ * a fall-back overlap). Throws RangeError for an unknown zone (check with `canonicalZone`, server/brand-zone.ts).
  */
 export function zonedInstant(local: string, timeZone: string): Date {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(local);

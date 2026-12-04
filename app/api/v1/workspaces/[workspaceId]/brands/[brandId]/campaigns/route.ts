@@ -43,7 +43,9 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     if (!body.success) return invalid(body.error.issues[0]?.message);
     const where = { workspaceId: scope.workspaceId, brandId: scope.brandId };
     const profile = await prisma.brandProfile.findFirst({ where, select: { timeZone: true } });
-    const timeZone = profile?.timeZone ?? null;
+    // Null (not set, or a stored value that isn't valid): campaignData asks for the zone first.
+    const zone = resolveBrandZone(profile?.timeZone);
+    const timeZone = zone.timeZoneSet ? zone.timeZone : null;
     const data = await campaignData(prisma, scope, body.data, null, timeZone);
     if (typeof data === "string") return invalid(data);
     const campaign = await prisma.campaign.create({ data: { ...data, ...where } });

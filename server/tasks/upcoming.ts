@@ -19,7 +19,7 @@ const WINDOW_DAYS = 7;
  * and staff without tasks.all only their own) and milestones not done in an active project the caller can see
  * (projectWhere). One read for the brand's zone, then the four reads in parallel. Overdue work is left to Today.
  * Tasks come back as id, title and due day only (the Overview opens the full task in its peek), so no DTO work runs.
- * ponytail: the zone comes from BrandProfile in JS (zoneToday), as the data tabs do; brandLocalDay does the same in SQL.
+ * ponytail: the zone comes from BrandProfile in JS (zoneToday), as the data tabs and the task lists (tasks/list.ts) do.
  */
 export async function upcomingWork(scope: TaskScope, v: TaskViewer, now = new Date()): Promise<UpcomingDto> {
   // A stored zone Intl doesn't know resolves to UTC (brandZone), rather than a 500 on every poll.

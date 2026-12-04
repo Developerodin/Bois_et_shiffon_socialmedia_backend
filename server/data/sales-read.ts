@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { DateRange, SalesCurrency, SalesSummaryDto, SalesTotals } from "@/shared";
+import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { addDays, previousRange } from "./sources";
 
@@ -32,19 +33,23 @@ type Scope = { workspaceId: string; brandId: string };
 
 /**
  * The one definition of a range in the brand's days, shared by the Sales tab and the chat's sales tools
- * (sales-analysis.ts): CTEs `bp` (the brand's zone: BrandProfile.timeZone, else UTC) and `b` (lo, hi: the range's
- * brand-local midnights as instants, hi exclusive), so the (brandId, processedAt) index bounds the scan.
+ * (sales-analysis.ts): CTEs `bp` (tz: the brand's effective zone, resolveBrandZone, passed as a value so an invalid
+ * stored zone reads as UTC here as in the JS) and `b` (lo, hi: the range's brand-local midnights as instants, hi
+ * exclusive), so the (brandId, processedAt) index bounds the scan. Reads the brand's profile once per call.
  * ponytail: the planner can't estimate rows from bounds computed in SQL; if plans go wrong on big stores, compute
  * lo/hi in JS (the zone is known) and pass them as literals.
  */
-export const brandBounds = (scope: Scope, range: DateRange) => Prisma.sql`
+export const brandBounds = async (scope: Scope, range: DateRange) => {
+  const { timeZone } = await brandZone(scope);
+  return Prisma.sql`
   bp AS (
-    SELECT COALESCE((SELECT "timeZone" FROM "BrandProfile" WHERE "brandId" = ${scope.brandId} AND "workspaceId" = ${scope.workspaceId}), 'UTC') AS tz
+    SELECT ${timeZone}::text AS tz
   ), b AS (
     SELECT ((${range.from}::date)::timestamp AT TIME ZONE bp.tz) AT TIME ZONE 'UTC' AS lo,
            ((${addDays(range.to, 1)}::date)::timestamp AT TIME ZONE bp.tz) AT TIME ZONE 'UTC' AS hi
     FROM bp
   )`;
+};
 
 /**
  * The orders that count, with `local` (the brand-local time): this brand's, in brandBounds' range, not test, not
@@ -83,7 +88,7 @@ type ExVatRow = { currency: string; last_old: Date | null; net_ex_vat: Prisma.De
  */
 export async function exVat(scope: Scope, range: DateRange) {
   const rows = await prisma.$queryRaw<ExVatRow[]>`
-    WITH ${brandBounds(scope, range)}, o AS (${countedOrders(scope)}),
+    WITH ${await brandBounds(scope, range)}, o AS (${countedOrders(scope)}),
     old AS (
       SELECT o."currency", max(o.local::date) AS last_old FROM o
       WHERE o."taxesIncluded" AND o."shippingTaxes" IS NULL AND o."updatedAt" < ${SHIPPING_TAXES_SINCE}::timestamp
@@ -112,7 +117,7 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
   const both = { from: previousRange(range).from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
   const [rows, vat] = await Promise.all([prisma.$queryRaw<Row[]>`
-    WITH ${brandBounds(scope, both)}, o AS (
+    WITH ${await brandBounds(scope, both)}, o AS (
       SELECT CASE WHEN o.local::date >= ${range.from}::date THEN 'cur' ELSE 'prev' END AS period, o."currency", o.local::date AS day,
              o."netSales", o."discounts", o."total", o."refunded"
       FROM (${countedOrders(scope)}) o
