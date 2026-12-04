@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { wallTime, zonedInstant } from "@/server/content/offer-checks";
+import { WallTimeError, wallTime, zonedInstant } from "@/server/content/offer-checks";
 import { DEFAULT_POSTING_TIME, type PostingSlots } from "@/shared";
 
 /**
@@ -40,7 +40,15 @@ export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>
   for (let i = 0; i <= horizonDays; i++, day = nextDay(day)) {
     // The weekday of a calendar day doesn't depend on the zone: read it from the day itself.
     if (!until && !weekdays.includes(new Date(`${day}T00:00:00Z`).getUTCDay())) continue;
-    const slot = new Date(Math.max(zonedInstant(`${day}T${time}`, timeZone).getTime(), until ? from.getTime() : 0));
+    // A preferred time can fall in a clock change's gap on one day (02:30 on a spring-forward night): that day is skipped.
+    let at: Date;
+    try {
+      at = zonedInstant(`${day}T${time}`, timeZone);
+    } catch (e) {
+      if (e instanceof WallTimeError) continue;
+      throw e;
+    }
+    const slot = new Date(Math.max(at.getTime(), until ? from.getTime() : 0));
     if (until && slot >= until) return null;
     const key = `${channel}:${day}`;
     if (taken.has(key)) continue;

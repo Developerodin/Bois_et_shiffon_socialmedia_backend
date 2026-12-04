@@ -74,3 +74,11 @@ describe("nextSlot with the brand's preferred posting days and time", () => {
     expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, new Date("2026-12-10T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-01T18:30:00.000Z");
   });
 });
+
+describe("nextSlot with a preferred time in a clock change's gap", () => {
+  it("skips the day the time doesn't exist instead of failing the plan", () => {
+    // Paris springs forward on Sunday 2027-03-28: 02:30 doesn't exist that day; the next Sunday has it.
+    const prefs = { days: [0], time: "02:30" };
+    expect(nextSlot("INSTAGRAM_POST", new Date("2027-03-25T00:00:00Z"), new Set(), 30, undefined, "Europe/Paris", prefs)?.toISOString()).toBe("2027-04-04T00:30:00.000Z");
+  });
+});
