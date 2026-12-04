@@ -17,8 +17,7 @@ describe("content rules", () => {
   });
 
   it("blocks over-limit hashtags, empty captions, thin carousels and missing pin titles", () => {
-    expect(overallOf(checkDraft("INSTAGRAM_POST", { ...good, hashtags: Array.from({ length: 31 }, (_, i) => `#t${i}`) }))).toBe("BLOCKER");
-    expect(checkDraft("INSTAGRAM_POST", { ...good, hashtags: Array.from({ length: 8 }, (_, i) => `#t${i}`) }).find((x) => x.check === "Hashtags")).toBeUndefined();
+    expect(overallOf(checkDraft("INSTAGRAM_POST", { ...good, hashtags: Array.from({ length: 8 }, (_, i) => `#t${i}`) }))).toBe("BLOCKER");
     const linkedinTags = checkDraft("LINKEDIN_POST", { ...good, hashtags: Array.from({ length: 8 }, (_, i) => `#t${i}`) }).find((x) => x.check === "Hashtags");
     expect(linkedinTags?.status).toBe("warn");
     expect(linkedinTags?.note).not.toContain("Instagram");

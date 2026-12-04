@@ -104,13 +104,13 @@ describe("studio reels in the publishing flow", () => {
     });
 
     const tags = (n: number) => Array.from({ length: n }, (_, i) => `#t${i}`);
-    it("a studio reel takes at most 30 hashtags (CHANNEL_SPEC)", async () => {
+    it("a studio reel takes at most 5 hashtags (CHANNEL_SPEC)", async () => {
       withLatest(item(), version({ body: planBody }));
-      await expect(save(sent({ hashtags: tags(31) }))).rejects.toMatchObject({ status: 400, message: "A reel takes at most 30 hashtags." });
+      await expect(save(sent({ hashtags: tags(6) }))).rejects.toMatchObject({ status: 400, message: "A reel takes at most 5 hashtags." });
       expect(db.tx.contentVersion.create).not.toHaveBeenCalled();
       withLatest(item(), version({ body: planBody }));
-      await save(sent({ hashtags: tags(30) }));
-      expect(created().hashtags).toHaveLength(30);
+      await save(sent({ hashtags: tags(5) }));
+      expect(created().hashtags).toHaveLength(5);
     });
 
     it("a studio reel's hashtag is at most 100 characters with its #", async () => {

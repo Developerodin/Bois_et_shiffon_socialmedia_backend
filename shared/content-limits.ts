@@ -17,13 +17,13 @@ export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagLeng
 export const CHANNEL_TEXT_MAX = Object.fromEntries(
   Object.entries(CHANNEL_SPEC).flatMap(([channel, spec]) => (spec.text.max === null ? [] : [[channel, spec.text.max]])),
 ) as Partial<Record<SpecChannel, number>>;
-/** The most hashtags any channel takes (CHANNEL_SPEC): the cap the edit schema stores, whatever the channel. */
+/** The most hashtags any channel's limit allows (CHANNEL_SPEC): the limit of a channel the spec doesn't list. */
 export const HASHTAGS_MOST = Math.max(...Object.values(CHANNEL_SPEC).map((spec) => spec.hashtags.max));
 
 /**
  * A channel's hashtag limit from CHANNEL_SPEC, the one place it is held: the Quality check, saving a studio reel, the
  * reel plan, the Creator's prompt and the apps' counters read it. Past `max` is a blocker (Instagram) or advice only.
- * A channel the spec doesn't list (an app ahead of its server) is only advised against past the storage cap.
+ * A channel the spec doesn't list (an app ahead of its server) is only advised against past HASHTAGS_MOST.
  */
 export function hashtagLimitFor(channel: string): ChannelSpec["hashtags"] {
   return (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel]?.hashtags ?? { max: HASHTAGS_MOST, over: "warn" };
