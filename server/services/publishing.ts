@@ -518,13 +518,25 @@ export function pinDestination(pinLink: unknown, websiteUrl: string | null | und
  * holding), back to draft review for the Quality check. The editor can't approve it themselves when someone else can.
  * `version` is the one they edited (0 when writing the first draft); a newer one means they'd overwrite it.
  */
+/**
+ * Slide notes as stored, each trimmed. A carousel's notes pair with its pictures by position, so a blank note between
+ * others keeps its picture's place (only trailing blanks go); elsewhere blank lines are dropped.
+ */
+export function cleanSlides(slides: readonly string[], channel?: ContentChannel): string[] {
+  const trimmed = slides.map((s) => s.trim());
+  if (channel !== "INSTAGRAM_CAROUSEL") return trimmed.filter(Boolean);
+  let end = trimmed.length;
+  while (end > 0 && !trimmed[end - 1]) end--;
+  return trimmed.slice(0, end);
+}
+
 /** A person's draft as it is stored: trimmed, hashtags with one #, the pin link checked, only this brand's photos. */
 export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw: DraftInput): DraftInput {
   const body: DraftInput = {
     hook: raw.hook.trim(),
     caption: raw.caption.trim(),
     hashtags: [...new Set(raw.hashtags.map((h) => h.trim().replace(/^#*/, "")).filter(Boolean).map((h) => `#${h}`))],
-    slides: raw.slides.map((s) => s.trim()).filter(Boolean),
+    slides: cleanSlides(raw.slides),
     script: raw.script.map((s) => s.trim()).filter(Boolean),
     pinTitle: raw.pinTitle.trim(),
     altText: raw.altText.trim(),
@@ -549,6 +561,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const { item, latest } = await loadItem(input, input.itemId, tx);
     // A story version is only ever made by createStoryVersion, after its frames are rendered (server/stories/service.ts).
     if (item.channel === "INSTAGRAM_STORY") throw new PublishingError("Stories are saved with editStory", 400, "story.useEditStory");
+    // Only now is the channel known: a carousel keeps a blank note between others (cleanSlides).
+    if (item.channel === "INSTAGRAM_CAROUSEL") body.slides = cleanSlides(input.body.slides, item.channel);
     if ((latest?.version ?? 0) !== input.version) throw new PublishingError("Someone saved a newer draft while you were editing. Copy your changes, reload and try again.", 409, "draft.changed");
     if (item.status === "SCHEDULED") throw new PublishingError("This post is scheduled. Cancel it first, then edit.");
     if (!EDITABLE.includes(item.status)) throw new PublishingError("A published post can't be edited");
@@ -625,7 +639,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // checks, so the dropped note alone neither clears the Creator's claims to confirm nor counts as a text edit. A new
     // array: the earlier version's body is never touched.
     const hadSlides = Array.isArray(before.slides) ? (before.slides as unknown[]).map((s) => (typeof s === "string" ? s : "")) : [];
-    const sameSlides = JSON.stringify(body.slides) === JSON.stringify(hadSlides.map((s) => s.trim()).filter(Boolean));
+    const sameSlides = JSON.stringify(body.slides) === JSON.stringify(cleanSlides(hadSlides, item.channel));
     if (item.channel === "INSTAGRAM_CAROUSEL" && removed.some((n) => n < hadSlides.length) && sameSlides) {
       merged.slides = hadSlides.filter((_, n) => !removed.includes(n));
     }
