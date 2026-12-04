@@ -99,17 +99,18 @@ describe("listPosts", () => {
     db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" });
   });
 
-  it("flags overdue by the shared rule: past and still in the pipeline or by hand; never scheduled or blocked", async () => {
+  it("flags overdue by the shared rule: past and still in the pipeline or by hand, scheduled past its grace; never blocked", async () => {
     const justNow = new Date(Date.now() - 60_000);
     db.contentItem.findMany.mockResolvedValue([
       post("Approved a minute ago", "APPROVED", justNow),
       post("Scheduled late", "SCHEDULED", past),
+      post("Scheduled a minute ago", "SCHEDULED", justNow),
       post("Blocked late", "BLOCKED", past),
       { ...post("By-hand story", "APPROVED", past), byHand: true },
       post("Draft late", "DRAFT_REVIEW", past),
     ]);
     const list = (await posts({})).posts as Record<string, unknown>[];
-    expect(list.map((p) => !!p.overdue)).toEqual([true, false, false, true, true]);
+    expect(list.map((p) => !!p.overdue)).toEqual([true, true, false, false, true, true]);
     expect(db.contentItem.findMany.mock.calls[0][0].select).toMatchObject({ byHand: true });
   });
 
