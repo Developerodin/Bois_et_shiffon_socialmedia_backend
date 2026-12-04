@@ -129,7 +129,7 @@ export const qualityAgent: AgentDefinition = {
       const allowance = linkAllowance(sources.websiteUrl, links.flatMap((l) => (l.row ? [l.row.url] : [])), sources.storeHosts, sources.handles);
       const pinRow = pinLink ? pinLinkRow(pinLink, allowance) : null;
       const rules: CheckResult[] = [
-        ...(story ? checkStory(story) : checkDraft(item.channel as ContentChannel, body, allowance)), ...products, ...offers,
+        ...(story ? checkStory(story) : checkDraft(item.channel as ContentChannel, body, allowance, { studio: item.studio })), ...products, ...offers,
         ...workflowRows.filter((r) => r !== null), ...linkRows, ...(pinRow ? [pinRow] : []), ...(confirm ? [confirm] : []),
       ];
       const facts = item.campaignId

@@ -139,7 +139,6 @@ describe("a publish refused for a reason outside the post", () => {
       { boardId: null, media: [photo()], links: ["https://elsewhere.example/x.jpg"] },
       { boardId: null, imageUrl: "https://elsewhere.example/y.jpg" },
       { boardId: null, media: [photo(), `${ws}/${brand}/other.jpg`] },
-      { boardId: null, media: [photo()], videoUrl: "https://elsewhere.example/v.mp4" },
       { boardId: null, media: [photo(), photo()] },
     ]) {
       const itemId = await approvedPost("FACEBOOK_POST", [photo()]);
@@ -149,6 +148,12 @@ describe("a publish refused for a reason outside the post", () => {
       expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^This post's pictures aren't the approved draft's/) });
       expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
     }
+    // A video link booked on a post that isn't a reel: stopped with the video's own message.
+    const itemId = await approvedPost("FACEBOOK_POST", [photo()]);
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] });
+    await prisma.publicationAttempt.update({ where: { id: a.id }, data: { target: { boardId: null, media: [photo()], videoUrl: "https://elsewhere.example/v.mp4" } } });
+    await executePublication({ attemptId: a.id });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^This post's video isn't the approved draft's/) });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

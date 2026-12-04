@@ -2610,3 +2610,80 @@ the dev DB. Left:
   - `unsaved-bar` (PR-U).
   - The four-lens review of the post editor plan is in progress; its output goes to `docs/reviews/2026-12-03-post-editor-plan-review.md`.
 - **The master plan catalogue:** `docs/PLANS_CATALOGUE.md`.
+
+## Next session: start here (written 2026-12-03 ~17:15 IST)
+**Merged to `main` this evening, after the 16:35 push:**
+- `reels-strict-video` (server and web), with the `key={version}` fix on `ApproveForm`;
+- `unsaved-bar` (web);
+- the date-year cap (`components/ui/input.tsx`);
+- the test config with `OPENAI_API_KEY` empty.
+
+**Checked on the merged code:** server 781 DB tests and 2653 unit tests pass; web 1230 tests pass. An end-of-day four-lens review is in `docs/reviews/2026-12-03-end-of-day-review.md`.
+
+**Reels:**
+- A rewrite carries the video over and needs "Keep this video" (`keepVideo: true`, otherwise 409 `approval.keepVideo`).
+- A new `reel` upload kind (`reels/uploads`) checks Meta's Reels specs at upload: MP4 or MOV, 300 MB, 3 s to 15 min, 1920 px wide at most, aspect ratio 0.01:1 to 10:1.
+- Quality blocks a Reel with no video (`person: true`).
+- Non-Studio Reels are now auto-booked on approval.
+- Deploy server and web **together**.
+- Phone gaps: no `keepVideo`, no Reel upload, and `videoUrl` gets a 400.
+- Lows still open:
+  - the audit records `keepVideo` even when the video wasn't carried;
+  - Reel and YouTube uploads share one rate-limit bucket and `youtube.*` error codes.
+
+**Unsaved bar, open:**
+- Without the Navigation API (Firefox, Safari), Back after Discard relies on `popstate` timing; unverified.
+- The Overview's `popstate` sets `popped` even for hash-only moves.
+- Date edits show "this editor" with Save and Discard disabled; pass a label and save or discard options from `post-date-field.tsx`.
+
+**Branches NOT merged:**
+
+| Branch | State | Next step |
+|---|---|---|
+| `approval-pinned` (server + web) | Reviewed twice; sound on its own | **Conflicts with main** (web `release-panel.tsx`, `content-panels.tsx`; server `route.ts`, `publishing.ts`). When rebasing, **remove main's `key={version}` on `ApproveForm`** (it re-pins to the new version, so the banner never shows) and instead reset `keepVideo` inside "Show vN". The reel page's poll stops after render, so the banner doesn't show for other people's edits there (the server 409 still blocks). `heldFor` rarely triggers. |
+| `calendar-brand-tz` (web 30c305d) | Code and unit tests done | Browser check (New York browser, Kolkata brand), `e2e/calendar.spec.ts` regression, the panel header `day()` and `StageQueue` still on the browser zone (owner requirement 10) |
+| `security-fixes-1203` (server + web) | H1 (invite pre-hijack) fixed, M1 daily cap of 20, M2 crawler ReDoS fixed | **Review: DO NOT MERGE YET.** Fix first. Not done either: 8-digit email codes (mobile has 6 boxes), admin password + code. Owner: Twilio Verify code length 8 |
+
+**Owner decisions** are in `docs/reviews/2026-12-03-post-editor-plan.md` (the end section). They include:
+- a date change during review is REFUSED, with an Override button behind a new permission;
+- the bell notification for auto-publish failures;
+- Facebook soft limits at 2,200 and 5,000;
+- up to 10 products per post;
+- the calendar time zone as a separate change.
+
+**Security:** see `docs/reviews/2026-12-03-security-20.md`. EC2 checks for the owner:
+- `CSRF_MODE` unset;
+- port 3101 not public;
+- a single proxy hop;
+- the Node and nginx versions;
+- `npm audit`.
+
+**Plan status:** see `docs/PLANS_CATALOGUE.md`.
+
+**`security-fixes-1203` review findings (fix before merging):**
+- **High, a linked Google account survives the claim** (`accounts.ts:250`):
+  - Auth.js links Google to the session cookie read with a bare `jwt.decode`, so even an ended session still counts.
+  - Fix: delete the user's other `Account` rows and open reset tokens inside the claim transaction.
+  - Also wrap `adapter.linkAccount` (`auth.ts:36`) to refuse a Google account whose email doesn't match.
+- **Medium, the claim wipes real users' passwords:**
+  - `emailVerified` was never set by invite acceptance, `resetPassword` (`accounts.ts:362`), the platform-admin script or web Google sign-up.
+  - Fix: set it in `resetPassword` and in `events.createUser` (`auth.ts:90`), and decide on a backfill **before** deploying H1b.
+- **Medium, the daily cap of 20 lets an attacker lock a victim out every day:** cap per email and IP, or void a code after 5 wrong tries.
+- **Medium, the JSON-LD `@type` regex is still quadratic** (`crawl.ts:399`, about 20 s on 1 MB): bound it to `[^\]]{1,500}`.
+- **Low:** `<[^<>]+>` changes `wordCount` on pages with a stray `<`.
+
+**`security-fixes-1203` after the review fixes** (server d297728, 9d9fe5b, a3e25a1, 1fc6a24): server 2661 unit tests and 764 DB tests pass.
+- **What the fixes do:**
+  - the claim removes linked Google and phone accounts and voids reset links;
+  - a Google link must be verified and match the user's email;
+  - `emailVerified` is set by `resetPassword` and by Google sign-up;
+  - a code is voided after 5 wrong tries;
+  - the daily cap counts per email and IP;
+  - the JSON-LD `@type` match is bounded.
+- **BLOCKER before deploying it:** on the Neon dev DB, **8 of the 9 users** have a password and no verified email, so they would lose their password on their next Google or code sign-in.
+  - The owner must review the list (`SELECT id, email FROM "User" WHERE "passwordHash" IS NOT NULL AND "emailVerified" IS NULL;`) and approve a backfill (`UPDATE "User" SET "emailVerified" = now() WHERE ...`) for the trusted ones.
+  - Then merge, then deploy.
+- **Still open:**
+  - 8-digit codes need the server and the mobile code screen (`LENGTH = 6`) to change together;
+  - the admin password plus code is proposed only;
+  - Twilio Verify code length 8 is an owner console setting.

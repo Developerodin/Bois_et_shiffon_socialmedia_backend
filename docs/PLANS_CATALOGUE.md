@@ -38,6 +38,7 @@ A merged phase that waits only on an outside approval is still **Done**, with it
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
 | `docs/reviews/2026-12-03-post-editor-plan.md` (plus `-review.md`) | Post editor and integrity | 12-03 | Not started; the draft's four-lens review is pending | 0 of 15 (PR-0 to PR-13, PR-U) | Everything. Worktrees exist: `sma-approval` (PR-3/4), `sma-unsaved` (PR-U), `sma-datefix` (web `date-editor-fix` 7a7a81d plus uncommitted edits, not merged). | 9 owner questions (§3) |
+| `docs/reviews/2026-12-04-post-review-drawer-plan.md` (plus `-review.md`) | Post review drawer: sections, real carousel preview, readiness apart from approval, channel previews, product card | 12-03 | Planned; four-lens review done and folded in (§7); owner Q1–Q4 answered | 0 of 7 (D1–D6, D1 split a/b; D7 folded into the existing footer) | Everything. Before D1: merge `approval-pinned` and `calendar-brand-tz`. Replaces PR-9 and PR-2. | None open. Later: optional per-picture alt text |
 | `docs/reviews/2026-12-04-reels-strict-media-spec.md` | Publishing integrity (= post editor PR-0) | 12-04 | Not started | 0 of 1 | Record the exact video asset per version, validate it at publish time, refuse a publish-time `videoUrl`. Worktree `sma-reels` (`reels-strict-video`) has no commits yet. | none |
 
 ### Fully done (40)
@@ -175,7 +176,7 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 | PR-7 | One date field (web) | M | PR-6, PR-4 | In flight: web branch `date-editor-fix` (7a7a81d, date/time split) plus uncommitted edits, not merged |
 | PR-U | Unsaved-changes bar | M | none | Not started; worktree `sma-unsaved` (`unsaved-bar`) has no commits |
 | PR-8 | `CHANNEL_SPEC` | L | PR-1 | Not started |
-| PR-9 | `PostView` and `PostEditorShell` | L | PR-2, 4, 5, 7, 8 | Not started |
+| PR-9 | `PostView` and `PostEditorShell` | L | PR-2, 4, 5, 7, 8 | Replaced (proposed) by the review-drawer plan D1–D7: `2026-12-04-post-review-drawer-plan.md`, draft, 4 owner questions |
 | PR-10 | Manual LinkedIn and X | S/M | PR-8 | Not started |
 | PR-11 | Full-page editor | L | PR-9, PR-U | Not started |
 | PR-12 | `MediaManager` | M | PR-11, PR-1 | Not started |
