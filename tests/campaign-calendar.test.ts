@@ -70,8 +70,9 @@ describe("nextSlot with the brand's preferred posting days and time", () => {
     expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), taken, 30, undefined, "UTC", prefs)?.toISOString()).toBe("2026-12-13T18:30:00.000Z");
     expect(nextSlot("YOUTUBE_VIDEO", new Date("2026-12-01T00:00:00Z"), new Set(), 30, undefined, "UTC", prefs)).toBeNull();
   });
-  it("uses the preferred time in a campaign window", () => {
-    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, new Date("2026-12-10T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-01T18:30:00.000Z");
+  it("uses the preferred day and time in a campaign window, and any day at the preferred time when none falls in it", () => {
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, new Date("2026-12-10T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-06T18:30:00.000Z");
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T00:00:00Z"), new Set(), 30, new Date("2026-12-04T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-01T18:30:00.000Z");
   });
 });
 
@@ -80,5 +81,44 @@ describe("nextSlot with a preferred time in a clock change's gap", () => {
     // Paris springs forward on Sunday 2027-03-28: 02:30 doesn't exist that day; the next Sunday has it.
     const prefs = { days: [0], time: "02:30" };
     expect(nextSlot("INSTAGRAM_POST", new Date("2027-03-25T00:00:00Z"), new Set(), 30, undefined, "Europe/Paris", prefs)?.toISOString()).toBe("2027-04-04T00:30:00.000Z");
+  });
+});
+
+describe("nextSlot in a campaign window with the brand's preferred days and time", () => {
+  const prefs = { days: [2, 4], time: "18:30" }; // Tuesday and Thursday 18:30
+
+  it("a 10-day campaign from a Sunday takes the first preferred day at the preferred time", () => {
+    const from = new Date("2026-11-29T10:00:00Z"); // Sunday
+    const until = new Date("2026-12-09T10:00:00Z");
+    const taken = new Set<string>();
+    expect(nextSlot("INSTAGRAM_POST", from, taken, 30, until, "UTC", prefs)?.toISOString()).toBe("2026-12-01T18:30:00.000Z"); // Tuesday
+    expect(nextSlot("INSTAGRAM_POST", from, taken, 30, until, "UTC", prefs)?.toISOString()).toBe("2026-12-03T18:30:00.000Z"); // Thursday
+    expect(nextSlot("INSTAGRAM_POST", from, taken, 30, until, "UTC", prefs)?.toISOString()).toBe("2026-12-08T18:30:00.000Z"); // next Tuesday
+  });
+
+  it("in the brand's zone", () => {
+    // Tuesday 18:30 in Kolkata is 13:00 UTC.
+    const from = new Date("2026-11-29T10:00:00Z");
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-12-09T10:00:00Z"), "Asia/Kolkata", prefs)?.toISOString()).toBe("2026-12-01T13:00:00.000Z");
+  });
+
+  it("skips a preferred day whose time is already past from", () => {
+    const from = new Date("2026-12-01T19:00:00Z"); // Tuesday, after 18:30
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-12-09T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-03T18:30:00.000Z");
+  });
+
+  it("falls back to any weekday at the preferred time when no preferred day is in the window", () => {
+    const from = new Date("2026-11-28T10:00:00Z"); // Saturday; window ends Monday night
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-11-30T23:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-11-28T18:30:00.000Z");
+    // and from, when that's later than the preferred time
+    const late = new Date("2026-11-28T20:00:00Z");
+    expect(nextSlot("INSTAGRAM_POST", late, new Set(), 30, new Date("2026-11-28T23:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-11-28T20:00:00.000Z");
+  });
+
+  it("skips a preferred day whose time falls in a DST gap", () => {
+    // Paris springs forward on Sunday 2026-03-29: 02:30 does not exist that day.
+    const p = { days: [0, 2], time: "02:30" };
+    const from = new Date("2026-03-28T12:00:00Z");
+    expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-04-05T00:00:00Z"), "Europe/Paris", p)?.toISOString()).toBe("2026-03-31T00:30:00.000Z");
   });
 });
