@@ -125,6 +125,7 @@ const disjoint = <T>(a: Iterable<T>, b: Set<T>) => [...a].every((x) => !b.has(x)
  * - Different themes on both sides ("Choosing a dining table" vs "Styling a dining table for winter") are separate
  *   concepts even when they share a product; only near-identical words (≥ 0.9) override that.
  * - A shared product alone never makes a duplicate: the words must match.
+ * Thresholds: DUPLICATE_AT 0.6 and VARIATION_AT 0.35 of `textScore`, tuned on the brief's pairs (tests/idea-similarity.test.ts).
  * - Close words with different products, no channel in common, or a theme the existing one lacks make a variation.
  */
 export function compare(next: Comparable, existing: Comparable): Verdict {
@@ -159,15 +160,16 @@ export type Action =
   | { do: "variation"; of: Existing; why: string }
   | { do: "refresh"; of: Existing } // the same idea, still NEW and this run may rewrite it
   | { do: "merge"; of: Existing } // the same idea, open but not this run's to rewrite: add the new sources only
-  | { do: "suppress"; of: Existing }; // already planned, posted, a campaign, or dismissed in this form
+  | { do: "flag"; of: Existing }; // reads like a planned or dismissed idea, a post or a campaign: saved, noted as a possible repeat
 
 const OPEN = new Set(["NEW", "SHORTLISTED", "SNOOZED"]);
 
 /**
  * decide(new idea, existing things) → what to do with it, by the closest match (duplicates first, then the highest
- * score). An open idea's duplicate refreshes it (NEW and ours to rewrite) or adds its sources to it; a planned or
- * dismissed idea's, a post's or a campaign's duplicate is suppressed; a variation is created with its difference
- * stated (and, of a dismissed idea, marked so).
+ * score). An open idea's duplicate refreshes it (NEW and ours to rewrite) or adds its sources to it (nothing is lost
+ * either way); a planned or dismissed idea's, a post's or a campaign's duplicate is flagged, not dropped: word overlap
+ * is not sure enough to discard an idea a person never saw (the caller drops only exact-title repeats); a variation is
+ * created with its difference stated (and, of a dismissed idea, marked so).
  * ponytail: every pair compared, O(new × existing); fine at 8 new × a few hundred existing.
  */
 export function decide(next: Comparable, pool: Existing[]): Action {
@@ -181,7 +183,7 @@ export function decide(next: Comparable, pool: Existing[]): Action {
   if (dup) {
     const r = dup.e.ref;
     if (r.kind === "idea" && OPEN.has(r.status)) return r.status === "NEW" && r.claimable ? { do: "refresh", of: dup.e } : { do: "merge", of: dup.e };
-    return { do: "suppress", of: dup.e };
+    return { do: "flag", of: dup.e };
   }
   if (vari) return { do: "variation", of: vari.e, why: vari.why };
   return { do: "create" };
@@ -190,8 +192,15 @@ export function decide(next: Comparable, pool: Existing[]): Action {
 /** On a tie, an open idea wins (its evidence is kept), then a post, then a dismissed idea. */
 const rank = (e: Existing) => (e.ref.kind === "idea" ? (OPEN.has(e.ref.status) ? 0 : 2) : 1);
 
+/** The note a likely repeat carries in its reason. */
+export function repeatNote(of: Existing): string {
+  return `Possible repeat of ${what(of)} "${of.title}".`;
+}
+
+const what = (of: Existing) =>
+  of.ref.kind === "idea" ? (of.ref.status === "DISMISSED" ? "a dismissed idea" : of.ref.status === "PLANNED" ? "a planned idea" : "the idea") : of.ref.kind === "campaign" ? "the campaign" : of.ref.kind === "published" ? "the published post" : "the planned post";
+
 /** The note a variation carries in its reason (no column for the link yet). */
 export function variationNote(of: Existing, why: string): string {
-  const what = of.ref.kind === "idea" ? (of.ref.status === "DISMISSED" ? "a dismissed idea" : "the idea") : of.ref.kind === "campaign" ? "the campaign" : of.ref.kind === "published" ? "the published post" : "the planned post";
-  return `Variation of ${what} "${of.title}": ${why}.`;
+  return `Variation of ${what(of)} "${of.title}": ${why}.`;
 }

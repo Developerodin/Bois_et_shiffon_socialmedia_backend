@@ -344,7 +344,8 @@ describe("approving the ideas", () => {
 describe("the rest of the chain in a Scout workflow", () => {
   it("a post whose idea has no product is a brand post: the Brief writer never ranks the catalogue for it", async () => {
     const { workflow } = (await (await post(request())).json()) as { workflow: View };
-    await scoutAgent.run(scoutSays([idea("Workshop story")]), { workflowId: workflow.id });
+    // Not "Workshop story": Scout reads that as the earlier "Our workshop story" and doesn't save it again.
+    await scoutAgent.run(scoutSays([idea("Meet the upholsterer")]), { workflowId: workflow.id });
     await finish(workflow.id);
     const kept = await prisma.opportunity.findFirstOrThrow({ where: { workflowId: workflow.id } });
     expect((await act(workflow.id, { action: "approve", stage: "ideas", ideas: [{ id: kept.id }] })).status).toBe(202);
