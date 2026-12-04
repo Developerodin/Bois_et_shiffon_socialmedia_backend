@@ -428,7 +428,7 @@ model AgentEvent {
   @@index([brandId, id])
   @@index([runId, id])
   @@index([workspaceId, id])
-  // A post's timeline (server/content/timeline.ts). Built CONCURRENTLY in a migration of its own (20261204100000).
+  // A post's timeline (server/content/timeline.ts). Built CONCURRENTLY in a migration of its own (20261204150000).
   @@index([entityType, entityId])
 }
 
@@ -1537,7 +1537,7 @@ enum NotificationKind {
   WORKFLOW
   /// an approved or scheduled post's date changed (Notification.data { itemId, from, to, timeZone, op }); added in 20261203100000, unused there
   POST_DATE
-  /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204100100, unused there
+  /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204150100, unused there
   CHANNEL_DISCONNECTED
 }
 
