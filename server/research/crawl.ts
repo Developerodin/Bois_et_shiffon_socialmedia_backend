@@ -279,6 +279,24 @@ function withoutBlocks(html: string, names = "script|style|noscript|svg|template
   return out + html.slice(from);
 }
 
+/**
+ * Each `<name …>…</name>` block, ending at the first closing tag after its opening (as a lazy regex would), in one
+ * pass: once an opening has no closing tag ahead, no later one has either, so it stops rather than rescanning to the
+ * end for each (a lazy `[\s\S]*?` regex is quadratic on a page of thousands of unclosed openings).
+ */
+function* tagBlocks(html: string, name: string) {
+  // [^<>]: an unterminated opening tag stops at the next "<".
+  const open = new RegExp(`<${name}\\b([^<>]*)>`, "gi");
+  const close = new RegExp(`</${name}>`, "gi");
+  for (let m; (m = open.exec(html)); ) {
+    close.lastIndex = open.lastIndex;
+    const end = close.exec(html);
+    if (!end) return;
+    yield { index: m.index, attrs: m[1]!, inner: html.slice(open.lastIndex, end.index), whole: html.slice(m.index, close.lastIndex) };
+    open.lastIndex = close.lastIndex;
+  }
+}
+
 /** Readable text of an HTML page or fragment: scripts and styles dropped, entities decoded, blank lines collapsed. */
 export function htmlText(html: string) {
   return decode(
@@ -319,7 +337,7 @@ export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean): s
 }
 
 export function extractPage(html: string, base: URL) {
-  const title = decode(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]?.trim() ?? "") || null;
+  const title = decode(tagBlocks(html, "title").next().value?.inner.trim() ?? "") || null;
   const description = tagAttrs(html, "meta").find((m) => m.name?.toLowerCase() === "description")?.content || null;
   const text = htmlText(html).slice(0, MAX_TEXT);
   const links = pageLinks(html, base, (u) => u.origin === base.origin && !/\.(jpe?g|png|gif|webp|svg|pdf|zip|mp4)$/i.test(u.pathname));
@@ -376,14 +394,16 @@ export function seoSignals(html: string) {
   const rel = (l: Record<string, string>, value: string) => (l.rel ?? "").toLowerCase().split(/\s+/).includes(value);
   const images = tagAttrs(html, "img");
   const jsonLdTypes = new Set<string>();
-  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
-    for (const t of m[1].matchAll(/"@type"\s*:\s*(?:"([^"]+)"|\[([^\]]+)\])/g)) {
+  for (const block of tagBlocks(html, "script")) {
+    if (!/application\/ld\+json/i.test(block.attrs)) continue;
+    // Bounded: an unclosed `[` scans at most 500 characters, not to the end of the block for every "@type".
+    for (const t of block.inner.matchAll(/"@type"\s*:\s*(?:"([^"]{1,500})"|\[([^\]]{1,500})\])/g)) {
       (t[1] ?? t[2]).split(",").forEach((x) => jsonLdTypes.add(x.replace(/"/g, "").trim()));
     }
   }
-  const bodyText = html
-    .replace(/<(script|style|noscript|svg|template)[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
+  // [^<>] (not [^>]): linear on hostile pages. A stray "<" before a tag now stays as a word instead of taking the
+  // text up to the next ">" with it, so wordCount can differ by a word on such pages; htmlText already does this.
+  const bodyText = withoutBlocks(html).replace(/<[^<>]+>/g, " ");
   return {
     lang: tagAttrs(html, "html")[0]?.lang || null,
     canonical: links.find((l) => rel(l, "canonical"))?.href || null,
@@ -591,9 +611,9 @@ export function safeSvg(svg: string) {
  */
 function inlineSvgLogos(html: string, base: URL): string[] {
   const symbols = new Map<string, string>();
-  for (const m of html.matchAll(/<symbol\b([^>]*)>[\s\S]*?<\/symbol>/gi)) {
-    const id = /\bid\s*=\s*["']([^"']+)["']/i.exec(m[1])?.[1];
-    if (id) symbols.set(id, m[0]);
+  for (const m of tagBlocks(html, "symbol")) {
+    const id = /\bid\s*=\s*["']([^"']+)["']/i.exec(m.attrs)?.[1];
+    if (id) symbols.set(id, m.whole);
   }
   const homeLink = (before: string) => {
     const open = before.lastIndexOf("<a ");
@@ -608,14 +628,14 @@ function inlineSvgLogos(html: string, base: URL): string[] {
     }
   };
   const out: string[] = [];
-  for (const m of html.matchAll(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi)) {
+  for (const m of tagBlocks(html, "svg")) {
     if (out.length >= 3) break;
-    const svg = m[0];
+    const svg = m.whole;
     if (svg.length > MAX_INLINE_SVG) continue;
     const open = /^<svg\b[^>]*>/i.exec(svg)![0];
     const use = /<use\b[^>]*href\s*=\s*["']#([^"']+)["']/i.exec(svg)?.[1];
     const labelled = /logo/i.test(open) || /logo/i.test(use ?? "");
-    if (!labelled && !homeLink(html.slice(Math.max(0, m.index! - 600), m.index!))) continue;
+    if (!labelled && !homeLink(html.slice(Math.max(0, m.index - 600), m.index))) continue;
     // Small square drawings in the header link are interface icons (heart, cart, dot), not the logo.
     const box = /\bviewBox\s*=\s*["'][\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)["']/i.exec(open);
     const attr = (name: string) => Number(new RegExp(`\\b${name}\\s*=\\s*["']?([\\d.]+)`, "i").exec(open)?.[1] ?? 0);

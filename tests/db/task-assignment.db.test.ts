@@ -11,7 +11,7 @@ import { SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { countUnread, listNotifications } from "@/server/notifications/list";
 import { changeProjectRole } from "@/server/services/project-members";
 import { hashToken } from "@/server/auth/tokens";
-import { acceptInvitation, previewInvitation } from "@/server/services/accounts";
+import { acceptInvitation, previewInvitation, sendInvitationCode } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { changeMemberRole, createRole, deleteRole, updateRole } from "@/server/services/workspace-admin";
 import { taskViewer, visibleTaskSql, visibleTasksAcrossSql } from "@/server/tasks/access";
@@ -224,7 +224,16 @@ describe("roles", () => {
     await invite("left@task-assignment.test", role.member!, gone);
     await expect(acceptInvitation({ token: "left@task-assignment.test", password: "a-long-password-1" })).rejects.toMatchObject(refused);
     await invite("fine@task-assignment.test", role.member!, user.admin!);
-    expect(await acceptInvitation({ token: "fine@task-assignment.test", password: "a-long-password-1" })).toMatchObject({ workspaceId: ws });
+    // Whoever holds the link must prove the invited inbox before a password goes on the account (H1).
+    const fine = { token: "fine@task-assignment.test", password: "a-long-password-1" };
+    await expect(acceptInvitation(fine)).rejects.toMatchObject({ status: 400, message: "Enter the code we emailed to you" });
+    await sendInvitationCode(fine.token, new Request("http://localhost/x", { headers: { "x-forwarded-for": "10.0.0.7" } }));
+    const mail = await prisma.emailOutbox.findFirstOrThrow({ where: { to: "fine@task-assignment.test" }, orderBy: { createdAt: "desc" } });
+    const code = mail.subject.split(" ")[0]!;
+    await expect(acceptInvitation({ ...fine, code: code === "000000" ? "111111" : "000000" })).rejects.toMatchObject({ status: 400 });
+    expect(await prisma.user.findUnique({ where: { email: "fine@task-assignment.test" } })).toBeNull();
+    expect(await acceptInvitation({ ...fine, code })).toMatchObject({ workspaceId: ws });
+    expect((await prisma.user.findUniqueOrThrow({ where: { email: "fine@task-assignment.test" } })).emailVerified).not.toBeNull();
   });
 
   it("Google sign-up accepts only the invitations whose inviter could still give the role", async () => {

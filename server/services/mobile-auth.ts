@@ -8,7 +8,7 @@ import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
 import { signInCodeHtml } from "@/server/email/sign-in-code";
-import { AccountFlowError, Password } from "@/server/services/accounts";
+import { AccountFlowError, claimUnverifiedAccount, Password } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { recordApiCall } from "@/server/usage/api-calls";
 
@@ -61,21 +61,58 @@ export async function verifyEmailCode(input: z.infer<typeof CodeInput>, request:
   const { email, code } = input;
   // Checked before the code is used up, so a stale ticket doesn't cost the person their code.
   const phone = input.phoneTicket ? await readPhoneTicket(input.phoneTicket) : null;
-  await spendCode(email, code);
+  await spendCode(email, code, request);
   const result = await signInVerifiedEmail({ email, name: null }, "mobile-email-code", request);
   // The code is already spent: a failed link must not also fail the sign-in. They can add the number again.
   if (phone) await linkPhone(result.user.id, phone).catch((e: unknown) => console.error("[mobile-auth] phone link failed", e));
   return result;
 }
 
-/** Spends an emailed code: throws unless it's right and unexpired. */
-async function spendCode(email: string, code: string) {
+/** Spends an emailed code: throws unless it's right and unexpired. `request`: whose IP the daily cap counts. */
+export async function spendCode(email: string, code: string, request?: Request) {
   const attempts = await hitRateLimit(limitKey("mobile-verify:email", email), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
+  const daily = dailyWrongKey("email", email, request);
+  await underDailyWrongCap(daily);
   // Single use: the delete is the check, so two parallel submits can't both succeed.
   const used = await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email), token: hash(email, code), expires: { gt: new Date() } } });
-  if (used.count !== 1) throw new AccountFlowError("That code is wrong or has expired.", 400);
+  if (used.count !== 1) {
+    await countWrongCode(daily);
+    await voidAfterWrongTries(email);
+    throw new AccountFlowError("That code is wrong or has expired.", 400);
+  }
 }
+
+/**
+ * Each live code takes 5 wrong tries, then it's voided and the person asks for a new one. Counted against the live
+ * code's stored hash, so a new code starts again from 0.
+ */
+const WRONG_PER_CODE = 5;
+async function voidAfterWrongTries(email: string) {
+  const live = await prisma.verificationToken.findFirst({ where: { identifier: identifier(email) }, select: { token: true } });
+  if (!live) return;
+  const { count } = await hitRateLimit(limitKey("code-wrong-live", live.token), WRONG_PER_CODE, CODE_TTL_MS);
+  if (count >= WRONG_PER_CODE) await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email), token: live.token } });
+}
+
+/**
+ * Wrong codes per email or phone and IP per day, on top of the 15-minute window: 8 tries every 15 minutes alone
+ * allows 768 guesses a day from one place. Only wrong codes count, so the owner's own sign-ins never use it up, and
+ * it's per IP so a stranger's guesses can't lock the owner out of code sign-in (clientIp: the proxy-appended
+ * right-most X-Forwarded-For hop, not a client-chosen value).
+ * ponytail: so a guesser rotating IPs is held only by the per-email 15-minute window (768 a day). Upgrade: longer
+ * codes (8 digits, needs the app's code screen too). Two guesses at once can each pass the check and overrun by a few.
+ */
+const DAILY_WRONG_CODES = 20;
+const DAY_MS = 24 * 60 * 60_000;
+const dailyWrongKey = (kind: "email" | "phone", value: string, request?: Request) =>
+  limitKey(`code-wrong-day:${kind}`, `${value}|${clientIp(request)}`);
+async function underDailyWrongCap(key: string) {
+  // by = 0 reads the count without adding to it.
+  const { count } = await hitRateLimit(key, DAILY_WRONG_CODES, DAY_MS, 0);
+  if (count >= DAILY_WRONG_CODES) throw new AccountFlowError("Too many wrong codes today. Sign in another way, or try again tomorrow.", 429);
+}
+const countWrongCode = (key: string) => hitRateLimit(key, DAILY_WRONG_CODES, DAY_MS);
 
 /**
  * Email + password on the phone. Sign-in shares web's check (rate limits, timing, audit).
@@ -127,7 +164,7 @@ export async function startRegistration(input: z.infer<typeof RegisterInput>, re
 export async function completeRegistration(input: z.infer<typeof RegisterVerifyInput>, request: Request) {
   const email = input.email.trim().toLowerCase();
   validPassword(input.password);
-  await spendCode(email, input.code);
+  await spendCode(email, input.code, request);
   const result = await signInVerifiedEmail({ email, name: null }, "mobile-register", request);
   // An account made by email code or Google gets its first password here; one that has a password keeps it.
   // (Changing a password is the reset-by-email flow, not this.)
@@ -164,7 +201,7 @@ async function signInVerifiedEmail({ email, name }: { email: string; name: strin
     user = await prisma.user.create({ data: { email, name, emailVerified: new Date() } });
     await provisionGoogleUser({ id: user.id, email, name });
   } else if (!user.emailVerified) {
-    user = await prisma.user.update({ where: { id: user.id }, data: { emailVerified: new Date() } });
+    user = await claimUnverifiedAccount(user.id, provider);
   }
   await prisma.auditEvent.create({
     data: { actorUserId: user.id, action: "auth.login", entityType: "User", entityId: user.id, metadata: { provider, ip: clientIp(request) } },
@@ -200,8 +237,13 @@ export async function sendPhoneCode({ phone }: z.infer<typeof PhoneInput>, reque
 export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeInput>, request: Request) {
   const attempts = await hitRateLimit(limitKey("mobile-sms-verify:phone", phone), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
+  const daily = dailyWrongKey("phone", phone, request);
+  await underDailyWrongCap(daily);
   const check = await twilioVerify("VerificationCheck", { To: phone, Code: code });
-  if (check?.status !== "approved") throw new AccountFlowError("That code is wrong or has expired.", 400);
+  if (check?.status !== "approved") {
+    await countWrongCode(daily);
+    throw new AccountFlowError("That code is wrong or has expired.", 400);
+  }
 
   const linked = await prisma.account.findUnique({ where: { provider_providerAccountId: { provider: "phone", providerAccountId: phone } }, include: { user: true } });
   if (!linked) {

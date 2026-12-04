@@ -175,7 +175,19 @@ export async function previewInvitation(rawToken: string) {
   };
 }
 
-export async function acceptInvitation(input: { token: string; name?: string; password?: string }) {
+/**
+ * Emails a sign-in code to the invited address. Creating an account from an invite needs it: whoever holds the link
+ * (the inviter too) must prove they read that inbox before a password goes on an account under its address.
+ */
+export async function sendInvitationCode(rawToken: string, request: Request) {
+  const inv = await findOpenInvitation(rawToken);
+  if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
+  // Loaded here: mobile-auth imports this module.
+  const { sendEmailCode } = await import("@/server/services/mobile-auth");
+  await sendEmailCode({ email: inv.email }, request);
+}
+
+export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }, request?: Request) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const existing = await prisma.user.findUnique({ where: { email: inv.email } });
@@ -185,6 +197,13 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     if (!parsed.success) throw new AccountFlowError(parsed.error.issues[0].message, 400);
   }
   if (existing?.status === "DISABLED") throw new AccountFlowError("This account is disabled", 409);
+  if (needsPassword) {
+    // Proves the invited email before a password is set (sendInvitationCode). Spent last, so a bad password
+    // doesn't cost the code.
+    if (!input.code) throw new AccountFlowError("Enter the code we emailed to you", 400);
+    const { spendCode } = await import("@/server/services/mobile-auth");
+    await spendCode(inv.email, input.code, request);
+  }
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
   await prisma.$transaction(async (tx) => {
@@ -197,9 +216,9 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     const user = await tx.user.upsert({
       where: { email: inv.email },
       update: needsPassword
-        ? { passwordHash, status: "ACTIVE", name: input.name || undefined, sessionVersion: { increment: 1 } }
+        ? { passwordHash, status: "ACTIVE", name: input.name || undefined, sessionVersion: { increment: 1 }, emailVerified: new Date() }
         : {},
-      create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE" },
+      create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE", emailVerified: new Date() },
     });
     await joinFromInvitation(tx, inv, user.id);
     await ensurePersonalWorkspace(tx, user);
@@ -217,6 +236,39 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
 }
 
 type Tx = Prisma.TransactionClient;
+
+/**
+ * The first sign-in that proves this email (Google with a verified email, or an email code) on an account whose email
+ * was never verified: anyone could have made that account and set its password (an invite link opened by the inviter),
+ * so the password goes, every other session ends (sessionVersion) and the email counts as verified from now on.
+ * The caller signs in with the returned user, so its own new session carries the new sessionVersion.
+ * Matching on emailVerified: null makes two proven sign-ins at once clear it only once.
+ */
+export async function claimUnverifiedAccount(userId: string, provider: string) {
+  return prisma.$transaction(async (tx) => {
+    const before = await tx.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
+    const claimed = await tx.user.updateMany({
+      where: { id: userId, emailVerified: null },
+      data: { emailVerified: new Date(), passwordHash: null, sessionVersion: { increment: 1 } },
+    });
+    if (claimed.count === 1) {
+      // Links and reset links made before the email was proven go too: a Google account the pre-set password's holder
+      // linked would otherwise still sign in, and an open reset link would set a new password.
+      await tx.account.deleteMany({ where: { userId } });
+      await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.auditEvent.create({
+        data: {
+          actorUserId: userId,
+          action: "auth.email_verified_claim",
+          entityType: "User",
+          entityId: userId,
+          metadata: { provider, passwordCleared: Boolean(before?.passwordHash) },
+        },
+      });
+    }
+    return tx.user.findUniqueOrThrow({ where: { id: userId } });
+  });
+}
 
 /** Workspace invite: the invited workspace role. Project invite: Member (never a downgrade) + the project role. */
 export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; roleId: string; brandId: string | null }, userId: string) {
@@ -311,7 +363,8 @@ export async function resetPassword(rawToken: string, password: string) {
     const u = await tx.user.update({
       where: { id: row.userId },
       // sessionVersion bump signs the user out everywhere
-      data: { passwordHash, sessionVersion: { increment: 1 } },
+      // The reset link was emailed to this address, so the email is proven.
+      data: { passwordHash, sessionVersion: { increment: 1 }, emailVerified: new Date() },
     });
     await tx.auditEvent.create({
       data: { actorUserId: u.id, action: "password.reset", entityType: "User", entityId: u.id },

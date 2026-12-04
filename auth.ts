@@ -7,6 +7,10 @@ import { authConfig } from "@/auth.config";
 import { prisma } from "@/server/db/prisma";
 import { checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { provisionGoogleUser } from "@/server/services/google-signup";
+import { claimUnverifiedAccount } from "@/server/services/accounts";
+import { assertGoogleLinkMatches, markGoogleEmailVerified } from "@/server/auth/google-link";
+
+const baseAdapter = PrismaAdapter(prisma);
 
 class TooManyAttempts extends CredentialsSignin {
   code = "rate_limited";
@@ -32,7 +36,14 @@ export async function auth() {
 
 const nextAuth = NextAuth({
   ...authConfig,
-  adapter: PrismaAdapter(prisma),
+  adapter: {
+    ...baseAdapter,
+    // A Google account links only to the user its verified email belongs to (google-link.ts).
+    async linkAccount(account) {
+      await assertGoogleLinkMatches(account);
+      await baseAdapter.linkAccount!(account);
+    },
+  },
   callbacks: {
     ...authConfig.callbacks,
     /** Google: only verified emails, and never a disabled or deleted account. */
@@ -40,8 +51,10 @@ const nextAuth = NextAuth({
       if (account?.provider !== "google") return true;
       const email = typeof profile?.email === "string" ? profile.email.toLowerCase() : null;
       if (!email || profile?.email_verified !== true) return "/login?error=google_unverified";
-      const existing = await prisma.user.findUnique({ where: { email }, select: { status: true, deletedAt: true } });
+      const existing = await prisma.user.findUnique({ where: { email }, select: { id: true, status: true, deletedAt: true, emailVerified: true } });
       if (existing && (existing.status !== "ACTIVE" || existing.deletedAt)) return "/login?error=disabled";
+      // Runs before Auth.js links and loads the user, so the new session picks up the bumped sessionVersion.
+      if (existing && !existing.emailVerified) await claimUnverifiedAccount(existing.id, "google");
       return true;
     },
     async jwt({ token, user }) {
@@ -85,7 +98,10 @@ const nextAuth = NextAuth({
   events: {
     // New account from Google → join invited workspaces, or get their own (google-signup.ts).
     async createUser({ user }) {
-      if (user.id && user.email) await provisionGoogleUser({ id: user.id, email: user.email, name: user.name });
+      if (user.id && user.email) {
+        await markGoogleEmailVerified(user.id);
+        await provisionGoogleUser({ id: user.id, email: user.email, name: user.name });
+      }
     },
     async signIn({ user, account }) {
       if (account?.provider === "google" && user.id) {
