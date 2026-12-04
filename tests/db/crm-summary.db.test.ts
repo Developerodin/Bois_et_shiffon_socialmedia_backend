@@ -55,6 +55,24 @@ describe("CRM AI", () => {
     expect((await summarizeConversation(s, conv, "2026-11-27")).cached).toBe(false);
   });
 
+  it("gives message times in the brand's zone, named (UTC when it has none)", async () => {
+    const c = await createCustomer(s, CustomerCreate.parse({ displayName: "Ravi" }));
+    const msg = { fromCustomer: true, medium: "EMAIL" as const, text: "When does it ship?", sentAt: "2026-11-20T10:00:00.000Z" };
+    const first = (await createConversation(s, ConversationCreate.parse({ customerId: c.id, message: msg }))).id;
+    await summarizeConversation(s, first, "2026-11-27");
+    expect(calls.at(-1)!.prompt).toContain("Message times are UTC.");
+    expect(calls.at(-1)!.prompt).toContain("2026-11-20 10:00 Customer: When does it ship?");
+    await prisma.brandProfile.create({ data: { workspaceId: s.workspaceId, brandId: s.brandId, timeZone: "Asia/Kolkata" } });
+    try {
+      const second = (await createConversation(s, ConversationCreate.parse({ customerId: c.id, message: msg }))).id;
+      await summarizeConversation(s, second, "2026-11-27");
+      expect(calls.at(-1)!.prompt).toContain("Message times are Kolkata time.");
+      expect(calls.at(-1)!.prompt).toContain("2026-11-20 15:30 Customer: When does it ship?");
+    } finally {
+      await prisma.brandProfile.delete({ where: { brandId: s.brandId } });
+    }
+  });
+
   it("a draft keeps the newest messages within 6,000 characters", async () => {
     for (let i = 0; i < 3; i++) await logMessage(s, conv, { fromCustomer: true, medium: "EMAIL", text: `${i}`.repeat(3000), sentAt: new Date(Date.now() - (10 - i) * 60_000).toISOString() });
     await draftConversationReply(s, conv);

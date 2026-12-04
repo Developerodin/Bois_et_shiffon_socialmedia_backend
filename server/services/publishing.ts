@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { brandZone } from "@/server/brand-zone";
+import { brandZone, zonedText } from "@/server/brand-zone";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
@@ -1103,8 +1103,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     if (room < todo.length) {
       // A rolling 24 h window, and Instagram doesn't say when each use drops out: after one full window there is room.
-      const after = new Date(Date.now() + duration * 1000).toISOString().slice(0, 16).replace("T", " ");
-      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after} UTC.`, "APPROVED", "story.dailyLimit");
+      // In the brand's zone, named (UTC when it has none), as the apps show every brand time.
+      const after = zonedText(new Date(Date.now() + duration * 1000), (await brandZone(a)).timeZone);
+      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after}.`, "APPROVED", "story.dailyLimit");
       return;
     }
     const save = async (next: FrameProgress) => {
