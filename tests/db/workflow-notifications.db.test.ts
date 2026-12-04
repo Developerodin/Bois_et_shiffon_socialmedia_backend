@@ -14,7 +14,7 @@ import { ensureSystemRoles } from "@/server/auth/permissions";
 import { executeAgentRun, NothingToDoError, onAgentRunFailure } from "@/server/agents/engine";
 import { cancelWorkflow } from "@/server/content/workflow";
 import { countUnread, listNotifications, markRead } from "@/server/notifications/list";
-import { notifyWorkflowSettled } from "@/server/notifications/workflow";
+import { notifyWorkflowSettled, notifyWorkflowStarted } from "@/server/notifications/workflow";
 import { POST as readRoute } from "@/app/api/v1/me/notifications/read/route";
 import { PATCH as patch } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/[workflowId]/route";
 
@@ -224,6 +224,18 @@ describe("the engine", () => {
     expect(await notices(failing.id)).toEqual([]);
     await onAgentRunFailure({ workspaceId: ws, brandId: brand, runId: creator.id }, new Error("model down"), true);
     expect(await notices(failing.id)).toEqual([{ to: "starter", data: { event: "failed", count: 0, stage: "creator" }, actor: null }]);
+  });
+});
+
+describe("started", () => {
+  it("tells the others who can run agents on the brand, once, naming who started it; never the starter", async () => {
+    const wf = await workflow("PLANNING");
+    await notifyWorkflowStarted(scope(), wf.id, user.starter);
+    await notifyWorkflowStarted(scope(), wf.id, user.starter);
+    expect(await notices()).toEqual([
+      { to: "manager2", data: { event: "started", count: 0 }, actor: user.starter },
+      { to: "owner", data: { event: "started", count: 0 }, actor: user.starter },
+    ].sort((a, b) => user[a.to].localeCompare(user[b.to])));
   });
 });
 
