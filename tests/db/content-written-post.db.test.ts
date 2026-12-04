@@ -6,6 +6,8 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 const run = vi.hoisted(() => vi.fn(async () => null));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: run, NothingToDoError: class extends Error {} }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
+// The list signs photo URLs; signing needs storage keys a test run may not have.
+vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`) }));
 
 import { prisma } from "@/server/db/prisma";
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
