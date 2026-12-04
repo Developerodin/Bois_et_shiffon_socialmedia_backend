@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_TEXT_MAX, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 
@@ -29,6 +29,9 @@ export type CheckStatus = "pass" | "warn" | "blocker";
 export type CheckResult = { check: string; status: CheckStatus; note: string; fix?: string; person?: true };
 
 export const LIMITS = CAPTION_LIMITS;
+/** The length check's name and its sentence's owner, per channel (the rest: "Caption length", "the limit is"). */
+const LENGTH_CHECK: Partial<Record<ContentChannel, string>> = { THREADS_POST: "Threads length", LINKEDIN_POST: "LinkedIn length", X_POST: "X length", PINTEREST_PIN: "Pin description" };
+const LENGTH_OWNER: Partial<Record<ContentChannel, string>> = { THREADS_POST: "Threads allows", LINKEDIN_POST: "LinkedIn allows", X_POST: "X allows", PINTEREST_PIN: "Pinterest takes" };
 
 /** Phrases that read as AI-written marketing filler, in French and English. Lower-case. */
 export const SLOP = [
@@ -61,9 +64,18 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   const firstLine = caption.split("\n")[0] ?? "";
   const text = `${body.hook}\n${caption}\n${(body.slides ?? []).join("\n")}\n${(body.script ?? []).join("\n")}`.toLowerCase();
 
+  const spec = CHANNEL_SPEC[channel];
   if (!caption) add("Caption", "blocker", "The caption is empty.");
-  // LinkedIn, X and YouTube have their own limits (checked below); 2,200 is Instagram's, and the default for the rest.
-  else if (channel !== "LINKEDIN_POST" && channel !== "X_POST" && channel !== "YOUTUBE_VIDEO" && caption.length > LIMITS.captionMax) add("Caption length", "blocker", `${caption.length} characters; the limit is ${LIMITS.captionMax}.`);
+  // The posted text (postText: caption, AI line, hashtags), counted as scheduling counts it, against the channel's own
+  // limit in CHANNEL_SPEC. YouTube's is checked in bytes by youtubeProblem below. Facebook's levels are advice only.
+  else if (spec.text.max !== null && channel !== "YOUTUBE_VIDEO") {
+    const posted = postText(body).length;
+    if (posted > spec.text.max) add(LENGTH_CHECK[channel] ?? "Caption length", "blocker", `${posted} characters with the hashtags; ${LENGTH_OWNER[channel] ?? "the limit is"} ${spec.text.max}.`);
+  } else if (spec.text.soft) {
+    const posted = postText(body).length;
+    if (posted > spec.text.soft.strong) add("Length", "warn", `${posted} characters with the hashtags: very long for this channel. Readers see the start only; consider cutting it under ${spec.text.soft.strong.toLocaleString("en")}.`);
+    else if (posted > spec.text.soft.advisory) add("Length", "warn", `${posted} characters with the hashtags: long for this channel, though it posts. Shorter posts are read more.`);
+  }
 
   if (channel.startsWith("INSTAGRAM") && caption) {
     if (/^[#@]|^\p{Extended_Pictographic}/u.test(firstLine)) add("First line", "warn", "Starts with a hashtag, mention or emoji; lead with words.");
@@ -84,18 +96,16 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   if (slop.length) add("Sounds AI-written", slop.length > 2 ? "blocker" : "warn", `Rewrite: ${slop.map((s) => `"${s}"`).join(", ")}.`);
 
   if (channel === "PINTEREST_PIN") {
+    // Pinterest's own caps (CHANNEL_SPEC): the publisher never cuts a title or alt text short, so longer ones block.
+    const { pinTitle: titleMax = LIMITS.pinTitleMax, altText: altMax } = spec.fields;
     if (!body.pinTitle?.trim()) add("Pin title", "blocker", "Pins need a title.");
-    else if (body.pinTitle.length > LIMITS.pinTitleMax) add("Pin title", "warn", `${body.pinTitle.length} characters; keep it under ${LIMITS.pinTitleMax}.`);
-    // Pinterest itself takes 800; 500 keeps the description readable in the feed (the web editor's cap). Not checked at publish.
-    if (caption.length > LIMITS.pinDescriptionMax) add("Pin description", "blocker", `${caption.length} characters; keep it to ${LIMITS.pinDescriptionMax}.`);
+    else if (body.pinTitle.trim().length > titleMax) add("Pin title", "blocker", `${body.pinTitle.trim().length} characters; Pinterest takes ${titleMax}.`);
+    if (altMax && (body.altText?.trim().length ?? 0) > altMax) add("Alt text", "blocker", `${body.altText!.trim().length} characters; Pinterest takes ${altMax}.`);
   }
-  if (channel === "THREADS_POST" && caption.length > CHANNEL_TEXT_MAX.THREADS_POST) add("Threads length", "blocker", `${caption.length} characters; Threads allows ${CHANNEL_TEXT_MAX.THREADS_POST}.`);
-  // LinkedIn and X count the whole post, hashtags included (as posted: caption, blank line, hashtags).
-  const posted = caption.length + (body.hashtags.length ? 2 + body.hashtags.join(" ").length : 0);
-  if (channel === "LINKEDIN_POST" && posted > CHANNEL_TEXT_MAX.LINKEDIN_POST) add("LinkedIn length", "blocker", `${posted} characters with the hashtags; LinkedIn allows ${CHANNEL_TEXT_MAX.LINKEDIN_POST}.`);
-  if (channel === "X_POST" && posted > CHANNEL_TEXT_MAX.X_POST) add("X length", "blocker", `${posted} characters with the hashtags; X allows ${CHANNEL_TEXT_MAX.X_POST}.`);
-  if (channel === "INSTAGRAM_CAROUSEL" && (body.slides?.length ?? 0) < 3) add("Carousel", "blocker", "A carousel needs at least 3 slides.");
-  if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2) add("Reel script", "blocker", "A Reel needs a beat-by-beat script.");
+  // Slides and a non-Studio reel's script are creative notes, never posted (CHANNEL_SPEC notPosted; owner's decision
+  // 2026-12-03): advice only. A Studio reel's script is its voice-over, so it still blocks there.
+  if (channel === "INSTAGRAM_CAROUSEL" && (body.slides?.length ?? 0) < 3) add("Carousel", "warn", "Creative notes: plan at least 3 slides (not posted).");
+  if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2) add("Reel script", post?.studio ? "blocker" : "warn", post?.studio ? "A Reel needs a beat-by-beat script." : "Creative notes: a beat-by-beat script helps whoever films it (not posted).");
   // No AI looks at the video itself, so this stays open for the person sending it (the brief: unresolved checks stay visible).
   if (channel === "INSTAGRAM_REEL" && body.videoKey) add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
   // `person`: a rewrite can't add a video (rewrite-cap.ts personOnlyBlockers), so this alone starts no Creator run.
@@ -109,7 +119,9 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
     if (!body.videoKey) add("Video", "blocker", "The post has no video.");
     else add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
   }
-  if (!body.altText?.trim() && channel !== "THREADS_POST" && !youtube) add("Alt text", "warn", "Describe the image for screen readers and search.");
+  // Only where alt text is sent with the pictures (CHANNEL_SPEC), and the post has or needs one.
+  const pictures = (body as { photoKeys?: unknown[] }).photoKeys?.length ?? 0;
+  if (!body.altText?.trim() && spec.altText !== "none" && (spec.media.min > 0 || pictures > 0)) add("Alt text", "warn", "Describe the image for screen readers and search.");
   // A warning, not a blocker: a person may add a link on purpose; the approver sees which link it is.
   const written = [body.hook, body.caption, ...(body.hashtags ?? []), ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? "", body.altText ?? ""].join("\n");
   const named = links ? refusedLinks(written, links) : [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];

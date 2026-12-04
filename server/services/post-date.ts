@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { wallTime, zonedInstant } from "@/server/content/offer-checks";
-import { currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, TX } from "@/server/services/publishing";
+import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
 import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
@@ -170,6 +170,11 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   const approvedVideo = item.channel === "INSTAGRAM_REEL" ? ((latest?.body as { videoKey?: unknown } | undefined)?.videoKey ?? null) : null;
   if (t?.videoUrl || (item.channel === "INSTAGRAM_REEL" && (t?.videoKey ?? null) !== approvedVideo)) {
     throw new PublishingError("This booking's video isn't the approved draft's. Cancel it and schedule the post again.", 409, "date.targetStale");
+  }
+  // Its pictures too: exactly the approved draft's, in order, and no links (a story's target names none of these).
+  const pics = a.target as { media?: string[]; links?: string[]; imageUrl?: string | null; story?: unknown } | null;
+  if (!pics?.story && (pics?.links?.length || pics?.imageUrl || !sameList(pics?.media ?? [], approvedMedia(item.channel, latest?.body)))) {
+    throw new PublishingError("This booking's pictures aren't the approved draft's. Cancel it and schedule the post again.", 409, "date.targetStale");
   }
   const refused = (await productGate(tx, input, { latest, approval, at: to })).find((i) => i.refuses);
   if (refused) throw new PublishingError(refused.message, 409, "date.productGate");

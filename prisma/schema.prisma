@@ -1537,6 +1537,8 @@ enum NotificationKind {
   WORKFLOW
   /// an approved or scheduled post's date changed (Notification.data { itemId, from, to, timeZone, op }); added in 20261203100000, unused there
   POST_DATE
+  /// auto-publish couldn't book an approved post (Notification.data { itemId, title, version, message }); added in 20261204130000, unused there
+  PUBLISH_PROBLEM
   /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204150100, unused there
   CHANNEL_DISCONNECTED
 }

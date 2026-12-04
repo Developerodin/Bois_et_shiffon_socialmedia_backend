@@ -268,7 +268,8 @@ describe("a draft that names no pictures (an older one)", () => {
   it("posts no upload either", async () => {
     const conn = await account("INSTAGRAM");
     const itemId = await approvedPost("INSTAGRAM_POST");
-    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] })).rejects.toThrow("Post the photos on the approved draft, or edit the post first");
+    // The approved draft has no picture, so that is what is said; the sent one never goes out.
+    await expect(schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn, mediaKeys: [photo()] })).rejects.toThrow("This channel needs an image");
     expect(await prisma.publicationAttempt.count({ where: { contentItemId: itemId } })).toBe(0);
   });
 });
