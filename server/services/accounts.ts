@@ -253,8 +253,10 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
     });
     if (claimed.count === 1) {
       // Links and reset links made before the email was proven go too: a Google account the pre-set password's holder
-      // linked would otherwise still sign in, and an open reset link would set a new password.
+      // linked would otherwise still sign in, and an open reset link would set a new password. Their phones go too, or
+      // they'd keep getting this account's push notifications (the owner's phone registers again with its next video).
       await tx.account.deleteMany({ where: { userId } });
+      await tx.pushDevice.deleteMany({ where: { userId } });
       await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
       await tx.auditEvent.create({
         data: {
