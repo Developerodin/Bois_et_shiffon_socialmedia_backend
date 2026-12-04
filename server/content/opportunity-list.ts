@@ -1,6 +1,7 @@
 import { Prisma, type Opportunity, type OpportunityStatus } from "@prisma/client";
 import { z } from "zod";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
+import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { ideasInWorkflow, notHeldIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, type IdeaFacets, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
@@ -16,7 +17,11 @@ const LEGACY_TAKE = 100;
  * "open": still to decide (new or shortlisted), the panel's To decide; "all": every status; "shortlisted": what Plan
  * posts plans (the wizard reads it apart, so a shortlisted idea ranked past the first 100 open ones is never missed).
  */
-const STATUS_SETS = { open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"], shortlisted: ["SHORTLISTED"] } as const satisfies Record<string, readonly OpportunityStatus[]>;
+const STATUS_SETS = {
+  open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"], shortlisted: ["SHORTLISTED"],
+  // The lifecycle's tabs (server/content/idea-lifecycle.ts). "all" keeps its four statuses for the callers before them.
+  review: ["NEW"], snoozed: ["SNOOZED"], planned: ["PLANNED"], history: ["DISMISSED", "EXPIRED"], refresh: ["NEEDS_REFRESH"],
+} as const satisfies Record<string, readonly OpportunityStatus[]>;
 export type IdeaStatusFilter = keyof typeof STATUS_SETS;
 
 /**
@@ -45,7 +50,7 @@ export const isPagedRequest = (params: URLSearchParams) => PAGED_PARAMS.some((p)
 /** The query from a URL's parameters, or the reason it is refused (a 400). */
 export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const status = params.get("status") ?? "all";
-  if (!Object.hasOwn(STATUS_SETS, status)) return "status: open, all or shortlisted";
+  if (!Object.hasOwn(STATUS_SETS, status)) return `status: ${Object.keys(STATUS_SETS).join(", ")}`;
   const platforms = parsePlatformSelection(params.get("platforms"), params.get("unassigned"));
   if (typeof platforms === "string") return platforms;
   const rawCursor = params.get("cursor");
@@ -107,8 +112,11 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<Id
     shortlisted: byStatus.find((r) => r.status === "SHORTLISTED")?._count._all ?? 0,
     shortlistedFree,
     ideas: byStatus.reduce((n, r) => n + r._count._all, 0),
+    tabs: Object.fromEntries(TABS.map((t) => [t, byStatus.filter((r) => (STATUS_SETS[t] as readonly string[]).includes(r.status)).reduce((n, r) => n + r._count._all, 0)])) as IdeaFacets["tabs"],
   };
 }
+
+const TABS = ["review", "shortlisted", "snoozed", "planned", "history", "refresh"] as const;
 
 export type IdeaRow = Opportunity & { inWorkflow: boolean };
 export type IdeasPage = SharedIdeasPage<IdeaRow>;
@@ -120,6 +128,7 @@ export type IdeasPage = SharedIdeasPage<IdeaRow>;
  * tens of thousands of ideas a brand. Past that, see the migration note in the route.
  */
 export async function listIdeas(s: Scope, q: IdeasQuery): Promise<IdeasPage> {
+  if (!q.cursor) await settleIdeas(s); // due snoozes and expiries apply on read, not only at the daily sweep
   const where = ideasWhere(s, q.status, q.platforms);
   const [rows, total, facets] = await Promise.all([
     prisma.opportunity.findMany({ where: { AND: [where, afterCursor(q.cursor)] }, orderBy: ORDER, take: q.limit + 1 }),
@@ -139,6 +148,7 @@ export async function listIdeas(s: Scope, q: IdeasQuery): Promise<IdeasPage> {
 
 /** The list every caller had before paging: the best 100 of every status, no total or facets. */
 export async function legacyIdeas(s: Scope): Promise<{ opportunities: IdeaRow[] }> {
+  await settleIdeas(s);
   const rows = await prisma.opportunity.findMany({ where: brandOnly(s), orderBy: [{ score: "desc" }, { createdAt: "desc" }], take: LEGACY_TAKE });
   const held = await ideasInWorkflow(s, rows);
   return { opportunities: rows.map((r) => ({ ...r, inWorkflow: held.has(r.id) })) };

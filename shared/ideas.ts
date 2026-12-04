@@ -16,6 +16,8 @@ export type IdeaFacets = {
   shortlistedFree: number;
   /** The brand's ideas of any status, whatever the filters. */
   ideas: number;
+  /** Each lifecycle tab's count, whatever the filters: review NEW, history DISMISSED + EXPIRED, refresh NEEDS_REFRESH. */
+  tabs: Record<"review" | "shortlisted" | "snoozed" | "planned" | "history" | "refresh", number>;
 };
 
 /** A page of ideas: total on the first page, facets there too unless facets=0. */
