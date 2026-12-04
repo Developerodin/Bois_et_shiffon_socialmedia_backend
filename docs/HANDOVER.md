@@ -2971,3 +2971,52 @@ Merge follows.
   - screenshots of live workflow states.
 
 Four-lens review before merge.
+
+**Merged ~17:20: `pm-review-fixes`** (server `4d04a03`, web `1eec6aa`; branches and worktrees removed).
+- **Afternoon review findings fixed:** M1–M3, L1–L4, and O1 (your own drawer save re-pins Approve).
+- **Plus the pre-merge four-lens fix pass:**
+  - `countUnread` stops at 100 again;
+  - the full page keeps interior blank carousel notes;
+  - the drawer uses the EDITABLE allow list;
+  - one slot loop searches the whole campaign window, falling back to any free weekday (owner's decision).
+- **Checks:** web 1456 tests pass; server and web tsc clean; check-shared ok; server DB tests ran on the branch (919 passed).
+- **Known and left:**
+  - a fallback-dated campaign post can land before an earlier preferred-day post, since the Planner dates posts one at a time;
+  - the draft editor still unmounts the approve forms;
+  - the hydration warning on `/calendar/<id>/edit` is still unexplained;
+  - server lint has 4 old errors in untouched test files.
+
+**`scout-lifecycle` report (~17:15):** commits `43b37c9` to `d93c420`.
+- **Migrations:** `20261204190000_opportunity_status_values` and `20261204190100_opportunity_lifecycle`, with a rollback script at `prisma/rollbacks/20261204190100_opportunity_lifecycle.down.sql`.
+- **What the migration does to existing ideas:**
+  - every status stays as it was;
+  - `timingKind` becomes EVERGREEN only where the timing text matches the shared word list, otherwise UNKNOWN;
+  - `validUntil` stays null;
+  - `evidenceAt` comes from the run's time, or else `createdAt`.
+- **API:**
+  - action bodies on PATCH;
+  - `POST /bulk`, all-or-none, row-locked and rate-limited;
+  - `GET /:id` with posts;
+  - tabs `review`, `snoozed`, `planned` and `history` with `facets.tabs`;
+  - `products`, `signals` and `postIds` on each row;
+  - the legacy list returns only the 4 old statuses.
+- **Lifecycle:** `settleIdeas` runs in the daily sweep; `ideaDecisionSummary` is there; Planner and workflow take only `IDEA_PLANNABLE` ideas.
+- **Checks:** DB tests 932 pass; migration up, down and up checked on 130 seeded ideas.
+- **The UI must change:** the drawer and content panels still send the old `{status}` body, and an action on an idea held by a workflow now gets a 404.
+- **Still to do:**
+  - q, product, format, fresh, timing, the sorts carried in the cursor;
+  - a `stale` facet;
+  - the previous status in the bulk response;
+  - two DB tests.
+- **Before Neon:** needs the owner's OK, the four-lens pre-merge review, and the combined browser check. Note: evergreen ideas older than 90 days go to NEEDS_REFRESH at the first sweep.
+
+**Owner decision (Scout Q8):** the daily Scout run also gets the product catalogue, so its ideas link to verified products. Assigned to `scout-smart`, tomorrow.
+
+**`workflow-accordion` finished:**
+- four web commits, up to `0b8bf26`;
+- phone height down to about 560 px;
+- the approval flag is amber;
+- the summary row names the workflow;
+- state screenshots in `backups/sma-wfacc/shots/state-*`.
+
+Pre-merge lenses are running.
