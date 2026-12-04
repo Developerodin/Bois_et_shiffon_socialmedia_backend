@@ -2955,3 +2955,19 @@ Merge follows.
   - rerun constraints for theme and period;
   - a cross-brand test for posts;
   - personalisation.
+
+**Owner decision (Scout):** a reworded repeat of a DISMISSED idea is **shown with a warning** ("Possible repeat of an idea you dismissed"). An exact-title repeat is still dropped.
+
+**`workflow-accordion` report (~17:02):** web `ec42758` and `605baf0`, in `backups/sma-wfacc/`.
+- **Header:** CSS grid 0fr/1fr animation, open 240 ms and close 200 ms, reduced motion instant, the body inert when closed.
+- **Statuses:** `overallState()` and `stageNow()` take state from the current workflow, not from agents' last runs, so an old failure is now only "Last run: failed · 14 d ago".
+- **Layout:** five cards in a row at 1440; 11 new tests.
+- **Leftovers in progress:**
+  - Quality's red flag for approvals;
+  - phone height of about 1160 px;
+  - truncation at 1440;
+  - the summary row (channels, planned, approvals waiting);
+  - the timing of the "Next" line;
+  - screenshots of live workflow states.
+
+Four-lens review before merge.
