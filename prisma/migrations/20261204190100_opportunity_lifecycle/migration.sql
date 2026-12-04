@@ -15,8 +15,9 @@ ALTER TABLE "Opportunity"
   ADD COLUMN "evidenceAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   ADD COLUMN "campaignId" TEXT;
 
--- evidenceAt: Scout's last write of the idea (updatedAt; a status change also moves it, so this errs late, never early).
-UPDATE "Opportunity" SET "evidenceAt" = "updatedAt";
+-- evidenceAt: when Scout last found the idea: its run (agentRunId moves to the run that found it again), else when it
+-- was created. Not updatedAt: a person's status change moves that.
+UPDATE "Opportunity" o SET "evidenceAt" = COALESCE((SELECT r."createdAt" FROM "AgentRun" r WHERE r.id = o."agentRunId"), o."createdAt");
 -- timingKind: EVERGREEN where the free-text timing says so, with the words of shared/idea-signals.ts EVERGREEN_WORDS
 -- (keep the two lists the same); every other idea stays UNKNOWN. No date is parsed from the text, so validUntil stays
 -- null and no existing idea expires; an UNKNOWN idea never goes to NEEDS_REFRESH either.

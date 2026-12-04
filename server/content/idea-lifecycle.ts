@@ -194,3 +194,58 @@ export async function settleIdeas(scope: Scope | null = null, now = new Date()) 
   const stale = await moveAll({ ...base, status: "NEW", timingKind: "EVERGREEN", evidenceAt: { lt: new Date(now.getTime() - REFRESH_AFTER_DAYS * DAY_MS) } }, "NEEDS_REFRESH", now, `evidence older than ${REFRESH_AFTER_DAYS} days`);
   return { expired, woke, stale };
 }
+
+type Decided = "SHORTLISTED" | "DISMISSED" | "SNOOZED" | "ARCHIVED";
+type Tally = Record<Decided, number>;
+export type IdeaDecisionSummary = {
+  /** Per catalogue product id, per channel, and in all: how many ideas people moved to each decision. */
+  byProduct: Record<string, Tally>;
+  byChannel: Record<string, Tally>;
+  total: Tally;
+  /** Mean snooze length in days (SNOOZED decisions with an until). */
+  snoozeDays: number | null;
+  /** The latest dismissal reasons, newest first, with the idea's title. */
+  dismissReasons: { title: string; reason: string; at: string }[];
+};
+const SUMMARY_ROWS = 2000;
+const SUMMARY_REASONS = 20;
+
+/**
+ * People's decisions on the brand's ideas since a date, for Scout's prompt (scout-smart): from the AuditEvents the
+ * lifecycle writes (person actors only; the sweep's are left out). ARCHIVED is counted apart from DISMISSED: it is a
+ * neutral "put away", not negative feedback. A dismissal counts against the idea's products, never blacklists them.
+ * Bounded: the latest SUMMARY_ROWS decisions and SUMMARY_REASONS reasons. No theme yet (no theme column).
+ */
+export async function ideaDecisionSummary(scope: Scope, since: Date): Promise<IdeaDecisionSummary> {
+  const events = await prisma.auditEvent.findMany({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "Opportunity", actorUserId: { not: null }, createdAt: { gte: since }, action: { in: ["opportunity.shortlisted", "opportunity.dismissed", "opportunity.snoozed", "opportunity.archived"] } },
+    select: { entityId: true, action: true, metadata: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+    take: SUMMARY_ROWS,
+  });
+  const ideas = await prisma.opportunity.findMany({
+    where: { id: { in: [...new Set(events.map((e) => e.entityId))] }, workspaceId: scope.workspaceId, brandId: scope.brandId },
+    select: { id: true, title: true, productIds: true, channels: true },
+  });
+  const byIdea = new Map(ideas.map((i) => [i.id, i]));
+  const zero = (): Tally => ({ SHORTLISTED: 0, DISMISSED: 0, SNOOZED: 0, ARCHIVED: 0 });
+  const out: IdeaDecisionSummary = { byProduct: {}, byChannel: {}, total: zero(), snoozeDays: null, dismissReasons: [] };
+  let snoozeSum = 0;
+  let snoozes = 0;
+  for (const e of events) {
+    const idea = byIdea.get(e.entityId);
+    if (!idea) continue;
+    const to = e.action.slice("opportunity.".length).toUpperCase() as Decided;
+    out.total[to]++;
+    for (const p of idea.productIds) (out.byProduct[p] ??= zero())[to]++;
+    for (const c of idea.channels) (out.byChannel[c] ??= zero())[to]++;
+    const meta = (e.metadata ?? {}) as { until?: string; reason?: string };
+    if (to === "SNOOZED" && meta.until) {
+      snoozeSum += (Date.parse(meta.until) - e.createdAt.getTime()) / DAY_MS;
+      snoozes++;
+    }
+    if (to === "DISMISSED" && meta.reason && out.dismissReasons.length < SUMMARY_REASONS) out.dismissReasons.push({ title: idea.title, reason: meta.reason, at: e.createdAt.toISOString() });
+  }
+  out.snoozeDays = snoozes ? Math.round((snoozeSum / snoozes) * 10) / 10 : null;
+  return out;
+}

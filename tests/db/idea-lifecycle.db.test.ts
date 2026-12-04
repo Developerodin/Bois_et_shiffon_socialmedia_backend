@@ -8,7 +8,7 @@ import { prisma } from "@/server/db/prisma";
 import { GET as LIST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { GET as ONE, PATCH } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/route";
 import { POST as BULK } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/bulk/route";
-import { settleIdeas } from "@/server/content/idea-lifecycle";
+import { ideaDecisionSummary, settleIdeas } from "@/server/content/idea-lifecycle";
 
 /** The idea lifecycle through the real routes and brand guard: actions, bulk, tabs, the sweep, isolation. */
 let ws: string;
@@ -162,5 +162,23 @@ describe("idea lifecycle", () => {
     expect(tabs.review).toBe((await list("status=review&limit=100")).opportunities.length);
     const legacy = (await (await LIST(new Request("http://x/api"), params())).json()) as { opportunities: { status: string }[] };
     expect(legacy.opportunities.every((o) => ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"].includes(o.status))).toBe(true);
+  });
+});
+
+describe("ideaDecisionSummary", () => {
+  it("counts people's decisions per product and channel, archive apart from dismiss, with recent reasons", async () => {
+    const since = new Date();
+    const a = await idea("NEW", { productIds: ["p1"], channels: ["INSTAGRAM_POST"] });
+    const b = await idea("NEW", { productIds: ["p1"], channels: ["PINTEREST_PIN"] });
+    const c = await idea("NEW", { productIds: ["p2"] });
+    await patch(a, { action: "dismiss", reason: "too pricey" });
+    await patch(b, { action: "archive" });
+    await patch(c, { action: "snooze", until: "next_week" });
+    const s = await ideaDecisionSummary({ workspaceId: ws, brandId: brand }, since);
+    expect(s.byProduct.p1).toMatchObject({ DISMISSED: 1, ARCHIVED: 1, SHORTLISTED: 0 });
+    expect(s.byChannel.INSTAGRAM_POST?.DISMISSED).toBe(1);
+    expect(s.dismissReasons[0]).toMatchObject({ reason: "too pricey" });
+    expect(s.snoozeDays).toBeGreaterThan(6);
+    expect((await ideaDecisionSummary({ workspaceId: ws, brandId: other }, since)).total.DISMISSED).toBe(0);
   });
 });
