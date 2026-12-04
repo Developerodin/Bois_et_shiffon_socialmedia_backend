@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, captionMaxFor, postText } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, captionMaxFor, HASHTAGS_MOST, hashtagLimitFor, postText } from "@/shared";
 import { CHANNEL_PROVIDER, publishRequirements } from "@/server/services/publishing";
 import { checkDraft } from "@/server/content/rules";
+import { CREATOR_SYSTEM } from "@/server/agents/prompts/content";
 import { PUBLISHERS } from "@/server/integrations/publishers";
 
 /**
@@ -35,7 +36,24 @@ describe("CHANNEL_SPEC agrees with the limits derived from it and the code that 
     expect(CHANNEL_SPEC.PINTEREST_PIN.text.max).toBe(CAPTION_LIMITS.pinDescriptionMax);
     expect(CHANNEL_SPEC.PINTEREST_PIN.fields.pinTitle).toBe(CAPTION_LIMITS.pinTitleMax);
     for (const [channel, max] of Object.entries(CHANNEL_TEXT_MAX)) expect(CHANNEL_SPEC[channel as keyof typeof CHANNEL_SPEC].text.max, channel).toBe(max);
-    for (const c of channels) expect(CHANNEL_SPEC[c].hashtags).toEqual({ max: CAPTION_LIMITS.hashtagsMax, over: c.startsWith("INSTAGRAM") ? "blocker" : "warn" });
+  });
+
+  it("hashtags: Instagram takes 5 (a blocker past it), elsewhere 5 is advice; every reader goes through the spec", () => {
+    for (const c of channels) {
+      expect(CHANNEL_SPEC[c].hashtags, c).toEqual({ max: 5, over: c.startsWith("INSTAGRAM") ? "blocker" : "warn" });
+      expect(hashtagLimitFor(c)).toBe(CHANNEL_SPEC[c].hashtags);
+    }
+    expect(HASHTAGS_MOST).toBe(5);
+    expect(hashtagLimitFor("SOMETHING_NEW")).toEqual({ max: HASHTAGS_MOST, over: "warn" });
+    const tags = (n: number) => Array.from({ length: n }, (_, i) => `#t${i}`);
+    const base = { hook: "", caption: "Une table en chêne. Dites-nous en commentaire.", slides: [], script: [], pinTitle: "", altText: "" };
+    // The Creator is told the same number it is checked against.
+    expect(CREATOR_SYSTEM).toContain(`Up to ${CHANNEL_SPEC.INSTAGRAM_POST.hashtags.max} specific hashtags, or none.`);
+    for (const c of ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL"] as const) {
+      expect(checkDraft(c, { ...base, hashtags: tags(5) }).find((x) => x.check === "Hashtags"), c).toBeUndefined();
+      expect(checkDraft(c, { ...base, hashtags: tags(6) }).find((x) => x.check === "Hashtags")?.status, c).toBe("blocker");
+    }
+    expect(checkDraft("FACEBOOK_POST", { ...base, hashtags: tags(6) }).find((x) => x.check === "Hashtags")?.status).toBe("warn");
   });
 
   it("postText is the caption, the AI line and the hashtags, a blank line between", () => {

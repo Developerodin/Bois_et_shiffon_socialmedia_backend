@@ -562,7 +562,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // limits (plan.ts), or the new version would stop parsing as a plan and the reel page would lose it.
     const scenes = (latest?.body as { scenes?: { onScreenText?: string; voiceText: string }[] } | undefined)?.scenes;
     if (item.studio && scenes) {
-      const { hashtagsMax, hashtagLengthMax, captionMax } = CAPTION_LIMITS;
+      const { hashtagLengthMax, captionMax } = CAPTION_LIMITS;
+      const hashtagsMax = CHANNEL_SPEC[item.channel].hashtags.max;
       if (body.hashtags.length > hashtagsMax) throw new PublishingError(`A reel takes at most ${hashtagsMax} hashtags.`, 400);
       if (body.hashtags.some((h) => h.length > hashtagLengthMax)) throw new PublishingError(`A hashtag takes at most ${hashtagLengthMax} characters.`, 400);
       if (body.caption.length > captionMax) throw new PublishingError(`The caption is over ${captionMax} characters.`, 400);
@@ -610,6 +611,21 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if (most !== null && body.photoKeys!.some((k) => !had.includes(k))) {
       throw new PublishingError(`This channel posts ${most} picture${most === 1 ? "" : "s"} at most. Remove one before adding another.`, 400, "media.tooMany");
     }
+    // Pictures taken off the draft (the drawer's Remove, Instagram's non-JPEGs dropped when adding, an editor's save):
+    // their 0-based positions on the version they came off.
+    const kept = Array.isArray(merged.photoKeys) ? (merged.photoKeys as string[]) : had;
+    const removed = had.flatMap((k, n) => (kept.includes(k) ? [] : [n]));
+    // A carousel's slide notes pair with its pictures by position (the drawer's preview): a removed picture takes its
+    // note with it, so the notes after it stay beside their own pictures (owner, 2026-12-04). Only when the slides were
+    // sent back as they were: a person who changed them in the same save chose them. Taken from the version's stored
+    // notes, blanks kept, so a blank note still holds its picture's place. Done after the claims and "Nothing changed"
+    // checks, so the dropped note alone neither clears the Creator's claims to confirm nor counts as a text edit. A new
+    // array: the earlier version's body is never touched.
+    const hadSlides = Array.isArray(before.slides) ? (before.slides as unknown[]).map((s) => (typeof s === "string" ? s : "")) : [];
+    const sameSlides = JSON.stringify(body.slides) === JSON.stringify(hadSlides.map((s) => s.trim()).filter(Boolean));
+    if (item.channel === "INSTAGRAM_CAROUSEL" && removed.some((n) => n < hadSlides.length) && sameSlides) {
+      merged.slides = hadSlides.filter((_, n) => !removed.includes(n));
+    }
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
@@ -623,15 +639,13 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
         action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
       },
     });
-    // Pictures taken off the draft (the drawer's Remove, or an editor's save): who, which (1-based, on the version they
-    // came off) and from which version to which, for the post's history and the next approval (owner, 2026-12-03).
-    const kept = Array.isArray(merged.photoKeys) ? (merged.photoKeys as string[]) : had;
-    const removed = had.flatMap((k, n) => (kept.includes(k) ? [] : [n + 1]));
+    // Pictures taken off the draft (removed, above): who, which (1-based, on the version they came off) and from which
+    // version to which, for the post's history and the next approval (owner, 2026-12-03).
     if (removed.length && latest) {
       await tx.auditEvent.create({
         data: {
           workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
-          action: "content.photo.removed", entityType: "ContentItem", entityId: item.id, metadata: { pictures: removed, from: latest.version, to: version.version },
+          action: "content.photo.removed", entityType: "ContentItem", entityId: item.id, metadata: { pictures: removed.map((n) => n + 1), from: latest.version, to: version.version },
         },
       });
     }

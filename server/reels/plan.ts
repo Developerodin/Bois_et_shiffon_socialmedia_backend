@@ -2,7 +2,7 @@ import { z } from "zod";
 import { MODEL_IDS, PRESENTER_MODEL, SCENE_KINDS, TRANSITIONS } from "@/server/reels/router";
 import { CREDIT_COSTS } from "@/server/services/credits";
 import { aiDisclosureLine, needsAiDisclosure } from "@/server/content/post-text";
-import { CAPTION_LIMITS, MAX_SCENE_WORDS, REEL_SCENES, type ReelPlan as SharedReelPlan, VOICE_TEXT_MAX, wordCount, WORDS_PER_SECOND } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, MAX_SCENE_WORDS, REEL_SCENES, type ReelPlan as SharedReelPlan, VOICE_TEXT_MAX, wordCount, WORDS_PER_SECOND } from "@/shared";
 
 /**
  * A studio reel's plan (mobile R03/R04/R10–R13), stored as the content version body.
@@ -40,7 +40,7 @@ export const ReelPlan = z.object({
   language: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/).optional(),
   scenes: z.array(ReelScene).min(REEL_SCENES.min).max(REEL_SCENES.max), // the reel rule needs a script of at least two beats
   caption: z.string().max(CAPTION_LIMITS.captionMax),
-  hashtags: z.array(z.string().max(CAPTION_LIMITS.hashtagLengthMax)).max(CAPTION_LIMITS.hashtagsMax),
+  hashtags: z.array(z.string().max(CAPTION_LIMITS.hashtagLengthMax)).max(CHANNEL_SPEC.INSTAGRAM_REEL.hashtags.max),
 });
 export type ReelScene = z.infer<typeof ReelScene>;
 export type ReelPlan = z.infer<typeof ReelPlan>;

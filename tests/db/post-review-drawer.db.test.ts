@@ -161,6 +161,58 @@ describe("removing a picture from the drawer", () => {
   });
 });
 
+describe("a removed picture takes its slide note with it", () => {
+  // A carousel's version 1 with its own notes (and claims to confirm); the drawer sends its stored notes back unchanged.
+  async function carousel(photoKeys: string[], slides: string[], extra: object = {}) {
+    const id = await approved("INSTAGRAM_CAROUSEL", photoKeys, { slides, ...extra });
+    return { id, v1: await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 1 } }) };
+  }
+  const removeKeeping = (id: string, keys: string[], slides: string[]) => post(id, { action: "edit", version: 1, body: { ...body, slides, photoKeys: keys } });
+  const latestBody = async (id: string) => (await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id }, orderBy: { version: "desc" } })).body as { slides: string[]; photoKeys: string[]; needsConfirmation?: unknown };
+
+  it("the middle picture: its note goes, the later notes move up beside their pictures, extra notes stay", async () => {
+    const slides = ["One", "Two", "Three", "Extra"];
+    const { id, v1 } = await carousel([key(1), key(2), key(3)], slides);
+    expect((await removeKeeping(id, [key(1), key(3)], slides)).status).toBe(200);
+    expect(await latestBody(id)).toMatchObject({ photoKeys: [key(1), key(3)], slides: ["One", "Three", "Extra"] });
+    // The earlier version and the removal's history entry are as they were.
+    expect((await prisma.contentVersion.findUniqueOrThrow({ where: { id: v1.id } })).body).toEqual(v1.body);
+    expect((await view(id)).photoRemovals).toEqual([{ by: "editor", pictures: [2], from: 1, to: 2, at: expect.any(String) }]);
+  });
+
+  it("several pictures at once, a blank note keeping its picture's place", async () => {
+    const stored = ["One", "", "Three", "Four"];
+    const { id } = await carousel([key(1), key(2), key(3), key(4)], stored);
+    expect((await removeKeeping(id, [key(2), key(4)], stored)).status).toBe(200);
+    expect((await latestBody(id)).slides).toEqual(["", "Four"]);
+  });
+
+  it("a picture past the last note leaves the notes alone", async () => {
+    const { id } = await carousel([key(1), key(2), key(3)], ["One", "Two"]);
+    expect((await removeKeeping(id, [key(1), key(2)], ["One", "Two"])).status).toBe(200);
+    expect((await latestBody(id)).slides).toEqual(["One", "Two"]);
+  });
+
+  it("keeps the Creator's claims to confirm: dropping the note isn't the person's text edit", async () => {
+    const claims = ["The oak comes from France"];
+    const { id } = await carousel([key(1), key(2), key(3)], ["One", "Two", "Three"], { needsConfirmation: claims });
+    expect((await removeKeeping(id, [key(1), key(3)], ["One", "Two", "Three"])).status).toBe(200);
+    expect(await latestBody(id)).toMatchObject({ slides: ["One", "Three"], needsConfirmation: claims });
+  });
+
+  it("notes the person changed in the same save are kept as they sent them", async () => {
+    const { id } = await carousel([key(1), key(2), key(3)], ["One", "Two", "Three"]);
+    expect((await removeKeeping(id, [key(1), key(3)], ["One", "Two", "Three, new"])).status).toBe(200);
+    expect((await latestBody(id)).slides).toEqual(["One", "Two", "Three, new"]);
+  });
+
+  it("only a carousel pairs notes with pictures: a post's notes are left as they are", async () => {
+    const id = await approved("INSTAGRAM_POST", [key(1), key(2)], { slides: ["One", "Two"] });
+    expect((await removeKeeping(id, [key(2)], ["One", "Two"])).status).toBe(200);
+    expect((await latestBody(id)).slides).toEqual(["One", "Two"]);
+  });
+});
+
 describe("the posted text on the post view", () => {
   it("is the publisher's text: caption then hashtags", async () => {
     const id = await approved("INSTAGRAM_CAROUSEL", [key(1), key(2)]);

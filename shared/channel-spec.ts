@@ -11,7 +11,8 @@
  * - `fields`: other posted fields' limits (a Pin's title and its alt text; Pinterest refuses longer ones).
  * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames.
  * - `altText`: sent with each picture, sent once for all of a carousel's pictures, or not sent at all.
- * - `hashtags`: Instagram refuses more than 5 (a blocker); elsewhere more is only advised against.
+ * - `hashtags`: the most a post should carry (hashtagLimitFor). Instagram: 5, its own cap since Dec 2025, a blocker
+ *   past it (owner, 2026-12-04); elsewhere 5, past which it is only advised against.
  * - `notPosted`: body fields that are creative notes for the team: versioned and approved, never posted.
  */
 export type SpecChannel =
