@@ -95,3 +95,38 @@ describe("publishing readiness on the post view", () => {
     expect((await view(item.id)).readiness.blockers.map((b) => b.code)).toEqual(["approval", "addPicture"]);
   });
 });
+
+describe("removing a picture from the drawer", () => {
+  // What the web's removePhotoEdit sends: the draft's pictures in order, minus one.
+  const remove = (id: string, version: number, keys: string[]) => post(id, { action: "edit", version, body: { ...body, photoKeys: keys } });
+
+  it("on an approved post makes a new version that needs approval again, and logs who took which picture off", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1), key(2), key(3)]);
+    const res = await remove(id, 1, [key(1), key(3)]);
+    expect(res.status).toBe(200);
+    const latest = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id }, orderBy: { version: "desc" } });
+    expect(latest.version).toBe(2);
+    expect(latest.body).toMatchObject({ photoKeys: [key(1), key(3)] });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id } })).status).toBe("DRAFT_REVIEW");
+    const state = await view(id);
+    expect(state.approvalValid).toBe(false);
+    expect(state.photoRemovals).toEqual([{ by: "editor", pictures: [2], from: 1, to: 2, at: expect.any(String) }]);
+    // The approval of v1 can't publish v2's pictures, nor v1's.
+    who.userId = approver.id;
+    expect(await title(await publish(id, 1, [key(1), key(2), key(3)]))).toBe("A newer draft exists. It needs approval first.");
+  });
+
+  it("is refused (403) to someone who can't edit, and changes nothing", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1), key(2), key(3)]);
+    who.userId = publisherOnly.id;
+    expect((await remove(id, 1, [key(1), key(3)])).status).toBe(403);
+    expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(1);
+    expect(await prisma.auditEvent.count({ where: { entityId: id, action: "content.photo.removed" } })).toBe(0);
+  });
+
+  it("adding pictures logs no removal", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1)]);
+    expect((await remove(id, 1, [key(1), key(2)])).status).toBe(200);
+    expect((await view(id)).photoRemovals).toEqual([]);
+  });
+});

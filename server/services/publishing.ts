@@ -574,6 +574,18 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
         action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status },
       },
     });
+    // Pictures taken off the draft (the drawer's Remove, or an editor's save): who, which (1-based, on the version they
+    // came off) and from which version to which, for the post's history and the next approval (owner, 2026-12-03).
+    const kept = Array.isArray(merged.photoKeys) ? (merged.photoKeys as string[]) : had;
+    const removed = had.flatMap((k, n) => (kept.includes(k) ? [] : [n + 1]));
+    if (removed.length && latest) {
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
+          action: "content.photo.removed", entityType: "ContentItem", entityId: item.id, metadata: { pictures: removed, from: latest.version, to: version.version },
+        },
+      });
+    }
     return version;
   }, TX);
 }
@@ -1429,7 +1441,7 @@ const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META
 
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone, removals] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1439,6 +1451,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
+    // Pictures taken off the draft (saveDraft), newest first.
+    prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.photo.removed" }, orderBy: { createdAt: "desc" }, take: 20 }),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
@@ -1474,7 +1488,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
-  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...dateEvents.flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
+  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
   // Every decision names the version it was on, not only one on the latest (one read of their version numbers).
   const versionIds = [...new Set(decisions.map((d) => d.contentVersionId))];
   const [users, versions] = await Promise.all([
@@ -1542,6 +1556,11 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
         return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
       }),
     },
+    // Pictures people took off the draft: who, which (1-based on the version they came off), from which version to which.
+    photoRemovals: removals.map((e) => {
+      const m = e.metadata as { pictures?: number[]; from?: number; to?: number };
+      return { by: e.actorUserId ? who(e.actorUserId) : "Someone", pictures: m.pictures ?? [], from: m.from ?? null, to: m.to ?? null, at: e.createdAt.toISOString() };
+    }),
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none).
     goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !(perms.has("publish.execute") || perms.has("content.approve")) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
