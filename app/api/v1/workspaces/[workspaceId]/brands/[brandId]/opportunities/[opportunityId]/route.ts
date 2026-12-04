@@ -14,8 +14,7 @@ export async function GET(request: Request, context: Params) {
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     const { opportunityId } = await context.params;
-    // Explicit fields: brand.read includes client reviewers, who don't see why or by whom an idea was dismissed, nor
-    // the internal score.
+    // Explicit fields: brand.read includes client reviewers, who don't see why or by whom an idea was dismissed.
     const decider = scope.perms.has("content.create");
     const idea = await prisma.opportunity.findFirst({
       where: { id: opportunityId, workspaceId: scope.workspaceId, brandId: scope.brandId },
@@ -23,7 +22,8 @@ export async function GET(request: Request, context: Params) {
         id: true, title: true, summary: true, angle: true, channels: true, decision: true, reason: true, timing: true, sources: true, status: true,
         productIds: true, productReasons: true, createdAt: true, updatedAt: true, snoozedUntil: true, timingKind: true, windowStartsAt: true,
         windowEndsAt: true, validUntil: true, timingWhy: true, evidenceAt: true, campaignId: true, statusAt: true,
-        ...(decider ? { score: true, dismissReason: true, statusByUserId: true } : {}),
+        score: true,
+        ...(decider ? { dismissReason: true, statusByUserId: true } : {}),
         items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
       },
     });

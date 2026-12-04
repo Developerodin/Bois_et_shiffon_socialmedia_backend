@@ -29,8 +29,7 @@ beforeAll(async () => {
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "B" } })).id;
   other = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "B2" } })).id;
   empty = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b3", displayName: "B3" } })).id;
-  // content.create: the rows carry score (the order these tests check) only for people who decide on ideas.
-  const reader = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read", "content.create"] } });
+  const reader = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read"] } });
   const none = await prisma.role.create({ data: { workspaceId: ws, slug: "nobody", name: "nobody", permissions: [] } });
   for (const [k, roleId] of [["reader", reader.id], ["noRead", none.id]] as const) {
     const u = await prisma.user.create({ data: { email: `${k}@ideas-filter.test`, name: k } });

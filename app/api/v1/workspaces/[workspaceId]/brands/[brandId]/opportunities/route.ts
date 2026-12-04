@@ -8,7 +8,7 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  *
  * Without paging parameters: the best 100 of every status, `{ opportunities }`, as every caller before paging reads it.
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
- *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; score, dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
+ *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   cursor=<nextCursor> · limit=1..100 (default 30)
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.

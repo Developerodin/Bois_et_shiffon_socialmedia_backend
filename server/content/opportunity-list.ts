@@ -141,8 +141,11 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter, now = new D
   };
 }
 
-/** Fields a reviewer without content.create doesn't get: the internal score, and who dismissed an idea and why. */
-type DeciderOnly = "score" | "dismissReason" | "statusByUserId";
+/**
+ * Fields a reviewer without content.create doesn't get: who decided on an idea and why it was dismissed. score stays
+ * for everyone: the web's wizard sorts by it (lib/workflow.ts plannableIdeas, defaultKept).
+ */
+type DeciderOnly = "dismissReason" | "statusByUserId";
 export type IdeaRow = Omit<Opportunity, DeciderOnly> & Partial<Pick<Opportunity, DeciderOnly>> & {
   inWorkflow: boolean; products: IdeaProduct[]; signals: IdeaSignal[]; postIds?: string[];
 };
@@ -164,7 +167,7 @@ async function toRows(s: Scope, rows: Opportunity[], decider: boolean): Promise<
     planned.length ? prisma.contentItem.findMany({ where: { brandId: s.brandId, opportunityId: { in: planned } }, select: { id: true, opportunityId: true } }) : [],
   ]);
   const byId = new Map(products.map((p) => [p.id, p]));
-  return rows.map(({ score, dismissReason, statusByUserId, ...r }) => {
+  return rows.map(({ dismissReason, statusByUserId, ...r }) => {
     const reasons = (r.productReasons ?? {}) as Record<string, unknown>;
     const linked = r.productIds.flatMap((id) => {
       const p = byId.get(id);
@@ -172,7 +175,7 @@ async function toRows(s: Scope, rows: Opportunity[], decider: boolean): Promise<
     });
     return {
       ...r,
-      ...(decider ? { score, dismissReason, statusByUserId } : {}),
+      ...(decider ? { dismissReason, statusByUserId } : {}),
       inWorkflow: held.has(r.id),
       products: linked,
       signals: ideaSignals({ decision: r.decision, timing: r.timing, products: linked }),

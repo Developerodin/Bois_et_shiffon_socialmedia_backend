@@ -142,14 +142,33 @@ describe("idea lifecycle", () => {
     expect((await list("status=all")).opportunities.map((o) => o.id)).not.toContain(theirs);
   });
 
-  it("hides score and the dismissal reason from a reviewer without content.create, and refuses their actions", async () => {
+  it("isolates workspaces: another workspace's idea reads as missing, and an outsider can't act here", async () => {
+    const ws2 = (await prisma.workspace.create({ data: { name: "W2", slug: "w2-idea-life" } })).id;
+    const b2 = (await prisma.brand.create({ data: { workspaceId: ws2, slug: "b", displayName: "B" } })).id;
+    const theirs = (await prisma.opportunity.create({ data: { workspaceId: ws2, brandId: b2, dedupeKey: "x", title: "T", summary: "s", angle: "a", reason: "r", decision: "RECOMMEND", channels: [], score: 1 } })).id;
+    expect((await bulk({ action: "dismiss", ids: [theirs] })).status).toBe(404);
+    expect(await statusOf(theirs)).toBe("NEW");
+    const r2 = await prisma.role.create({ data: { workspaceId: ws2, slug: "editor", name: "editor", permissions: ["brand.read", "content.create"] } });
+    const outsider = await prisma.user.create({ data: { email: "outsider@idea-life.test", name: "o" } });
+    await prisma.workspaceMember.create({ data: { workspaceId: ws2, userId: outsider.id, roleId: r2.id } });
+    const mine = await idea("NEW");
+    who.userId = outsider.id;
+    try {
+      expect((await bulk({ action: "dismiss", ids: [mine] })).status).toBe(403);
+    } finally {
+      who.userId = users.editor!;
+    }
+    expect(await statusOf(mine)).toBe("NEW");
+  });
+
+  it("hides the dismissal reason and decider from a reviewer without content.create (score stays), and refuses their actions", async () => {
     const id = await idea("NEW");
     await patch(id, { action: "dismiss", reason: "why" });
     who.userId = users.reviewer!;
     try {
       const row = (await list("status=history")).opportunities.find((o) => o.id === id)!;
       expect(row.dismissReason).toBeUndefined();
-      expect(row.score).toBeUndefined();
+      expect(row.score).toBe(50);
       expect((await patch(id, { action: "restore" })).status).toBe(403);
     } finally {
       who.userId = users.editor!;
