@@ -19,15 +19,15 @@ const validZone = (z: string | null | undefined): z is string => {
   }
 };
 
-/** The zone a date is shown and judged in: the brand's, else the person's browser zone, else UTC. */
-export const dateZone = (brandZone: string | null | undefined, clientZone: string | null | undefined) =>
-  validZone(brandZone) ? brandZone : validZone(clientZone) ? clientZone : "UTC";
-
 export const sameInstant = (a: Date | null | undefined, b: Date | null | undefined) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
 
-export async function brandDateZone(db: Db, scope: { workspaceId: string; brandId: string }, clientZone?: string | null) {
+/**
+ * The zone a recorded change is shown in when the caller doesn't pass one: the brand's, else UTC (no browser zone: these
+ * writers have none). setPostDate passes its own. ponytail: switch to the shared brand-zone resolver once it lands.
+ */
+async function brandDateZone(db: Db, scope: { workspaceId: string; brandId: string }) {
   const brand = await db.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
-  return dateZone(brand?.timeZone, clientZone);
+  return validZone(brand?.timeZone) ? brand.timeZone : "UTC";
 }
 
 /**
