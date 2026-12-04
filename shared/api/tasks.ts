@@ -122,6 +122,11 @@ export type NotificationDto = {
    * null = no date), the zone it was set in, and whether it was a scheduled post's Move. Fixed when written.
    */
   postDate?: { itemId: string; title: string; op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string } | null;
+  /**
+   * CHANNEL_DISCONNECTED notices (null or absent for the others): the network (an IntegrationProvider) whose account
+   * isn't connected, and how many future posts were planned for it when written.
+   */
+  disconnected?: { provider: string; count: number } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;
