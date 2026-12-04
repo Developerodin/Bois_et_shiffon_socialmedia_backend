@@ -33,6 +33,11 @@ describe("permission catalog + system roles", () => {
     expect(role("project-admin").has("commercial.manage")).toBe(true);
   });
 
+  it("content.approveDateChange is a project key held by Owner, Admin, Project admin and Approver by default", () => {
+    expect(permissionScope("content.approveDateChange")).toBe("PROJECT");
+    expect(SYSTEM_ROLES.filter((r) => r.permissions.includes("content.approveDateChange")).map((r) => r.slug).sort()).toEqual(["admin", "approver", "owner", "project-admin"]);
+  });
+
   it("crm.read and ads.read are held by Owner, Admin, Project admin and Manager only", () => {
     for (const key of ["crm.read", "ads.read"] as const) {
       expect(permissionScope(key)).toBe("PROJECT");
@@ -74,7 +79,7 @@ describe("rolePermissions", () => {
     // Later migrations add keys to built-in rows; with those applied, the snapshot is the catalog (as sets: appended keys
     // land at the end of a stored row).
     let migrated = rows;
-    for (const name of ["_crm_ads_read", "_crm_manage", "_content_approve_date_change"]) {
+    for (const name of ["_crm_ads_read", "_crm_manage", "_content_approve_date_change", "_content_approve_date_change_approver"]) {
       const added = readFileSync(join(dir, readdirSync(dir).find((d) => d.endsWith(name))!, "migration.sql"), "utf8");
       const addedKeys = [...added.match(/unnest\(ARRAY\[([^\]]*)\]/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]!);
       const addedTo = [...added.match(/"slug" IN \(([^)]*)\)/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]);
