@@ -2761,3 +2761,19 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 - The EC2 checks in `docs/reviews/2026-12-03-security-20.md`.
 
 **Branches and worktrees:** all of today's branches are merged and deleted, and their worktrees are removed. Review notes and screenshots stay under `backups/` in the root folder (never the Desktop). The only other branch left is the server's unmerged `design-doc-emptystate` from 11-25.
+
+## Branch review-fixes-1204 (written 2026-12-04, not merged)
+
+The combined review's agreed findings, on `review-fixes-1204` in both repos (worktrees under `backups/sma-fixes/`).
+The final report and the four-lens review are in `backups/sma-fixes/premerge-review.md`.
+
+**Mobile gets a 409 until it is updated (deliberate).** An approval must now send the planned date the approver saw
+(`seenScheduledFor`, `null` for none). An approval without it is refused with 409 `approval.dateUnknown` ("This post's
+date may have changed. Reload the post before approving."), so a date changed after the screen loaded can't be
+approved unseen. The web sends it. The phone app doesn't yet, so on the phone these fail with that message until it
+sends the field:
+- Approve on a post (`POST .../content/:id` `{ action: "decide", verdict: "APPROVED" }`), Approve anyway included.
+- The Studio reel's Approve and download (`POST .../reels/:id/send`): send `seenScheduledFor` (the reel's
+  `item.scheduledFor` as last read) in the body.
+Request changes and Reject don't need it. The web change to copy is `components/workspace/release.ts` `publishCalls` and
+`components/reels/api.ts` `send`.
