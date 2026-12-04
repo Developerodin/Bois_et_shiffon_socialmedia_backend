@@ -9,6 +9,7 @@ import { checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { claimUnverifiedAccount } from "@/server/services/accounts";
 import { assertGoogleLinkMatches, markGoogleEmailVerified } from "@/server/auth/google-link";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 
 const baseAdapter = PrismaAdapter(prisma);
 
@@ -38,6 +39,10 @@ const nextAuth = NextAuth({
   ...authConfig,
   adapter: {
     ...baseAdapter,
+    // Emails are stored lowercased and found whatever their case (user-by-email.ts): Google's profile email is passed
+    // as Google gives it, so a mixed-case stored row would otherwise be missed and a second account made beside it.
+    getUserByEmail: (email) => findUserByEmail(email),
+    createUser: (user) => baseAdapter.createUser!({ ...user, email: user.email.trim().toLowerCase() }),
     // A Google account links only to the user its verified email belongs to (google-link.ts).
     async linkAccount(account) {
       await assertGoogleLinkMatches(account);
@@ -51,7 +56,7 @@ const nextAuth = NextAuth({
       if (account?.provider !== "google") return true;
       const email = typeof profile?.email === "string" ? profile.email.toLowerCase() : null;
       if (!email || profile?.email_verified !== true) return "/login?error=google_unverified";
-      const existing = await prisma.user.findUnique({ where: { email }, select: { id: true, status: true, deletedAt: true, emailVerified: true } });
+      const existing = await findUserByEmail(email);
       if (existing && (existing.status !== "ACTIVE" || existing.deletedAt)) return "/login?error=disabled";
       // Runs before Auth.js links and loads the user, so the new session picks up the bumped sessionVersion.
       if (existing && !existing.emailVerified) await claimUnverifiedAccount(existing.id, "google");
