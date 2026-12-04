@@ -67,9 +67,18 @@ const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al.
  * rows, 0 unread).
  */
 const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
-        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt" FROM "Notification"
+        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt", data FROM "Notification"
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
+
+/**
+ * What a bell group counts: one per notice, except where several notices can be about the same thing. A disconnected
+ * channel is noticed once a week (server/content/disconnected.ts) and a refused post once per version (automations.ts),
+ * so those count distinct networks and posts ("N channels need connecting", "N approved posts couldn't be scheduled").
+ * Counted as the number of distinct keys in the partition (Postgres has no count(DISTINCT) OVER): the rank of a key from
+ * either end, minus one, is the same for every row.
+ */
+const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) ELSE n.id END)`;
 
 /**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
@@ -91,7 +100,9 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       : prisma.$queryRaw<Row[]>(Prisma.sql`
     SELECT ${COLUMNS(actorClient)}, g.count
     FROM (
-      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id, (count(*) OVER (PARTITION BY n.kind, n."brandId", n."workflowId"))::int AS count
+      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id,
+        (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY})
+          + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
       FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
       ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC

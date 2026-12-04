@@ -95,6 +95,26 @@ describe("disconnected channels", () => {
     expect(await notifyDisconnected(day(30), scope())).toBe(0);
   });
 
+  it("the bell counts channels, not weekly notices: one network noticed two weeks running is one channel", async () => {
+    // Unread now: Instagram, Facebook, Pinterest from the first week, and Pinterest again from the next.
+    const unread = await prisma.notification.count({ where: { userId: owner.id, brandId: brand, kind: "CHANNEL_DISCONNECTED", readAt: null } });
+    expect(unread).toBe(4);
+    const notice = (await listNotifications(owner.id, ws)).notifications.find((n) => n.kind === "CHANNEL_DISCONNECTED")!;
+    expect(notice.count).toBe(3);
+  });
+
+  it("the bell counts posts that couldn't be scheduled, not notices: one post refused on two versions is one", async () => {
+    const notice = (itemId: string, key: string) =>
+      prisma.notification.create({ data: { kind: "PUBLISH_PROBLEM", workspaceId: ws, brandId: brand, userId: owner.id, data: { itemId, title: "t", message: "m" }, dedupeKey: key } });
+    await notice("post-a", "pp-a-v1");
+    await notice("post-a", "pp-a-v2");
+    const one = (await listNotifications(owner.id, ws)).notifications.find((n) => n.kind === "PUBLISH_PROBLEM")!;
+    expect(one.count).toBe(1);
+    expect(one.action).toEqual({ label: "Open post", href: "/calendar?post=post-a" });
+    await notice("post-b", "pp-b-v1");
+    expect((await listNotifications(owner.id, ws)).notifications.find((n) => n.kind === "PUBLISH_PROBLEM")!.count).toBe(2);
+  });
+
   it("weeks start on Monday (UTC)", () => {
     expect(weekKey(new Date("2026-12-04T23:00:00Z"))).toBe("2026-11-30");
     expect(weekKey(new Date("2026-11-30T00:00:00Z"))).toBe("2026-11-30");
