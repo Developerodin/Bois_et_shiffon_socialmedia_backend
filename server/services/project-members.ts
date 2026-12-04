@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { isClientGrant, memberRole } from "@/server/auth/permissions";
 import { rolePermissions } from "@/server/auth/permissions.catalog";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { AccountFlowError, assertCanGive, createInvitation } from "@/server/services/accounts";
 
@@ -42,7 +43,9 @@ export async function addToProject(input: { workspaceId: string; brandId: string
   const role = await projectRole(input.workspaceId, input.roleId);
   await assertCanGive(input.workspaceId, input.actorUserId, role, input.brandId);
   const email = input.email.trim().toLowerCase();
-  const member = await prisma.workspaceMember.findFirst({ where: { workspaceId: input.workspaceId, user: { email } } });
+  // Found whatever case the account's email is stored in.
+  const user = await findUserByEmail(email);
+  const member = user && (await prisma.workspaceMember.findFirst({ where: { workspaceId: input.workspaceId, userId: user.id } }));
   if (!member) {
     const { invitation, inviteUrl, emailDelivery } = await createInvitation({
       workspaceId: input.workspaceId,

@@ -99,8 +99,11 @@ describe("robots.txt", () => {
     expect(rules.disallow.length).toBeLessThanOrEqual(1000);
     expect(robotsRules(`User-agent: *\nDisallow: /${"x".repeat(600)}\n`, ROBOTS_AGENT).disallow).toEqual([]);
     const path = "/" + "a".repeat(1999);
+    // About 8 ms a check (1,000 rules of 250 stars each, one indexOf per piece). A backtracking matcher wouldn't finish
+    // one check against this path, so 20 checks in 2 s still catches it, with ~10x room for a busy machine (200 checks
+    // took 1.5 s idle and 2.2 s with a build running, against the test's 5 s timeout).
     const started = performance.now();
-    for (let i = 0; i < 200; i++) robotsAllows(rules, path);
+    for (let i = 0; i < 20; i++) robotsAllows(rules, path);
     expect(performance.now() - started).toBeLessThan(2000);
   });
 

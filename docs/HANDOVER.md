@@ -2687,3 +2687,7 @@ the dev DB. Left:
   - 8-digit codes need the server and the mobile code screen (`LENGTH = 6`) to change together;
   - the admin password plus code is proposed only;
   - Twilio Verify code length 8 is an owner console setting.
+
+**`security-lows` migration:** `20261204100000_user_email_lower_idx` adds a hand-written expression index,
+`User_email_lower_idx` on `lower("email")`, for `findUserByEmail`'s fallback. Like `Customer_brandId_name_key_idx` and
+the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff. Not applied to Neon.
