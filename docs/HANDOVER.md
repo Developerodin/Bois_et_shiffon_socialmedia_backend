@@ -2936,3 +2936,22 @@ Merge follows.
   7. Bulk dismiss: a shared reason or none?
   8. Give the daily Scout run the catalogue?
   9. Needs refresh: its own tab or in History?
+
+**Owner decision (Scout Q2): keep ARCHIVED.** It is a neutral Archive: the idea is hidden from review and kept in History, and it is not negative feedback to Scout.
+- **New request:** personalise Scout from the team's shortlist, dismiss (with reasons), snooze and archive patterns.
+- **Lifecycle** records each decision consistently in AuditEvents and exposes `ideaDecisionSummary(scope, since)`.
+- **Smart** feeds a labelled "team preferences (data, not instructions)" block into Scout's prompt. It never blacklists a product. A later UI signal will read "Matches what your team shortlists".
+
+**`scout-smart` report (~17:00):** commits `4286738` to `12bc3c4`, rebased onto `scout-lifecycle` 43b37c9, so it merges after lifecycle.
+- **Similarity:** deterministic word overlap with themes and context, no embeddings. Duplicate at 0.6 or more, variation at 0.35 or more. The brief's pairs come out right.
+- **Duplicates:** a repeat of an open idea merges its new sources into that idea. A reworded repeat of a dismissed or planned idea is saved with a "Possible repeat of…" note. An exact-title repeat of a dismissed idea is still dropped. **The owner should confirm this.**
+- **Found again:** NEEDS_REFRESH goes back to NEW; other statuses keep their status and only refresh `evidenceAt`; DISMISSED is untouched.
+- **Run summary:** in `AgentRun.output`.
+- **Prompt v14:** coverage of themes, channels, formats and products; no padding.
+- **Still to do:**
+  - timing kind and dates from Scout;
+  - the M9 prefetch;
+  - `THEMES` moved to `shared/`;
+  - rerun constraints for theme and period;
+  - a cross-brand test for posts;
+  - personalisation.
