@@ -236,15 +236,18 @@ type Loaded = { latest: { body: unknown; checks: { results: unknown }[] } | null
 export async function productGate(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded) {
   return (await gateWithLinks(db, scope, loaded)).issues;
 }
-/** `productGate` plus the linked products and campaigns it read (releaseState names overrides from them; `campaignIds`: more to read). */
-async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded, campaignIds: (string | null)[] = []) {
+/**
+ * `productGate` plus the linked products and campaigns it read (releaseState names overrides from them; `campaignIds`:
+ * more to read; `zone`: the brand's zone when the caller already has it, so it isn't read again).
+ */
+async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded, campaignIds: (string | null)[] = [], zone?: string) {
   const ids = linkedIds(loaded.latest?.body);
   const results = loaded.latest?.checks[0]?.results;
   const offer = offerSnapshotOf(results);
   const parsed = ProductOverride.safeParse(loaded.approval?.productOverride);
   const override = parsed.success ? parsed.data : null;
   // Offer posts often link no product (whole-catalogue and category offers): their issues don't need any.
-  const [linked, { campaigns, timeZone }] = await Promise.all([ids.length ? linkedProducts(db, scope, ids) : [], campaignsById(db, scope, [offer?.campaignId, ...campaignIds])]);
+  const [linked, { campaigns, timeZone }] = await Promise.all([ids.length ? linkedProducts(db, scope, ids) : [], campaignsById(db, scope, [offer?.campaignId, ...campaignIds], zone)]);
   const offers = offer ? offerIssues(campaigns.get(offer.campaignId), offer, override, loaded.at, timeZone) : [];
   const byId = new Map(linked.map((l) => [l.id, l]));
   const products = gateIssues(linked, snapshotOf(results), override).map((i) => ({ ...i, name: byId.get(i.productId)!.name, state: byId.get(i.productId)!.state }));
@@ -1646,9 +1649,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const at = runAt ?? new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
   const overrides = new Map(decisions.flatMap((d) => { const o = ProductOverride.safeParse(d.productOverride); return o.success ? [[d.id, o.data] as const] : []; }));
   const campaignIds = [item.campaignId, ...[...overrides.values()].flatMap((o) => o.offers ?? [])];
-  const { issues: productIssues, linked, campaigns, timeZone } = gated
-    ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds)
-    : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds)) };
+  // The zone read above (one profile read per view, review L4) is passed on, so the campaigns' read doesn't read it again.
+  const { issues: productIssues, linked, campaigns } = gated
+    ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds, zone.timeZone)
+    : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds, zone.timeZone)) };
   const req = publishRequirements(item.channel);
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
@@ -1800,7 +1804,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     campaign: c
       ? {
           kind: campaignKind(c), name: c.name, offer: c.offer, discountPercent: c.discountPercent, code: c.code,
-          starts: wallTime(c.startsAt, timeZone), ends: c.endsAt ? wallTime(c.endsAt, timeZone) : null, timeZone, withdrawn: isWithdrawn(c),
+          starts: wallTime(c.startsAt, zone.timeZone), ends: c.endsAt ? wallTime(c.endsAt, zone.timeZone) : null, timeZone: zone.timeZone, withdrawn: isWithdrawn(c),
         }
       : null,
   };

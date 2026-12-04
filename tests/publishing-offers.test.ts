@@ -169,7 +169,10 @@ describe("releaseState", () => {
     const override = approval({ productOverride: { productIds: [], states: {}, offers: ["c1"] } });
     db.approvalDecision.findFirst.mockResolvedValue(override);
     db.approvalDecision.findMany.mockResolvedValue([{ ...override, userId: "boss", note: "ok", createdAt: new Date() }]);
+    // The view reads the brand's profile once; the campaigns' read then takes that zone and doesn't select it again.
+    db.brandProfile.findFirst.mockResolvedValueOnce({ timeZone: TZ, websiteUrl: null } as never);
     const state = await releaseState(scope, "i1", staff);
+    for (const [args] of db.brand.findFirst.mock.calls as unknown as [{ select: object }][]) expect(args.select).not.toHaveProperty("profile");
     expect(state.campaign).toEqual({
       kind: "offer", name: "Black Friday", offer: "-20 % on everything", discountPercent: 20, code: null,
       starts: "2026-11-27 08:00", ends: "2026-11-30 20:00", timeZone: TZ, withdrawn: false,

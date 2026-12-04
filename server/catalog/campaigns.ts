@@ -11,15 +11,16 @@ type Db = Pick<PrismaClient, "brand"> | Prisma.TransactionClient;
 /**
  * campaignsById(db, scope, ids) → the brand's campaigns among `ids` (archived included; another brand's id is
  * simply missing = withdrawn) and the brand's effective timeZone (resolveBrandZone), from one query. No ids → no query, UTC.
+ * `zone`: the brand's zone when the caller already read it (releaseState): returned as is, and the profile isn't read.
  */
-export async function campaignsById(db: Db, scope: Scope, ids: (string | null | undefined)[]): Promise<{ campaigns: Map<string, Campaign>; timeZone: string }> {
+export async function campaignsById(db: Db, scope: Scope, ids: (string | null | undefined)[], zone?: string): Promise<{ campaigns: Map<string, Campaign>; timeZone: string }> {
   const unique = [...new Set(ids.filter((id): id is string => !!id))];
-  if (!unique.length) return { campaigns: new Map(), timeZone: DEFAULT_TIME_ZONE };
+  if (!unique.length) return { campaigns: new Map(), timeZone: zone ?? DEFAULT_TIME_ZONE };
   const brand = await db.brand.findFirst({
     where: { id: scope.brandId, workspaceId: scope.workspaceId },
-    select: { profile: { select: { timeZone: true } }, campaigns: { where: { id: { in: unique } } } },
+    select: { ...(zone ? {} : { profile: { select: { timeZone: true } } }), campaigns: { where: { id: { in: unique } } } },
   });
-  return { campaigns: new Map((brand?.campaigns ?? []).map((c) => [c.id, c])), timeZone: resolveBrandZone(brand?.profile?.timeZone).timeZone };
+  return { campaigns: new Map((brand?.campaigns ?? []).map((c) => [c.id, c])), timeZone: zone ?? resolveBrandZone((brand as { profile?: { timeZone: string | null } | null } | null)?.profile?.timeZone).timeZone };
 }
 
 /**
