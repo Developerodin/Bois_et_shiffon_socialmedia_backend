@@ -455,8 +455,8 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
 }
 
 /**
- * The brand's latest workflows, each with its live status (derived as workflowStatus does) and its posts counted by
- * status. A fixed number of queries whatever the count: the rows, their runs and post counts, the latest failed runs'
+ * The brand's latest workflows, each with its live status and stages (derived as workflowStatus does) and its posts
+ * counted by status. A fixed number of queries whatever the count: the rows, their runs and post counts, the latest failed runs'
  * facts. Ceiling: every run of the listed workflows is read (a workflow has a handful; 20 rows at most).
  */
 export async function listWorkflows(scope: Scope, take = 20) {
@@ -477,7 +477,8 @@ export async function listWorkflows(scope: Scope, take = 20) {
   const facts = await failedRunFacts(scope, failed);
   return rows.map((r) => {
     const posts = Object.fromEntries(counts.filter((c) => c.workflowId === r.id).map((c) => [c.status, c._count._all]));
-    return { id: r.id, status: derive(r.status, runsOf.get(r.id) ?? [], posts, facts).status, source: r.source, createdAt: r.createdAt.toISOString(), input: r.input, posts };
+    const { status, stages } = derive(r.status, runsOf.get(r.id) ?? [], posts, facts);
+    return { id: r.id, status, source: r.source, createdAt: r.createdAt.toISOString(), input: r.input, posts, stages };
   });
 }
 
