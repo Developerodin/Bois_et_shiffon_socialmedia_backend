@@ -81,11 +81,12 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
     if (/^[#@]|^\p{Extended_Pictographic}/u.test(firstLine)) add("First line", "warn", "Starts with a hashtag, mention or emoji; lead with words.");
     if (firstLine.length > LIMITS.previewChars) add("First line", "warn", `${firstLine.length} characters; only the first ${LIMITS.previewChars} show before "more".`);
   }
-  if (body.hashtags.length > LIMITS.hashtagsMax) {
-    const instagram = channel.startsWith("INSTAGRAM");
-    add("Hashtags", instagram ? "blocker" : "warn", instagram
-      ? `${body.hashtags.length} hashtags; Instagram allows ${LIMITS.hashtagsMax} since Dec 2025, and they are labels, not reach.`
-      : `${body.hashtags.length} hashtags; keep to ${LIMITS.hashtagsMax} at most: they are labels, not reach.`);
+  // The channel's hashtag limit (CHANNEL_SPEC): a blocker past it on Instagram, advice elsewhere.
+  if (body.hashtags.length > spec.hashtags.max) {
+    const { max, over } = spec.hashtags;
+    add("Hashtags", over, over === "blocker"
+      ? `${body.hashtags.length} hashtags; Instagram takes ${max} at most.`
+      : `${body.hashtags.length} hashtags; keep to ${max} at most: they are labels, not reach.`);
   }
 
   const asks = new Set((caption.match(CTA) ?? []).map((m) => m.toLowerCase())).size;

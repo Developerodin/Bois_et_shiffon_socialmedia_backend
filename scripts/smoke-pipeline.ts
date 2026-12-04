@@ -65,7 +65,7 @@ async function main() {
 
     // Fix loop: a draft that breaks the rules is blocked, revised by the Creator, then passes
     const target = after[0];
-    const bad = { ...(target.versions[0].body as object), hashtags: Array.from({ length: 9 }, (_, i) => `#tag${i}`), caption: "Dans un monde où tout va vite, laissez-vous séduire par une élégance intemporelle, incontournable." };
+    const bad = { ...(target.versions[0].body as object), hashtags: Array.from({ length: 31 }, (_, i) => `#tag${i}`), caption: "Dans un monde où tout va vite, laissez-vous séduire par une élégance intemporelle, incontournable." };
     await prisma.contentVersion.create({ data: { contentItemId: target.id, version: 2, body: bad, createdBy: "smoke" } });
     await prisma.contentItem.update({ where: { id: target.id }, data: { status: "DRAFT_REVIEW" } });
     await run("quality", ws.id, B);

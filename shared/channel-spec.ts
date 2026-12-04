@@ -11,7 +11,8 @@
  * - `fields`: other posted fields' limits (a Pin's title and its alt text; Pinterest refuses longer ones).
  * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames.
  * - `altText`: sent with each picture, sent once for all of a carousel's pictures, or not sent at all.
- * - `hashtags`: Instagram refuses more than 5 (a blocker); elsewhere more is only advised against.
+ * - `hashtags`: the most a post should carry (hashtagLimitFor). Instagram: 30, a blocker past it (owner's decision
+ *   2026-12-04, the brief's number); elsewhere 5, past which it is only advised against.
  * - `notPosted`: body fields that are creative notes for the team: versioned and approved, never posted.
  */
 export type SpecChannel =
@@ -31,7 +32,7 @@ export type ChannelSpec = {
 const JPEG: readonly PictureType[] = ["jpg"];
 const ANY: readonly PictureType[] = ["jpg", "png"];
 const NOTES = ["hook", "slides", "script"] as const;
-const IG_TAGS = { max: 5, over: "blocker" } as const;
+const IG_TAGS = { max: 30, over: "blocker" } as const;
 const TAGS = { max: 5, over: "warn" } as const;
 
 export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {

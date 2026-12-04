@@ -562,7 +562,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // limits (plan.ts), or the new version would stop parsing as a plan and the reel page would lose it.
     const scenes = (latest?.body as { scenes?: { onScreenText?: string; voiceText: string }[] } | undefined)?.scenes;
     if (item.studio && scenes) {
-      const { hashtagsMax, hashtagLengthMax, captionMax } = CAPTION_LIMITS;
+      const { hashtagLengthMax, captionMax } = CAPTION_LIMITS;
+      const hashtagsMax = CHANNEL_SPEC[item.channel].hashtags.max;
       if (body.hashtags.length > hashtagsMax) throw new PublishingError(`A reel takes at most ${hashtagsMax} hashtags.`, 400);
       if (body.hashtags.some((h) => h.length > hashtagLengthMax)) throw new PublishingError(`A hashtag takes at most ${hashtagLengthMax} characters.`, 400);
       if (body.caption.length > captionMax) throw new PublishingError(`The caption is over ${captionMax} characters.`, 400);

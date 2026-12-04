@@ -10,7 +10,7 @@ const reelLanguage = (code: string) => (/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(
 import { promptProblems } from "@/server/reels/prompt-check";
 import { routeScene, SCENE_KINDS, TRANSITIONS } from "@/server/reels/router";
 import { REEL_VOICES } from "@/server/reels/voice";
-import type { DraftSoFar } from "@/shared";
+import { CHANNEL_SPEC, type DraftSoFar } from "@/shared";
 
 /**
  * The two AI steps behind a studio reel:
@@ -117,7 +117,7 @@ export async function writePlan(scope: Scope, input: { knowledge: string; photos
   const toPlan = (d: z.infer<typeof Draft>): Plan =>
     // The person picks the voice and template in the app, so a chat revision keeps them; the scriptwriter's voice only seeds a new plan.
     // template "": none picked (R12 sets it). Presenter scenes only with a presenter (clearPresenterFlags).
-    clearPresenterFlags(ReelPlan.parse({ title: d.title.slice(0, 120), presenter: input.current?.presenter ?? "none", template: input.current?.template ?? "", voice: input.current?.voice ?? d.voice, language: reelLanguage(d.language), caption: d.caption.slice(0, 2200), hashtags: d.hashtags.slice(0, 5), scenes: d.scenes.slice(0, 6).map((s) => ({ ...s, presenter: s.presenter || undefined })) }));
+    clearPresenterFlags(ReelPlan.parse({ title: d.title.slice(0, 120), presenter: input.current?.presenter ?? "none", template: input.current?.template ?? "", voice: input.current?.voice ?? d.voice, language: reelLanguage(d.language), caption: d.caption.slice(0, 2200), hashtags: d.hashtags.slice(0, CHANNEL_SPEC.INSTAGRAM_REEL.hashtags.max), scenes: d.scenes.slice(0, 6).map((s) => ({ ...s, presenter: s.presenter || undefined })) }));
   // The caption and hashtags are published with the reel: they may link the brand's own site only (server/ai/graders.ts).
   const sources = await linkSources(scope);
   const draft = await generateObject(ctxFor(scope, "reels.script"), {

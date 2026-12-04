@@ -1,12 +1,13 @@
-import { CHANNEL_SPEC, type SpecChannel } from "./channel-spec";
+import { CHANNEL_SPEC, type ChannelSpec, type SpecChannel } from "./channel-spec";
 import { safeHttpUrl } from "./website";
 
 /**
  * Caption and hashtag limits for post text; server/content/rules.ts, the reel plan (server/reels/plan.ts), the content
  * route's studio-reel guard (publishing.ts saveDraft), the web draft editor and the reel Review step all read these.
- * hashtagLengthMax: one hashtag's characters, with its #.
+ * hashtagLengthMax: one hashtag's characters, with its #. How many hashtags a channel takes is CHANNEL_SPEC's
+ * (hashtagLimitFor), not a number here.
  */
-export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagsMax: 5, hashtagLengthMax: 100, pinTitleMax: 100, pinDescriptionMax: 500, threadsMax: 500, linkedinMax: 3000, xMax: 280 } as const;
+export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagLengthMax: 100, pinTitleMax: 100, pinDescriptionMax: 500, threadsMax: 500, linkedinMax: 3000, xMax: 280 } as const;
 /**
  * Per-channel limits of the posted text (postText: caption, AI line, hashtags), from CHANNEL_SPEC: the publish check
  * (server/services/publishing.ts) and server/content/rules.ts refuse past them. Unlisted (Facebook, a story): no limit
@@ -16,6 +17,18 @@ export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagsMax
 export const CHANNEL_TEXT_MAX = Object.fromEntries(
   Object.entries(CHANNEL_SPEC).flatMap(([channel, spec]) => (spec.text.max === null ? [] : [[channel, spec.text.max]])),
 ) as Partial<Record<SpecChannel, number>>;
+/** The most hashtags any channel takes (CHANNEL_SPEC): the cap the edit schema stores, whatever the channel. */
+export const HASHTAGS_MOST = Math.max(...Object.values(CHANNEL_SPEC).map((spec) => spec.hashtags.max));
+
+/**
+ * A channel's hashtag limit from CHANNEL_SPEC, the one place it is held: the Quality check, saving a studio reel, the
+ * reel plan, the Creator's prompt and the apps' counters read it. Past `max` is a blocker (Instagram) or advice only.
+ * A channel the spec doesn't list (an app ahead of its server) is only advised against past the storage cap.
+ */
+export function hashtagLimitFor(channel: string): ChannelSpec["hashtags"] {
+  return (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel]?.hashtags ?? { max: HASHTAGS_MOST, over: "warn" };
+}
+
 /** The most text a draft stores (the edit and New post schemas): where a channel sets no limit of its own, this is the cap. */
 export const CAPTION_STORAGE_MAX = 5000;
 
