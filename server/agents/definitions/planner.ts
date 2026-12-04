@@ -41,7 +41,8 @@ const PLAN_LOCK_TIMEOUT_MS = 10 * 60_000;
  * per-brand advisory lock from the first read to the last write: the second sees the first's posts and PLANNED ideas.
  * ponytail: the lock lives in a transaction (so a pooled connection never keeps it) that holds one connection idle
  * through the AI call, and a waiting run holds another; past PLAN_LOCK_TIMEOUT_MS (both runs' work) Prisma ends the
- * transaction and the run fails and retries (posts already written stay; the retry skips their ideas). Upgrade if
+ * transaction and the run fails and retries (posts already written stay; the retry skips their ideas, in a workflow
+ * only their idea-channel-account variants). Upgrade if
  * plans get much longer or many brands plan at once: a lease row per brand instead of a held connection.
  */
 export const plannerAgent: AgentDefinition = {
@@ -205,9 +206,16 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const taken = new Set(existing.map((e) => takenKey(e.channel, e.scheduledFor!)));
     // A retried run (cut off after creating some posts) must not plan the same idea twice. Cancelled posts don't count:
     // a cancelled workflow gives back the ideas it planned with nothing written (reopenIdeas), to plan again.
-    const done = await prisma.contentItem.findMany({ where: { brandId: brand.brandId, opportunityId: { in: opps.map((o) => o.id) }, status: { not: "CANCELLED" } }, select: { opportunityId: true } });
+    // In a workflow, its own earlier attempt's posts block only their own variant (idea, channel, account), so a retry
+    // cut off midway through an idea's destinations plans the rest (plan §6); a variant is also planned once per run.
+    // Any other post of the idea (outside this workflow) still makes the idea planned already.
+    const done = await prisma.contentItem.findMany({ where: { brandId: brand.brandId, opportunityId: { in: opps.map((o) => o.id) }, status: { not: "CANCELLED" } }, select: { opportunityId: true, workflowId: true, channel: true, connectionId: true } });
+    const ownOf = (d: { workflowId?: string | null }) => !!wf && d.workflowId === wf.id;
+    const variantKey = (ideaId: string, channel: string, connectionId: string | null) => `${ideaId}|${channel}|${connectionId ?? ""}`;
+    const ownVariants = new Set(done.filter(ownOf).map((d) => variantKey(d.opportunityId!, d.channel, d.connectionId)));
     const already = new Set(done.map((d) => d.opportunityId));
-    const valid = new Set(opps.map((o) => o.id).filter((id) => !already.has(id)));
+    const blocked = new Set(done.filter((d) => !ownOf(d)).map((d) => d.opportunityId));
+    const valid = new Set(opps.map((o) => o.id).filter((id) => !blocked.has(id)));
     const byId = new Map(wanted.map((c) => [c.id, c]));
     let planned = 0;
     const ideasPlanned = new Set<string>();
@@ -226,6 +234,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const channel = p.channel as ContentChannel;
       // A destination already at its schedule's limit takes no more (checked before a slot is taken for it).
       const destination = wf ? destinationOf({ channel, connectionId: targetOf.get(p.channel) ?? null }) : null;
+      const variant = wf && p.opportunityId ? variantKey(p.opportunityId, channel, targetOf.get(p.channel) ?? null) : null;
+      if (variant && ownVariants.has(variant)) continue;
       if (destination && perDestination && (destCount.get(destination) ?? 0) >= perDestination) continue;
       // A campaign's posts (a standing priority's too) go no earlier than its start.
       const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime())) : from;
@@ -263,6 +273,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
         },
       });
       created.push(item.id);
+      if (variant) ownVariants.add(variant);
       if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
       planned++;
       if (p.opportunityId) ideasPlanned.add(p.opportunityId);
