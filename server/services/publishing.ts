@@ -24,6 +24,7 @@ import { decryptCredentials, encryptCredentials } from "@/server/crypto/credenti
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
 import { enqueueStoryRead } from "@/server/data/story-metrics";
+import { publishReadiness, REFUSE } from "@/server/services/publish-readiness";
 
 /**
  * Approval → publishing (design §6 "sealed package", DEC-015/016). Rules:
@@ -128,7 +129,7 @@ export const postedCount = (progress: FrameProgress) => progress.filter((f) => f
 function readyFrames(body: unknown) {
   const frames = (body as Partial<StoryBody> | null)?.frames ?? [];
   if (!frames.length || frames.some((f) => !f.renderedKey)) {
-    throw new PublishingError("Every frame needs its finished picture or clip before the story can go out. Nothing was posted.", 409, "story.framesNotReady");
+    throw new PublishingError(REFUSE.framesNotReady, 409, "story.framesNotReady");
   }
   return frames as (StoryBody["frames"][number] & { renderedKey: string })[];
 }
@@ -755,14 +756,14 @@ export async function schedulePublication(input: {
     const { item, latest } = await loadItem(input, input.itemId, tx);
     if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. It needs approval first.");
     const approval = await currentApproval(item.id, latest, item.channel, tx);
-    if (item.status === "SCHEDULED") throw new PublishingError("Already scheduled. Cancel it first to change the time or account.");
-    if (item.status === "PUBLISHED") throw new PublishingError("Already published");
-    if (!approval || item.status !== "APPROVED") throw new PublishingError("Only an approved version can be published");
+    if (item.status === "SCHEDULED") throw new PublishingError(REFUSE.scheduled);
+    if (item.status === "PUBLISHED") throw new PublishingError(REFUSE.published);
+    if (!approval || item.status !== "APPROVED") throw new PublishingError(REFUSE.approval);
     const refused = (await productGate(tx, input, { latest, approval, at: runAt })).find((i) => i.refuses);
     if (refused) throw new PublishingError(refused.message);
 
     const req = publishRequirements(item.channel);
-    if (!req.provider) throw new PublishingError("This format can't be published automatically yet. Export it and post it in the app.", 400);
+    if (!req.provider) throw new PublishingError(REFUSE.manual, 400);
     const conn = await tx.integrationConnection.findFirst({
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
     });
@@ -776,7 +777,7 @@ export async function schedulePublication(input: {
       // The approved body names the video and its settings; nothing else is taken.
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
       const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
-      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError("This post has no video", 400, "youtube.noVideo");
+      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
       const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : "This post has no YouTube settings. Edit it first.";
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
       target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
@@ -797,20 +798,20 @@ export async function schedulePublication(input: {
       const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
       if (links.length || media.some((k) => !approvedPhotos.includes(k))) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
       const count = media.length + links.length;
-      if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
-      if (count > req.maxImages) throw new PublishingError(req.maxImages === 0 ? "Reels take a video, not images" : `This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
-      if (req.provider === "INSTAGRAM" && media.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
+      if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? REFUSE.needsImage : REFUSE.minImages(req.minImages), 400);
+      if (count > req.maxImages) throw new PublishingError(REFUSE.maxImages(req.maxImages), 400);
+      if (req.provider === "INSTAGRAM" && media.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError(REFUSE.jpegOnly, 400);
       // A reel posts the video on its approved draft (videoKey), from our storage, signed at posting time; no channel
       // takes a video link at publish time (the approval never saw it). A non-Studio reel's video must still be a
       // verified clip of this brand (verifiedClip); a Studio reel's is its render.
       if (input.videoUrl?.trim()) throw new PublishingError(item.studio ? "This reel posts its own video" : req.needsVideo ? "A reel posts the video on its approved draft. To use another video, add it to the post as a new draft." : "This post doesn't take a video", 400, "video.notApproved");
       const videoKey = req.needsVideo ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
-      if (req.needsVideo && !videoKey) throw new PublishingError("This reel has no video yet", 400, "reel.noVideo");
-      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError("This reel's video isn't a checked upload of this brand. Add the video again as a new draft.", 400, "reel.videoUnknown");
+      if (req.needsVideo && !videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
+      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError(REFUSE.reelVideoUnknown, 400, "reel.videoUnknown");
       const imageUrl = links[0] ?? null;
       if (req.needsBoard && !input.boardId) throw new PublishingError("Choose a board", 400);
       const limit = TEXT_LIMIT[item.channel];
-      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(`The text is over this channel's ${limit}-character limit`, 400);
+      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(REFUSE.textOver(limit), 400);
       target = { boardId: input.boardId ?? null, imageUrl, media, links: links as string[], videoUrl: null, videoKey } satisfies Target;
     }
 
@@ -1493,7 +1494,32 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accountName = new Map(accounts.map((a) => [a.id, a.displayName]));
   const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`)];
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
+  // Whether it could go out now and every reason it can't, as scheduling words them (publishReadiness). Product issues
+  // count only while gated, as above; a non-Studio reel's clip is checked as scheduling checks it (one read, reels only).
+  const body = (latest?.body ?? {}) as Body & { photoKeys?: unknown; videoKey?: unknown; frames?: { renderedKey?: string }[]; youtube?: YouTubeSettings };
+  const videoKey = typeof body.videoKey === "string" ? body.videoKey : null;
+  const readiness = publishReadiness({
+    status: item.status,
+    provider: req.provider,
+    providerName: req.provider ? PLATFORM_NAME[req.provider] ?? null : null,
+    hasDraft: !!latest,
+    approvalValid: Boolean(approval),
+    requirements: req,
+    studio: item.studio,
+    youtube: item.channel === "YOUTUBE_VIDEO",
+    story: item.channel === "INSTAGRAM_STORY",
+    photoKeys: (Array.isArray(body.photoKeys) ? body.photoKeys : []).filter((k): k is string => typeof k === "string" && ownMediaKey(scope, k)),
+    hasVideo: item.channel === "YOUTUBE_VIDEO" ? videoKey !== null && ownVideoKey(scope, videoKey) : videoKey !== null,
+    videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
+    refusingIssues: productIssues.filter((i) => i.refuses),
+    activeAccounts: accounts.length,
+    framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
+    textLength: latest ? postText(body).length : 0,
+    textLimit: TEXT_LIMIT[item.channel],
+    youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : "This post has no YouTube settings. Edit it first.") : null,
+  });
   return {
+    readiness,
     latestVersion: latest?.version ?? null,
     // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
     latestPackageHash: latest ? packageHash(item, latest) : null,

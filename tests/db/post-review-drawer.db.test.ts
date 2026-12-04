@@ -1,0 +1,97 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const who = vi.hoisted(() => ({ userId: "" }));
+vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
+vi.mock("@/server/services/subscriptions", async (orig) => ({ ...(await orig<object>()), requirePlan: vi.fn(async () => {}) }));
+// Quality is only started, never run: no AI.
+vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), startAgentRun: vi.fn(async () => ({ id: "run" })) }));
+vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`) }));
+
+import { prisma } from "@/server/db/prisma";
+import { encryptCredentials } from "@/server/crypto/credentials";
+import { GET as read, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { packageHash } from "@/server/services/publishing";
+import type { Readiness } from "@/server/services/publish-readiness";
+
+/**
+ * The post review drawer's server side, on a real database: the post view's publishing readiness (worded exactly as
+ * scheduling refuses), and removing a picture (a new version through edit, logged in the post's history, approval
+ * needed again). Nothing is posted anywhere (fetch throws; publish jobs are only queued).
+ */
+let ws: string;
+let brand: string;
+let conn: string;
+const editor = { id: "" };
+const approver = { id: "" };
+const publisherOnly = { id: "" };
+
+beforeAll(async () => {
+  vi.stubEnv("CREDENTIALS_ENCRYPTION_KEY", Buffer.alloc(32, 9).toString("base64"));
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("no network in this test"); }));
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-review-drawer" } })).id;
+  brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "B" } })).id;
+  const role = (slug: string, permissions: string[]) => prisma.role.create({ data: { workspaceId: ws, slug, name: slug, permissions } });
+  const all = await role("owner", ["brand.read", "content.read", "content.create", "content.approve", "publish.execute", "agents.run"]);
+  const pubOnly = await role("publisher", ["brand.read", "content.read", "content.approve", "publish.execute"]);
+  const user = async (email: string, roleId: string) => {
+    const id = (await prisma.user.create({ data: { email, name: email.split("@")[0] } })).id;
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: id, roleId } });
+    return id;
+  };
+  editor.id = await user("editor@drawer.test", all.id);
+  approver.id = await user("approver@drawer.test", all.id);
+  publisherOnly.id = await user("pub@drawer.test", pubOnly.id);
+  conn = (await prisma.integrationConnection.create({
+    data: {
+      workspaceId: ws, brandId: brand, provider: "INSTAGRAM", externalAccountId: "ig-1", displayName: "Bois", status: "ACTIVE", scopes: [], connectedByUserId: editor.id,
+      encryptedCredentials: encryptCredentials({ accessToken: "tok" }, 1), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    },
+  })).id;
+});
+beforeEach(() => {
+  who.userId = editor.id;
+});
+
+const key = (n: number, ext = "jpg") => `${ws}/${brand}/0000000${n}-aaaa.${ext}`;
+const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: ["One", "Two"], script: [], pinTitle: "", altText: "A table" };
+async function approved(channel: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST", photoKeys: string[]) {
+  const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST post", channel, status: "APPROVED" } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys } } });
+  await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(item, version) } });
+  return item.id;
+}
+const params = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) as never });
+const url = (id: string) => `http://x/api/v1/workspaces/${ws}/brands/${brand}/content/${id}`;
+const post = (id: string, payload: object) => act(new Request(url(id), { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } }), params(id));
+const view = async (id: string) => (await (await read(new Request(url(id)), params(id))).json()) as { readiness: Readiness; approvalValid: boolean; photoRemovals?: { by: string; picture: number; from: number; to: number; at: string }[] };
+const publish = (id: string, version: number, mediaKeys: string[]) => post(id, { action: "publish", version, connectionId: conn, mediaKeys });
+const title = async (res: Response) => ((await res.json()) as { title?: string }).title;
+
+describe("publishing readiness on the post view", () => {
+  it("is ready for an approved carousel with its pictures", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1), key(2)]);
+    expect((await view(id)).readiness).toEqual({ ready: true, blockers: [] });
+  });
+
+  it("says why a carousel with one picture can't go out, in the words scheduling refuses with", async () => {
+    const id = await approved("INSTAGRAM_CAROUSEL", [key(1)]);
+    const { readiness } = await view(id);
+    expect(readiness.ready).toBe(false);
+    expect(readiness.blockers).toEqual([{ code: "addPicture", message: "A carousel needs at least 2 images", action: "addPicture" }]);
+    expect(await title(await publish(id, 1, [key(1)]))).toBe(readiness.blockers[0].message);
+  });
+
+  it("a PNG on Instagram: the same refusal on the view and when scheduling", async () => {
+    const id = await approved("INSTAGRAM_POST", [key(1, "png")]);
+    const { readiness } = await view(id);
+    expect(readiness.blockers.map((b) => b.code)).toEqual(["jpegOnly"]);
+    expect(await title(await publish(id, 1, [key(1, "png")]))).toBe(readiness.blockers[0].message);
+  });
+
+  it("names approval as a reason while the draft awaits it, beside its picture shortfall", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST waiting", channel: "INSTAGRAM_CAROUSEL", status: "AWAITING_APPROVAL" } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)] } } });
+    expect((await view(item.id)).readiness.blockers.map((b) => b.code)).toEqual(["approval", "addPicture"]);
+  });
+});
