@@ -2,7 +2,7 @@ import { z } from "zod";
 import { problemResponse } from "@/server/api/http-error";
 import { wallTime } from "@/server/content/offer-checks";
 import { prisma } from "@/server/db/prisma";
-import { type BrandZoneDto, zoneCity } from "@/shared";
+import { type BrandZoneDto, modernZoneName, zoneCity } from "@/shared";
 
 /** The zone used when a brand never set one (or its stored zone isn't one the runtime knows). */
 export const DEFAULT_TIME_ZONE = "UTC";
@@ -11,11 +11,12 @@ export const DEFAULT_TIME_ZONE = "UTC";
 const REGION_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
 
 /**
- * An IANA region name in any case, or an alias of one → this runtime's canonical spelling ("europe/paris" →
- * "Europe/Paris", "Etc/UTC" → "UTC"); null for anything else. Offsets ("+05:30") and Etc/GMT±N are refused: Intl
- * accepts them, but Postgres reads a POSIX offset with the sign reversed ('+05:30' is UTC−05:30), so the JS and SQL
- * days would disagree. Node 22 and 24 canonicalise to CLDR's older names (Asia/Kolkata → Asia/Calcutta); Postgres
- * knows both (tests/db/brand-zone-pg.db.test.ts checks every name).
+ * An IANA region name in any case, or an alias of one → its canonical spelling by today's IANA name ("europe/paris" →
+ * "Europe/Paris", "Asia/Calcutta" → "Asia/Kolkata", "Etc/UTC" → "UTC"); null for anything else. Offsets ("+05:30")
+ * and Etc/GMT±N are refused: Intl accepts them, but Postgres reads a POSIX offset with the sign reversed ('+05:30' is
+ * UTC−05:30), so the JS and SQL days would disagree. Node 22 and 24 canonicalise to CLDR's older names (Asia/Kolkata →
+ * Asia/Calcutta), mapped back to today's by modernZoneName (shared/brand-zone.ts). Every name returned must be in
+ * Postgres's pg_timezone_names (tests/db/brand-zone-pg.db.test.ts checks them all against the local tzdata).
  */
 export function canonicalZone(name: string): string | null {
   let resolved: string;
@@ -24,17 +25,20 @@ export function canonicalZone(name: string): string | null {
   } catch {
     return null;
   }
-  return resolved === "UTC" || REGION_ZONES.has(resolved) ? resolved : null;
+  return resolved === "UTC" || REGION_ZONES.has(resolved) ? modernZoneName(resolved) : null;
 }
 
 /**
  * A stored BrandProfile.timeZone → the effective zone and whether the brand set it (shared/brand-zone.ts). The one
  * resolver: a stored value canonicalZone refuses (an offset saved before it was checked, a name the runtime dropped)
- * reads as UTC, not set, in JS and in the SQL that takes the resolved zone as a parameter. A valid one is returned as
- * stored, so a brand keeps the spelling it saved (Postgres matches names in any case).
+ * reads as UTC, not set, in JS and in the SQL that takes the resolved zone as a parameter. A valid one is returned in
+ * its canonical spelling, so a zone saved before canonicalZone ran ("Asia/Calcutta", "europe/paris") reads by today's
+ * name everywhere.
  */
-export const resolveBrandZone = (stored: string | null | undefined): BrandZoneDto =>
-  stored && canonicalZone(stored) ? { timeZone: stored, timeZoneSet: true } : { timeZone: DEFAULT_TIME_ZONE, timeZoneSet: false };
+export function resolveBrandZone(stored: string | null | undefined): BrandZoneDto {
+  const zone = stored ? canonicalZone(stored) : null;
+  return zone ? { timeZone: zone, timeZoneSet: true } : { timeZone: DEFAULT_TIME_ZONE, timeZoneSet: false };
+}
 
 /** The brand's effective zone, from one read of its profile. */
 export async function brandZone(scope: { workspaceId: string; brandId: string }): Promise<BrandZoneDto> {

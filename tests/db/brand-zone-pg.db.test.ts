@@ -3,9 +3,9 @@ import { prisma } from "@/server/db/prisma";
 import { canonicalZone } from "@/server/brand-zone";
 
 /**
- * Every zone putBrandZone can store (canonicalZone's output: the runtime's region names and UTC) is one Postgres knows,
- * so `AT TIME ZONE` reads the same day the JS does. Checked against this Postgres's tzdata; another server's (Neon) may
- * differ by version.
+ * Every zone putBrandZone can store (canonicalZone's output: the runtime's region names by today's name, and UTC) is one
+ * Postgres knows, so `AT TIME ZONE` reads the same day the JS does. Checked against this Postgres's tzdata; another
+ * server's (Neon) may differ by version: Europe/Kyiv needs tzdata 2022b, Pacific/Kanton 2021b.
  */
 describe("canonicalZone and Postgres", () => {
   it("every name it can return is in pg_timezone_names", async () => {

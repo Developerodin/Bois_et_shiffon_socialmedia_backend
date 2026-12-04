@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canonicalZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
+import { RENAMED_ZONES } from "@/shared";
 
 describe("resolveBrandZone", () => {
   it("is the brand's zone when set and known, else UTC flagged unset", () => {
@@ -9,6 +10,11 @@ describe("resolveBrandZone", () => {
     expect(resolveBrandZone("Mars/Olympus")).toEqual({ timeZone: "UTC", timeZoneSet: false });
   });
 
+  it("reads a zone saved by an older name or in another case by today's name", () => {
+    expect(resolveBrandZone("Asia/Calcutta")).toEqual({ timeZone: "Asia/Kolkata", timeZoneSet: true });
+    expect(resolveBrandZone("europe/kiev")).toEqual({ timeZone: "Europe/Kyiv", timeZoneSet: true });
+  });
+
   it("treats a stored offset as not set: Postgres would read '+05:30' with the sign reversed", () => {
     expect(resolveBrandZone("+05:30")).toEqual({ timeZone: "UTC", timeZoneSet: false });
     expect(resolveBrandZone("Etc/GMT+5")).toEqual({ timeZone: "UTC", timeZoneSet: false });
@@ -16,16 +22,28 @@ describe("resolveBrandZone", () => {
 });
 
 describe("canonicalZone", () => {
-  // The runtime's canonical spelling of an alias (Node 22 and 24 give the older CLDR names, e.g. Asia/Calcutta).
-  const canonical = (z: string) => new Intl.DateTimeFormat("en", { timeZone: z }).resolvedOptions().timeZone;
-
-  it("is the canonical spelling of an IANA region name, whatever its case or alias", () => {
+  it("is the canonical spelling of an IANA region name, whatever its case or alias, by today's name", () => {
     expect(canonicalZone("Europe/Paris")).toBe("Europe/Paris");
     expect(canonicalZone("europe/paris")).toBe("Europe/Paris");
     expect(canonicalZone("AMERICA/NEW_YORK")).toBe("America/New_York");
-    expect(canonicalZone("Asia/Kolkata")).toBe(canonical("Asia/Kolkata"));
-    expect(canonicalZone("Asia/Calcutta")).toBe(canonical("Asia/Kolkata"));
     expect(canonicalZone("US/Eastern")).toBe("America/New_York");
+    for (const z of ["Asia/Kolkata", "Asia/Calcutta", "asia/calcutta"]) expect(canonicalZone(z)).toBe("Asia/Kolkata");
+    for (const z of ["Europe/Kyiv", "Europe/Kiev", "Europe/Uzhgorod"]) expect(canonicalZone(z)).toBe("Europe/Kyiv");
+    expect(canonicalZone("Asia/Saigon")).toBe("Asia/Ho_Chi_Minh");
+    expect(canonicalZone("America/Godthab")).toBe("America/Nuuk");
+    expect(canonicalZone("America/Buenos_Aires")).toBe("America/Argentina/Buenos_Aires");
+  });
+
+  it("never returns an older name this runtime lists", () => {
+    const out = new Set(Intl.supportedValuesOf("timeZone").map(canonicalZone));
+    for (const old of Object.keys(RENAMED_ZONES)) expect(out.has(old)).toBe(false);
+  });
+
+  it("maps each older name to a name Intl takes for the same zone, and to no older name", () => {
+    for (const [old, modern] of Object.entries(RENAMED_ZONES)) {
+      expect(new Intl.DateTimeFormat("en", { timeZone: modern }).resolvedOptions().timeZone).toBe(old);
+      expect(RENAMED_ZONES[modern]).toBeUndefined();
+    }
   });
 
   it("is UTC for UTC and Etc/UTC", () => {
