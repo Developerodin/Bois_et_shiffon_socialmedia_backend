@@ -427,6 +427,8 @@ model AgentEvent {
   @@index([brandId, id])
   @@index([runId, id])
   @@index([workspaceId, id])
+  // A post's timeline (server/content/timeline.ts). Built CONCURRENTLY in a migration of its own (20261204100000).
+  @@index([entityType, entityId])
 }
 
 model BrandAgentConfig {
