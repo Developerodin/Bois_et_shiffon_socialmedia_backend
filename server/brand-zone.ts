@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { problemResponse } from "@/server/api/http-error";
 import { wallTime } from "@/server/content/offer-checks";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { type BrandZoneDto, modernZoneName, zoneCity } from "@/shared";
 
@@ -40,9 +41,12 @@ export function resolveBrandZone(stored: string | null | undefined): BrandZoneDt
   return zone ? { timeZone: zone, timeZoneSet: true } : { timeZone: DEFAULT_TIME_ZONE, timeZoneSet: false };
 }
 
-/** The brand's effective zone, from one read of its profile. */
-export async function brandZone(scope: { workspaceId: string; brandId: string }): Promise<BrandZoneDto> {
-  const profile = await prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
+/**
+ * The brand's effective zone, from one read of its profile: the one zone reader (brandTimeZone is its `.timeZone`).
+ * `db`: the caller's transaction, when it reads under one.
+ */
+export async function brandZone(scope: { workspaceId: string; brandId: string }, db: Pick<Prisma.TransactionClient, "brandProfile"> = prisma): Promise<BrandZoneDto> {
+  const profile = await db.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
   return resolveBrandZone(profile?.timeZone);
 }
 

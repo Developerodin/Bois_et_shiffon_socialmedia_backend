@@ -29,7 +29,7 @@ const scope = { workspaceId: "w1", brandId: "b1" };
 const approver = new Set(["brand.read", "content.approve"]);
 const latest = (createdBy: string) => ({ id: "v2", version: 2, body: { caption: "Oak" }, createdBy, checks: [{ overall: "PASS", results: [] }] });
 const item = (createdBy: string, over: object = {}) => ({ id: "i1", ...scope, channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL", studio: false, title: "Oak", productIds: [], campaignId: null, scheduledFor: null, versions: [latest(createdBy)], ...over });
-const approve = (userId: string) => decide({ ...scope, userId, itemId: "i1", version: 2, verdict: "APPROVED", byClient: false });
+const approve = (userId: string) => decide({ ...scope, userId, itemId: "i1", version: 2, verdict: "APPROVED", seenScheduledFor: null, byClient: false });
 const view = (userId?: string, perms: ReadonlySet<string> = approver) => releaseState(scope, "i1", perms, userId);
 
 beforeEach(() => {

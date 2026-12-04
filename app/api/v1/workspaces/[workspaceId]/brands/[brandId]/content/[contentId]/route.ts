@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { YOUTUBE_PRIVACY } from "@/shared";
+import { CAPTION_STORAGE_MAX, YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { startAgentRun } from "@/server/agents/engine";
@@ -29,7 +29,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("edit"),
     version: z.number().int().min(0),
-    body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
+    body: z.object({ hook: text(500), caption: z.string().min(1).max(CAPTION_STORAGE_MAX), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
       // The linked products: sent unchanged (the phone sends the whole body back) they carry over; a changed list is checked
       // by saveDraft (at most MAX_EDIT_PRODUCTS, added ids live in this brand). 20 here so a legacy list still round-trips.
       productIds: z.array(z.string().min(1).max(100)).max(20).optional(),
@@ -42,7 +42,8 @@ const Action = z.discriminatedUnion("action", [
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.
   // packageHash: the latest.packageHash of the draft the person was shown (the content list's); optional, the phone omits it.
   // seenScheduledFor: the planned date the approver was shown (null: none); another date now is a 409 unless dateOverride,
-  // which names the date it approves (overrideScheduledFor: the 409's date).
+  // which names the date it approves (overrideScheduledFor: the 409's date). Optional here only so a missing one reaches
+  // decide, which refuses an approval without it (409 approval.dateUnknown); a send-back or rejection doesn't need it.
   z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional() }),
   z.object({
     action: z.literal("publish"),
@@ -76,7 +77,7 @@ const Action = z.discriminatedUnion("action", [
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
   z.object({ action: z.literal("planBoard"), board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).nullable() }),
   // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
-  // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (dateZone).
+  // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),

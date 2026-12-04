@@ -1,6 +1,7 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { CampaignInput, DEFAULT_TIME_ZONE, affectedPosts, campaignChanges, campaignData, toCampaignDto } from "@/server/catalog/campaigns";
+import { DEFAULT_TIME_ZONE } from "@/server/brand-zone";
+import { CampaignInput, affectedPosts, campaignChanges, campaignData, toCampaignDto } from "@/server/catalog/campaigns";
 import { resolveBrandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 

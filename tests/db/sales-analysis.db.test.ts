@@ -74,6 +74,19 @@ describe("sales analysis", () => {
     ]);
   });
 
+  it("reads the brand's zone once per call, not once per query (review L3)", async () => {
+    const spy = vi.spyOn(prisma.brandProfile, "findFirst");
+    try {
+      for (const run of [() => salesSummary(brandScope(), range), () => productSales(brandScope(), range, ""), () => stockRisk(brandScope(), range, 5)]) {
+        spy.mockClear();
+        await run();
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("23:30 UTC on 30 Nov is a December sale in Paris", async () => {
     const nov = await salesSummary(brandScope(), range);
     expect(nov.currencies.map((c) => [c.currency, c.totals.orders])).toEqual([["EUR", 3], ["USD", 1]]);

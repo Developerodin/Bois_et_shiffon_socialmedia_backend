@@ -258,8 +258,12 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     });
     ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "" })] }));
     db.opportunity.updateMany.mockImplementation(async () => (order.push("write"), { count: 1 }));
+    const create = db.contentItem.create.getMockImplementation();
+    db.contentItem.create.mockImplementation(async (a: unknown) => (order.push("post"), create ? create(a) : { id: "c1" }));
+    db.auditEvent.create.mockImplementation(async () => (order.push("history"), { id: "audit" }));
     await plannerAgent.run(ctx(), {});
-    expect(order).toEqual(["begin", "lock", "read", "write", "commit"]);
+    // Inside the lock: each post and the first row of its date history are written in a transaction of their own (L8).
+    expect(order).toEqual(["begin", "lock", "read", "begin", "post", "history", "commit", "write", "commit"]);
     const [strings, ...values] = db.$executeRaw.mock.calls[0] as unknown as [TemplateStringsArray, ...unknown[]];
     expect(strings.join("?")).toContain("pg_advisory_xact_lock(hashtext(?))");
     expect(values).toEqual(["planner:b1"]);

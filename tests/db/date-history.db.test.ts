@@ -8,7 +8,7 @@ vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), 
 import type { ContentChannel, ContentStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { POST as act, GET as view } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
-import { createWrittenPost, packageHash, schedulePublication } from "@/server/services/publishing";
+import { createWrittenPost, lock, packageHash, schedulePublication } from "@/server/services/publishing";
 import { registerManualPost } from "@/server/services/manual-post";
 import { setByHand } from "@/server/stories/by-hand";
 import { listNotifications } from "@/server/notifications/list";
@@ -245,14 +245,55 @@ describe("the date on the approval", () => {
     expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(0);
   });
 
-  it("no seen date (the phone, the reel page) isn't compared; a send-back isn't refused over the date", async () => {
+  it("an approval without the seen date is refused (409 approval.dateUnknown) and writes nothing; a send-back or rejection needs none", async () => {
     as("approver");
     const id = await post("AWAITING_APPROVAL", { scheduledFor: future(9) });
-    expect((await decide(id)).status).toBe(200);
+    const res = await decide(id);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "approval.dateUnknown", title: "This post's date may have changed. Reload the post before approving." });
+    expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(0);
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id } })).status).toBe("AWAITING_APPROVAL");
+    // An undated post too: missing is not "seen undated".
+    const undated = await post("AWAITING_APPROVAL");
+    expect((await decide(undated)).body.code).toBe("approval.dateUnknown");
     const back = await post("AWAITING_APPROVAL", { scheduledFor: future(9) });
-    const res = await send(back, { action: "decide", version: 1, verdict: "REJECTED", note: "No.", seenScheduledFor: future(2).toISOString() });
-    expect(res.status).toBe(200);
-    expect((await send(back, { action: "decide", version: 1, verdict: "REJECTED", note: "No.", dateOverride: true })).status).toBe(400);
+    expect((await send(back, { action: "decide", version: 1, verdict: "CHANGES_REQUESTED", note: "Shorter." })).status).toBe(200);
+    const rejected = await post("AWAITING_APPROVAL", { scheduledFor: future(9) });
+    const res2 = await send(rejected, { action: "decide", version: 1, verdict: "REJECTED", note: "No.", seenScheduledFor: future(2).toISOString() });
+    expect(res2.status).toBe(200);
+    expect((await send(rejected, { action: "decide", version: 1, verdict: "REJECTED", note: "No.", dateOverride: true })).status).toBe(400);
+  });
+
+  it("a date change that holds the post's lock first is seen by an approval waiting on it: refused, not approved over the new date", async () => {
+    const seen = future(12);
+    const moved = future(13);
+    const id = await post("AWAITING_APPROVAL", { scheduledFor: seen });
+    as("approver");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let locked!: () => void;
+    const held = new Promise<void>((r) => (locked = r));
+    // Another session changes the date inside a transaction that holds the post's lock (as every date writer does).
+    const change = prisma.$transaction(async (tx) => {
+      await lock(tx, id);
+      await tx.contentItem.update({ where: { id }, data: { scheduledFor: moved } });
+      locked();
+      await gate;
+    }, { timeout: 20_000 });
+    await held;
+    let settled = false;
+    const approving = decide(id, { seenScheduledFor: seen.toISOString() }).finally(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 400));
+    // Still waiting on the lock: nothing compared or written yet.
+    expect(settled).toBe(false);
+    release();
+    await change;
+    const res = await approving;
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "approval.dateChanged", seenScheduledFor: seen.toISOString(), scheduledFor: moved.toISOString() });
+    expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(0);
+    // With the date the refusal showed, it approves.
+    expect((await decide(id, { seenScheduledFor: moved.toISOString() })).status).toBe(200);
   });
 
   it("a date-only change keeps the approval: no version, no decision, no Quality run", async () => {

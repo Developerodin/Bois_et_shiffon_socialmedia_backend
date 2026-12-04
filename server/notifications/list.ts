@@ -64,12 +64,21 @@ const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al.
  * The person's unread notices in the workspace as `n`, with the columns the visibility rule and the group pick read.
  * Fenced (OFFSET 0) so the planner reads them through the (userId, workspaceId, readAt) index before any join or
  * LIMIT: without it, the LIMIT over the join made countUnread seq-scan Notification on every bell poll (38 ms at 1M
- * rows, 0 unread).
+ * rows, 0 unread). `withData`: the bell groups also read each notice's data, for what they count (GROUP_KEY); the badge count doesn't.
  */
-const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
-        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt" FROM "Notification"
+const unreadRows = (userId: string, workspaceId: string, withData = false) => Prisma.sql`(
+        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt"${withData ? Prisma.sql`, data` : Prisma.empty} FROM "Notification"
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
+
+/**
+ * What a bell group counts: one per notice, except where several notices can be about the same thing. A disconnected
+ * channel is noticed once a week (server/content/disconnected.ts) and a refused post once per version (automations.ts),
+ * so those count distinct networks and posts ("N channels need connecting", "N approved posts couldn't be scheduled").
+ * Counted as the number of distinct keys in the partition (Postgres has no count(DISTINCT) OVER): the rank of a key from
+ * either end, minus one, is the same for every row.
+ */
+const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) ELSE n.id END)`;
 
 /**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
@@ -91,8 +100,10 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       : prisma.$queryRaw<Row[]>(Prisma.sql`
     SELECT ${COLUMNS(actorClient)}, g.count
     FROM (
-      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id, (count(*) OVER (PARTITION BY n.kind, n."brandId", n."workflowId"))::int AS count
-      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
+      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id,
+        (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY})
+          + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
+      FROM ${unreadRows(userId, workspaceId, true)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
       ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC
     ) g JOIN "Notification" n ON n.id = g.id LEFT JOIN "Task" t ON t.id = n."taskId" LEFT JOIN "User" a ON a.id = n."actorId" ${ALERT}

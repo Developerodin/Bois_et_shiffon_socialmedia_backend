@@ -236,15 +236,18 @@ type Loaded = { latest: { body: unknown; checks: { results: unknown }[] } | null
 export async function productGate(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded) {
   return (await gateWithLinks(db, scope, loaded)).issues;
 }
-/** `productGate` plus the linked products and campaigns it read (releaseState names overrides from them; `campaignIds`: more to read). */
-async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded, campaignIds: (string | null)[] = []) {
+/**
+ * `productGate` plus the linked products and campaigns it read (releaseState names overrides from them; `campaignIds`:
+ * more to read; `zone`: the brand's zone when the caller already has it, so it isn't read again).
+ */
+async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded, campaignIds: (string | null)[] = [], zone?: string) {
   const ids = linkedIds(loaded.latest?.body);
   const results = loaded.latest?.checks[0]?.results;
   const offer = offerSnapshotOf(results);
   const parsed = ProductOverride.safeParse(loaded.approval?.productOverride);
   const override = parsed.success ? parsed.data : null;
   // Offer posts often link no product (whole-catalogue and category offers): their issues don't need any.
-  const [linked, { campaigns, timeZone }] = await Promise.all([ids.length ? linkedProducts(db, scope, ids) : [], campaignsById(db, scope, [offer?.campaignId, ...campaignIds])]);
+  const [linked, { campaigns, timeZone }] = await Promise.all([ids.length ? linkedProducts(db, scope, ids) : [], campaignsById(db, scope, [offer?.campaignId, ...campaignIds], zone)]);
   const offers = offer ? offerIssues(campaigns.get(offer.campaignId), offer, override, loaded.at, timeZone) : [];
   const byId = new Map(linked.map((l) => [l.id, l]));
   const products = gateIssues(linked, snapshotOf(results), override).map((i) => ({ ...i, name: byId.get(i.productId)!.name, state: byId.get(i.productId)!.state }));
@@ -692,9 +695,11 @@ export async function decide(input: {
    */
   keepVideo?: boolean;
   /**
-   * APPROVED: the planned date the approver was shown (null: none). Another date now gets a 409 "approval.dateChanged"
-   * (owner's call, 2026-12-03: a date changed during review refuses the approval), naming the change, unless
-   * `dateOverride`. Optional: the phone and the reel page send none, and then the date isn't compared.
+   * APPROVED: the planned date the approver was shown (null: none), the post's schedule as an optimistic-concurrency
+   * token. Required for an approval (fail closed, review L9): missing (undefined) is a 409 "approval.dateUnknown", never a
+   * pass. Another date now gets a 409 "approval.dateChanged" (owner's call, 2026-12-03: a date changed during review
+   * refuses the approval), naming the change, unless `dateOverride`. Compared under the post's lock, in the transaction
+   * that writes the decision. A send-back or rejection approves no date and ignores it.
    */
   seenScheduledFor?: Date | null;
   /** Approve although the date changed since it was shown (the 409's Override): needs content.approveDateChange. */
@@ -726,6 +731,11 @@ export async function decide(input: {
   if (input.dateOverride && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override a date change", 400);
   if (input.dateOverride && input.overrideScheduledFor === undefined) throw new PublishingError("Say which date the override approves", 400);
   if (input.dateOverride) await requirePermission(input.workspaceId, input.userId, "content.approveDateChange", input.brandId);
+  // An approval says which date it approves: without one there is nothing to compare, so it is refused, not passed.
+  // Checked before anything is spent. A client from before the token (the phone until it is updated) gets this 409.
+  if (input.verdict === "APPROVED" && input.seenScheduledFor === undefined) {
+    throw new PublishingError("This post's date may have changed. Reload the post before approving.", 409, "approval.dateUnknown");
+  }
   // Checked first outside the transaction (and again inside it): a missing post or a decision that can't happen spends
   // no send-back or AI allowance.
   const pre = await loadItem(input, input.itemId);
@@ -754,7 +764,7 @@ export async function decide(input: {
     let productOverride: ProductOverride | undefined;
     // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody
     // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
-    const dateMoved = input.verdict === "APPROVED" && input.seenScheduledFor !== undefined && !sameInstant(input.seenScheduledFor, item.scheduledFor);
+    const dateMoved = input.verdict === "APPROVED" && !sameInstant(input.seenScheduledFor ?? null, item.scheduledFor);
     if (dateMoved && !input.dateOverride) throw await dateChangedError(tx, input, item);
     // Override approves the date the refusal showed: another one by now is refused the same way, naming it.
     if (dateMoved && !sameInstant(input.overrideScheduledFor ?? null, item.scheduledFor)) throw await dateChangedError(tx, { ...input, seenScheduledFor: input.overrideScheduledFor }, item);
@@ -1639,9 +1649,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const at = runAt ?? new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
   const overrides = new Map(decisions.flatMap((d) => { const o = ProductOverride.safeParse(d.productOverride); return o.success ? [[d.id, o.data] as const] : []; }));
   const campaignIds = [item.campaignId, ...[...overrides.values()].flatMap((o) => o.offers ?? [])];
-  const { issues: productIssues, linked, campaigns, timeZone } = gated
-    ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds)
-    : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds)) };
+  // The zone read above (one profile read per view, review L4) is passed on, so the campaigns' read doesn't read it again.
+  const { issues: productIssues, linked, campaigns } = gated
+    ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds, zone.timeZone)
+    : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds, zone.timeZone)) };
   const req = publishRequirements(item.channel);
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
@@ -1793,7 +1804,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     campaign: c
       ? {
           kind: campaignKind(c), name: c.name, offer: c.offer, discountPercent: c.discountPercent, code: c.code,
-          starts: wallTime(c.startsAt, timeZone), ends: c.endsAt ? wallTime(c.endsAt, timeZone) : null, timeZone, withdrawn: isWithdrawn(c),
+          starts: wallTime(c.startsAt, zone.timeZone), ends: c.endsAt ? wallTime(c.endsAt, zone.timeZone) : null, timeZone: zone.timeZone, withdrawn: isWithdrawn(c),
         }
       : null,
   };

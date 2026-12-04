@@ -48,8 +48,8 @@ const item = (status: string, over: object = {}) => ({ id: "i1", ...scope, chann
 const approval = (over: object = {}) => ({ id: "d1", verdict: "APPROVED", contentVersionId: "v2", packageHash: packageHash({ id: "i1", channel: "INSTAGRAM_POST" }, latest), productOverride: null, ...over });
 const product = (id: string, name: string, state: string) => ({ id, row: state === "gone" ? null : { id }, group: [], name, state });
 const campaigns = (...rows: object[]) => db.brand.findFirst.mockResolvedValue({ profile: { timeZone: TZ }, campaigns: rows });
-const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Fine, it ran", override: true, byClient: false });
-const approve = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", byClient: false });
+const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Fine, it ran", override: true, seenScheduledFor: null, byClient: false });
+const approve = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", seenScheduledFor: null, byClient: false });
 const schedule = (runAt: Date) => schedulePublication({ ...scope, userId: "boss", itemId: "i1", version: 2, connectionId: "conn", mediaKeys: ["w1/b1/a.jpg"], runAt });
 
 beforeEach(() => {
@@ -169,7 +169,10 @@ describe("releaseState", () => {
     const override = approval({ productOverride: { productIds: [], states: {}, offers: ["c1"] } });
     db.approvalDecision.findFirst.mockResolvedValue(override);
     db.approvalDecision.findMany.mockResolvedValue([{ ...override, userId: "boss", note: "ok", createdAt: new Date() }]);
+    // The view reads the brand's profile once; the campaigns' read then takes that zone and doesn't select it again.
+    db.brandProfile.findFirst.mockResolvedValueOnce({ timeZone: TZ, websiteUrl: null } as never);
     const state = await releaseState(scope, "i1", staff);
+    for (const [args] of db.brand.findFirst.mock.calls as unknown as [{ select: object }][]) expect(args.select).not.toHaveProperty("profile");
     expect(state.campaign).toEqual({
       kind: "offer", name: "Black Friday", offer: "-20 % on everything", discountPercent: 20, code: null,
       starts: "2026-11-27 08:00", ends: "2026-11-30 20:00", timeZone: TZ, withdrawn: false,

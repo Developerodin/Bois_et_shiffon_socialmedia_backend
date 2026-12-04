@@ -1,10 +1,10 @@
 import type { Prisma } from "@prisma/client";
-import { resolveBrandZone } from "@/server/brand-zone";
+import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
-import { wallTime, zonedInstant } from "@/server/content/offer-checks";
+import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
-import { recordDateChange } from "@/server/services/date-history";
+import { recordDateChange, sameInstant as same } from "@/server/services/date-history";
 import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
@@ -21,30 +21,12 @@ export const DATE_ACTIONS = ["content.date.set", "content.date.clear", "content.
 export type DateWarning = PostDateWarning;
 export type DateChange = { from: Date | null; to: Date | null; timeZone: string; warnings: DateWarning[]; replayed: boolean };
 
-/**
- * The zone a date is shown and judged in: the brand's, else UTC (resolveBrandZone), as every other brand time. The
- * person's browser zone no longer decides it (2026-12-04): the apps show it beside the brand's.
- */
-export const dateZone = (brandZone: string | null | undefined) => resolveBrandZone(brandZone).timeZone;
-
-/** The local day `at` falls on in `zone`, as [start, end). A day starting in a DST gap starts at its first real minute. */
+/** The local day `at` falls on in `zone`, as [start, end). A day starting in a DST gap starts at its first real minute (dayStart). */
 export function dayBounds(at: Date, zone: string): [Date, Date] {
   const day = wallTime(at, zone).slice(0, 10);
-  const startOf = (d: string) => {
-    for (const hm of ["00:00", "01:00", "02:00"]) {
-      try {
-        return zonedInstant(`${d}T${hm}`, zone);
-      } catch {
-        // midnight doesn't exist that day in this zone; try the next hour
-      }
-    }
-    return new Date(`${d}T00:00:00Z`);
-  };
   const next = new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10) + 1)).toISOString().slice(0, 10);
-  return [startOf(day), startOf(next)];
+  return [dayStart(day, zone), dayStart(next, zone)];
 }
-
-const same = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
 
 /**
  * Sets (to: a date), clears (to: null) or, for a scheduled post, moves its date. `from` is the date the person saw:
@@ -88,8 +70,8 @@ export async function setPostDate(input: {
     if (mode === "final") throw new PublishingError(POST_DATE_FINAL, 409, "date.final");
     if (!input.perms.has(POST_DATE_PERMISSION[mode])) throw new PublishingError(postDateRefusal(item.status, input.perms)!, 403, "date.forbidden");
     if (!same(item.scheduledFor, input.from)) throw new PublishingError("The date changed meanwhile. Reload the post and try again.", 409, "date.stale");
-    const brand = await tx.brandProfile.findFirst({ where: { workspaceId: input.workspaceId, brandId: input.brandId }, select: { timeZone: true } });
-    const timeZone = dateZone(brand?.timeZone);
+    // Shown and judged in the brand's zone, else UTC; the person's browser zone no longer decides it (2026-12-04).
+    const { timeZone } = await brandZone(input, tx);
     if (same(item.scheduledFor, input.to)) return { from: item.scheduledFor, to: item.scheduledFor, timeZone, warnings: [], replayed: false };
 
     let attemptId: string | undefined;

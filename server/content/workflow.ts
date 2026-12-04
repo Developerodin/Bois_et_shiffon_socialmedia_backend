@@ -7,6 +7,8 @@ import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/
 import { destinationOf, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
+import { brandZone } from "@/server/brand-zone";
+import { zoneToday } from "@/server/data/sources";
 import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
@@ -135,8 +137,10 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   }
 
   if (body.schedule) {
+    // Today is the brand's (its zone, else UTC), as the Planner reads the start day (dayStart in the brand zone): a brand
+    // in Los Angeles at 18:00 can still start today, though it is tomorrow in UTC.
     const from = utcDay(body.schedule.from);
-    const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const today = utcDay(zoneToday((await brandZone(scope)).timeZone, now))!;
     if (!from || from < today || from.getTime() > today.getTime() + MAX_WORKFLOW_START_DAYS * DAY) {
       throw new WorkflowError(`The plan starts between today and ${MAX_WORKFLOW_START_DAYS} days from now`, 422);
     }

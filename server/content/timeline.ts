@@ -53,6 +53,11 @@ export type TimelineRows = {
   checks: { createdAt: Date; overall: QualityOverall }[];
   decisions: { createdAt: Date; verdict: ApprovalVerdict }[];
   attempts: { createdAt: Date; status: PublicationStatus; publishedAt: Date | null }[];
+  /**
+   * The audit rows that say a post went out without a PUBLISHED attempt: "I posted it" (content.publish.manual, every
+   * LinkedIn and X post, and any post posted by hand) and a part-posted story left as it is (content.publish.partial-done).
+   */
+  postedRows?: { createdAt: Date; action: string }[];
   /** Agent events on the post, oldest first. */
   events: { createdAt: Date; agentKey: string; level: AgentEventLevel; message: string; runId: string }[];
   runs: { id: string; status: AgentRunStatus }[];
@@ -66,8 +71,10 @@ const last = <T extends { createdAt: Date }>(rows: readonly T[]) => rows.reduce<
  * The timeline from its rows (pure). Up to Quality checked, a step is reached when its row exists or the post's status
  * is past it; from Awaiting approval on, by the post's status alone (rows of an earlier draft or a cancelled schedule
  * don't count). `at` is the first such row's time, except Approved (the latest approval: a newer draft is approved
- * again), Scheduled (the latest attempt not cancelled or failed) and Published.
+ * again), Scheduled (the latest attempt not cancelled or failed) and Published (its attempt's publishedAt, else the
+ * audit row that says it went out: "I posted it" or a part-posted story left as it is).
  * A by-hand channel (no provider) shows "manual" (ready to post by hand) instead of "scheduled"; the other shows none.
+ * A post posted by hand ("I posted it") was never booked: its Scheduled stays unreached.
  * Steps a post never takes stay unreached: an idea-less post's Idea, a cancelled post's later steps.
  */
 export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTimeline {
@@ -81,6 +88,10 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
   // A cancelled or failed attempt never scheduled the post as it stands (a Move cancels the old one: the new one dates it).
   const attempt = last(rows.attempts.filter((a) => a.status !== "CANCELLED" && a.status !== "FAILED"));
   const published = rows.attempts.filter((a) => a.status === "PUBLISHED" && a.publishedAt).sort((a, b) => a.publishedAt!.getTime() - b.publishedAt!.getTime())[0];
+  const handPosted = last((rows.postedRows ?? []).filter((r) => r.action === "content.publish.manual"));
+  const postedAt = published?.publishedAt ?? last(rows.postedRows ?? [])?.createdAt;
+  // "I posted it" with no attempt that published: it went out by hand, so it was never scheduled to post by itself.
+  const byHandPosted = !published && !!handPosted && after(["PUBLISHED", "REVIEWED"]);
   const drafted = !!firstVersion || after(["DRAFT_REVIEW", ...AT_OR_AFTER_APPROVAL_ASK]);
   // From the approval ask on, the post's status alone says how far it is: a post approved, then redrafted, is back
   // before approval, and one whose schedule was cancelled is back at Approved. Rows only date those steps.
@@ -98,8 +109,8 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
     stage("approved", approvedNow, approval?.createdAt),
     ...(byHand
       ? [stage("manual", approvedNow, approval?.createdAt)]
-      : [stage("scheduled", after(["SCHEDULED", "PUBLISHED", "REVIEWED"]), attempt?.createdAt)]),
-    stage("published", after(["PUBLISHED", "REVIEWED"]), published?.publishedAt),
+      : [stage("scheduled", after(["SCHEDULED", "PUBLISHED", "REVIEWED"]) && !byHandPosted, attempt?.createdAt)]),
+    stage("published", after(["PUBLISHED", "REVIEWED"]), postedAt),
   ];
 
   let agents: TimelineAgentRun[] | null = null;
@@ -120,7 +131,7 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
 /**
  * A post's timeline, read within the brand (another brand's post is "not found"). Agent events only for a person who
  * can read the agent log (`withAgents`: agents.read), and at most TIMELINE_EVENTS of them, oldest first
- * (AgentEvent_entityType_entityId_idx). A fixed number of queries.
+ * (AgentEvent_entityType_entityId_idx). A fixed number of queries (one more for a published post: how it went out).
  * ponytail: a post with more than TIMELINE_EVENTS agent events loses its newest ones here (and Brief ready keeps its
  * date only if within them); page by id when posts get that many rewrites.
  */
@@ -130,7 +141,7 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
     select: { id: true, status: true, channel: true, workflowId: true, createdAt: true, opportunityId: true },
   });
   if (!item) throw new PublishingError("Post not found", 404);
-  const [idea, versions, decisions, attempts, events] = await Promise.all([
+  const [idea, versions, decisions, attempts, events, postedRows] = await Promise.all([
     item.opportunityId ? prisma.opportunity.findFirst({ where: { id: item.opportunityId, brandId: scope.brandId }, select: { createdAt: true } }) : null,
     prisma.contentVersion.findMany({ where: { contentItemId: item.id }, select: { createdAt: true, checks: { select: { createdAt: true, overall: true } } } }),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id, brandId: scope.brandId }, select: { createdAt: true, verdict: true } }),
@@ -141,11 +152,20 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
       take: TIMELINE_EVENTS,
       select: { createdAt: true, agentKey: true, level: true, message: true, runId: true },
     }),
+    // Only a published post can have been posted without an attempt that published.
+    item.status === "PUBLISHED" || item.status === "REVIEWED"
+      ? prisma.auditEvent.findMany({
+          where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { in: ["content.publish.manual", "content.publish.partial-done"] } },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+          select: { createdAt: true, action: true },
+        })
+      : [],
   ]);
   const runIds = withAgents ? [...new Set(events.map((e) => e.runId))] : [];
   const runs = runIds.length ? await prisma.agentRun.findMany({ where: { id: { in: runIds }, brandId: scope.brandId }, select: { id: true, status: true } }) : [];
   return buildTimeline(
-    { item, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs },
+    { item, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs, postedRows },
     withAgents,
   );
 }

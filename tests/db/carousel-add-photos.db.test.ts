@@ -100,14 +100,14 @@ describe("adding the pictures a carousel's approved draft lacks", () => {
     expect(await title(await publish(id, 1, [key(1), key(2)]))).toBe("A newer draft exists. It needs approval first.");
     expect(await title(await publish(id, 2, [key(1), key(2)]))).toBe("Only an approved version can be published");
     // Still waiting for Quality: no approval either.
-    expect(await title(await post(id, { action: "decide", version: 2, verdict: "APPROVED" }))).toBe("This post isn't waiting for approval");
+    expect(await title(await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null }))).toBe("This post isn't waiting for approval");
     expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
 
     // Quality passes (as its run would leave it), then an approver signs off v2.
     const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } });
     await prisma.qualityCheck.create({ data: { contentVersionId: v2.id, overall: "PASS", results: [] } });
     await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
-    const decided = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true });
+    const decided = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true });
     expect(decided.status, JSON.stringify(await decided.clone().json())).toBe(200);
     const ok = await publish(id, 2, [key(1), key(2)]);
     expect(ok.status).toBe(200);

@@ -47,7 +47,8 @@ export async function PATCH(request: Request, context: Params) {
 
 const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("render"), version: z.number().int().min(1), again: z.boolean().optional() }),
-  z.object({ action: z.literal("send"), version: z.number().int().min(1), how: z.literal("download") }),
+  // seenScheduledFor: the reel's planned date as the page showed it (null: none); an approval needs it (decide's token).
+  z.object({ action: z.literal("send"), version: z.number().int().min(1), how: z.literal("download"), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional() }),
   z.object({ action: z.literal("recheck") }),
   z.object({ action: z.literal("register-link"), url: z.string().min(1).max(500) }),
 ]);
@@ -77,7 +78,7 @@ export async function POST(request: Request, context: Params) {
       }, toProblem);
     }
     if (body.action === "recheck") return Response.json({ status: await recheckQuality(scope, itemId) }, { status: 202 });
-    if (body.action === "send") return Response.json(await sendReel(scope, itemId, body.version));
+    if (body.action === "send") return Response.json(await sendReel(scope, itemId, body.version, body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null));
     await registerPostLink(scope, itemId, body.url);
     return Response.json({ ok: true });
   } catch (error) {

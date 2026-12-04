@@ -41,7 +41,7 @@ const latest = { id: "v2", version: 2, body: { caption: "Our Milo sofa", product
 const item = (status: string) => ({ id: "i1", ...scope, channel: "INSTAGRAM_POST", status, studio: false, title: "Milo", productIds: ["p1", "p2"], versions: [latest] });
 const approval = (over: object = {}) => ({ id: "d1", verdict: "APPROVED", contentVersionId: "v2", packageHash: packageHash({ id: "i1", channel: "INSTAGRAM_POST" }, latest), productOverride: null, ...over });
 const product = (id: string, name: string, state: string) => ({ id, row: state === "gone" ? null : { id }, group: [], name, state });
-const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Back in stock Monday", override: true, byClient: false });
+const approveAnyway = () => decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", note: "Back in stock Monday", override: true, seenScheduledFor: null, byClient: false });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -59,7 +59,7 @@ describe("decide with a product override", () => {
 
   it("a plain approval is refused while a product is out of stock", async () => {
     db.contentItem.findFirst.mockResolvedValue(item("AWAITING_APPROVAL"));
-    await expect(decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", byClient: false })).rejects.toThrow("Milo Sofa is out of stock");
+    await expect(decide({ ...scope, userId: "boss", itemId: "i1", version: 2, verdict: "APPROVED", seenScheduledFor: null, byClient: false })).rejects.toThrow("Milo Sofa is out of stock");
   });
 
   it("on an approved, not scheduled post, adds a decision with the products and their states, and audits it", async () => {
@@ -108,7 +108,7 @@ describe("decide with a product override", () => {
   it("the route skips auto-publish after an override (the person schedules)", async () => {
     db.contentItem.findFirst.mockResolvedValue(item("AWAITING_APPROVAL"));
     db.approvalDecision.findFirst.mockResolvedValue(null);
-    const req = (body: object) => new Request("http://x", { method: "POST", body: JSON.stringify({ action: "decide", version: 2, verdict: "APPROVED", ...body }) });
+    const req = (body: object) => new Request("http://x", { method: "POST", body: JSON.stringify({ action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: null, ...body }) });
     const params = { params: Promise.resolve({ workspaceId: "w1", brandId: "b1", contentId: "i1" }) };
     expect((await POST(req({ note: "Back Monday", override: true }), params)).status).toBe(200);
     expect(autoPublish).not.toHaveBeenCalled();
