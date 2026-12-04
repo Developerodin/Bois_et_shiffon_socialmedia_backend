@@ -514,11 +514,6 @@ export function pinDestination(pinLink: unknown, websiteUrl: string | null | und
 }
 
 /**
- * A person saves a draft: always a new immutable version (any approval of the old one stops
- * holding), back to draft review for the Quality check. The editor can't approve it themselves when someone else can.
- * `version` is the one they edited (0 when writing the first draft); a newer one means they'd overwrite it.
- */
-/**
  * Slide notes as stored, each trimmed. A carousel's notes pair with its pictures by position, so a blank note between
  * others keeps its picture's place (only trailing blanks go); elsewhere blank lines are dropped.
  */
@@ -554,6 +549,11 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
   return body;
 }
 
+/**
+ * A person saves a draft: always a new immutable version (any approval of the old one stops
+ * holding), back to draft review for the Quality check. The editor can't approve it themselves when someone else can.
+ * `version` is the one they edited (0 when writing the first draft); a newer one means they'd overwrite it.
+ */
 export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput }) {
   const body = cleanDraft(input, input.body);
   return prisma.$transaction(async (tx) => {
@@ -634,7 +634,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const removed = had.flatMap((k, n) => (kept.includes(k) ? [] : [n]));
     // A carousel's slide notes pair with its pictures by position (the drawer's preview): a removed picture takes its
     // note with it, so the notes after it stay beside their own pictures (owner, 2026-12-04). Only when the slides were
-    // sent back as they were: a person who changed them in the same save chose them. Taken from the version's stored
+    // sent back as they were: a person who changed them in the same save chose them. In practice only the drawer's
+    // Preview remove reaches this; the full-page editor moves the notes with every picture change itself. Taken from the version's stored
     // notes, blanks kept, so a blank note still holds its picture's place. Done after the claims and "Nothing changed"
     // checks, so the dropped note alone neither clears the Creator's claims to confirm nor counts as a text edit. A new
     // array: the earlier version's body is never touched.

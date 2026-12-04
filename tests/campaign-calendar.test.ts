@@ -122,3 +122,19 @@ describe("nextSlot in a campaign window with the brand's preferred days and time
     expect(nextSlot("INSTAGRAM_POST", from, new Set(), 30, new Date("2026-04-05T00:00:00Z"), "Europe/Paris", p)?.toISOString()).toBe("2026-03-31T00:30:00.000Z");
   });
 });
+
+describe("nextSlot over a campaign window longer than the horizon", () => {
+  it("searches the whole window for a preferred day, not only 30 days", () => {
+    const prefs = { days: [3], time: "10:00" }; // Wednesdays
+    const from = new Date("2026-12-01T12:00:00Z");
+    const taken = new Set<string>();
+    // Take every Wednesday in the first 30 days: the next preferred one is past the 30-day horizon but in the window.
+    for (const d of ["2026-12-02", "2026-12-09", "2026-12-16", "2026-12-23", "2026-12-30"]) taken.add(`INSTAGRAM_POST:${d}`);
+    expect(nextSlot("INSTAGRAM_POST", from, taken, 30, new Date("2027-02-01T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2027-01-06T10:00:00.000Z");
+  });
+  it("falls back to any day when every preferred day in the window is taken", () => {
+    const prefs = { days: [3], time: "10:00" };
+    const taken = new Set(["INSTAGRAM_POST:2026-12-02"]);
+    expect(nextSlot("INSTAGRAM_POST", new Date("2026-12-01T12:00:00Z"), taken, 30, new Date("2026-12-05T00:00:00Z"), "UTC", prefs)?.toISOString()).toBe("2026-12-01T12:00:00.000Z");
+  });
+});

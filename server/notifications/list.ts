@@ -181,15 +181,22 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
 }
 
 /**
- * Unread notifications, counted up to 100, as the bell lists them: one workflow's notices (its "started" and later
- * "ready for review") are one line there, so they count once here too.
+ * Unread notifications, counted up to 100. One workflow's unread notices (its "started" and later "ready for review")
+ * are one line in the bell, so they count once: only the newest is counted. Every other kind counts one per notice,
+ * also CHANNEL_DISCONNECTED and PUBLISH_PROBLEM, whose bell rows count distinct networks and posts instead.
+ * Per row (no DISTINCT), so LIMIT 100 still stops the scan. The newer notice needs no visibility check of its own:
+ * a workflow's notices share its brand, so they are visible or hidden together.
  */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
     SELECT count(*)::int AS count FROM (
-      SELECT DISTINCT CASE WHEN n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL THEN 'w:' || n."workflowId" ELSE n.id END
-      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
-      WHERE ${await notificationWhereSql(userId, workspaceId)} LIMIT 100) x`);
+      SELECT 1 FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
+      WHERE ${await notificationWhereSql(userId, workspaceId)}
+        AND NOT (n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND EXISTS (
+          SELECT 1 FROM "Notification" m
+          WHERE m."userId" = n."userId" AND m."workspaceId" = n."workspaceId" AND m."workflowId" = n."workflowId"
+            AND m."readAt" IS NULL AND (m."createdAt", m.id) > (n."createdAt", n.id)))
+      LIMIT 100) x`);
   return row?.count ?? 0;
 }
 
