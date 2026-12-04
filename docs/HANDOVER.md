@@ -2907,3 +2907,14 @@ L5 is left: the full page always returns to the Calendar.
 - **Duplicates:** never suppress against dismissed ideas by similarity alone; suppressed candidates are listed in the run summary.
 
 Performance review still to come.
+
+**Owner decision (~17:50):** dated campaign posts follow the preferred posting days and time. They fall back to other free weekdays only when no preferred slot is free in the campaign window. This is a deliberate change: before, dated campaigns could use any weekday.
+
+**`pm-review-fixes`:** the four pre-merge lenses found no Critical issues, and security was clean. One fix pass is running:
+- Important: `countUnread` must stop at 100 again.
+- Important: the full-page editor must keep interior blank carousel notes.
+- Important: the drawer must use the EDITABLE allow list.
+- A single slot loop with the fallback ordered after the preferred slots.
+- Tidy-ups.
+
+Merge follows.
