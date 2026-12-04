@@ -296,6 +296,8 @@ describe("the bell", () => {
     const page = await listNotifications(user.starter, ws);
     expect(page.notifications.filter((n) => !n.readAt).map((n) => [n.workflow?.id, n.workflow?.event, n.count])).toEqual([[b.id, "plan", 1], [a.id, "briefs", 2]]);
     const groupA = page.notifications.find((n) => n.workflow?.id === a.id)!;
+    // The badge follows the bell's lines: workflow a's two unread notices are one line, so 2 (a and b), not 3.
+    expect(await countUnread(user.starter, ws)).toBe(2);
     who.userId = user.starter;
     const res = await readRoute(new Request("http://x/api/v1/me/notifications/read", {
       method: "POST", body: JSON.stringify({ group: { kind: "WORKFLOW", brandId: brand, upTo: groupA.createdAt, workflowId: a.id } }), headers: { "content-type": "application/json", "X-Workspace-Id": ws },

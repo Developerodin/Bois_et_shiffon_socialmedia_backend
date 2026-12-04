@@ -180,11 +180,15 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
   return { provider: d.provider, count: typeof d.count === "number" ? d.count : 0 };
 }
 
-/** Unread notifications, counted up to 100. */
+/**
+ * Unread notifications, counted up to 100, as the bell lists them: one workflow's notices (its "started" and later
+ * "ready for review") are one line there, so they count once here too.
+ */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
     SELECT count(*)::int AS count FROM (
-      SELECT 1 FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
+      SELECT DISTINCT CASE WHEN n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL THEN 'w:' || n."workflowId" ELSE n.id END
+      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${await notificationWhereSql(userId, workspaceId)} LIMIT 100) x`);
   return row?.count ?? 0;
 }
