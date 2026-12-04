@@ -39,3 +39,4 @@ export * from "./publish-refusal";
 export * from "./post-date";
 export * from "./brand-zone";
 export * from "./posting-slots";
+export * from "./idea-signals";

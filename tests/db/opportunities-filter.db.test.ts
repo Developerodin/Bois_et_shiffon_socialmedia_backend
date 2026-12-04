@@ -203,4 +203,22 @@ describe("GET opportunities, filtered and paged", () => {
     who.userId = users.reader;
     expect((await get("?status=open")).status).toBe(200);
   });
+
+  it("shows an idea's catalogue products (this brand's, not archived, with Scout's reason) and its signals", async () => {
+    const mine = await prisma.product.create({ data: { workspaceId: ws, brandId: empty, source: "MANUAL", title: "Oak bed", sku: "OB-1" } });
+    const gone = await prisma.product.create({ data: { workspaceId: ws, brandId: empty, source: "MANUAL", title: "Old", archivedAt: new Date() } });
+    const theirs = await prisma.product.create({ data: { workspaceId: ws, brandId: other, source: "MANUAL", title: "Theirs" } });
+    await prisma.opportunity.create({
+      data: { workspaceId: ws, brandId: empty, dedupeKey: "p1", title: "Bed care", summary: "s", angle: "a", reason: "r", decision: "HOLD", score: 50, timing: "Evergreen", channels: [],
+        productIds: [theirs.id, gone.id, mine.id, "missing"], productReasons: { [mine.id]: "Solid oak needs oil" } },
+    });
+    type Row = { products: { id: string; title: string; sku: string | null; reason: string | null }[]; signals: { key: string }[] };
+    for (const q of ["", "?status=all"]) {
+      const [row] = (await get(q, empty)).body.opportunities as unknown as Row[];
+      expect(row.products, q).toEqual([{ id: mine.id, title: "Oak bed", sku: "OB-1", imageUrl: null, reason: "Solid oak needs oil" }]);
+      expect(row.signals.map((s) => s.key), q).toEqual(["product_fit", "evergreen", "needs_verification"]);
+    }
+    await prisma.opportunity.deleteMany({ where: { brandId: empty } });
+    await prisma.product.deleteMany({ where: { id: { in: [mine.id, gone.id, theirs.id] } } });
+  });
 });

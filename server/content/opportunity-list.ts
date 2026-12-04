@@ -3,7 +3,7 @@ import { z } from "zod";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
 import { ideasInWorkflow, notHeldIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
-import { IDEA_LEGACY_STATUSES, IDEA_TABS, IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, type IdeaFacets, type IdeaTab, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
+import { IDEA_LEGACY_STATUSES, IDEA_TABS, IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, ideaSignals, type IdeaFacets, type IdeaProduct, type IdeaSignal, type IdeaTab, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string };
 
@@ -143,21 +143,42 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter, now = new D
 
 /** Fields a reviewer without content.create doesn't get: the internal score, and who dismissed an idea and why. */
 type DeciderOnly = "score" | "dismissReason" | "statusByUserId";
-export type IdeaRow = Omit<Opportunity, DeciderOnly> & Partial<Pick<Opportunity, DeciderOnly>> & { inWorkflow: boolean; postIds?: string[] };
+export type IdeaRow = Omit<Opportunity, DeciderOnly> & Partial<Pick<Opportunity, DeciderOnly>> & {
+  inWorkflow: boolean; products: IdeaProduct[]; signals: IdeaSignal[]; postIds?: string[];
+};
 
-/** The page's rows as the caller may see them: inWorkflow, postIds for planned ideas, the decider fields only for deciders. */
+/**
+ * The page's rows as the caller may see them: whether a workflow holds each, the catalogue products it features (this
+ * brand's, not archived, in the idea's order, with Scout's reason; ids that don't resolve are dropped, never shown),
+ * its signals (shared/idea-signals.ts), postIds for planned ideas, and the decider fields only for deciders. One query
+ * each for holds, products and posts per page, run together.
+ */
 async function toRows(s: Scope, rows: Opportunity[], decider: boolean): Promise<IdeaRow[]> {
   const planned = rows.filter((r) => r.status === "PLANNED").map((r) => r.id);
-  const [held, posts] = await Promise.all([
+  const ids = [...new Set(rows.flatMap((r) => r.productIds))];
+  const [held, products, posts] = await Promise.all([
     ideasInWorkflow(s, rows),
+    ids.length
+      ? prisma.product.findMany({ where: { ...brandOnly(s), id: { in: ids }, archivedAt: null }, select: { id: true, title: true, sku: true, imageUrl: true } })
+      : [],
     planned.length ? prisma.contentItem.findMany({ where: { brandId: s.brandId, opportunityId: { in: planned } }, select: { id: true, opportunityId: true } }) : [],
   ]);
-  return rows.map(({ score, dismissReason, statusByUserId, ...r }) => ({
-    ...r,
-    ...(decider ? { score, dismissReason, statusByUserId } : {}),
-    inWorkflow: held.has(r.id),
-    ...(r.status === "PLANNED" ? { postIds: posts.filter((p) => p.opportunityId === r.id).map((p) => p.id) } : {}),
-  }));
+  const byId = new Map(products.map((p) => [p.id, p]));
+  return rows.map(({ score, dismissReason, statusByUserId, ...r }) => {
+    const reasons = (r.productReasons ?? {}) as Record<string, unknown>;
+    const linked = r.productIds.flatMap((id) => {
+      const p = byId.get(id);
+      return p ? [{ ...p, reason: typeof reasons[id] === "string" ? (reasons[id] as string) : null }] : [];
+    });
+    return {
+      ...r,
+      ...(decider ? { score, dismissReason, statusByUserId } : {}),
+      inWorkflow: held.has(r.id),
+      products: linked,
+      signals: ideaSignals({ decision: r.decision, timing: r.timing, products: linked }),
+      ...(r.status === "PLANNED" ? { postIds: posts.filter((p) => p.opportunityId === r.id).map((p) => p.id) } : {}),
+    };
+  });
 }
 export type IdeasPage = SharedIdeasPage<IdeaRow>;
 
