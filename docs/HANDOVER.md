@@ -2918,3 +2918,21 @@ Performance review still to come.
 - Tidy-ups.
 
 Merge follows.
+
+**`scout-ideas` report (~17:00):**
+- **Plan:** written, reviewed through all four lenses, and rewritten to the binding contract (latest server `546591c`).
+- **Phase 1 slice 1a is committed, behind `WEB_FEATURES=scout-ideas`:**
+  - web `0d4e71b`, `29c7548`, `cbc9847` and `03cf813`: a compact `IdeaCard` shared by the drawer and the Ideas panel, with up to two signal chips, a product thumbnail, and Details for the why;
+  - `Thumb` renders http(s) only, with no referrer and lazy loading. This also affects the product picker, which isn't behind the flag.
+- **Server `5bd4fa5`** (products and signals per row, legacy list limited to the four statuses) touches `opportunity-list.ts`. That part is handed to `scout-lifecycle` to re-apply.
+- **Not built:** tabs and counts, sort, filters and search, the bulk bar with Undo, the split gates, the 5-idea Plan limit, keyboard shortcuts, paging, snooze controls, a browser check. These wait for lifecycle's list and bulk route.
+- **Owner questions** (in the plan):
+  1. Stale threshold of 30 days?
+  2. Keep or drop Archived?
+  3. Re-check evergreen ideas after 90 days?
+  4. Is the wizard review enough as the post-count preview?
+  5. An expired idea found again goes back to To review?
+  6. Embedding similarity (AI call per idea) or not?
+  7. Bulk dismiss: a shared reason or none?
+  8. Give the daily Scout run the catalogue?
+  9. Needs refresh: its own tab or in History?
