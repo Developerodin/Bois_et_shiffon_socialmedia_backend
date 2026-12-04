@@ -3,7 +3,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { ProductPageQuery, productPageWhere, STOCK_UNKNOWN } from "@/server/catalog/products";
 import {
-  OPEN_STATUSES, parseRange, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type CatalogSync, type DateRange, type PostInsightDto,
+  isOverdue, OPEN_STATUSES, OVERDUE_STATUSES, parseRange, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type CatalogSync, type DateRange, type PostInsightDto,
 } from "@/shared";
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
@@ -18,8 +18,8 @@ import { listSeoAlerts } from "@/server/seo/declines";
 import { CHAT_DATA_TOOLS, hiddenFor, MAX_DATA_CALLS, MAX_GROUP_CALLS, type ToolGroup } from "@/server/chat/turn";
 import { AGENTS } from "@/server/agents/registry";
 import { effectivePermissions } from "@/server/auth/permissions";
-import { DEFAULT_TIME_ZONE } from "@/server/catalog/campaigns";
-import { isTimeZone, wallTime } from "@/server/content/offer-checks";
+import { brandZone } from "@/server/brand-zone";
+import { wallTime } from "@/server/content/offer-checks";
 import { prisma } from "@/server/db/prisma";
 import { latestAuditReports } from "@/server/services/audit-reports";
 import { CONTEXT_DOC_KINDS, listContextDocs } from "@/server/services/context-docs";
@@ -35,8 +35,6 @@ const POST_FILTERS = {
   "awaiting-approval": [...STATUS_GROUPS.awaiting],
   published: [...STATUS_GROUPS.published],
 } as const;
-// A post whose time passed this recently may still be publishing: not overdue yet.
-const OVERDUE_GRACE_MS = 15 * 60_000;
 
 // Saved threads are validated against these schemas: they may only widen (new optional fields, higher caps), never narrow.
 /** A tool's optional period: both days, or neither for the tool's default (`defaultHint` says which). */
@@ -166,10 +164,7 @@ export function chatTools(scope: ChatScope) {
     if (from || to) return parseRange(from, to, maxDays) ?? { error: badRangeDetail(maxDays) };
     let end: string | { note: string };
     if (defaultEnd) end = await defaultEnd();
-    else {
-      const zone = await brandTimeZone(scope);
-      end = zoneToday(isTimeZone(zone) ? zone : DEFAULT_TIME_ZONE);
-    }
+    else end = zoneToday(await brandTimeZone(scope)); // an unknown stored zone resolves to UTC (brandZone)
     return typeof end === "string" ? { from: addDays(end, 1 - defaultDays), to: end } : end;
   };
   // The brand's Meta Ads accounts that are on, read once per message and shared by the ads tools (like perms).
@@ -358,7 +353,7 @@ export function chatTools(scope: ChatScope) {
     // reaches ~100k posts.
     listPosts: tool({
       description:
-        "List this brand's posts (titles, channel, status, date in the brand's time zone, a pin's planned board): upcoming = every open post, overdue ones included and flagged; awaiting-approval; or published. Use before saying what is planned or scheduled.",
+        "List this brand's posts (titles, channel, status, date in the brand's time zone, a pin's planned board): upcoming = every open post, overdue ones included and flagged; awaiting-approval; or published. overdueCount and awaitingApprovalCount are the totals over all the brand's posts (on the channel asked): quote them, never count the rows. Use before saying what is planned or scheduled.",
       // Saved threads are validated against this schema: it may only widen (new optional fields, higher caps), never narrow.
       inputSchema: z.object({
         channel: z.nativeEnum(ContentChannel).optional(),
@@ -375,25 +370,34 @@ export function chatTools(scope: ChatScope) {
           ...(channel ? { channel } : {}),
         };
         const dir = status === "published" ? "desc" : "asc";
-        const [rows, counts, profile] = await Promise.all([
+        const now = new Date();
+        const brandPosts = { workspaceId: scope.workspaceId, brandId: scope.brandId, ...(channel ? { channel } : {}) };
+        const [rows, counts, zone, overdueCount, awaitingApprovalCount] = await Promise.all([
           prisma.contentItem.findMany({
             where,
             orderBy: [{ scheduledFor: { sort: dir, nulls: "last" } }, { id: dir }],
             take: limit + 1,
-            select: { title: true, channel: true, status: true, scheduledFor: true, plannedBoardName: true },
+            select: { title: true, channel: true, status: true, scheduledFor: true, plannedBoardName: true, byHand: true },
           }),
           prisma.contentItem.groupBy({ by: ["status"], where, _count: { _all: true } }),
-          prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }),
+          brandZone(scope),
+          // The totals the Overview shows (shared isOverdue as a query; by-hand stories among the open ones), whatever
+          // the filter and the row limit.
+          prisma.contentItem.count({
+            where: { ...brandPosts, scheduledFor: { lt: now }, OR: [{ status: { in: [...OVERDUE_STATUSES] } }, { byHand: true, status: { in: [...OPEN_STATUSES] } }] },
+          }),
+          prisma.contentItem.count({ where: { ...brandPosts, status: { in: [...STATUS_GROUPS.awaiting] } } }),
         ]);
-        const timeZone = profile?.timeZone && isTimeZone(profile.timeZone) ? profile.timeZone : DEFAULT_TIME_ZONE;
-        const now = new Date();
+        const { timeZone } = zone;
         // REVIEWED is a published post the team has looked back on: shown as Published.
         const shown = (s: string) => ((STATUS_GROUPS.published as readonly string[]).includes(s) ? "PUBLISHED" : s);
         const byStatus: Record<string, number> = {};
         for (const c of counts) byStatus[shown(c.status)] = (byStatus[shown(c.status)] ?? 0) + c._count._all;
         return {
           now: wallTime(now, timeZone),
-          timeZone,
+          ...zone,
+          overdueCount,
+          awaitingApprovalCount,
           posts: rows.slice(0, limit).map((p) => ({
             title: cleanTitle(p.title),
             channel: p.channel,
@@ -401,7 +405,7 @@ export function chatTools(scope: ChatScope) {
             when: p.scheduledFor ? wallTime(p.scheduledFor, timeZone) : null,
             // A pin's planned board, by the name saved with the plan (only when one is set).
             ...(p.plannedBoardName ? { board: cleanTitle(p.plannedBoardName) } : {}),
-            ...(status !== "published" && p.scheduledFor && p.scheduledFor.getTime() < now.getTime() - OVERDUE_GRACE_MS ? { overdue: true } : {}),
+            ...(status !== "published" && isOverdue({ status: p.status, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand }, now) ? { overdue: true } : {}),
           })),
           byStatus,
           more: rows.length > limit,
