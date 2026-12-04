@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { PostDateSource, PostDateWarning } from "@/shared";
+import { resolveBrandZone } from "@/server/brand-zone";
 
 /**
  * A post's planned-date history: one append-only AuditEvent per change (`content.date.set|clear|move`), read back by
@@ -9,25 +10,15 @@ import type { PostDateSource, PostDateWarning } from "@/shared";
  */
 type Db = Prisma.TransactionClient | PrismaClient;
 
-const validZone = (z: string | null | undefined): z is string => {
-  if (!z) return false;
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: z });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 export const sameInstant = (a: Date | null | undefined, b: Date | null | undefined) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
 
 /**
- * The zone a recorded change is shown in when the caller doesn't pass one: the brand's, else UTC (no browser zone: these
- * writers have none). setPostDate passes its own. ponytail: switch to the shared brand-zone resolver once it lands.
+ * The zone a recorded change is shown in when the caller doesn't pass one: the brand's (resolveBrandZone: UTC when unset or
+ * unusable; no browser zone, these writers have none). setPostDate passes its own.
  */
 async function brandDateZone(db: Db, scope: { workspaceId: string; brandId: string }) {
   const brand = await db.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
-  return validZone(brand?.timeZone) ? brand.timeZone : "UTC";
+  return resolveBrandZone(brand?.timeZone).timeZone;
 }
 
 /**
