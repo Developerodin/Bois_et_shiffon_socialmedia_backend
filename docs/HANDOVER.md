@@ -2691,3 +2691,72 @@ the dev DB. Left:
 **`security-lows` migration:** `20261204100000_user_email_lower_idx` adds a hand-written expression index,
 `User_email_lower_idx` on `lower("email")`, for `findUserByEmail`'s fallback. Like `Customer_brandId_name_key_idx` and
 the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff. Not applied to Neon.
+
+## End of day 2026-12-04 (written ~14:30 IST)
+
+**Nothing is pushed.** Server `main` is 82 commits ahead of `origin/main`, counting the commit that adds this note; web `main` is 97 ahead (head `e2c6fe3`). Push only with the owner's explicit yes.
+
+**Merged to main today** (merge commits, oldest first):
+
+| Work | Server | Web |
+|---|---|---|
+| Security fixes (invite pre-hijack, claim, daily cap, crawler) | `ccc49bb` | `bc50c75` |
+| Security follow-ups (seed/scripts mark email verified, Google link check ignores case) | `4e5c9c0` | |
+| Approval pinning (approval only for the draft the approver saw, Show vN banner) | `67fc3b1` | `5545e10` |
+| Typed approval note kept when Show vN pins a newer draft | | `d34c732` |
+| Calendar in the brand's time zone | | `5fa0d8f` |
+| Security follow-ups and lows (sign-in errors, invite code kind, claim drops push devices, case-insensitive email, `User_email_lower_idx`) | `8892860` | `760939e` |
+| Content-list DB checks stub photo URL signing | `0d48522` | |
+| Workflow rest (post timeline, Stage n of m, disconnected-channel notice and badge, agent events on posts) | `8e0d08e` | `119c00a` |
+| Post editor PR-1, PR-8, PR-10 (exactly the approved pictures, `CHANNEL_SPEC`, LinkedIn and X by hand, auto-publish refusals in the bell) | `bf3b335` | `b0ce544` |
+| Brand time zones (modern zone names, brand-local planner days, Settings → Time zone) | `4b28711` | `1bff5c2` |
+| Review drawer (brief, checks, approval, publishing, timeline in one drawer) | `4f2a8ba` | `87d8c01` |
+| Post editor PR-5, PR-6, PR-7 (one source of products, one planned date with full history, refused approval over a changed date unless confirmed, Schedule prefilled in the brand's zone) | `40c6cd1` | `e2c6fe3` |
+| DB test config: dummy storage and secret keys, so only `TEST_DATABASE_URL` is needed | `1047573` | |
+
+**Neon migrations applied today by the owner** (through `20261204160200`):
+- `20261204100000_user_email_lower_idx` (hand-written expression index; keep it out of any future `prisma migrate dev` diff)
+- `20261204130000_notification_publish_problem_kind`
+- `20261204150000_agent_event_entity_index` (built CONCURRENTLY)
+- `20261204150100_notification_channel_disconnected_kind`
+- `20261204160000_content_item_product_ids_backfill`
+- `20261204160100_approval_decision_scheduled_for`
+- `20261204160200_content_approve_date_change`
+
+**Final checks on main** (server `40c6cd1` → `1047573`, web `e2c6fe3`; all DB work on local Docker `sma-testdb:55432`, never Neon):
+
+| Check | Result |
+|---|---|
+| server `tsc --noEmit` | clean |
+| server `vitest run` | 2740 / 2740 (222 files) |
+| server `eslint` | 4 errors, 24 warnings; the 4 errors are pre-existing in `tests/db/crm-ads-read`, `data-sources`, `task-assignment` (unchanged since review 1 of PR-5) |
+| server DB tests (fresh `sma_test_final1204`, run in a worktree with no `.env`) | 901 / 901 (97 files) with a temp env file; after `1047573`, 901 / 901 with only `TEST_DATABASE_URL` set (before it, the one failure was `crm-deals`: no credentials key). DB dropped, env file deleted |
+| web `vitest run` | 1370 / 1370 (137 files) |
+| web `tsc --noEmit` | clean |
+| web `eslint` | 0 errors, 4 warnings (pre-existing) |
+| web check-shared (`SERVER_DIR` = main server) | ok, `9e35f501…` |
+| web `next build` (throwaway worktree, `npm ci`) | passes; worktree removed |
+
+**Browser check (Playwright, local stack)**: server and web dev from throwaway worktrees of main on 3201/3200, local DB `sma_browser_final1204` (migrated, `prisma/seed.ts`, scratch fixture: an approver, an ACTIVE Meta page, an APPROVED and an AWAITING_APPROVAL Facebook post at 09:00Z with brief, passing checks, agent events, and two notifications). Browser `timezoneId` Asia/Kolkata; the brand's zone was set to Europe/Paris through Settings → Time zone (saved as `Europe/Paris`).
+- Overview: before the zone, "Times are in UTC: this business has no time zone yet" and 09:00 (14:30 your time); after, "Thu 10 Dec · 10:00 (14:30 your time)".
+- Calendar list: 10:00 with "14:30 your time" on both posts.
+- Drawer, approved post: date "Thu 10 Dec, 10:00 (Paris time; 14:30 your time)", brief, 2 of 2 checks, approval by the approver with both times, "Ready to publish", Publish form prefilled 10:00 Europe/Paris "= 14:30 your time", History and Timeline (Planned, Draft written, Quality checked, Approved, Next: Scheduled; agents list) all render.
+- Drawer, awaiting post: "You're approving v1 to go out Sat 12 Dec, 10:00 (Paris time; 14:30 your time)…", readiness "Only an approved version can be published", Approve / Request changes / Reject in the footer.
+- Bell: 2 unread, the Pinterest disconnected notice and the POST_DATE notice in Paris time with the viewer's.
+- No console errors or page errors. Screenshots: `backups/final-1204/shots/01…11`. Servers stopped, DB dropped, worktrees removed.
+
+**Open owner questions:**
+- Instagram hashtag limit: 5 or 30?
+- Should removing a picture also remove its note?
+- A smaller drawer header on phones?
+- Approvers don't have `content.approveDateChange`, so they only see Reload on a changed date (an unmerged branch `perms-phone`, `62e9700`, gives the built-in Approver it by default; not reviewed).
+- Should a new time chosen in Schedule need re-approval? (Today it keeps the approval, records the change and tells the approver.)
+
+**Before deploying (not done):**
+- PR-1 review checks on Neon (`backups/sma-pr1/premerge-review.md`): check (a) with the Reel exclusion (`JOIN "ContentItem" i ON i.id = a."contentItemId" AND i.channel <> 'INSTAGRAM_REEL'`), and check (c). Tell the owners of any posts found. After deploying, check (d), Pins over the limits.
+- Confirm Neon's `pg_timezone_names` has `Europe/Kyiv` and `Pacific/Kanton` (the modern names the server now stores).
+- After the deploy, re-run the products backfill once, for rows written by the old server in between: `npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
+- Carried over from the `security-fixes-1203` notes above: the `emailVerified` backfill for password users on Neon needs the owner's approval before the claim change goes live. Whether it was done was not checked today.
+- The EC2 checks in `docs/reviews/2026-12-03-security-20.md`.
+
+**Branches and worktrees left as they were:** `hashtags-note` (no commits past main), `perms-phone` (see above), plus the merged `review-drawer`, `editor-pr5-6-7`, `tz-server` worktrees under `backups/`.

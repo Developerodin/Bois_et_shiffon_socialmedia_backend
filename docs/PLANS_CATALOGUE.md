@@ -23,25 +23,38 @@ Status words:
 
 A merged phase that waits only on an outside approval is still **Done**, with its "Blocked by" cell filled.
 
+**Update 2026-12-04 (end of day):** marked done what merged today: the post editor (PR-1, PR-3/4 as approval pinning,
+PR-5, PR-6, PR-7, PR-8, PR-10; PR-0 and PR-U merged 12-03), the review drawer (D1–D7, which replaced PR-2 and PR-9),
+brand time zones and the calendar in the brand's zone, and the workflow's Phase 7, owner answer 6 and the time-zone
+calendar leftover. Merge ids are in `HANDOVER.md` "End of day 2026-12-04". Nothing is pushed. The counts below are
+from 12-03 except where a row says otherwise.
+
 ## 1. Summary table
 
 ### Partly done (3)
 
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
-| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Partly done | 5 of 8 phases, plus 2 partly | Phase 4 rest: per-channel variants and preview count (unverified). Phase 7: per-post timeline and `AgentEvent` index. Phase 8: Analyst notes. Owner answer 6: disconnected-channel badge. Calendar leftovers. Dialog polish. | Owner decisions: double credits, time zone, Pinterest board. |
+| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Partly done | 6 of 8 phases, plus 1 partly (12-04) | Phase 4 rest: per-channel variants and preview count (unverified). Phase 8: Analyst notes. Calendar leftovers (time zone done 12-04). Dialog polish. | Owner decisions: double credits, Pinterest board. |
 | `2026-11-27-crm.md` | CRM | 11-27 | Partly done | Phase A of 4 phases | Phase B (Instagram/Messenger, 7.5 d), Phase C (AskCart customers, 4 d), Phase D (Gmail, 4 d plus verification) | Meta app roles or review; AskCart customer API; B&C's Google Workspace answer |
 | `2026-11-24-phase-3-crm.md` | CRM, digest, blog, quotes, Google Ads | 11-24 | Partly done | Tier 1 done, Tier 2 superseded, Tier 3 not started | Tier 3, Google Ads, Tasks 17–19 (5 d). No later plan covers it. | Google Ads developer token |
 
-### Not started (2 work items in 3 files)
+### Not started on 12-03 (2 work items in 3 files; by 12-04 the post editor is partly done and the other two moved to Fully done)
 
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
-| `docs/reviews/2026-12-03-post-editor-plan.md` (plus `-review.md`) | Post editor and integrity | 12-03 | Not started; the draft's four-lens review is pending | 0 of 15 (PR-0 to PR-13, PR-U) | Everything. Worktrees exist: `sma-approval` (PR-3/4), `sma-unsaved` (PR-U), `sma-datefix` (web `date-editor-fix` 7a7a81d plus uncommitted edits, not merged). | 9 owner questions (§3) |
-| `docs/reviews/2026-12-04-post-review-drawer-plan.md` (plus `-review.md`) | Post review drawer: sections, real carousel preview, readiness apart from approval, channel previews, product card | 12-03 | Planned; four-lens review done and folded in (§7); owner Q1–Q4 answered | 0 of 7 (D1–D6, D1 split a/b; D7 folded into the existing footer) | Everything. Before D1: merge `approval-pinned` and `calendar-brand-tz`. Replaces PR-9 and PR-2. | None open. Later: optional per-picture alt text |
-| `docs/reviews/2026-12-04-reels-strict-media-spec.md` | Publishing integrity (= post editor PR-0) | 12-04 | Not started | 0 of 1 | Record the exact video asset per version, validate it at publish time, refuse a publish-time `videoUrl`. Worktree `sma-reels` (`reels-strict-video`) has no commits yet. | none |
+| `docs/reviews/2026-12-03-post-editor-plan.md` (plus `-review.md`) | Post editor and integrity | 12-03 | **Partly done (12-04)** | 11 of 15 merged or replaced (PR-0, 1, 3, 4, 5, 6, 7, 8, 10, U; PR-2 and PR-9 replaced by the drawer) | PR-11 full-page editor, PR-12 `MediaManager`, PR-13 product picker. Pre-deploy checks (a), (c), (d) on Neon (HANDOVER 12-04). | Owner questions in HANDOVER 12-04 |
 
-### Fully done (40)
+### Fully done (40 on 12-03, plus 2 on 12-04)
+
+Added 12-04:
+
+| Plan (file) | Area | Date | Done/total | Evidence | Left / note | Blocked by |
+|---|---|---|---|---|---|---|
+| `docs/reviews/2026-12-04-post-review-drawer-plan.md` | Post review drawer | 12-04 | 7/7 (D1–D7) | merge `4f2a8ba` / web `87d8c01` (12-04) | Owner: smaller drawer header on phones; remove a picture's note with the picture. Later: per-picture alt text | none |
+| `docs/reviews/2026-12-04-reels-strict-media-spec.md` | Publishing integrity (= post editor PR-0) | 12-04 | 1/1 | merge `91fd610` / web `d7af803` (12-03) | none | none |
+
+From 12-03:
 
 | Plan (file) | Area | Date | Done/total | Evidence | Left / note | Blocked by |
 |---|---|---|---|---|---|---|
@@ -136,10 +149,10 @@ The four content-workflow child plans are also **Done** within their own scope. 
 | 4 Channel variants | 10–12 h | **Partly done** | Done: REVIEW_PLAN edits (`editPlannedPost`, merge `29ebcbd`), auto-publish to `connectionId` (`88ed1c8`), cap `MAX_WORKFLOW_POSTS` (`workflow.ts:145`). Left: variants from one idea (one product across several destinations, each checked and approved separately) and a preview count before Start (unverified). | 3 |
 | 5 Product-aware Quality, 2-rewrite cap | 8–10 h | Done | merge `3438e85`; `server/content/rewrite-cap.ts`, `product-checks.ts` | none |
 | 6 Entry points and filters | 8–10 h | Done | `caaf867`, web `265e2f5`, `46be4d1` | 3 |
-| 7 Monitoring and retries | 10–12 h, migration | **Partly done** | Done: Try again and Past workflows (web `76276f0`). Left: per-post timeline DTO and UI; the `AgentEvent @@index([entityType, entityId])` (schema has only brandId, runId and workspaceId indexes); the activity panel's per-row agent and "Stage n of m". | 2 |
+| 7 Monitoring and retries | 10–12 h, migration | Done (12-04) | Try again and Past workflows (web `76276f0`); per-post timeline, `AgentEvent @@index([entityType, entityId])`, per-row agent and "Stage n of m": merge `8e0d08e` / web `119c00a` | 2 |
 | 8 Analyst loop | 3–4 h | **Not started** | `LearningNote` is read only in `server/agents/definitions/analyst.ts`, not in Scout or the Planner | none |
-| Owner answer 6: disconnected channel | M | **Not started** | No notification kind and no `/social` attention badge (`NotificationKind` has no such value) | none |
-| Calendar leftovers | S | **Not started** | Handover "What is still remaining" item 5: campaign preset only partly followed (Scout ignores it); preferred days and times; a campaign picker in the wizard; start day in the brand's time zone (owner decision); 6-week months at 1440 px; filter row wraps | Owner: time zone |
+| Owner answer 6: disconnected channel | M | Done (12-04) | `CHANNEL_DISCONNECTED` notice and badge: merge `8e0d08e` / web `119c00a` | none |
+| Calendar leftovers | S | **Partly done (12-04)** | Done: days in the brand's time zone (web `5fa0d8f`, brand time zones `4b28711` / web `1bff5c2`). Left: campaign preset only partly followed (Scout ignores it); preferred days and times; a campaign picker in the wizard; 6-week months at 1440 px; filter row wraps | none |
 | Dialog polish | S | **Partly done** | Crossfade and Planner/Brief writer events merged (`2cbcebd`). Left: server tests for step events (unverified); "workflow started" and "finished" notices; browser push (optional); 390 px header fit (tester fixes on 12-03 cover 360–390 px, unverified); a Playwright pass | none |
 | Reviewer LATER items | S | Not started | handover 11-30 item 9: `notifications/list.ts` comment; 4–8 queries per settle; a possible wrong "failed" notice; `WAITING_FOR` mirrored by hand | none |
 
@@ -166,18 +179,18 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 
 | PR | What | Size | Depends on | Status |
 |---|---|---|---|---|
-| PR-0 | Strict approved video for non-Studio Reels (= the 12-04 spec) | M | none | Not started; worktree `sma-reels` has no commits |
-| PR-1 | Exactly the approved pictures; caps when saving | M | none | Not started. Partly covered by 12-03: duplicates refused, `videoUrl` refused outside Reels (`29777e8`). Subset, order and omission still pass. |
-| PR-2 | The approver sees every picture | S/M | PR-1 | Not started |
-| PR-3 | Approval pinned to what was shown; cancel in one transaction | S/M | none | Not started; worktree `sma-approval` has no commits |
-| PR-4 | Pinned Approve; hidden while editing | S | PR-3 | Not started |
-| PR-5 | One source of truth for products | M | none | Not started |
-| PR-6 | Complete date history; date on the approval | M | none | Not started |
-| PR-7 | One date field (web) | M | PR-6, PR-4 | In flight: web branch `date-editor-fix` (7a7a81d, date/time split) plus uncommitted edits, not merged |
-| PR-U | Unsaved-changes bar | M | none | Not started; worktree `sma-unsaved` (`unsaved-bar`) has no commits |
-| PR-8 | `CHANNEL_SPEC` | L | PR-1 | Not started |
-| PR-9 | `PostView` and `PostEditorShell` | L | PR-2, 4, 5, 7, 8 | Replaced (proposed) by the review-drawer plan D1–D7: `2026-12-04-post-review-drawer-plan.md`, draft, 4 owner questions |
-| PR-10 | Manual LinkedIn and X | S/M | PR-8 | Not started |
+| PR-0 | Strict approved video for non-Studio Reels (= the 12-04 spec) | M | none | Done: merge `91fd610` / web `d7af803` (12-03) |
+| PR-1 | Exactly the approved pictures; caps when saving | M | none | Done: merge `bf3b335` / web `b0ce544` (12-04). Pre-deploy checks (a) and (c) on Neon still to run |
+| PR-2 | The approver sees every picture | S/M | PR-1 | Replaced by the review drawer (12-04) |
+| PR-3 | Approval pinned to what was shown; cancel in one transaction | S/M | none | Done: approval pinning, merge `67fc3b1` / web `5545e10` (12-04) |
+| PR-4 | Pinned Approve; hidden while editing | S | PR-3 | Done: with PR-3; typed note kept, web `d34c732` (12-04) |
+| PR-5 | One source of truth for products | M | none | Done: merge `40c6cd1` (12-04). Re-run the products backfill after deploy |
+| PR-6 | Complete date history; date on the approval | M | none | Done: merge `40c6cd1` (12-04) |
+| PR-7 | One date field (web) | M | PR-6, PR-4 | Done: date editor fix web `2f1d735` (12-03), Schedule prefill web `e2c6fe3` (12-04) |
+| PR-U | Unsaved-changes bar | M | none | Done: web `9ff447a` (12-03) |
+| PR-8 | `CHANNEL_SPEC` | L | PR-1 | Done: merge `bf3b335` / web `b0ce544` (12-04). Owner: Instagram hashtag limit 5 or 30 |
+| PR-9 | `PostView` and `PostEditorShell` | L | PR-2, 4, 5, 7, 8 | Replaced by the review drawer D1–D7, merge `4f2a8ba` / web `87d8c01` (12-04) |
+| PR-10 | Manual LinkedIn and X | S/M | PR-8 | Done: merge `bf3b335` / web `b0ce544` (12-04) |
 | PR-11 | Full-page editor | L | PR-9, PR-U | Not started |
 | PR-12 | `MediaManager` | M | PR-11, PR-1 | Not started |
 | PR-13 | Product picker | M | PR-11, PR-5 | Not started |
