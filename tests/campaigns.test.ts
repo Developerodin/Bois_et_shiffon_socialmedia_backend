@@ -19,6 +19,7 @@ vi.mock("@/server/api/brand-route", () => ({
 import { GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/campaigns/route";
 import { DELETE, PATCH } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/campaigns/[campaignId]/route";
 import { PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/campaigns/time-zone/route";
+import { GET as getZone, PUT as putZone } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/time-zone/route";
 import { campaignsById, campaignsForPlanning } from "@/server/catalog/campaigns";
 
 const params = Promise.resolve({ workspaceId: "w1", brandId: "b1", campaignId: "c1" });
@@ -127,6 +128,21 @@ describe("timezone", () => {
     expect(db.brandProfile.upsert.mock.calls[0]![0]).toMatchObject({ where: { brandId: "b1" }, update: { timeZone: "America/Montreal" } });
     expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: ["Europe/Paris", "America/Montreal"] } });
   });
+
+  it("the brand's own time-zone route reads it (brand.read) and sets it as the campaigns one does (commercial.manage)", async () => {
+    perms.set = new Set(APPROVER);
+    expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "Europe/Paris", timeZoneSet: true });
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: null });
+    expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
+    db.brandProfile.findFirst.mockResolvedValue(null);
+    expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
+    expect(await status(putZone(req("PUT", { timeZone: "Asia/Kolkata" }), { params }))).toBe(403);
+    perms.set = new Set(COMMERCIAL_OWNER);
+    const res = await putZone(req("PUT", { timeZone: "Asia/Kolkata" }), { params });
+    expect(await res.json()).toEqual({ timeZone: "Asia/Kolkata", timeZoneSet: true });
+    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: [null, "Asia/Kolkata"] } });
+    expect(await status(putZone(req("PUT", { timeZone: "Mars/Olympus" }), { params }))).toBe(400);
+  });
 });
 
 describe("affected posts and audit", () => {
@@ -161,9 +177,16 @@ describe("affected posts and audit", () => {
   it("GET lists campaigns with their affected posts and the zone", async () => {
     db.contentItem.findMany.mockResolvedValue(posts);
     const body = (await (await GET(req("GET"), { params })).json()) as { timeZone: string; campaigns: { kind: string; starts: string; ends: string; affectedPosts: unknown[] }[] };
-    expect(body.timeZone).toBe("Europe/Paris");
+    expect(body).toMatchObject({ timeZone: "Europe/Paris", timeZoneSet: true });
     expect(body.campaigns[0]).toMatchObject({ kind: "offer", starts: "2026-11-27 08:00", ends: "2026-11-30 20:00" });
     expect(body.campaigns[0]!.affectedPosts).toHaveLength(1);
+  });
+
+  it("GET gives a brand without a zone UTC, flagged unset, and its campaigns' times in UTC", async () => {
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: null });
+    const body = (await (await GET(req("GET"), { params })).json()) as { timeZone: string; timeZoneSet: boolean; campaigns: { starts: string }[] };
+    expect(body).toMatchObject({ timeZone: "UTC", timeZoneSet: false });
+    expect(body.campaigns[0]!.starts).toBe("2026-11-27 07:00");
   });
 
   it("another brand's campaign is a 404", async () => {

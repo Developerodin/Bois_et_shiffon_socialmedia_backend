@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { resolveBrandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { wallTime, zonedInstant } from "@/server/content/offer-checks";
@@ -19,19 +20,11 @@ export const DATE_ACTIONS = ["content.date.set", "content.date.clear", "content.
 export type DateWarning = PostDateWarning;
 export type DateChange = { from: Date | null; to: Date | null; timeZone: string; warnings: DateWarning[]; replayed: boolean };
 
-const validZone = (z: string | null | undefined): z is string => {
-  if (!z) return false;
-  try {
-    new Intl.DateTimeFormat("en", { timeZone: z });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-/** The zone a date is shown and judged in: the brand's, else the person's browser zone, else UTC. */
-export const dateZone = (brandZone: string | null | undefined, clientZone: string | null | undefined) =>
-  validZone(brandZone) ? brandZone : validZone(clientZone) ? clientZone : "UTC";
+/**
+ * The zone a date is shown and judged in: the brand's, else UTC (resolveBrandZone), as every other brand time. The
+ * person's browser zone no longer decides it (2026-12-04): the apps show it beside the brand's.
+ */
+export const dateZone = (brandZone: string | null | undefined) => resolveBrandZone(brandZone).timeZone;
 
 /** The local day `at` falls on in `zone`, as [start, end). A day starting in a DST gap starts at its first real minute. */
 export function dayBounds(at: Date, zone: string): [Date, Date] {
@@ -75,7 +68,6 @@ export async function setPostDate(input: {
   from: Date | null;
   to: Date | null;
   requestId: string;
-  timeZone?: string | null;
   now?: Date;
 }): Promise<DateChange> {
   const now = input.now ?? new Date();
@@ -96,7 +88,7 @@ export async function setPostDate(input: {
     if (!input.perms.has(POST_DATE_PERMISSION[mode])) throw new PublishingError(postDateRefusal(item.status, input.perms)!, 403, "date.forbidden");
     if (!same(item.scheduledFor, input.from)) throw new PublishingError("The date changed meanwhile. Reload the post and try again.", 409, "date.stale");
     const brand = await tx.brandProfile.findFirst({ where: { workspaceId: input.workspaceId, brandId: input.brandId }, select: { timeZone: true } });
-    const timeZone = dateZone(brand?.timeZone, input.timeZone);
+    const timeZone = dateZone(brand?.timeZone);
     if (same(item.scheduledFor, input.to)) return { from: item.scheduledFor, to: item.scheduledFor, timeZone, warnings: [], replayed: false };
 
     let attemptId: string | undefined;

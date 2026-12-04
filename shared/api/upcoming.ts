@@ -1,3 +1,5 @@
+import type { BrandZoneDto } from "../brand-zone";
+
 /** A website task due in the window. */
 export type UpcomingTaskDto = { id: string; title: string; dueOn: string };
 
@@ -10,8 +12,7 @@ export type UpcomingMilestoneDto = { id: string; title: string; dueOn: string; p
  * caller. Milestones: not done, due in the window, of an active project the caller can see. At most 10 of each, soonest
  * first; `count` is the whole window's. A task is only its id, title and due day: the full task opens in the peek.
  */
-export type UpcomingDto = {
-  timeZone: string;
+export type UpcomingDto = BrandZoneDto & {
   from: string;
   to: string;
   website: { count: number; tasks: UpcomingTaskDto[] };

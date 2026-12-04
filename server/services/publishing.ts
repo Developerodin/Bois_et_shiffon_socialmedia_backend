@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { brandZone } from "@/server/brand-zone";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
@@ -1428,7 +1429,7 @@ const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META
 
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, zone] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1437,7 +1438,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
+    brandZone(scope),
   ]);
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
@@ -1506,11 +1507,12 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
     // The planned date's controls: free (set, change, clear), move (scheduled) or final; why this person can't; the
-    // brand's zone (null: the app shows the browser's); every change so far (append-only audit rows).
+    // brand's zone (`timeZone`, UTC when unset; `timeZoneSet`: shared/brand-zone.ts); every change so far (append-only
+    // audit rows).
     date: {
       mode: postDateMode(item.status),
       refusal: postDateRefusal(item.status, perms),
-      timeZone: brandZone,
+      ...zone,
       history: dateEvents.map((e): PostDateChange => {
         const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string };
         return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };

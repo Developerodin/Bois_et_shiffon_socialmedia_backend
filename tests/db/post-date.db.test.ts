@@ -142,6 +142,23 @@ describe("set-date before a post is booked", () => {
     expect(row.actorUserId).toBe(users.editor);
   });
 
+  it("a brand without a zone judges and records dates in UTC (not the browser's), and the post view says it is unset", async () => {
+    as("editor");
+    await prisma.brandProfile.update({ where: { brandId: brand }, data: { timeZone: null } });
+    try {
+      const id = await post("DRAFT_REVIEW");
+      const res = await setDate(id, null, new Date("2031-04-10T09:00:00Z"));
+      expect(res.body.dateChange!.timeZone).toBe("UTC"); // not the browser's Asia/Kolkata
+      const state = (await (await view(new Request("http://x"), params(id))).json()) as { date: { timeZone: string; timeZoneSet: boolean } };
+      expect(state.date).toMatchObject({ timeZone: "UTC", timeZoneSet: false });
+    } finally {
+      await prisma.brandProfile.update({ where: { brandId: brand }, data: { timeZone: "Europe/Paris" } });
+    }
+    const id = await post("DRAFT_REVIEW");
+    const state = (await (await view(new Request("http://x"), params(id))).json()) as { date: { timeZone: string; timeZoneSet: boolean } };
+    expect(state.date).toMatchObject({ timeZone: "Europe/Paris", timeZoneSet: true });
+  });
+
   it("warns, without refusing, when another post on the same channel is planned that day in the brand's zone", async () => {
     as("editor");
     // 23:30 Paris on 12 Mar 2031 is 22:30 UTC.
