@@ -8,7 +8,8 @@ import type { AgentDefinition } from "@/server/agents/types";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { brandKnowledge } from "@/server/content/knowledge";
-import { campaignFacts, isWithdrawn } from "@/server/content/offer-checks";
+import { campaignFacts, isWithdrawn, wallTime } from "@/server/content/offer-checks";
+import { brandTimeZone } from "@/server/data/sources";
 import { RANK_SELECT, rankCandidates } from "@/server/content/product-checks";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductModes } from "@/server/content/workflow-context";
 import { prisma } from "@/server/db/prisma";
@@ -69,7 +70,7 @@ export const briefAgent: AgentDefinition = {
     });
     const now = new Date();
     // The posts' campaigns and their products' names, once per run.
-    const { campaigns, timeZone } = await campaignsById(prisma, brand, items.map((i) => i.campaignId));
+    const [{ campaigns, timeZone }, brandZone] = await Promise.all([campaignsById(prisma, brand, items.map((i) => i.campaignId)), brandTimeZone(brand)]);
     const live = [...campaigns.values()].filter((c) => !isWithdrawn(c));
     // The campaigns' products (for names) and the posts' own linked products, in one read.
     const linked = new Map((await linkedProducts(prisma, brand, [...live.flatMap((c) => c.productIds), ...items.flatMap((i) => i.productIds)])).map((l) => [l.id, l]));
@@ -117,7 +118,7 @@ export const briefAgent: AgentDefinition = {
         schemaName: "content_brief",
         system: BRIEF_SYSTEM,
         // Brand knowledge first: shared by every post in this run, so it can be billed at the cached rate.
-        prompt: `Brand: ${brand.displayName}\n\nBrand knowledge:\n${knowledge.text}\n\n---\nThe post to brief\nPost: ${item.title}\nChannel: ${item.channel}\nPillar: ${item.pillar ?? "-"}\nDate: ${item.scheduledFor?.toISOString().slice(0, 10) ?? "unscheduled"}\nAngle: ${String(prior.angle ?? "")}\nIdea: ${idea}\n${productLine}${facts}`,
+        prompt: `Brand: ${brand.displayName}\n\nBrand knowledge:\n${knowledge.text}\n\n---\nThe post to brief\nPost: ${item.title}\nChannel: ${item.channel}\nPillar: ${item.pillar ?? "-"}\nDate: ${item.scheduledFor ? `${wallTime(item.scheduledFor, brandZone)} (${brandZone})` : "unscheduled"}\nAngle: ${String(prior.angle ?? "")}\nIdea: ${idea}\n${productLine}${facts}`,
         mock: {
           goal: "saves",
           audience: "Couples aménageant leur salon ou salle à manger, sensibles au bois massif",

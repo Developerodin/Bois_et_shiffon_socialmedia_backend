@@ -7,11 +7,12 @@ import type { AgentDefinition } from "@/server/agents/types";
 import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { nextSlot, takenKey } from "@/server/content/calendar";
+import { notifyDisconnected } from "@/server/content/disconnected";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
-import { wallTime } from "@/server/content/offer-checks";
+import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
 import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
-import { notifyDisconnected } from "@/server/content/disconnected";
+import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
@@ -78,14 +79,15 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const { brand } = ctx;
     const scope = { workspaceId: brand.workspaceId, brandId: brand.brandId };
     const now = new Date();
+    // Days and the 09:00 slots are the brand's (its zone, else UTC): a workflow's start day begins at brand-local midnight.
+    const timeZone = await brandTimeZone(scope);
     // Tomorrow (a campaign over before then gets no posts and costs no AI), or a workflow's later start; 30 days on.
     const schedule = wf?.input.schedule;
-    const from = new Date(Math.max(now.getTime() + DAY, schedule ? Date.parse(`${schedule.from}T00:00:00Z`) : 0));
+    const from = new Date(Math.max(now.getTime() + DAY, schedule ? dayStart(schedule.from, timeZone).getTime() : 0));
     const end = new Date(from.getTime() + 29 * DAY);
     // Step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
     await ctx.log("INFO", "Checking campaigns and priorities");
     const planning = await campaignsForPlanning(prisma, scope, from, end);
-    const { timeZone } = planning;
     // A workflow plans its own campaign's needs, or none: the brand's other campaigns are the plain Planner's.
     const campaigns = wf ? planning.campaigns.filter((c) => c.id === wf.input.campaignId) : planning.campaigns;
     // Needs: 2 minus the live posts dated from now to `end` (past and undated posts don't count).
@@ -203,7 +205,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       where: { brandId: brand.brandId, scheduledFor: { not: null }, status: { notIn: ["CANCELLED", "REJECTED"] } },
       select: { channel: true, scheduledFor: true },
     });
-    const taken = new Set(existing.map((e) => takenKey(e.channel, e.scheduledFor!)));
+    const taken = new Set(existing.map((e) => takenKey(e.channel, e.scheduledFor!, timeZone)));
     // A retried run (cut off after creating some posts) must not plan the same idea twice. Cancelled posts don't count:
     // a cancelled workflow gives back the ideas it planned with nothing written (reopenIdeas), to plan again.
     // In a workflow, its own earlier attempt's posts block only their own variant (idea, channel, account), so a retry
@@ -240,15 +242,15 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       // A campaign's posts (a standing priority's too) go no earlier than its start.
       const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime())) : from;
       let when = campaign?.endsAt
-        ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())))
-        : nextSlot(channel, start, taken);
+        ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone)
+        : nextSlot(channel, start, taken, 30, undefined, timeZone);
       if (campaign && !when) {
         // An undated campaign post is AI spent on a post nobody scheduled: drop it, its need goes back (an idea's
         // post stays, unlinked, on today's path).
         await ctx.log("WARN", `No free slot for ${campaign.name}`);
         campaign = undefined;
         if (!p.opportunityId) continue;
-        when = nextSlot(channel, from, taken);
+        when = nextSlot(channel, from, taken, 30, undefined, timeZone);
       }
       if (campaign) needs.set(campaign.id, needs.get(campaign.id)! - 1);
       if (!when) unscheduled++;
@@ -277,7 +279,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
       planned++;
       if (p.opportunityId) ideasPlanned.add(p.opportunityId);
-      await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${when.toISOString().slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: item.id });
+      await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${wallTime(when, timeZone).slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: item.id });
     }
     // A run limited to some channels, or by a workflow's posts per destination, marks only the ideas it planned a post
     // for, or an earlier (retried) run did: the others stay to plan another time.

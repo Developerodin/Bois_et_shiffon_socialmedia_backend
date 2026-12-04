@@ -37,3 +37,4 @@ export * from "./seo-url";
 export * from "./ideas";
 export * from "./publish-refusal";
 export * from "./post-date";
+export * from "./brand-zone";

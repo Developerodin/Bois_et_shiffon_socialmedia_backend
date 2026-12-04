@@ -3,6 +3,8 @@ import type { IntegrationConnection, IntegrationProvider, Prisma } from "@prisma
 import { requireBrandAccess } from "@/server/auth/access";
 import { requirePermission } from "@/server/auth/permissions";
 import { hashToken, newToken } from "@/server/auth/tokens";
+import { brandZone } from "@/server/brand-zone";
+import { wallTime } from "@/server/content/offer-checks";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, ProviderError, providerConfig, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
@@ -93,11 +95,12 @@ export async function refreshExpiringTokens() {
   const noRefresh = (Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => PROVIDERS[p].noRefresh);
   const ending = await prisma.integrationConnection.findMany({
     where: { status: "ACTIVE", provider: { in: noRefresh }, tokenExpiresAt: { gt: new Date(now), lt: new Date(now + WARN_AHEAD_MS) } },
-    select: { id: true, provider: true, tokenExpiresAt: true },
+    select: { id: true, workspaceId: true, brandId: true, provider: true, tokenExpiresAt: true },
   });
   for (const c of ending) {
-    // Fixed text: the label and a UTC date, nothing from the provider.
-    const lastError = `Reconnect ${PROVIDERS[c.provider as OAuthProvider].label} before ${c.tokenExpiresAt!.toISOString().slice(0, 10)}.`;
+    // Fixed text: the label and the brand-local day (UTC when the brand has no zone), nothing from the provider.
+    const day = wallTime(c.tokenExpiresAt!, (await brandZone(c)).timeZone).slice(0, 10);
+    const lastError = `Reconnect ${PROVIDERS[c.provider as OAuthProvider].label} before ${day}.`;
     await prisma.integrationConnection.updateMany({ where: { id: c.id, status: "ACTIVE" }, data: { lastError } });
   }
 }

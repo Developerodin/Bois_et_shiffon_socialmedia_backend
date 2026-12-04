@@ -7,7 +7,7 @@ import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { enqueueJob, type Lease } from "@/server/jobs/queue";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { DEFAULT_TIME_ZONE } from "@/server/catalog/campaigns";
+import { brandZone } from "@/server/brand-zone";
 
 /**
  * Data sources (docs/superpowers/plans/2026-11-23-phase-2-data.md, "Sync rules"). One job type, `data.sync`, fills a
@@ -567,8 +567,7 @@ export async function liveSources(scope: { workspaceId: string; brandId: string 
   return { externalIds: on.map((s) => s.externalId), syncedThrough, offCount: all.length - on.length };
 }
 
-/** The brand's own zone (BrandProfile.timeZone, else the default), for days we bucket ourselves. */
+/** The brand's own zone (BrandProfile.timeZone, else the default: brandZone), for days we bucket ourselves. */
 export async function brandTimeZone(scope: { workspaceId: string; brandId: string }) {
-  const profile = await prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } });
-  return profile?.timeZone ?? DEFAULT_TIME_ZONE;
+  return (await brandZone(scope)).timeZone;
 }

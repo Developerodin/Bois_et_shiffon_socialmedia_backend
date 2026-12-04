@@ -7,6 +7,7 @@ const db = vi.hoisted(() => {
     publicationAttempt: { findMany: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     contentItem: { updateMany: vi.fn(async () => ({ count: 1 })) },
     auditEvent: { create: vi.fn(async () => ({})) },
+    brandProfile: { findFirst: vi.fn<(args?: unknown) => Promise<unknown>>(async () => null) },
   };
   return d;
 });
@@ -97,18 +98,21 @@ describe("no-refresh tokens (Meta Ads)", () => {
   });
 
   it("7-day warning: a fixed 'Reconnect Meta Ads before <date>' note, status left ACTIVE", async () => {
-    const at = new Date(Date.now() + 5 * DAY);
-    db.integrationConnection.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "c9", provider: "META_ADS", tokenExpiresAt: at }]);
+    // 20:00 UTC on the 9th is already the 10th in Kolkata: the note names the brand's day.
+    const at = new Date("2030-01-09T20:00:00Z");
+    db.brandProfile.findFirst.mockResolvedValueOnce({ timeZone: "Asia/Kolkata" });
+    db.integrationConnection.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: "c9", workspaceId: "w1", brandId: "b1", provider: "META_ADS", tokenExpiresAt: at }]);
     await refreshExpiringTokens();
     expect(db.integrationConnection.findMany).toHaveBeenLastCalledWith({
       where: { status: "ACTIVE", provider: { in: ["META_ADS"] }, tokenExpiresAt: { gt: expect.any(Date), lt: expect.any(Date) } },
-      select: { id: true, provider: true, tokenExpiresAt: true },
+      select: { id: true, workspaceId: true, brandId: true, provider: true, tokenExpiresAt: true },
     });
+    expect(db.brandProfile.findFirst.mock.calls[0]![0]).toMatchObject({ where: { workspaceId: "w1", brandId: "b1" } });
     const { lt } = (db.integrationConnection.findMany.mock.calls[1] as unknown as [{ where: { tokenExpiresAt: { lt: Date } } }])[0].where.tokenExpiresAt;
     expect(Math.round((lt.getTime() - Date.now()) / DAY)).toBe(7);
     expect(db.integrationConnection.updateMany).toHaveBeenCalledWith({
       where: { id: "c9", status: "ACTIVE" },
-      data: { lastError: `Reconnect Meta Ads before ${at.toISOString().slice(0, 10)}.` },
+      data: { lastError: "Reconnect Meta Ads before 2030-01-10." },
     });
   });
 });

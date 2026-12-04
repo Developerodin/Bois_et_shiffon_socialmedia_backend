@@ -1,4 +1,5 @@
 import type { DateRange, PostChannel, PostInsightDto } from "@/shared";
+import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 
 /** The longest `?from&to` insights/posts accepts. */
@@ -18,8 +19,10 @@ type Row = {
  * ponytail: a story still PARTIAL (some frames never posted) has no publishedAt, so it isn't listed.
  */
 export async function postsWithMetrics(scope: { workspaceId: string; brandId: string }, range: DateRange, now = new Date(), opts: { stories?: boolean } = {}): Promise<PostInsightDto[]> {
+  // The zone as a value (resolveBrandZone), so an invalid stored zone reads as UTC here as in the JS.
+  const { timeZone } = await brandZone(scope);
   const rows = await prisma.$queryRaw<Row[]>`
-    WITH bp AS (SELECT COALESCE((SELECT "timeZone" FROM "BrandProfile" WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} LIMIT 1), 'UTC') AS tz)
+    WITH bp AS (SELECT ${timeZone}::text AS tz)
     SELECT a.id AS "attemptId", a."contentItemId", c.title, c.channel::text AS channel, a."publishedAt",
       (a."publishedAt" < (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC') - interval '30 days' OR (c.channel = 'INSTAGRAM_STORY' AND m."readAt" IS NOT NULL)) AS final,
       m."readAt", m.views, m.reach, m.likes, m.comments, m.shares, m.saves, m.interactions, m.navigation

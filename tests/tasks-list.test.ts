@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   workspaceMember: { findMany: vi.fn() },
   brandMember: { findMany: vi.fn() },
   role: { findMany: vi.fn() },
+  brandProfile: { findFirst: vi.fn(async () => null) },
   $queryRaw: vi.fn(),
 }));
 const m = vi.hoisted(() => ({ people: vi.fn(), authorize: vi.fn() }));
@@ -17,6 +18,7 @@ vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize })
 import type { Prisma } from "@prisma/client";
 import { decodeCursor, encodeCursor, listSql, listTasks, todayTasks } from "@/server/tasks/list";
 import { taskViewer } from "@/server/tasks/access";
+import { zoneToday } from "@/server/data/sources";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { GET as tasksGet } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/tasks/route";
 
@@ -66,30 +68,31 @@ describe("cursor", () => {
 describe("listSql", () => {
   it("listSql uses the open-status literal", () => {
     for (const view of ["mine", "approvals", "due-today", "overdue", "blocked", "open"] as const) {
-      const sql = listSql(v, { view }, NOW);
+      const sql = listSql(v, { view }, NOW, "UTC");
       expect(text(sql)).toContain(`t.status IN ('TODO','IN_PROGRESS','IN_REVIEW')`);
       expect(sql.values).not.toContain("TODO");
       expect(text(sql)).toMatch(/ORDER BY COALESCE\(t\."dueOn", 'infinity'::date\), t\.id LIMIT \?$/);
       expect(sql.values.at(-1)).toBe(51);
     }
-    const done = text(listSql(v, { view: "done" }, NOW));
+    const done = text(listSql(v, { view: "done" }, NOW, "UTC"));
     expect(done).not.toContain("t.status IN");
     expect(done).toContain(`t.status = 'DONE'`);
     expect(done).toMatch(/ORDER BY t\."completedAt" DESC, t\.id LIMIT \?$/);
   });
 
   it("due-today compares the indexed due expression with the brand-local day", () => {
-    const sql = text(listSql(v, { view: "due-today" }, NOW));
-    expect(sql).toContain(`COALESCE(t."dueOn", 'infinity'::date) = (SELECT (?::timestamptz AT TIME ZONE COALESCE(bp."timeZone", ?))::date FROM "Brand" b`);
+    const sql = listSql(v, { view: "due-today" }, NOW, "Pacific/Kiritimati");
+    expect(text(sql)).toContain(`COALESCE(t."dueOn", 'infinity'::date) = ?::date`);
+    expect(sql.values).toContain(zoneToday("Pacific/Kiritimati", NOW));
   });
 
   it("mine: yours, or your role's (ownedBySql)", () => {
-    const sql = listSql(v, { view: "mine" }, NOW);
+    const sql = listSql(v, { view: "mine" }, NOW, "UTC");
     expect(text(sql)).toContain(`t."ownerRoleId" IS NOT NULL AND EXISTS (SELECT 1 FROM "BrandMember" bm`);
   });
 
   it("filters and the keyset sit in the query as parameters", () => {
-    const sql = listSql(v, { view: "mine", area: "WEBSITE", workProjectId: "p1", ownerId: "u2", cursor: encodeCursor("mine", { due: "2026-11-30", id: "t9" }) }, NOW);
+    const sql = listSql(v, { view: "mine", area: "WEBSITE", workProjectId: "p1", ownerId: "u2", cursor: encodeCursor("mine", { due: "2026-11-30", id: "t9" }) }, NOW, "UTC");
     expect(text(sql)).toContain(`= ANY(t.areas)`);
     expect(text(sql)).toContain(`(COALESCE(t."dueOn", 'infinity'::date), t.id) > (`);
     expect(sql.values).toEqual(expect.arrayContaining(["w1", "b1", "u1", "WEBSITE", "p1", "u2", "2026-11-30", "t9"]));
@@ -97,7 +100,7 @@ describe("listSql", () => {
 
   it("a due range filters on the indexed due expression and reads 200 a page", () => {
     for (const view of ["open", "done"] as const) {
-      const sql = listSql(v, { view, dueFrom: "2026-10-27", dueTo: "2026-12-07" }, NOW);
+      const sql = listSql(v, { view, dueFrom: "2026-10-27", dueTo: "2026-12-07" }, NOW, "UTC");
       expect(text(sql)).toContain(`COALESCE(t."dueOn", 'infinity'::date) >= ?::date AND COALESCE(t."dueOn", 'infinity'::date) <= ?::date`);
       expect(text(sql)).not.toContain(`t."dueOn" BETWEEN`);
       expect(sql.values).toEqual(expect.arrayContaining(["2026-10-27", "2026-12-07"]));
@@ -178,8 +181,8 @@ describe("todayTasks", () => {
     const [counts, rows] = db.$queryRaw.mock.calls.map((c) => c[0] as Prisma.Sql);
     for (const sql of [counts!, rows!]) {
       expect(text(sql)).toContain(`t.status IN ('TODO','IN_PROGRESS','IN_REVIEW')`);
-      expect(text(sql)).toContain(`LEFT JOIN "BrandProfile" bp`);
-      expect(sql.values).toEqual(expect.arrayContaining(["UTC", NOW.toISOString()]));
+      expect(text(sql)).toContain(`<= ?::date`); // the brand's day, resolved in JS (brandZone)
+      expect(sql.values).toContain("2026-11-23");
     }
     expect(text(rows!).match(/UNION ALL/g)).toHaveLength(2);
   });

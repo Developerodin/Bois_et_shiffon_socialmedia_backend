@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { brandZone, zonedText } from "@/server/brand-zone";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
@@ -1145,8 +1146,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     if (room < todo.length) {
       // A rolling 24 h window, and Instagram doesn't say when each use drops out: after one full window there is room.
-      const after = new Date(Date.now() + duration * 1000).toISOString().slice(0, 16).replace("T", " ");
-      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after} UTC.`, "APPROVED", "story.dailyLimit");
+      // In the brand's zone, named (UTC when it has none), as the apps show every brand time.
+      const after = zonedText(new Date(Date.now() + duration * 1000), (await brandZone(a)).timeZone);
+      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after}.`, "APPROVED", "story.dailyLimit");
       return;
     }
     const save = async (next: FrameProgress) => {
@@ -1471,7 +1473,7 @@ const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META
 
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone, autoFailed] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, zone, autoFailed] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1480,7 +1482,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
+    brandZone(scope),
     // Auto-publish's latest refusal (automations.ts autoPublishFailed).
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
   ]);
@@ -1556,11 +1558,12 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
     // The planned date's controls: free (set, change, clear), move (scheduled) or final; why this person can't; the
-    // brand's zone (null: the app shows the browser's); every change so far (append-only audit rows).
+    // brand's zone (`timeZone`, UTC when unset; `timeZoneSet`: shared/brand-zone.ts); every change so far (append-only
+    // audit rows).
     date: {
       mode: postDateMode(item.status),
       refusal: postDateRefusal(item.status, perms),
-      timeZone: brandZone,
+      ...zone,
       history: dateEvents.map((e): PostDateChange => {
         const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string };
         return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
