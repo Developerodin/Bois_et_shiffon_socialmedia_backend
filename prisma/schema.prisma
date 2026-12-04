@@ -1536,6 +1536,8 @@ enum NotificationKind {
   WORKFLOW
   /// an approved or scheduled post's date changed (Notification.data { itemId, from, to, timeZone, op }); added in 20261203100000, unused there
   POST_DATE
+  /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204100100, unused there
+  CHANNEL_DISCONNECTED
 }
 
 enum TaskAttachmentRole {
