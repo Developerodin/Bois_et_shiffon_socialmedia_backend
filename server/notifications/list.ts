@@ -180,12 +180,24 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
   return { provider: d.provider, count: typeof d.count === "number" ? d.count : 0 };
 }
 
-/** Unread notifications, counted up to 100. */
+/**
+ * Unread notifications, counted up to 100. One workflow's unread notices (its "started" and later "ready for review")
+ * are one line in the bell, so they count once: only the newest is counted. Every other kind counts one per notice,
+ * also CHANNEL_DISCONNECTED and PUBLISH_PROBLEM, whose bell rows count distinct networks and posts instead.
+ * Per row (no DISTINCT), so LIMIT 100 still stops the scan. The newer notice needs no visibility check of its own:
+ * a workflow's notices share its brand, so they are visible or hidden together. The same grouping lives in
+ * listNotifications (the groups) and the web bell's header count (noticesIn): change the three together.
+ */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
     SELECT count(*)::int AS count FROM (
       SELECT 1 FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
-      WHERE ${await notificationWhereSql(userId, workspaceId)} LIMIT 100) x`);
+      WHERE ${await notificationWhereSql(userId, workspaceId)}
+        AND NOT (n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND EXISTS (
+          SELECT 1 FROM "Notification" m
+          WHERE m."userId" = n."userId" AND m."workspaceId" = n."workspaceId" AND m."workflowId" = n."workflowId"
+            AND m."readAt" IS NULL AND (m."createdAt", m.id) > (n."createdAt", n.id)))
+      LIMIT 100) x`);
   return row?.count ?? 0;
 }
 

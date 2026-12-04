@@ -211,6 +211,12 @@ describe("a removed picture takes its slide note with it", () => {
     expect((await removeKeeping(id, [key(2)], ["One", "Two"])).status).toBe(200);
     expect((await latestBody(id)).slides).toEqual(["One", "Two"]);
   });
+
+  it("a carousel's save keeps a blank note between others, so the later notes stay on their pictures", async () => {
+    const { id } = await carousel([key(1), key(2), key(3)], ["One", "Two", "Three"]);
+    expect((await removeKeeping(id, [key(1), key(2), key(3)], ["One", " ", "Three", "", ""])).status).toBe(200);
+    expect((await latestBody(id)).slides).toEqual(["One", "", "Three"]);
+  });
 });
 
 describe("the posted text on the post view", () => {

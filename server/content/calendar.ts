@@ -29,31 +29,43 @@ const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_40
 /**
  * Next free day for `channel` on/after `from`'s day, within `horizonDays`, as brand-local days in `timeZone` (the
  * cadence weekday and the taken day are the brand's): the slot is 09:00 brand-local. Null if none.
- * `until` (a dated campaign's window): any weekday, the slot is the later of 09:00 and `from`, and before `until`.
- * `prefs`: the brand's preferred days (instead of the channel's) and time (instead of 09:00), both brand-local.
+ * `until` (a dated campaign's window): searched to `until` (a year at most) instead of `horizonDays`; any weekday, the
+ * slot is the later of 09:00 and `from`, and before `until`.
+ * `prefs`: the brand's preferred days (instead of the channel's) and time (instead of 09:00), both brand-local. With
+ * `until` too (owner-visible change, 2026-12-04: campaign posts used to take any weekday), a first pass takes only the
+ * preferred days at the preferred time, at or after `from`; the any-weekday pass above runs only when that finds
+ * nothing: no preferred day falls in the window, or every one is taken. Each call starts from `from`, so a post dated
+ * by that fallback can land before one dated earlier on a preferred day (the planner dates posts one by one).
  */
 export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>, horizonDays = 30, until?: Date, timeZone = "UTC", prefs: PostingSlots | null = null): Date | null {
-  let day = dayKey(from, timeZone);
   const usual = WEEKDAYS_BY_CHANNEL[channel];
   const weekdays = prefs && usual.length ? prefs.days : usual;
   const time = prefs?.time ?? DEFAULT_POSTING_TIME;
-  for (let i = 0; i <= horizonDays; i++, day = nextDay(day)) {
-    // The weekday of a calendar day doesn't depend on the zone: read it from the day itself.
-    if (!until && !weekdays.includes(new Date(`${day}T00:00:00Z`).getUTCDay())) continue;
-    // A preferred time can fall in a clock change's gap on one day (02:30 on a spring-forward night): that day is skipped.
-    let at: Date;
-    try {
-      at = zonedInstant(`${day}T${time}`, timeZone);
-    } catch (e) {
-      if (e instanceof WallTimeError) continue;
-      throw e;
+  const days = until ? Math.min(366, Math.ceil((until.getTime() - from.getTime()) / 86_400_000) + 1) : horizonDays;
+  // strictDays: only `weekdays`. Without `until` that is the cadence; with it, the preferred days' first pass.
+  const passes = !until ? [true] : prefs && usual.length ? [true, false] : [false];
+  for (const strictDays of passes) {
+    let day = dayKey(from, timeZone);
+    for (let i = 0; i <= days; i++, day = nextDay(day)) {
+      // The weekday of a calendar day doesn't depend on the zone: read it from the day itself.
+      if (strictDays && !weekdays.includes(new Date(`${day}T00:00:00Z`).getUTCDay())) continue;
+      // A preferred time can fall in a clock change's gap on one day (02:30 on a spring-forward night): that day is skipped.
+      let at: Date;
+      try {
+        at = zonedInstant(`${day}T${time}`, timeZone);
+      } catch (e) {
+        if (e instanceof WallTimeError) continue;
+        throw e;
+      }
+      // A campaign's preferred pass keeps the preferred time exactly, so a day whose time is past `from` is skipped.
+      if (until && strictDays && at < from) continue;
+      const slot = new Date(Math.max(at.getTime(), until ? from.getTime() : 0));
+      if (until && slot >= until) break;
+      const key = `${channel}:${day}`;
+      if (taken.has(key)) continue;
+      taken.add(key);
+      return slot;
     }
-    const slot = new Date(Math.max(at.getTime(), until ? from.getTime() : 0));
-    if (until && slot >= until) return null;
-    const key = `${channel}:${day}`;
-    if (taken.has(key)) continue;
-    taken.add(key);
-    return slot;
   }
   return null;
 }
