@@ -377,6 +377,28 @@ describe("the schedule", () => {
     expect((await post(request({ targets: many, schedule: { from: day(1), postsPerDestination: 8 } }))).status).toBe(422);
   });
 
+  it("checks the start day against the brand's today, not UTC's", async () => {
+    // A zone whose day differs from UTC's right now: Pago Pago (UTC-11) is still on yesterday before 11:00 UTC,
+    // Kiritimati (UTC+14) is already on tomorrow from 10:00 UTC.
+    const early = new Date().getUTCHours() < 10;
+    const timeZone = early ? "Pacific/Pago_Pago" : "Pacific/Kiritimati";
+    const brandToday = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
+    const utcToday = new Date().toISOString().slice(0, 10);
+    expect(brandToday).not.toBe(utcToday);
+    await prisma.brandProfile.upsert({ where: { brandId: brand }, create: { workspaceId: ws, brandId: brand, timeZone }, update: { timeZone } });
+    try {
+      if (early) {
+        // The brand's today is UTC's yesterday: a plan starting on it is accepted.
+        expect((await post(request({ productMode: "none", schedule: { from: brandToday, postsPerDestination: 1 } }))).status).not.toBe(422);
+      } else {
+        // UTC's today is the brand's yesterday: refused.
+        expect((await post(request({ productMode: "none", schedule: { from: utcToday, postsPerDestination: 1 } }))).status).toBe(422);
+      }
+    } finally {
+      await prisma.brandProfile.update({ where: { brandId: brand }, data: { timeZone: null } });
+    }
+  });
+
   it("plans from the chosen day and at most N posts per destination (one account's formats count together)", async () => {
     const from = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
     const targets = [{ channel: "INSTAGRAM_POST", connectionId: ig }, { channel: "INSTAGRAM_CAROUSEL", connectionId: ig }];
