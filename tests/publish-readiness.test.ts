@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publishReadiness, REFUSE, type ReadinessFacts } from "@/server/services/publish-readiness";
+import { publishReadiness, REFUSE, withBoards, type ReadinessFacts } from "@/server/services/publish-readiness";
 
 const carousel: ReadinessFacts = {
   status: "APPROVED", provider: "INSTAGRAM", providerName: "Instagram", hasDraft: true, approvalValid: true,
@@ -52,5 +52,15 @@ describe("publishReadiness", () => {
     expect(codes({ story: true, framesReady: true })).toEqual([]);
     expect(codes({ youtube: true, hasVideo: false })).toEqual(["youtube"]);
     expect(publishReadiness({ ...carousel, youtube: true, hasVideo: true, youtubeProblem: "Add a title" }).blockers[0].message).toBe("Add a title");
+  });
+});
+
+describe("withBoards", () => {
+  const ready = { ready: true, blockers: [] };
+  it("blocks a Pin only when every account's boards were read and none has any", () => {
+    expect(withBoards(ready, { a: [], b: [] })).toEqual({ ready: false, blockers: [{ code: "noBoard", message: REFUSE.noBoards, action: null }] });
+    expect(withBoards(ready, { a: [], b: [{ id: "1" }] })).toBe(ready);
+    expect(withBoards(ready, { a: [], b: null })).toBe(ready);
+    expect(withBoards(ready, {})).toBe(ready);
   });
 });

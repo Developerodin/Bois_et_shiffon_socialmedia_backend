@@ -8,7 +8,12 @@
  * status or version change, not continuously) can never publish anything.
  */
 
-/** Scheduling's refusals that readiness reports too: one wording for both. */
+/**
+ * Scheduling's refusals that readiness reports too: one wording for both. Two blockers have no scheduling twin, because
+ * scheduling never meets their case: "connect" (no active account at all; scheduling refuses a chosen account that
+ * isn't connected, "Choose a connected account for this channel") and "noBoard" (every Pinterest account answered with
+ * no boards; scheduling refuses a missing board choice, REFUSE.chooseBoard).
+ */
 export const REFUSE = {
   published: "Already published",
   scheduled: "Already scheduled. Cancel it first to change the time or account.",
@@ -21,6 +26,9 @@ export const REFUSE = {
   reelNoVideo: "This reel has no video yet",
   reelVideoUnknown: "This reel's video isn't a checked upload of this brand. Add the video again as a new draft.",
   youtubeNoVideo: "This post has no video",
+  youtubeNoSettings: "This post has no YouTube settings. Edit it first.",
+  chooseBoard: "Choose a board",
+  noBoards: "This Pinterest account has no boards. Make one on Pinterest first.",
   textOver: (limit: number) => `The text is over this channel's ${limit}-character limit`,
   framesNotReady: "Every frame needs its finished picture or clip before the story can go out. Nothing was posted.",
 } as const;
@@ -28,7 +36,7 @@ export const REFUSE = {
 export type ReadinessAction = "addPicture" | "removePicture" | "connect" | "chooseVideo" | "shorten" | "approve" | null;
 export type ReadinessCode =
   | "published" | "scheduled" | "approval" | "manual" | "product" | "connect" | "story" | "youtube"
-  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver";
+  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "noBoard";
 export type Blocker = { code: ReadinessCode; message: string; action: ReadinessAction };
 export type Readiness = { ready: boolean; blockers: Blocker[] };
 
@@ -88,4 +96,15 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     if (f.textLimit && f.textLength > f.textLimit) add("textOver", REFUSE.textOver(f.textLimit), "shorten");
   }
   return { ready: blockers.length === 0, blockers };
+}
+
+/**
+ * A Pin's board: chosen in the publish form, so readiness doesn't ask for one; but when every connected account's
+ * boards were read and none has any, nothing can be chosen and the Pin can't go out. A board list that couldn't be read
+ * (null) says nothing either way. The route adds this after reading the boards (releaseState doesn't call Pinterest).
+ */
+export function withBoards(r: Readiness, boards: Record<string, readonly unknown[] | null>): Readiness {
+  const lists = Object.values(boards);
+  if (!lists.length || lists.some((l) => l === null || l.length > 0)) return r;
+  return { ready: false, blockers: [...r.blockers, { code: "noBoard", message: REFUSE.noBoards, action: null }] };
 }

@@ -790,7 +790,7 @@ export async function schedulePublication(input: {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
       const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
       if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
-      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : "This post has no YouTube settings. Edit it first.";
+      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : REFUSE.youtubeNoSettings;
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
       target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
@@ -821,7 +821,7 @@ export async function schedulePublication(input: {
       if (req.needsVideo && !videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
       if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError(REFUSE.reelVideoUnknown, 400, "reel.videoUnknown");
       const imageUrl = links[0] ?? null;
-      if (req.needsBoard && !input.boardId) throw new PublishingError("Choose a board", 400);
+      if (req.needsBoard && !input.boardId) throw new PublishingError(REFUSE.chooseBoard, 400);
       const limit = TEXT_LIMIT[item.channel];
       if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(REFUSE.textOver(limit), 400);
       target = { boardId: input.boardId ?? null, imageUrl, media, links: links as string[], videoUrl: null, videoKey } satisfies Target;
@@ -1524,14 +1524,14 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     youtube: item.channel === "YOUTUBE_VIDEO",
     story: item.channel === "INSTAGRAM_STORY",
     photoKeys: (Array.isArray(body.photoKeys) ? body.photoKeys : []).filter((k): k is string => typeof k === "string" && ownMediaKey(scope, k)),
-    hasVideo: item.channel === "YOUTUBE_VIDEO" ? videoKey !== null && ownVideoKey(scope, videoKey) : videoKey !== null,
+    hasVideo: item.channel === "YOUTUBE_VIDEO" ? !!videoKey && ownVideoKey(scope, videoKey) : !!videoKey,
     videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
     refusingIssues: productIssues.filter((i) => i.refuses),
     activeAccounts: accounts.length,
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postText(body).length : 0,
     textLimit: TEXT_LIMIT[item.channel],
-    youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : "This post has no YouTube settings. Edit it first.") : null,
+    youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : REFUSE.youtubeNoSettings) : null,
   });
   // The post's products for the drawer's product cards (up to 10, owner Q9): the rows the gate already read while gated,
   // else one linkedProducts read. A product gone from the catalogue comes back as gone (no row), never dropped.
