@@ -2828,3 +2828,26 @@ Request changes and Reject don't need it. The web change to copy is `components/
 - Should the started notice go to everyone who can run agents? Built: yes.
 - Should the full-page editor return to the Overview when it was opened there? It always goes to the Calendar.
 - Should the Quality check warn when a carousel has too few pictures?
+
+### Late afternoon 2026-12-04 (updated ~17:00 IST): in progress
+
+**Combined review of the afternoon's merges:** no blockers, nothing to revert. Three Medium findings, being fixed on branch `pm-review-fixes` (worktrees `backups/sma-pmfix/`):
+- **M1:** on the full-page editor, removing a picture and then moving one leaves carousel notes on the wrong pictures.
+- **M2:** opening alt text in the drawer unmounts the approval and publish forms, so a typed note is lost. The owner's rule stays (Approve is hidden while alt text is open); the forms will be hidden instead of unmounted.
+- **M3:** dated campaign posts ignore the preferred posting days and time (`nextSlot` with `until`).
+
+The same branch also fixes:
+- **L1:** blank carousel notes collapse on save.
+- **L2:** alt text and the draft editor can be open together.
+- **L3:** cancelled posts are offered for the full page.
+- **L4:** the bell badge counts a workflow's two notices as 2.
+
+L5 is left: the full page always returns to the Calendar.
+
+**Scout ideas redesign (owner brief 2026-12-04 ~16:50):** an idea pipeline instead of an endless list, with success measured by ideas that become published posts. Four phases, three agents in parallel, each on its own branch:
+- `scout-ideas` (`backups/sma-scout/`): the plan `docs/superpowers/plans/2026-12-04-scout-ideas.md`, with its four-lens review, and **Phase 1 web UI**: compact cards, an expandable "why", product identity, sorting by explainable signals with no scores, tabs and counts, filters and search, bulk actions, keyboard shortcuts, cursor pagination.
+- `scout-lifecycle` (`backups/sma-scout-life/`), **Phase 2 server**: states NEW, SHORTLISTED, SNOOZED, PLANNED, DISMISSED, EXPIRED and NEEDS_REFRESH; snooze, expiry and dismissal records; a migration for the ~130 existing ideas; the idea API; an expiry sweep. It owns the idea schema and migrations.
+- `scout-smart` (`backups/sma-scout-smart/`), **Phase 3 server**: duplicate detection against open, shortlisted, snoozed, dismissed, planned and published content and campaigns; product, theme and channel coverage; a run summary; Scout prompt changes. It writes no migrations and asks the lifecycle agent for any fields it needs.
+- Phase 4 (scale) follows. None of this is finished today; it carries on 12-05.
+
+**Browser check of the afternoon's work:** still running, in `backups/browser-pm1204/`.
