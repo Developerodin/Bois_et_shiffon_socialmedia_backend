@@ -2859,3 +2859,16 @@ L5 is left: the full page always returns to the Calendar.
 - **Motion:** expand 220–260 ms, collapse 180–220 ms, content fading with a 5–8 px move, a reduced-motion fallback. Only the panel animates; the calendar reflows.
 - **Behaviour:** accessible (aria-expanded and aria-controls; the hidden body is inert); polling doesn't collapse or remount the panel.
 - **Kept:** the strip stays hidden in Month under 800 px tall.
+
+**Browser check of the afternoon's merges: all 4 items pass** (local stack, `backups/browser-pm1204/`, 65 screenshots):
+- **Drawer:** Add pictures and alt text pass at 1440 and 390. Approve is hidden while alt text is open, and Save is not covered.
+- **Full-page editor:** opens from the Calendar and Overview drawers; notes follow their pictures; products are 44px on phones; a conflict keeps the typed text.
+- **Preferred posting days:** they save and survive a reload.
+- **Campaign picker:** ended campaigns are left out.
+- **Started notice:** reaches other `agents.run` holders.
+
+**Minor findings, sent to `pm-review-fixes`:**
+- **O1:** after saving alt text yourself, the footer treats the new version as someone else's ("v9 arrived…", Approve v8 disabled).
+- A hydration warning on `/calendar/<id>/edit`.
+
+**Plan rule (owner, 2026-12-04):** every plan gets a four-lens review by four separate agents, never the plan's own author. The Scout plan's four reviews (correctness, security, performance, maintainability) are running now.
