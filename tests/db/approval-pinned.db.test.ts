@@ -2,6 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 const who = vi.hoisted(() => ({ userId: "" }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
+// The list signs photo URLs; signing needs storage keys a test run may not have.
+vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`) }));
 
 import type { ContentChannel, ContentStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";

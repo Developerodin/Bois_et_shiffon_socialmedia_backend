@@ -2,8 +2,12 @@ import type { IntegrationProvider } from "@prisma/client";
 import { classify as graphRefusal } from "@/server/data/post-metrics";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, type RefusalKind } from "@/shared/publish-refusal";
+import { CHANNEL_SPEC } from "@/shared/channel-spec";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
+
+/** Pinterest's posted fields (CHANNEL_SPEC): their caps. */
+const PIN = CHANNEL_SPEC.PINTEREST_PIN;
 
 /**
  * One call per platform that turns an approved post into a live one. Graph v23 / Threads v1.0 /
@@ -203,9 +207,10 @@ export const PUBLISHERS: Partial<
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
         board_id: p.boardId,
-        title: p.title.slice(0, 100),
-        description: p.text.slice(0, 500),
-        alt_text: p.altText.slice(0, 500),
+        // Scheduling refuses longer ones (CHANNEL_SPEC); the caps here only keep an older booking inside Pinterest's.
+        title: p.title.slice(0, PIN.fields.pinTitle),
+        description: p.text.slice(0, PIN.text.max!),
+        alt_text: p.altText.slice(0, PIN.fields.altText),
         ...(p.link ? { link: p.link } : {}),
         media_source: { source_type: "image_url", url: p.imageUrl },
       }),

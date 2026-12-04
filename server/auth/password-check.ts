@@ -2,6 +2,7 @@ import type { User } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/server/db/prisma";
 import { clientIp, hitRateLimit, limitKey, LOGIN_LIMITS, resetRateLimit } from "@/server/auth/rate-limit";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 
 /**
  * bcrypt hash of a non-secret dummy password, compared when the account is
@@ -33,7 +34,7 @@ export async function checkPassword(emailRaw: string, password: string, request:
   ]);
   if (!byEmailIp.allowed || !byEmail.allowed || !byIp.allowed) throw new LoginRateLimited();
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   const eligible = canUsePassword(user);
   const valid = await bcrypt.compare(String(password), eligible && user?.passwordHash ? user.passwordHash : DUMMY_PASSWORD_HASH);
   if (!eligible || !user || !valid) {

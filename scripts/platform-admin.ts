@@ -9,6 +9,7 @@
  */
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 
 const [command, rawEmail] = process.argv.slice(2);
@@ -22,7 +23,7 @@ const email = rawEmail?.trim().toLowerCase();
   }
   if (command === "create" && email) {
     // A separate sign-in for platform work, so people's own accounts (workspace owners/admins) stay just that.
-    if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) {
+    if (await findUserByEmail(email)) {
       console.error(`${email} already has an account. Use: grant ${email}`);
       process.exitCode = 1;
       return;
@@ -41,7 +42,7 @@ const email = rawEmail?.trim().toLowerCase();
     process.exitCode = 1;
     return;
   }
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true, isPlatformAdmin: true } });
+  const user = await findUserByEmail(email);
   if (!user) {
     console.error(`No account for ${email}. They need to sign up first.`);
     process.exitCode = 1;

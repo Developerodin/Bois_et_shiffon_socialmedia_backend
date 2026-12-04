@@ -5,6 +5,7 @@ import { z } from "zod";
 import { canUsePassword, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { issueMobileToken } from "@/server/auth/request-user";
 import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
 import { signInCodeHtml } from "@/server/email/sign-in-code";
@@ -18,25 +19,34 @@ import { recordApiCall } from "@/server/usage/api-calls";
  * one live code per email). New emails get an account + workspace, the same way Google sign-up does.
  */
 const CODE_TTL_MS = 10 * 60_000;
-const identifier = (email: string) => `mobile-code:${email}`;
+/**
+ * "invite": the code that accepts an invitation (accounts.ts sendInvitationCode). Kept apart from sign-in codes, so
+ * asking the public sign-in route for a code doesn't void an invitee's code or use up its sends, and neither kind of
+ * code works for the other. Wrong tries still share the per-email limits below.
+ */
+export type CodeKind = "sign-in" | "invite";
+const identifier = (email: string, kind: CodeKind = "sign-in") => `${kind === "invite" ? "invite-code" : "mobile-code"}:${email}`;
+const CODE_FORMAT = /^\d{6}$/;
 const hash = (email: string, code: string) => createHash("sha256").update(`${email}:${code}:${process.env.AUTH_SECRET}`).digest("hex");
 
 export const EmailInput = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
-const Code = z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code");
+const Code = z.string().trim().regex(CODE_FORMAT, "Enter the 6-digit code");
 /** phoneTicket: present when this email finishes a phone sign-up (see verifyPhoneCode). */
 export const CodeInput = EmailInput.extend({ code: Code, phoneTicket: z.string().max(1024).optional() });
 
-export async function sendEmailCode(input: z.infer<typeof EmailInput>, request: Request) {
+export async function sendEmailCode(input: z.infer<typeof EmailInput>, request: Request, kind: CodeKind = "sign-in") {
   const { email } = input;
   const [byEmail, byIp] = await Promise.all([
-    hitRateLimit(limitKey("mobile-code:email", email), 5, 15 * 60_000),
+    hitRateLimit(limitKey(kind === "invite" ? "invite-code:email" : "mobile-code:email", email), 5, 15 * 60_000),
     hitRateLimit(limitKey("mobile-code:ip", clientIp(request)), 30, 15 * 60_000),
   ]);
   if (!byEmail.allowed || !byIp.allowed) throw new AccountFlowError("Too many codes requested. Wait 15 minutes and try again.", 429);
 
-  // Disabled accounts get no code, but the response is identical so emails can't be probed.
-  const existing = await prisma.user.findUnique({ where: { email }, select: { status: true, deletedAt: true } });
-  if (existing && (existing.status !== "ACTIVE" || existing.deletedAt)) return;
+  // Disabled accounts get no code, but the response is identical so emails can't be probed. An invite code also goes
+  // to an INVITED row (an older account that never accepted), which accepting turns ACTIVE.
+  const existing = await findUserByEmail(email);
+  const allowed = kind === "invite" ? ["ACTIVE", "INVITED"] : ["ACTIVE"];
+  if (existing && (!allowed.includes(existing.status) || existing.deletedAt)) return;
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   await prisma.$transaction(async (tx) => {
@@ -45,14 +55,16 @@ export async function sendEmailCode(input: z.infer<typeof EmailInput>, request: 
     // lock its verifying for 15 min; per-email limits can't tell them from the owner. Upgrade: longer codes or a
     // per-device challenge if that abuse shows up.
     // Two requests at once: the lock makes the second wait, so its delete sees (and voids) the first one's code.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${identifier(email)}))`;
-    await tx.verificationToken.deleteMany({ where: { identifier: identifier(email) } });
-    await tx.verificationToken.create({ data: { identifier: identifier(email), token: hash(email, code), expires: new Date(Date.now() + CODE_TTL_MS) } });
+    const id = identifier(email, kind);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+    await tx.verificationToken.deleteMany({ where: { identifier: id } });
+    await tx.verificationToken.create({ data: { identifier: id, token: hash(email, code), expires: new Date(Date.now() + CODE_TTL_MS) } });
+    const what = kind === "invite" ? "invite" : "sign-in";
     await queueEmail(tx, {
       to: email,
-      subject: `${code} is your Espanda sign-in code`,
-      text: `Your Espanda sign-in code is ${code}.\n\nIt expires in 10 minutes. If you didn't ask for it, ignore this email.`,
-      html: signInCodeHtml(code),
+      subject: `${code} is your Espanda ${what} code`,
+      text: `Your Espanda ${what} code is ${code}.\n\nIt expires in 10 minutes. If you didn't ask for it, ignore this email.`,
+      html: signInCodeHtml(code, kind),
     });
   });
 }
@@ -69,16 +81,18 @@ export async function verifyEmailCode(input: z.infer<typeof CodeInput>, request:
 }
 
 /** Spends an emailed code: throws unless it's right and unexpired. `request`: whose IP the daily cap counts. */
-export async function spendCode(email: string, code: string, request?: Request) {
+export async function spendCode(email: string, code: string, request?: Request, kind: CodeKind = "sign-in") {
+  // A typo that can't be a code costs no try (the routes that parse with Code never get here with one).
+  if (!CODE_FORMAT.test(code)) throw new AccountFlowError("Enter the 6-digit code", 400);
   const attempts = await hitRateLimit(limitKey("mobile-verify:email", email), 8, 15 * 60_000);
   if (!attempts.allowed) throw new AccountFlowError("Too many attempts. Request a new code in 15 minutes.", 429);
   const daily = dailyWrongKey("email", email, request);
   await underDailyWrongCap(daily);
   // Single use: the delete is the check, so two parallel submits can't both succeed.
-  const used = await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email), token: hash(email, code), expires: { gt: new Date() } } });
+  const used = await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email, kind), token: hash(email, code), expires: { gt: new Date() } } });
   if (used.count !== 1) {
     await countWrongCode(daily);
-    await voidAfterWrongTries(email);
+    await voidAfterWrongTries(email, kind);
     throw new AccountFlowError("That code is wrong or has expired.", 400);
   }
 }
@@ -88,11 +102,11 @@ export async function spendCode(email: string, code: string, request?: Request) 
  * code's stored hash, so a new code starts again from 0.
  */
 const WRONG_PER_CODE = 5;
-async function voidAfterWrongTries(email: string) {
-  const live = await prisma.verificationToken.findFirst({ where: { identifier: identifier(email) }, select: { token: true } });
+async function voidAfterWrongTries(email: string, kind: CodeKind) {
+  const live = await prisma.verificationToken.findFirst({ where: { identifier: identifier(email, kind) }, select: { token: true } });
   if (!live) return;
   const { count } = await hitRateLimit(limitKey("code-wrong-live", live.token), WRONG_PER_CODE, CODE_TTL_MS);
-  if (count >= WRONG_PER_CODE) await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email), token: live.token } });
+  if (count >= WRONG_PER_CODE) await prisma.verificationToken.deleteMany({ where: { identifier: identifier(email, kind), token: live.token } });
 }
 
 /**
@@ -127,7 +141,7 @@ export async function emailNextStep(input: z.infer<typeof EmailInput>, request: 
   const email = input.email.trim().toLowerCase();
   const byIp = await hitRateLimit(limitKey("mobile-email-step:ip", clientIp(request)), 30, 15 * 60_000);
   if (!byIp.allowed) throw new AccountFlowError("Too many attempts. Wait 15 minutes and try again.", 429);
-  const user = await prisma.user.findUnique({ where: { email }, select: { passwordHash: true, status: true, deletedAt: true } });
+  const user = await findUserByEmail(email);
   if (!user) return { next: "register" };
   return { next: canUsePassword(user) ? "password" : "code" };
 }
@@ -156,7 +170,7 @@ export async function startRegistration(input: z.infer<typeof RegisterInput>, re
   // Limited before the account check: the "already have an account" answer must cost the same as the email step's.
   const byIp = await hitRateLimit(limitKey("mobile-register:ip", clientIp(request)), 30, 15 * 60_000);
   if (!byIp.allowed) throw new AccountFlowError("Too many attempts. Wait 15 minutes and try again.", 429);
-  const existing = await prisma.user.findUnique({ where: { email }, select: { passwordHash: true } });
+  const existing = await findUserByEmail(email);
   if (existing?.passwordHash) throw new AccountFlowError("You already have an account with this email. Sign in with your password.", 409);
   await sendEmailCode({ email }, request);
 }
@@ -195,7 +209,7 @@ export async function verifyGoogleSignIn(input: z.infer<typeof GoogleInput>, req
 
 /** Finds or creates the account for an email the caller has proven, and issues the mobile token. */
 async function signInVerifiedEmail({ email, name }: { email: string; name: string | null }, provider: string, request: Request) {
-  let user = await prisma.user.findUnique({ where: { email } });
+  let user = await findUserByEmail(email);
   if (user && (user.status !== "ACTIVE" || user.deletedAt)) throw new AccountFlowError("This account is disabled. Ask a workspace owner to restore it.", 400);
   if (!user) {
     user = await prisma.user.create({ data: { email, name, emailVerified: new Date() } });
