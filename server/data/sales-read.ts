@@ -35,12 +35,12 @@ type Scope = { workspaceId: string; brandId: string };
  * The one definition of a range in the brand's days, shared by the Sales tab and the chat's sales tools
  * (sales-analysis.ts): CTEs `bp` (tz: the brand's effective zone, resolveBrandZone, passed as a value so an invalid
  * stored zone reads as UTC here as in the JS) and `b` (lo, hi: the range's brand-local midnights as instants, hi
- * exclusive), so the (brandId, processedAt) index bounds the scan. Reads the brand's profile once per call.
+ * exclusive), so the (brandId, processedAt) index bounds the scan. `timeZone`: the brand's (brandZone), read once by
+ * the caller and passed to every query of one call, so none waits on a second profile read (review L3).
  * ponytail: the planner can't estimate rows from bounds computed in SQL; if plans go wrong on big stores, compute
  * lo/hi in JS (the zone is known) and pass them as literals.
  */
-export const brandBounds = async (scope: Scope, range: DateRange) => {
-  const { timeZone } = await brandZone(scope);
+export const brandBounds = (timeZone: string, range: DateRange) => {
   return Prisma.sql`
   bp AS (
     SELECT ${timeZone}::text AS tz
@@ -86,9 +86,10 @@ type ExVatRow = { currency: string; last_old: Date | null; net_ex_vat: Prisma.De
  * because their shipping tax couldn't be read (exVatMissing). Range-bounded, on the same (brandId, processedAt) index.
  * Keyed by the currencies with orders in the range only (the ad ratio counts the shop's currencies from it).
  */
-export async function exVat(scope: Scope, range: DateRange) {
+export async function exVat(scope: Scope, range: DateRange, zone?: string) {
+  const timeZone = zone ?? (await brandZone(scope)).timeZone;
   const rows = await prisma.$queryRaw<ExVatRow[]>`
-    WITH ${await brandBounds(scope, range)}, o AS (${countedOrders(scope)}),
+    WITH ${brandBounds(timeZone, range)}, o AS (${countedOrders(scope)}),
     old AS (
       SELECT o."currency", max(o.local::date) AS last_old FROM o
       WHERE o."taxesIncluded" AND o."shippingTaxes" IS NULL AND o."updatedAt" < ${SHIPPING_TAXES_SINCE}::timestamp
@@ -114,10 +115,11 @@ export async function exVat(scope: Scope, range: DateRange) {
  * ponytail: sums raw rows; past ~100k orders in a range add a per-day rollup written by the sync.
  */
 export async function salesSummary(scope: Scope, range: DateRange): Promise<SalesSummaryDto> {
+  const { timeZone } = await brandZone(scope);
   const both = { from: previousRange(range).from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
   const [rows, vat] = await Promise.all([prisma.$queryRaw<Row[]>`
-    WITH ${await brandBounds(scope, both)}, o AS (
+    WITH ${brandBounds(timeZone, both)}, o AS (
       SELECT CASE WHEN o.local::date >= ${range.from}::date THEN 'cur' ELSE 'prev' END AS period, o."currency", o.local::date AS day,
              o."netSales", o."discounts", o."total", o."refunded"
       FROM (${countedOrders(scope)}) o
@@ -127,7 +129,7 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
            sum("total") AS total, sum("refunded") AS refunded
     FROM o
     GROUP BY GROUPING SETS ((period, "currency", day), (period, "currency"))
-    ORDER BY "currency", day NULLS FIRST`, exVat(scope, range)]);
+    ORDER BY "currency", day NULLS FIRST`, exVat(scope, range, timeZone)]);
   const byCurrency = new Map<string, SalesCurrency>();
   for (const r of rows) {
     let c = byCurrency.get(r.currency);

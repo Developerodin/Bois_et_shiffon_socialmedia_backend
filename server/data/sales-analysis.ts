@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { DateRange } from "@/shared";
 import { likeLiteral } from "@/server/catalog/products";
 import { prisma } from "@/server/db/prisma";
+import { brandZone } from "@/server/brand-zone";
 import { brandBounds, countedOrders } from "./sales-read";
 
 /**
@@ -75,8 +76,9 @@ export async function hasOrderLines(scope: Scope) {
 
 /** Counted orders in the range whose stored lines are incomplete (lineItemsTruncated): per-product numbers undercount them. */
 export async function truncatedOrders(scope: Scope, range: DateRange) {
+  const { timeZone } = await brandZone(scope);
   const [row] = await prisma.$queryRaw<{ n: number }[]>`
-    WITH ${await brandBounds(scope, range)} SELECT count(*)::int AS n FROM (${countedOrders(scope)}) o WHERE o."lineItemsTruncated"`;
+    WITH ${brandBounds(timeZone, range)} SELECT count(*)::int AS n FROM (${countedOrders(scope)}) o WHERE o."lineItemsTruncated"`;
   return row?.n ?? 0;
 }
 
@@ -139,9 +141,10 @@ export async function salesBreakdown(scope: Scope, range: DateRange, by: Breakdo
     const { rows, moreGroups } = await topProducts(scope, range, "revenue", by, cap);
     return { columns: [by, "currency", "orders", "units", "revenue"], rows: rows.map(([key, currency, units, revenue, orders]) => [key, currency, orders, units, revenue]), moreGroups };
   }
+  const { timeZone } = await brandZone(scope);
   // Each order once per key (DISTINCT), then summed: an order's two rare codes are one "(other codes)" order.
   const rows = await prisma.$queryRaw<OrderGroupRow[]>`
-    WITH ${await brandBounds(scope, range)}, co AS (${countedOrders(scope)}), keyed AS (
+    WITH ${brandBounds(timeZone, range)}, co AS (${countedOrders(scope)}), keyed AS (
       SELECT DISTINCT o.id, ${ORDER_KEYS[by]!} AS key FROM co o ${by === "discountCode" ? DISCOUNT_JOIN : Prisma.empty}
     ), g AS (
       SELECT k.key, o."currency" AS currency, count(*)::int AS orders, sum(o."netSales" + o."discounts") AS gross,
@@ -170,6 +173,7 @@ type TopRow = { name: string; currency: string; units: number; revenue: Prisma.D
 
 /** Best sellers per currency by net revenue or net units: products (default), collections or vendors. */
 export async function topProducts(scope: Scope, range: DateRange, rankBy: "revenue" | "units", group: ProductGroup, limit: number): Promise<Capped> {
+  const { timeZone } = await brandZone(scope);
   const cap = Math.min(limit, MAX_ANALYSIS_ROWS);
   const [key, name, join] =
     group === "product"
@@ -179,7 +183,7 @@ export async function topProducts(scope: Scope, range: DateRange, rankBy: "reven
         : [COLLECTION_KEY, Prisma.sql`min(l.k)`, COLLECTION_JOIN];
   const order = rankBy === "units" ? Prisma.sql`units DESC, revenue DESC, name` : Prisma.sql`revenue DESC, units DESC, name`;
   const rows = await prisma.$queryRaw<TopRow[]>`
-    WITH ${await brandBounds(scope, range)}, x AS (
+    WITH ${brandBounds(timeZone, range)}, x AS (
       SELECT l.*, ${key} AS k FROM (${countedLines(scope)}) l ${join}
     ), g AS (
       SELECT k, ${name} AS name, l."currency" AS currency, sum(${units("l")})::int AS units, sum(${netSales("l")}) AS revenue,
@@ -207,12 +211,13 @@ const LIVE = Prisma.sql`l.p_id IS NOT NULL AND l.p_archived_at IS NULL`;
  * revenue together. Weeks start on Monday, in the brand's zone; a 366-day range is at most 53 weeks.
  */
 export async function productSales(scope: Scope, range: DateRange, q: string) {
+  const { timeZone } = await brandZone(scope);
   const like = `%${likeLiteral(q)}%`;
   const match = q ? Prisma.sql`AND (l.title ILIKE ${like} OR l."variantTitle" ILIKE ${like} OR l.sku ILIKE ${like})` : Prisma.empty;
   const lines = Prisma.sql`SELECT * FROM (${countedLines(scope)}) l WHERE true ${match}`;
   const [variants, weeks] = await Promise.all([
     prisma.$queryRaw<VariantRow[]>`
-      WITH ${await brandBounds(scope, range)}, m AS (${lines})
+      WITH ${brandBounds(timeZone, range)}, m AS (${lines})
       SELECT ${latestTitle(true)} AS title, (array_agg(l.sku ORDER BY l.local DESC))[1] AS sku, l."currency" AS currency,
              sum(${units("l")})::int AS units, sum(${netSales("l")}) AS revenue, count(DISTINCT l."orderShopifyId")::int AS orders,
              min(l.p_price) FILTER (WHERE ${LIVE}) AS price, bool_or(l.p_in_stock) FILTER (WHERE ${LIVE}) AS in_stock,
@@ -220,7 +225,7 @@ export async function productSales(scope: Scope, range: DateRange, q: string) {
       FROM m l GROUP BY ${VARIANT_KEY}, l."currency"
       ORDER BY units DESC, revenue DESC LIMIT ${MAX_VARIANT_ROWS}`,
     prisma.$queryRaw<WeekRow[]>`
-      WITH ${await brandBounds(scope, range)}, m AS (${lines})
+      WITH ${brandBounds(timeZone, range)}, m AS (${lines})
       SELECT to_char(date_trunc('week', l.local), 'YYYY-MM-DD') AS week, l."currency" AS currency, sum(${units("l")})::int AS units,
              sum(${netSales("l")}) AS revenue
       FROM m l GROUP BY 1, 2 ORDER BY 2, 1`,
@@ -239,16 +244,17 @@ type SlowRow = { title: string; sku: string | null; stock_quantity: number; unit
  * up to MAX_SLOW_ROWS). Days of cover = stock ÷ average daily units over the range, worked out by the caller.
  */
 export async function stockRisk(scope: Scope, range: DateRange, limit: number) {
+  const { timeZone } = await brandZone(scope);
   const [sellers, slow] = await Promise.all([
     prisma.$queryRaw<RiskRow[]>`
-      WITH ${await brandBounds(scope, range)}, m AS (${countedLines(scope)})
+      WITH ${brandBounds(timeZone, range)}, m AS (${countedLines(scope)})
       SELECT ${latestTitle(true)} AS title, (array_agg(l.sku ORDER BY l.local DESC))[1] AS sku, sum(${units("l")})::int AS units,
              min(l.p_stock_quantity) FILTER (WHERE ${LIVE}) AS stock_quantity, bool_or(l.p_in_stock) FILTER (WHERE ${LIVE}) AS in_stock,
              COALESCE(bool_or(${LIVE}), false) AS in_catalogue
       FROM m l GROUP BY ${VARIANT_KEY}
       ORDER BY units DESC LIMIT ${Math.min(limit, MAX_RISK_ROWS)}`,
     prisma.$queryRaw<SlowRow[]>`
-      WITH ${await brandBounds(scope, range)}, m AS (${countedLines(scope)}), sold AS (
+      WITH ${brandBounds(timeZone, range)}, m AS (${countedLines(scope)}), sold AS (
         SELECT l."variantId", sum(${units("l")})::int AS units FROM m l WHERE l."variantId" IS NOT NULL GROUP BY 1
       )
       SELECT p.title, p.sku, p."stockQuantity" AS stock_quantity, COALESCE(sold.units, 0) AS units
