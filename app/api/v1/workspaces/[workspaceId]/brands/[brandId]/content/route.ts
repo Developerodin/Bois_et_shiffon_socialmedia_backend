@@ -5,7 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
-import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, postAiAllowed, PublishingError } from "@/server/services/publishing";
+import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
@@ -132,6 +132,9 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         latest: versions[0]
           ? {
               version: versions[0].version,
+              // The approval's fingerprint of this draft, from the stored body (not the one shown here): the app sends it
+              // back with decide, so a draft that changed while someone reviewed it is refused (approval.stale).
+              packageHash: packageHash(i, versions[0]),
               body: reveal ? revealRightsNames(versions[0].body) : hideRightsNames(versions[0].body),
               createdAt: versions[0].createdAt,
               byPerson: versions[0].createdBy !== "agent",

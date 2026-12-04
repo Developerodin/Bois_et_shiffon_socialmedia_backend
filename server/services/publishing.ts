@@ -590,6 +590,11 @@ export async function decide(input: {
   /** CHANGES_REQUESTED: the Creator may link another product instead. */
   switchProducts?: boolean;
   /**
+   * The packageHash of the draft the person was shown (the content list's latest.packageHash): another one gets a 409
+   * "approval.stale". Optional: the phone sends none, and then the version number alone pins it.
+   */
+  packageHash?: string;
+  /**
    * APPROVED on a reel version whose video the Creator carried over from an earlier draft (body.videoCarried): the
    * approver says to keep that video (owner's call, 2026-12-03). Without it, such an approval is refused.
    */
@@ -707,9 +712,14 @@ export async function decide(input: {
 async function assertDecidable<V extends { id: string; version: number; body: unknown }>(
   item: { id: string; status: string; channel: string },
   latest: V | null,
-  input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean },
+  input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean; packageHash?: string },
   db: Prisma.TransactionClient = prisma,
 ) {
+  // The draft the person was shown isn't the latest any more (a new version arrived while they reviewed): the decision
+  // would be on something they never saw. Checked before anything is spent, and again under the lock.
+  if (input.packageHash !== undefined && (!latest || input.packageHash !== packageHash(item, latest))) {
+    throw new PublishingError("A new draft arrived while you were reviewing. Review the latest version.", 409, "approval.stale");
+  }
   if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. Review the latest version.");
   // An approved, not yet scheduled post can still be approved anyway or sent back (a product sold out since),
   // as long as its approval holds. A client sends back only what they approved themselves, not the team's approval.
@@ -1274,32 +1284,45 @@ export async function settlePublication(input: {
 }) {
   const from = input.action === "cancel" ? "SCHEDULED" : "PENDING_VERIFY";
   const to = input.action === "posted" ? "PUBLISHED" : input.action === "cancel" ? "CANCELLED" : "FAILED";
-  const a = await prisma.publicationAttempt.findFirst({
-    where: { id: input.attemptId, workspaceId: input.workspaceId, brandId: input.brandId, ...(input.itemId ? { contentItemId: input.itemId } : {}) },
-  });
-  if (!a) throw new PublishingError("Not found", 404);
-  const st = storyTargetOf(a.target);
-  // A story is settled frame by frame (settleFrame): "it didn't post" could otherwise let posted frames go out again.
-  if (st && input.action !== "cancel") throw new PublishingError("Say whether the unconfirmed frame appeared", 409, "story.settleFrame");
-  // Cancelling Post the rest goes back to the partly posted story, not to an approved one that could post every frame again.
-  if (st && postedCount(st.progress)) {
-    const { count } = await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "SCHEDULED" }, data: { status: "PARTIAL" } });
-    if (count !== 1) throw new PublishingError("It's no longer scheduled");
-    await prisma.auditEvent.create({
-      data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: "content.publish.cancel", entityType: "PublicationAttempt", entityId: a.id, metadata: { posted: postedCount(st.progress), total: st.frames } },
+  const where = { id: input.attemptId, workspaceId: input.workspaceId, brandId: input.brandId, ...(input.itemId ? { contentItemId: input.itemId } : {}) };
+  // Read once outside only to learn the post to lock; everything below is decided on the row read under the lock.
+  const found = await prisma.publicationAttempt.findFirst({ where, select: { contentItemId: true } });
+  if (!found) throw new PublishingError("Not found", 404);
+  // One transaction under the post's lock (as Move and scheduling take it): the attempt, the post's status and the audit
+  // row are written together or not at all, so a failure halfway can't leave a post SCHEDULED with nothing booked. The
+  // worker's claim (executePublication) takes no lock: the compare-and-set on the attempt is the fence against it.
+  await prisma.$transaction(async (tx) => {
+    await lock(tx, found.contentItemId);
+    const a = await tx.publicationAttempt.findFirst({ where });
+    if (!a) throw new PublishingError("Not found", 404);
+    // A cancelled booking's job, if not yet picked up, is retired with it (as Move does); one already picked up finds
+    // the attempt no longer SCHEDULED and posts nothing. Called only once the compare-and-set below has won.
+    const retireJob = () => tx.job.updateMany({ where: { idempotencyKey: `publish:${a.id}`, status: "PENDING" }, data: { status: "COMPLETED", lastError: "Cancelled", updatedAt: new Date() } });
+    const st = storyTargetOf(a.target);
+    // A story is settled frame by frame (settleFrame): "it didn't post" could otherwise let posted frames go out again.
+    if (st && input.action !== "cancel") throw new PublishingError("Say whether the unconfirmed frame appeared", 409, "story.settleFrame");
+    // Cancelling Post the rest goes back to the partly posted story, not to an approved one that could post every frame again.
+    if (st && postedCount(st.progress)) {
+      const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "SCHEDULED" }, data: { status: "PARTIAL" } });
+      if (count !== 1) throw new PublishingError("It's no longer scheduled");
+      await retireJob();
+      await tx.auditEvent.create({
+        data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: "content.publish.cancel", entityType: "PublicationAttempt", entityId: a.id, metadata: { posted: postedCount(st.progress), total: st.frames } },
+      });
+      return;
+    }
+    const externalUrl = input.url ? safeHttpUrl(input.url)?.href ?? null : null;
+    const { count } = await tx.publicationAttempt.updateMany({
+      where: { id: a.id, status: from },
+      data: { status: to, ...(to === "PUBLISHED" ? { publishedAt: new Date(), externalUrl, error: null } : {}), ...(to === "FAILED" ? { error: "Checked: it didn't post. You can publish again." } : {}) },
     });
-    return;
-  }
-  const externalUrl = input.url ? safeHttpUrl(input.url)?.href ?? null : null;
-  const { count } = await prisma.publicationAttempt.updateMany({
-    where: { id: a.id, status: from },
-    data: { status: to, ...(to === "PUBLISHED" ? { publishedAt: new Date(), externalUrl, error: null } : {}), ...(to === "FAILED" ? { error: "Checked: it didn't post. You can publish again." } : {}) },
-  });
-  if (count !== 1) throw new PublishingError(input.action === "cancel" ? "It's no longer scheduled" : "This was already settled");
-  await prisma.contentItem.update({ where: { id: a.contentItemId }, data: { status: to === "PUBLISHED" ? "PUBLISHED" : "APPROVED" } });
-  await prisma.auditEvent.create({
-    data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: `content.publish.${input.action}`, entityType: "PublicationAttempt", entityId: a.id, metadata: {} },
-  });
+    if (count !== 1) throw new PublishingError(input.action === "cancel" ? "It's no longer scheduled" : "This was already settled");
+    if (input.action === "cancel") await retireJob();
+    await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: to === "PUBLISHED" ? "PUBLISHED" : "APPROVED" } });
+    await tx.auditEvent.create({
+      data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: `content.publish.${input.action}`, entityType: "PublicationAttempt", entityId: a.id, metadata: {} },
+    });
+  }, TX);
 }
 
 type AttemptRef = { workspaceId: string; brandId: string; userId: string; itemId: string; attemptId: string };
@@ -1451,7 +1474,13 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
   const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...dateEvents.flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
-  const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } });
+  // Every decision names the version it was on, not only one on the latest (one read of their version numbers).
+  const versionIds = [...new Set(decisions.map((d) => d.contentVersionId))];
+  const [users, versions] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } }),
+    versionIds.length ? prisma.contentVersion.findMany({ where: { id: { in: versionIds }, contentItemId: item.id }, select: { id: true, version: true } }) : [],
+  ]);
+  const versionOf = new Map(versions.map((v) => [v.id, v.version]));
   // "approved anyway: <names>": the products each override listed, named as linkedProducts names them, then its ended offers.
   const productNames = new Map(linked.map((l) => [l.id, l.name]));
   const missing = [...new Set([...overrides.values()].flatMap((o) => o.productIds))].filter((id) => !productNames.has(id));
@@ -1466,6 +1495,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
   return {
     latestVersion: latest?.version ?? null,
+    // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
+    latestPackageHash: latest ? packageHash(item, latest) : null,
     byHand: item.byHand,
     postUrl: item.postUrl,
     // A Pinterest Pin's planned board (the schedule step starts on it); null when none is planned or for other channels.
@@ -1509,7 +1540,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
       id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
-      version: d.contentVersionId === latest?.id ? latest.version : null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
+      version: versionOf.get(d.contentVersionId) ?? null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
     })),
     attempts: attempts.map((a) => {
       // A story attempt also says which frames are out (0-based `i`), how many there are, and its refusal's code.

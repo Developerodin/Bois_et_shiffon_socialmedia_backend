@@ -395,6 +395,30 @@ describe("a rewrite of a reel with a video (owner's call: keep the video or choo
     expect(audit.metadata).toMatchObject({ version: 2, keepVideo: true });
   });
 
+  it("'keep this video' pinned to the draft shown never approves a newer one (approval.stale)", async () => {
+    const key = await clip();
+    const id = await reelInReview({ videoKey: key });
+    const item = await prisma.contentItem.findUniqueOrThrow({ where: { id } });
+    const v1 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 1 } });
+    await creatorAgent.run(agentCtx(), { itemId: id });
+    await qualityAgent.run(agentCtx(), { itemId: id });
+    await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
+    const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } });
+    who.userId = approver.id;
+
+    // Ticked while v1 was shown: the server refuses it for v2, whatever version number is sent.
+    for (const version of [1, 2]) {
+      const stale = await post(id, { action: "decide", version, verdict: "APPROVED", noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v1) });
+      expect(stale.status).toBe(409);
+      expect((await problem(stale)).code).toBe("approval.stale");
+    }
+    // Pinned to v2, it still needs its own "keep this video".
+    const unkept = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, packageHash: packageHash(item, v2) });
+    expect((await problem(unkept)).code).toBe("approval.keepVideo");
+    const ok = await post(id, { action: "decide", version: 2, verdict: "APPROVED", noAutoPublish: true, keepVideo: true, packageHash: packageHash(item, v2) });
+    expect(ok.status, JSON.stringify(await ok.clone().json())).toBe(200);
+  });
+
   it("choosing a new video clears the mark; a text edit keeps it", async () => {
     const id = await reelInReview({ videoKey: await clip(), videoCarried: true });
     expect((await edit(id, 1, { caption: "New words." })).status).toBe(200);
