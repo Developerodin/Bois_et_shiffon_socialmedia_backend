@@ -26,6 +26,7 @@ enum BrandStatus {
 
 model User {
   id              String     @id @default(cuid())
+  // Also indexed on lower(email) by a hand-written migration (User_email_lower_idx); keep it out of migrate dev diffs.
   email           String     @unique
   emailVerified   DateTime?
   name            String?
@@ -427,6 +428,8 @@ model AgentEvent {
   @@index([brandId, id])
   @@index([runId, id])
   @@index([workspaceId, id])
+  // A post's timeline (server/content/timeline.ts). Built CONCURRENTLY in a migration of its own (20261204150000).
+  @@index([entityType, entityId])
 }
 
 model BrandAgentConfig {
@@ -1536,6 +1539,8 @@ enum NotificationKind {
   POST_DATE
   /// auto-publish couldn't book an approved post (Notification.data { itemId, title, version, message }); added in 20261204130000, unused there
   PUBLISH_PROBLEM
+  /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204150100, unused there
+  CHANNEL_DISCONNECTED
 }
 
 enum TaskAttachmentRole {

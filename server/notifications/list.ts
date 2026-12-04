@@ -128,8 +128,9 @@ function toDto(r: Row): NotificationDto {
   const count = r.count ?? 1;
   const postDate = postDateOf(r);
   const publishProblem = publishProblemOf(r);
+  const disconnected = disconnectedOf(r);
   const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, postDate, publishProblem });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -159,6 +160,13 @@ function publishProblemOf(r: Row): NotificationDto["publishProblem"] {
   const d = r.workflowData as unknown as { itemId?: unknown; title?: unknown; message?: unknown } | null;
   if (r.kind !== "PUBLISH_PROBLEM" || !d || typeof d.itemId !== "string") return null;
   return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", message: typeof d.message === "string" ? d.message : "" };
+}
+
+/** A CHANNEL_DISCONNECTED notice's network and post count, as stored when written (server/content/disconnected.ts). */
+function disconnectedOf(r: Row): NotificationDto["disconnected"] {
+  const d = r.workflowData as unknown as { provider?: unknown; count?: unknown } | null;
+  if (r.kind !== "CHANNEL_DISCONNECTED" || !d || typeof d.provider !== "string") return null;
+  return { provider: d.provider, count: typeof d.count === "number" ? d.count : 0 };
 }
 
 /** Unread notifications, counted up to 100. */

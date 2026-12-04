@@ -93,7 +93,12 @@ describe("the past workflows list", () => {
     });
     expect(byId.get(done)!.posts).toEqual({ AWAITING_APPROVAL: 2 });
     expect(byId.get(failed)!.posts).toEqual({});
-    for (const id of [failed, done, stuck, gate, nothing]) expect(byId.get(id)!.status).toBe((await workflowStatus(scope, id)).status);
+    // Each row's stages, as the workflow's own view has them (the activity panel's agent and "Stage n of m").
+    for (const id of [failed, done, stuck, gate, nothing]) {
+      const view = await workflowStatus(scope, id);
+      expect(byId.get(id)!.status).toBe(view.status);
+      expect(byId.get(id)!.stages).toEqual(view.stages);
+    }
     // A paid run that failed and was refunded says so; a free one doesn't.
     expect((await workflowStatus(scope, failed)).stages.find((x) => x.stage === "planner")).toMatchObject({ state: "failed", refunded: true });
     expect((await workflowStatus(scope, stuck)).stages.find((x) => x.stage === "creator")).not.toHaveProperty("refunded");

@@ -127,6 +127,11 @@ export type NotificationDto = {
    * Fixed when written. Optional: servers before this field don't send it.
    */
   publishProblem?: { itemId: string; title: string; message: string } | null;
+  /**
+   * CHANNEL_DISCONNECTED notices (null or absent for the others): the network (an IntegrationProvider) whose account
+   * isn't connected, and how many future posts were planned for it when written.
+   */
+  disconnected?: { provider: string; count: number } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;

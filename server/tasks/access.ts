@@ -190,7 +190,9 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
   // Auto-publish couldn't book a post (PUBLISH_PROBLEM): while they still read the brand.
   const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem})`;
+  // Posts on a channel that isn't connected (CHANNEL_DISCONNECTED): while they can still reconnect it.
+  const disconnected = Prisma.sql`(n.kind = 'CHANNEL_DISCONNECTED' AND ${alertBrandsSql(own, access, ["integrations.manage"])} AND ${liveBrand(n, workspaceId)})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem} OR ${disconnected})`;
 }
 
 /**

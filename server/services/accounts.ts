@@ -6,6 +6,7 @@ import { effectivePermissions, memberRole } from "@/server/auth/permissions";
 import { rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { appUrl, hashToken, MIN_PASSWORD_LENGTH, newToken } from "@/server/auth/tokens";
+import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
 import { ensureStarterGrant } from "@/server/services/credits";
@@ -81,9 +82,9 @@ export async function createInvitation(input: {
     throw new AccountFlowError("Only owners can invite another owner", 409);
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
-  const already = await prisma.workspaceMember.findFirst({
-    where: { workspaceId: input.workspaceId, user: { email } },
-  });
+  // Found whatever case the account's email is stored in.
+  const existing = await findUserByEmail(email);
+  const already = existing && (await prisma.workspaceMember.findFirst({ where: { workspaceId: input.workspaceId, userId: existing.id } }));
   if (already) throw new AccountFlowError("This person is already a member", 409);
 
   const token = newToken();
@@ -163,7 +164,7 @@ async function findOpenInvitation(rawToken: string) {
 export async function previewInvitation(rawToken: string) {
   const inv = await findOpenInvitation(rawToken);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
-  const user = await prisma.user.findUnique({ where: { email: inv.email } });
+  const user = await findUserByEmail(inv.email);
   return {
     email: inv.email,
     workspaceName: inv.workspace.name,
@@ -176,7 +177,7 @@ export async function previewInvitation(rawToken: string) {
 }
 
 /**
- * Emails a sign-in code to the invited address. Creating an account from an invite needs it: whoever holds the link
+ * Emails an invite code to the invited address. Creating an account from an invite needs it: whoever holds the link
  * (the inviter too) must prove they read that inbox before a password goes on an account under its address.
  */
 export async function sendInvitationCode(rawToken: string, request: Request) {
@@ -184,13 +185,13 @@ export async function sendInvitationCode(rawToken: string, request: Request) {
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   // Loaded here: mobile-auth imports this module.
   const { sendEmailCode } = await import("@/server/services/mobile-auth");
-  await sendEmailCode({ email: inv.email }, request);
+  await sendEmailCode({ email: inv.email }, request, "invite");
 }
 
 export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }, request?: Request) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
-  const existing = await prisma.user.findUnique({ where: { email: inv.email } });
+  const existing = await findUserByEmail(inv.email);
   const needsPassword = existing?.status !== "ACTIVE";
   if (needsPassword) {
     const parsed = Password.safeParse(input.password ?? "");
@@ -202,7 +203,7 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
     // doesn't cost the code.
     if (!input.code) throw new AccountFlowError("Enter the code we emailed to you", 400);
     const { spendCode } = await import("@/server/services/mobile-auth");
-    await spendCode(inv.email, input.code, request);
+    await spendCode(inv.email, input.code, request, "invite");
   }
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
@@ -213,8 +214,9 @@ export async function acceptInvitation(input: { token: string; name?: string; pa
       data: { acceptedAt: new Date() },
     });
     if (claimed.count !== 1) throw new AccountFlowError("This invitation was already used", 409);
+    // By id when the account exists: its stored email may differ in case from the invitation's (findUserByEmail).
     const user = await tx.user.upsert({
-      where: { email: inv.email },
+      where: existing ? { id: existing.id } : { email: inv.email },
       update: needsPassword
         ? { passwordHash, status: "ACTIVE", name: input.name || undefined, sessionVersion: { increment: 1 }, emailVerified: new Date() }
         : {},
@@ -253,8 +255,10 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
     });
     if (claimed.count === 1) {
       // Links and reset links made before the email was proven go too: a Google account the pre-set password's holder
-      // linked would otherwise still sign in, and an open reset link would set a new password.
+      // linked would otherwise still sign in, and an open reset link would set a new password. Their phones go too, or
+      // they'd keep getting this account's push notifications (the owner's phone registers again with its next video).
       await tx.account.deleteMany({ where: { userId } });
+      await tx.pushDevice.deleteMany({ where: { userId } });
       await tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
       await tx.auditEvent.create({
         data: {
@@ -322,7 +326,7 @@ export async function requestPasswordReset(emailRaw: string, ip: string) {
   ]);
   if (!byEmail.allowed || !byIp.allowed) throw new AccountFlowError("Too many requests", 429);
 
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await findUserByEmail(email);
   // Same response whether or not the account exists (no enumeration).
   if (!user || user.status !== "ACTIVE" || user.deletedAt) return;
   const token = newToken();
@@ -336,7 +340,7 @@ export async function requestPasswordReset(emailRaw: string, ip: string) {
       data: { userId: user.id, tokenHash: token.hash, expiresAt: new Date(Date.now() + RESET_TTL_MS) },
     });
     await queueEmail(tx, {
-      to: email,
+      to: user.email, // the address on the account, not the typed one
       subject: "Reset your password",
       text: `Someone asked to reset the password for this account.\n\nReset it here (valid for 1 hour): ${link}\n\nIf it wasn't you, ignore this email.`,
     });

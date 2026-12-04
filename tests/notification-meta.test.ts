@@ -35,6 +35,8 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["auto-publish couldn't book a post", { kind: "PUBLISH_PROBLEM", count: 1, taskId: null, workflow: null, alert: null, publishProblem: { itemId: "p 1" } }, "error", { label: "Open post", href: "/calendar?post=p%201" }],
   ["auto-publish problems, grouped", { kind: "PUBLISH_PROBLEM", count: 2, taskId: null, workflow: null, alert: null, publishProblem: { itemId: "p1" } }, "error", { label: "Open calendar", href: "/calendar" }],
   ["a publish problem without its post", { kind: "PUBLISH_PROBLEM", count: 1, taskId: null, workflow: null, alert: null }, "error", null],
+  ["channel not connected", { kind: "CHANNEL_DISCONNECTED", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open channels", href: "/social" }],
+  ["channels not connected, grouped", { kind: "CHANNEL_DISCONNECTED", count: 2, taskId: null, workflow: null, alert: null }, "action", { label: "Open channels", href: "/social" }],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 
