@@ -59,12 +59,15 @@ describe("first proven sign-in on an unverified account", () => {
 });
 
 describe("what else the claim and Google linking end", () => {
-  it("drops OAuth links and open reset links made before the email was proven", async () => {
+  it("drops OAuth links, push devices and open reset links made before the email was proven", async () => {
     const victim = await preHijacked("links@example.com");
     await prisma.account.create({ data: { userId: victim.id, type: "oidc", provider: "google", providerAccountId: "attacker-google" } });
     await prisma.passwordResetToken.create({ data: { userId: victim.id, tokenHash: "open-reset", expiresAt: new Date(Date.now() + 3_600_000) } });
+    // A phone the pre-set password's holder registered would keep getting this account's notifications.
+    await prisma.pushDevice.create({ data: { userId: victim.id, token: "ExponentPushToken[attacker]", platform: "ios", messages: {} } });
     await claimUnverifiedAccount(victim.id, "google");
     expect(await prisma.account.count({ where: { userId: victim.id } })).toBe(0);
+    expect(await prisma.pushDevice.count({ where: { userId: victim.id } })).toBe(0);
     expect((await prisma.passwordResetToken.findUniqueOrThrow({ where: { tokenHash: "open-reset" } })).usedAt).not.toBeNull();
   });
 

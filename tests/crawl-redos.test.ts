@@ -19,14 +19,21 @@ const pages: [string, string][] = [
 const ldOpen = "<script type=\"application/ld+json\">";
 pages.push(["@type [ in JSON-LD", ldOpen + "\"@type\":[".repeat(Math.floor((MB - 40) / 9)) + "</script>"]);
 
+/**
+ * Per call. Linear parsing takes up to about 90 ms on the slowest page (@type [) on an idle machine, and has gone past
+ * 100 ms when the machine is busy (a build running beside the tests). The quadratic regexes took seconds per call at
+ * 1 MB (about 20 s for the @type [ page), so 1 s still fails any of them coming back, with room for a loaded machine.
+ */
+const LIMIT_MS = 1000;
+
 describe("crawler parsing on 1 MB adversarial pages", () => {
   for (const [label, html] of pages) {
-    it(`${label}: extractPage, seoSignals and pageAssets stay well under 100 ms each`, () => {
+    it(`${label}: extractPage, seoSignals and pageAssets stay linear (under ${LIMIT_MS} ms each)`, () => {
       const base = new URL("https://example.com/");
       for (const run of [() => extractPage(html, base), () => seoSignals(html), () => pageAssets(html, base)]) {
         const started = performance.now();
         run();
-        expect(performance.now() - started).toBeLessThan(100);
+        expect(performance.now() - started).toBeLessThan(LIMIT_MS);
       }
     });
   }
