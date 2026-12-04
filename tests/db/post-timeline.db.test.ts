@@ -5,6 +5,8 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/timeline/route";
+import { packageHash } from "@/server/services/publishing";
+import { registerManualPost } from "@/server/services/manual-post";
 
 /** A post's timeline: steps dated from their rows, in order; agent runs only for agents.read; another brand's post is not found. */
 let ws: string;
@@ -87,6 +89,38 @@ describe("GET content/[id]/timeline", () => {
     expect(body.stages.map((s) => s.key)).not.toContain("scheduled");
     expect(body.stages.find((s) => s.key === "manual")).toEqual({ key: "manual", reached: true, at: at(10).toISOString() });
     expect(body.stages.find((s) => s.key === "published")?.reached).toBe(false);
+  });
+
+  /** An approved post with a holding approval and no attempt, then "I posted it" through the real service. */
+  async function postedByHand(channel: "INSTAGRAM_POST" | "LINKEDIN_POST" | "X_POST") {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "By hand", channel, status: "APPROVED", scheduledFor: at(40), createdAt: at(1) } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Oak." }, createdBy: owner.id, createdAt: at(2) } });
+    await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "PASS", results: [], createdAt: at(3) } });
+    await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: v.id, packageHash: packageHash(item, v), verdict: "APPROVED", userId: owner.id, createdAt: at(4) } });
+    const before = Date.now();
+    await registerManualPost({ workspaceId: ws, brandId: brand, userId: owner.id }, item.id, undefined);
+    return { id: item.id, before };
+  }
+
+  it("a post on an auto-publish channel posted by hand: Published with the time it was posted, and Scheduled never reached", async () => {
+    const { id, before } = await postedByHand("INSTAGRAM_POST");
+    const body = (await (await read(brand, id)).json()) as Body;
+    expect(body.status).toBe("PUBLISHED");
+    const published = body.stages.find((s) => s.key === "published")!;
+    expect(published.reached).toBe(true);
+    expect(new Date(published.at!).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    expect(body.stages.find((s) => s.key === "scheduled")).toEqual({ key: "scheduled", reached: false, at: null });
+  });
+
+  it("LinkedIn and X posts marked posted: Published is dated", async () => {
+    for (const channel of ["LINKEDIN_POST", "X_POST"] as const) {
+      const { id, before } = await postedByHand(channel);
+      const body = (await (await read(brand, id)).json()) as Body;
+      expect(body.stages.find((s) => s.key === "manual")).toEqual({ key: "manual", reached: true, at: at(4).toISOString() });
+      const published = body.stages.find((s) => s.key === "published")!;
+      expect(published.reached).toBe(true);
+      expect(new Date(published.at!).getTime()).toBeGreaterThanOrEqual(before - 1000);
+    }
   });
 
   it("a planned post has only Planned reached", async () => {
