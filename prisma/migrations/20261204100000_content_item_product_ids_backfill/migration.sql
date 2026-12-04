@@ -2,7 +2,8 @@
 -- product gate, the card and the edit read), as saveDraft and the Creator's switch now keep them. Before this, an edit
 -- or a switch left the item's list on the brief's original products.
 -- * Only posts whose latest version body has a productIds array; bodies without one (stories, Studio reels, versions
---   written before products were stored on them) are left alone. A latest body with an empty list empties the item's.
+--   written before products were stored on them) are left alone, and so are empty lists: a Creator switch that found
+--   nothing in stock writes [] to the version but keeps the item's planned products (Quality reads them as product-focused).
 -- * The latest version is read through the (contentItemId, version) unique index (LATERAL ... LIMIT 1), not a sort of
 --   the whole ContentVersion table.
 -- * Re-run safe: only rows whose list differs are written. It takes no per-post lock, so a version saved while it runs
@@ -14,7 +15,7 @@ WITH latest AS (
   CROSS JOIN LATERAL (
     SELECT cv.body FROM "ContentVersion" cv WHERE cv."contentItemId" = i."id" ORDER BY cv.version DESC LIMIT 1
   ) v
-  WHERE jsonb_typeof(v.body->'productIds') = 'array'
+  WHERE jsonb_typeof(v.body->'productIds') = 'array' AND jsonb_array_length(v.body->'productIds') > 0
 )
 UPDATE "ContentItem" i
 SET "productIds" = latest.ids

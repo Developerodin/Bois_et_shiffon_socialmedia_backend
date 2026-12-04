@@ -11,6 +11,7 @@ import { POST as act, GET as view } from "@/app/api/v1/workspaces/[workspaceId]/
 import { createWrittenPost, packageHash, schedulePublication } from "@/server/services/publishing";
 import { registerManualPost } from "@/server/services/manual-post";
 import { setByHand } from "@/server/stories/by-hand";
+import { listNotifications } from "@/server/notifications/list";
 
 /**
  * PR-6: every writer of a post's planned date leaves a row in its date history (with its source), the approver hears of
@@ -100,6 +101,8 @@ describe("every date writer is in the history", () => {
     const n = await notices(id);
     expect(n).toHaveLength(1);
     expect(n[0]!.userId).toBe(users.approver);
+    // The bell lists it, source and all.
+    expect((await listNotifications(users.approver!, ws)).notifications.some((x) => x.kind === "POST_DATE")).toBe(true);
     expect((await state(id)).date.history[0]).toMatchObject({ op: "set", to: at.toISOString(), source: "schedule", by: "publisher" });
   });
 

@@ -187,7 +187,7 @@ describe("backfill: the item's list from its latest version", () => {
     return readFileSync(join(dir, readdirSync(dir).find((d) => d.endsWith("_content_item_product_ids_backfill"))!, "migration.sql"), "utf8");
   };
 
-  it("copies the latest version's productIds, leaves bodies without a list alone, and is re-runnable", async () => {
+  it("copies the latest version's productIds, leaves bodies without a list or with an empty one alone, and is re-runnable", async () => {
     const drifted = await post([ids.oak!]);
     await prisma.contentVersion.create({ data: { contentItemId: drifted, version: 2, createdBy: "agent", body: { ...base, productIds: [ids.elm!, ids.ash!] } } });
     const noList = (await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST studio", channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW", productIds: [ids.oak!] } })).id;
@@ -199,8 +199,8 @@ describe("backfill: the item's list from its latest version", () => {
     await prisma.$executeRawUnsafe(sql());
     expect((await itemOf(drifted)).productIds).toEqual([ids.elm, ids.ash]);
     expect((await itemOf(noList)).productIds).toEqual([ids.oak]);
-    // A latest body with an empty list empties the item's.
-    expect((await itemOf(emptied)).productIds).toEqual([]);
+    // An empty latest list (a switch that found nothing in stock) leaves the item's planned products.
+    expect((await itemOf(emptied)).productIds).toEqual([ids.oak]);
     const before = await prisma.contentItem.findMany({ where: { workspaceId: ws }, select: { id: true, productIds: true, updatedAt: true }, orderBy: { id: "asc" } });
     // eslint-disable-next-line no-restricted-syntax -- the migration file itself, run as deploy runs it; no values in it
     await prisma.$executeRawUnsafe(sql());
