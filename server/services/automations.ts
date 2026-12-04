@@ -2,7 +2,7 @@ import { z } from "zod";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
-import { publishRequirements, schedulePublication } from "@/server/services/publishing";
+import { publishRequirements, PublishingError, schedulePublication } from "@/server/services/publishing";
 import { requirePlan } from "@/server/services/subscriptions";
 
 /**
@@ -74,11 +74,12 @@ export async function runMonthlyPlans(now = new Date()) {
  * schedule would post it on its own. The clients also send noAutoPublish; this holds for any client.
  */
 export async function autoPublish(scope: Scope & { userId: string }, itemId: string) {
+  let booking: { version: number; title: string; ownerId: string | null } | null = null;
   try {
     if (!(await readAutomations(scope)).autoPublish) return;
     const item = await prisma.contentItem.findFirst({
       where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "APPROVED" },
-      select: { channel: true, studio: true, scheduledFor: true, workflowId: true, connectionId: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
+      select: { title: true, ownerId: true, channel: true, studio: true, scheduledFor: true, workflowId: true, connectionId: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
     });
     const latest = item?.versions[0];
     if (!item || !latest || !item.scheduledFor || item.scheduledFor.getTime() < Date.now() + 5 * 60_000) return;
@@ -103,9 +104,34 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
       ? await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, select: { id: true } })
       : await prisma.integrationConnection.findFirst({ where: { brandId: scope.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true } });
     if (!account) return;
-    const photoKeys = (latest.body as { photoKeys?: string[] }).photoKeys;
-    await schedulePublication({ ...scope, itemId, version: latest.version, connectionId: account.id, mediaKeys: photoKeys?.length ? photoKeys : undefined, runAt: item.scheduledFor });
-  } catch {
-    // The person can still schedule it by hand.
+    // No pictures sent: scheduling posts exactly the approved draft's (approvedMedia).
+    booking = { version: latest.version, title: item.title, ownerId: item.ownerId };
+    await schedulePublication({ ...scope, itemId, version: latest.version, connectionId: account.id, runAt: item.scheduledFor });
+  } catch (e) {
+    // The person can still schedule it by hand. Once a booking was tried, its refusal is kept so they hear why
+    // (releaseState's autoPublishProblem, and the bell).
+    if (booking) await autoPublishFailed(scope, itemId, booking, e).catch(() => null);
   }
+}
+
+/**
+ * Auto-publish tried to book an approved post and was refused: an audit row (the post panel's line names the latest
+ * one while it is about the latest version and no booking came after it) and a PUBLISH_PROBLEM notice for the approver
+ * and the post's owner. Only a refusal's own message is shown; anything else is a plain sentence.
+ */
+async function autoPublishFailed(scope: Scope & { userId: string }, itemId: string, b: { version: number; title: string; ownerId: string | null }, e: unknown) {
+  const message = e instanceof PublishingError ? e.message : "It couldn't be scheduled automatically.";
+  await prisma.$transaction([
+    prisma.auditEvent.create({
+      data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.autopublish.failed", entityType: "ContentItem", entityId: itemId, metadata: { version: b.version, message } },
+    }),
+    prisma.notification.createMany({
+      data: [...new Set([scope.userId, ...(b.ownerId ? [b.ownerId] : [])])].map((userId) => ({
+        userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "PUBLISH_PROBLEM" as const,
+        data: { itemId, title: b.title, version: b.version, message },
+        dedupeKey: `PUBLISH_PROBLEM:${userId}:${itemId}:${b.version}`,
+      })),
+      skipDuplicates: true,
+    }),
+  ]);
 }

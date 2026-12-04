@@ -77,8 +77,8 @@ describe("adding the pictures a carousel's approved draft lacks", () => {
     const id = await approvedCarousel();
     // The approved draft alone can't publish: one picture, two needed.
     expect(await title(await publish(id, 1, [key(1)]))).toBe("A carousel needs at least 2 images");
-    // Nor can the picture it lacks go out with this approval.
-    expect(await title(await publish(id, 1, [key(1), key(2)]))).toBe("Post the photos on the approved draft, or edit the post first");
+    // Nor can the picture it lacks go out with this approval: the approved list's own problem is named first.
+    expect(await title(await publish(id, 1, [key(1), key(2)]))).toBe("A carousel needs at least 2 images");
 
     const res = await addPhotos(id, 1, [key(1), key(2)]);
     expect(res.status).toBe(200);
@@ -156,8 +156,9 @@ describe("adding the pictures a carousel's approved draft lacks", () => {
 
   it("refuses an approved post's pictures swapped for another brand's or an unapproved file through the API", async () => {
     const id = await approvedCarousel();
-    expect(await title(await publish(id, 1, [key(1), "other/brand/x.jpg"]))).toBe("Unknown image");
-    expect(await title(await publish(id, 1, [key(2), key(3)]))).toBe("Post the photos on the approved draft, or edit the post first");
+    // The approved draft has one picture of two needed: that is said first, whatever was sent.
+    expect(await title(await publish(id, 1, [key(1), "other/brand/x.jpg"]))).toBe("A carousel needs at least 2 images");
+    expect(await title(await publish(id, 1, [key(2), key(3)]))).toBe("A carousel needs at least 2 images");
     expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
   });
 

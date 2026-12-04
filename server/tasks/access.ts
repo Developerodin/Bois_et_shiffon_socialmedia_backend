@@ -188,7 +188,9 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const workflow = Prisma.sql`(n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND ${alertBrandsSql(own, access, WORKFLOW_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   // A post's date change (POST_DATE): while they still read the brand.
   const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate})`;
+  // Auto-publish couldn't book a post (PUBLISH_PROBLEM): while they still read the brand.
+  const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem})`;
 }
 
 /**

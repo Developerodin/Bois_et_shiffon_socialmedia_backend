@@ -127,8 +127,9 @@ function toDto(r: Row): NotificationDto {
   const workflow = workflowOf(r);
   const count = r.count ?? 1;
   const postDate = postDateOf(r);
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, postDate });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const publishProblem = publishProblemOf(r);
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, postDate, publishProblem });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -151,6 +152,13 @@ function postDateOf(r: Row): NotificationDto["postDate"] {
   const iso = (v: unknown) => (typeof v === "string" ? v : null);
   const op = d.op === "move" || d.op === "clear" ? d.op : "set";
   return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", op, from: iso(d.from), to: iso(d.to), timeZone: typeof d.timeZone === "string" ? d.timeZone : "UTC" };
+}
+
+/** A PUBLISH_PROBLEM notice's post and reason, as stored when written (server/services/automations.ts). */
+function publishProblemOf(r: Row): NotificationDto["publishProblem"] {
+  const d = r.workflowData as unknown as { itemId?: unknown; title?: unknown; message?: unknown } | null;
+  if (r.kind !== "PUBLISH_PROBLEM" || !d || typeof d.itemId !== "string") return null;
+  return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", message: typeof d.message === "string" ? d.message : "" };
 }
 
 /** Unread notifications, counted up to 100. */

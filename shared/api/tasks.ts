@@ -122,6 +122,11 @@ export type NotificationDto = {
    * null = no date), the zone it was set in, and whether it was a scheduled post's Move. Fixed when written.
    */
   postDate?: { itemId: string; title: string; op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string } | null;
+  /**
+   * PUBLISH_PROBLEM notices (null or absent for the others): auto-publish couldn't book this approved post, and why.
+   * Fixed when written. Optional: servers before this field don't send it.
+   */
+  publishProblem?: { itemId: string; title: string; message: string } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;
