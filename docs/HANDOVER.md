@@ -2778,3 +2778,53 @@ sends the field:
   `item.scheduledFor` as last read) in the body.
 Request changes and Reject don't need it. The web change to copy is `components/workspace/release.ts` `publishCalls` and
 `components/reels/api.ts` `send`.
+
+
+## Afternoon of 2026-12-04 (written ~16:40 IST)
+
+**Merged into local main (nothing pushed):** server `1dd4202`; web `1539ba4`, `0337ff5`, `7c1eab9`, `cb40d4b`.
+- **Content workflow, last parts:**
+  - preferred posting days and time (Settings > Time zone), used by the Planner's slots; a day whose time falls in a DST gap is skipped;
+  - a campaign picker in Create with agents;
+  - a "Workflow started" notice.
+  - Variants and the preview count were already built.
+- **Post editor PR-11 to PR-13:**
+  - the full-page editor at `/calendar/<post>/edit`, behind the `posteditor` web flag, which is off until the owner has looked at it;
+  - pictures in posting order, with notes following their pictures;
+  - the catalogue product picker.
+  - In the review drawer: Add pictures up to the channel's most, and editable alt text.
+- **Follow-ups:**
+  - 44px touch targets in the product picker on phones;
+  - the release panel, Approve included, is hidden while alt text is being edited;
+  - Open full page from the Overview's drawer;
+  - Save kept clear of the sticky row on phones.
+- **Calendar:**
+  - the month fits the window at every size, with no page scroll;
+  - filters always fold behind one button in Month;
+  - a keyboard-reachable No date button;
+  - the legend stays one line under the grid;
+  - the workflow strip is hidden in Month under 800 px tall.
+
+  The owner chose these; the margins are thin, and the next step is a legend disclosure.
+
+**Neon:** `20261204180000_brand_posting_slots` was applied by Claude with the owner's OK. There are 121 migrations.
+
+**Neon checks (owner ran them, read-only, `backups/neon-checks/`):**
+- (a), (b), (d) and (e): 0 rows.
+- (f): all modern zone names are known.
+- (c): 7 Boisetchiffons Instagram carousels have 0 or 1 picture (3 approved, 4 awaiting approval). They can't be scheduled until pictures are added in the drawer. That is by design: approval allows too few pictures, scheduling refuses them.
+
+**Owner decisions (afternoon):**
+- Approve is hidden during alt text.
+- The Overview gets Open full page.
+- The picker gets 44px targets.
+- Filters fold in Month.
+- The legend goes under the grid.
+- The workflow strip hides under 800 px.
+
+**Open owner questions (new):**
+- Should preferred days replace or narrow each channel's usual days? Built: replace.
+- Several accounts on one channel in one workflow?
+- Should the started notice go to everyone who can run agents? Built: yes.
+- Should the full-page editor return to the Overview when it was opened there? It always goes to the Calendar.
+- Should the Quality check warn when a carousel has too few pictures?

@@ -35,7 +35,7 @@ from 12-03 except where a row says otherwise.
 
 | Plan (file) | Area | Date | Status | Done/total | What's left | Blocked by |
 |---|---|---|---|---|---|---|
-| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Partly done | 7 of 8 phases, plus 1 partly (12-04) | Phase 4 rest: per-channel variants and preview count (unverified; a retry now keeps an idea's other channels, `9905944`). Calendar leftovers (time zone done 12-04). Dialog polish. | Owner decisions: double credits, Pinterest board. |
+| `2026-11-27-product-aware-content-workflow.md` (and its child plans; see §2.1) | Content calendar and agent workflow | 11-27 | Nearly done (12-04 pm) | 8 of 8 phases built | Left: reviewer LATER items; several accounts on one channel (owner question). Variants and the preview count were already built (checked 12-04). | Owner decisions: double credits, Pinterest board, pause model, preferred days replace or narrow channel days, started-notice recipients. |
 | `2026-11-27-crm.md` | CRM | 11-27 | Partly done | Phase A of 4 phases | Phase B (Instagram/Messenger, 7.5 d), Phase C (AskCart customers, 4 d), Phase D (Gmail, 4 d plus verification) | Meta app roles or review; AskCart customer API; B&C's Google Workspace answer |
 | `2026-11-24-phase-3-crm.md` | CRM, digest, blog, quotes, Google Ads | 11-24 | Partly done | Tier 1 done, Tier 2 superseded, Tier 3 not started | Tier 3, Google Ads, Tasks 17–19 (5 d). No later plan covers it. | Google Ads developer token |
 
@@ -104,7 +104,7 @@ The four content-workflow child plans are also **Done** within their own scope. 
 | Plan (file) | Done/total | Evidence | Left |
 |---|---|---|---|
 | `2026-11-30-workflow-phase-3.md` | all | merge `6db9b2d` / web `92d7688` | Its "out of scope" items are in §2.1 |
-| `2026-11-30-calendar-phase-6.md` | 11/11 | merges `caaf867`, web `265e2f5`, `46be4d1` | Calendar leftovers in §2.1 |
+| `2026-11-30-calendar-phase-6.md` | 11/11 | merges `caaf867`, web `265e2f5`, `46be4d1` | Calendar leftovers | S | **Done (12-04 pm)** | Preferred posting days and time (`BrandProfile.postingSlots`, migration `20261204180000`, merge server `1dd4202` / web `1539ba4`); campaign picker in the wizard; month fits the window at every size, filters folded in Month, No date button, legend under the grid (web `cb40d4b`). | none |
 | `2026-11-30-workflow-notifications.md` | all | merges `2708d78` / web `f863777` | Browser push (optional); "started" and "finished" notices (§2.1) |
 | `2026-11-30-old-buttons-pause.md` | all | merges `69a4853` / web `7d3346c` | none |
 
@@ -146,14 +146,14 @@ The four content-workflow child plans are also **Done** within their own scope. 
 | 1 Orchestration parity | 4–6 h | Done | merge `3fa7995`, `ddbc11f` | none |
 | 2 `ContentWorkflow` | 14–18 h | Done | merge `148f1d4`; `server/content/workflow.ts` | none |
 | 3 Selectors, wizard, REVIEW_IDEAS | 14–18 h | Done | merge `6db9b2d` | 2 |
-| 4 Channel variants | 10–12 h | **Partly done** | Done: REVIEW_PLAN edits (`editPlannedPost`, merge `29ebcbd`), auto-publish to `connectionId` (`88ed1c8`), cap `MAX_WORKFLOW_POSTS` (`workflow.ts:145`). Left: variants from one idea (one product across several destinations, each checked and approved separately) and a preview count before Start (unverified). | 3 |
+| 4 Channel variants | 10–12 h | **Done (checked 12-04)** | One post per idea, channel and account (`content-workflow-variants.db.test.ts`); Start shows "Up to N posts" with a second confirmation above 12. Left: several accounts on one channel (deliberately one per network; owner question). | 3 |
 | 5 Product-aware Quality, 2-rewrite cap | 8–10 h | Done | merge `3438e85`; `server/content/rewrite-cap.ts`, `product-checks.ts` | none |
 | 6 Entry points and filters | 8–10 h | Done | `caaf867`, web `265e2f5`, `46be4d1` | 3 |
 | 7 Monitoring and retries | 10–12 h, migration | Done (12-04) | Try again and Past workflows (web `76276f0`); per-post timeline, `AgentEvent @@index([entityType, entityId])`, per-row agent and "Stage n of m": merge `8e0d08e` / web `119c00a` | 2 |
 | 8 Analyst loop | 3–4 h | Done (12-04) | `learningBlock` (`server/content/knowledge.ts`) feeds the newest notes to the Scout and the Planner: `2c175fb`, in merge `8e0d08e` | none |
 | Owner answer 6: disconnected channel | M | Done (12-04) | `CHANNEL_DISCONNECTED` notice and badge: merge `8e0d08e` / web `119c00a` | none |
 | Calendar leftovers | S | **Partly done (12-04)** | Done: days in the brand's time zone (web `5fa0d8f`, brand time zones `4b28711` / web `1bff5c2`). Campaign context for the Scout added in merge `8e0d08e` (whether it fully follows the preset: unverified). Left: preferred days and times; a campaign picker in the wizard; 6-week months at 1440 px; filter row wraps | none |
-| Dialog polish | S | **Partly done** | Crossfade and Planner/Brief writer events merged (`2cbcebd`). Left: server tests for step events (unverified); "workflow started" and "finished" notices; browser push (optional); 390 px header fit (tester fixes on 12-03 cover 360–390 px, unverified); a Playwright pass | none |
+| Dialog polish | S | **Done (12-04 pm)** | "Workflow started" notice (WORKFLOW `started` event, merge `1dd4202`); "finished" already existed as the `drafts` event; step-event tests exist. Optional browser push not built. | none |
 | Reviewer LATER items | S | Not started | handover 11-30 item 9: `notifications/list.ts` comment; 4–8 queries per settle; a possible wrong "failed" notice; `WAITING_FOR` mirrored by hand | none |
 
 ### 2.2 CRM (`2026-11-27-crm.md`; supersedes Tier 2 of `2026-11-24-phase-3-crm.md`)
@@ -191,9 +191,9 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 | PR-8 | `CHANNEL_SPEC` | L | PR-1 | Done: merge `bf3b335` / web `b0ce544` (12-04). Owner: Instagram hashtag limit 5 or 30 |
 | PR-9 | `PostView` and `PostEditorShell` | L | PR-2, 4, 5, 7, 8 | Replaced by the review drawer D1–D7, merge `4f2a8ba` / web `87d8c01` (12-04) |
 | PR-10 | Manual LinkedIn and X | S/M | PR-8 | Done: merge `bf3b335` / web `b0ce544` (12-04) |
-| PR-11 | Full-page editor | L | PR-9, PR-U | Not started |
-| PR-12 | `MediaManager` | M | PR-11, PR-1 | Not started |
-| PR-13 | Product picker | M | PR-11, PR-5 | Not started |
+| PR-11 | Full-page editor | L | PR-9, PR-U | **Done (12-04 pm)**: `/calendar/<post>/edit` behind `posteditor`, web `0337ff5`, follow-ups `7c1eab9` |
+| PR-12 | `MediaManager` | M | PR-11, PR-1 | **Done (12-04 pm)**: pictures in posting order on the full page; drawer Add pictures up to the channel's most and editable alt text |
+| PR-13 | Product picker | M | PR-11, PR-5 | **Done (12-04 pm)**: catalogue picker on the full page, 44px on phones |
 
 ### 2.5 Work with no plan file found
 
@@ -251,7 +251,7 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 
 1. ~~Strict approved video for non-Studio Reels~~ (done 12-03). Before deploying today's work: the Neon checks in HANDOVER "End of day 2026-12-04".
 2. **Notifications part 2.** Tomorrow's item 2; no plan file.
-3. **Post editor:** only PR-11, PR-12 and PR-13 are left (12-04); the rest is merged or replaced by the drawer.
+3. **Post editor:** all 15 built (12-04 pm). Turn on the `posteditor` flag once the owner has looked at the full page.
 4. **Calendar drag-and-drop** on the `set-date` action. Tomorrow's item 4.
 5. **Post-date follow-ups.** Tomorrow's item 5.
 6. Fix `calendar.spec.ts:249` and the date-bound test (tomorrow's items 8 and 9).
