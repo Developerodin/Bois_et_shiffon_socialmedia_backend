@@ -22,7 +22,7 @@ beforeAll(async () => {
   const rows: { status: ContentStatus; at: number | null; byHand?: boolean; channel?: "PINTEREST_PIN" }[] = [
     { status: "PLANNED", at: -48 }, { status: "BRIEF_READY", at: -2 }, { status: "DRAFT_REVIEW", at: -1, channel: "PINTEREST_PIN" },
     { status: "AWAITING_APPROVAL", at: -5 }, { status: "AWAITING_APPROVAL", at: 5 }, { status: "APPROVED", at: -0.1 },
-    { status: "SCHEDULED", at: -3 }, { status: "BLOCKED", at: -3 }, { status: "PUBLISHED", at: -3 }, { status: "CANCELLED", at: -3 },
+    { status: "SCHEDULED", at: -3 }, { status: "SCHEDULED", at: -0.2 }, { status: "BLOCKED", at: -3 }, { status: "PUBLISHED", at: -3 }, { status: "CANCELLED", at: -3 },
     { status: "APPROVED", at: -3, byHand: true }, { status: "PLANNED", at: null }, { status: "APPROVED", at: 24 },
   ];
   await prisma.contentItem.createMany({
@@ -38,7 +38,7 @@ describe("listPosts overdueCount", () => {
   it("equals isOverdue over every post of the brand, and awaitingApprovalCount every post awaiting approval", async () => {
     const all = await prisma.contentItem.findMany({ where: { brandId: brand }, select: { status: true, scheduledFor: true, byHand: true } });
     const expected = all.filter((p) => isOverdue({ status: p.status, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand }, new Date())).length;
-    expect(expected).toBe(6);
+    expect(expected).toBe(7); // the SCHEDULED post 3 h late counts; the one 12 min late is still in its grace
     expect(await list({})).toMatchObject({ overdueCount: expected, awaitingApprovalCount: 2, timeZone: "UTC", timeZoneSet: false });
     expect(await list({ status: "published" })).toMatchObject({ overdueCount: expected });
     expect(await list({ channel: "PINTEREST_PIN" })).toMatchObject({ overdueCount: 1, awaitingApprovalCount: 0 });

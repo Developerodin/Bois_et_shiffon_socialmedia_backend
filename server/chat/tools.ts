@@ -3,7 +3,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { ProductPageQuery, productPageWhere, STOCK_UNKNOWN } from "@/server/catalog/products";
 import {
-  isOverdue, OPEN_STATUSES, OVERDUE_STATUSES, parseRange, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type CatalogSync, type DateRange, type PostInsightDto,
+  isOverdue, OPEN_STATUSES, OVERDUE_STATUSES, parseRange, SCHEDULED_GRACE_MS, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type CatalogSync, type DateRange, type PostInsightDto,
 } from "@/shared";
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
@@ -381,10 +381,18 @@ export function chatTools(scope: ChatScope) {
           }),
           prisma.contentItem.groupBy({ by: ["status"], where, _count: { _all: true } }),
           brandZone(scope),
-          // The totals the Overview shows (shared isOverdue as a query; by-hand stories among the open ones), whatever
-          // the filter and the row limit.
+          // The totals the Overview shows (shared isOverdue as a query: SCHEDULED past its grace; by-hand stories among
+          // the open ones), whatever the filter and the row limit.
           prisma.contentItem.count({
-            where: { ...brandPosts, scheduledFor: { lt: now }, OR: [{ status: { in: [...OVERDUE_STATUSES] } }, { byHand: true, status: { in: [...OPEN_STATUSES] } }] },
+            where: {
+              ...brandPosts,
+              scheduledFor: { lt: now },
+              OR: [
+                { status: { in: [...OVERDUE_STATUSES] } },
+                { status: "SCHEDULED", scheduledFor: { lt: new Date(now.getTime() - SCHEDULED_GRACE_MS) } },
+                { byHand: true, status: { in: [...OPEN_STATUSES] } },
+              ],
+            },
           }),
           prisma.contentItem.count({ where: { ...brandPosts, status: { in: [...STATUS_GROUPS.awaiting] } } }),
         ]);
