@@ -12,7 +12,7 @@ const perms = vi.hoisted(() => ({ set: new Set<string>() }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({
   authorizeBrandRoute: vi.fn(async (_req: Request, _params: unknown, permission: string) =>
-    perms.set.has(permission) ? { userId: "u1", workspaceId: "w1", brandId: "b1" } : new Response(null, { status: 403 }),
+    perms.set.has(permission) ? { userId: "u1", workspaceId: "w1", brandId: "b1", perms: perms.set } : new Response(null, { status: 403 }),
   ),
 }));
 
@@ -130,7 +130,7 @@ describe("timezone", () => {
   });
 
   it("the brand's own time-zone route reads it (brand.read) and sets it as the campaigns one does (commercial.manage)", async () => {
-    perms.set = new Set(APPROVER);
+    perms.set = new Set(["brand.read", "analytics.read"]);
     expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "Europe/Paris", timeZoneSet: true });
     db.brandProfile.findFirst.mockResolvedValue({ timeZone: null });
     expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
@@ -142,6 +142,22 @@ describe("timezone", () => {
     expect(await res.json()).toEqual({ timeZone: "Asia/Kolkata", timeZoneSet: true });
     expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: [null, "Asia/Kolkata"] } });
     expect(await status(putZone(req("PUT", { timeZone: "Mars/Olympus" }), { params }))).toBe(400);
+    expect(await status(putZone(req("PUT", { timeZone: "" }), { params }))).toBe(400);
+    expect(await status(putZone(req("PUT", {}), { params }))).toBe(400);
+  });
+
+  it("brand settings editors (context.edit) set it too; null clears it back to UTC, audited; no post's instant moves", async () => {
+    perms.set = new Set(["brand.read", "context.edit"]);
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" });
+    const res = await putZone(req("PUT", { timeZone: null }), { params });
+    expect(await res.json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
+    expect(db.brandProfile.upsert.mock.calls[0]![0]).toMatchObject({ where: { brandId: "b1" }, update: { timeZone: null } });
+    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: ["Europe/Paris", null] } });
+    expect(await status(PUT(req("PUT", { timeZone: "Asia/Kolkata" }), { params }))).toBe(403); // Campaigns' own stays commercial.manage
+    expect(db.campaign.update).not.toHaveBeenCalled();
+    expect(db.contentItem.findMany).not.toHaveBeenCalled();
+    perms.set = new Set(["brand.read"]);
+    expect(await status(putZone(req("PUT", { timeZone: null }), { params }))).toBe(403);
   });
 });
 
