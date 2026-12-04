@@ -185,6 +185,16 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
 
 - Subtle: `transition-colors duration-150`
 - Avoid gratuitous animation; respect `prefers-reduced-motion`
+- **Accordion (the content workflow card, `agent-workflow-strip.tsx`):**
+  - **Mechanics:** the body stays mounted and animates `grid-template-rows` from 0fr to 1fr, with the inner element at `min-h-0 overflow-clip`.
+  - **Timing:** open 240ms ease-out; close 200ms ease-in. The content fades with a 6px rise, and the chevron rotates 180° in 180ms.
+  - **The collapsed "Next" line** takes its space at once and fades its text in after the close (the delay equals the close duration).
+  - **Behaviour:**
+    - Reduced motion: instant.
+    - The closed body is `inert`.
+    - Transitions start only after the stored open/closed state is applied, so nothing animates on load.
+    - Only the panel animates; content below reflows and is not animated.
+  - **Focus:** the trigger uses the inset `ring-ring` focus ring.
 
 ---
 

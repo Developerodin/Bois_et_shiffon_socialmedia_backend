@@ -3053,3 +3053,14 @@ Pre-merge lenses are running.
 - **`scout-lifecycle`:** add NEEDS_REFRESH to the `review` tab predicate and its count. Its current tabs have no refresh tab, so check.
 - **`scout-ideas`:** the "Needs a re-check" label and Keep as is; the shared optional dismiss reason in the bulk bar; the post-count preview on Plan (capped at the 5-idea limit).
 - **`scout-smart`:** EXPIRED found again with a future window → NEW; the catalogue in the daily run; personalisation.
+
+**Merged ~18:00: `workflow-accordion`** (web `f5b1860`; 7 commits; branch and worktree removed).
+- **What it does:** smooth accordion; the state comes from the current workflow's own timeline (`lib/workflow-card.ts`); a failed workflow offers "Open workflow" to try again; posts and ideas are re-read when the workflow's status changes; one line per stage on phones.
+- **Agent drawer:** the "Finished" time wraps (`Stat` `wrap` prop), and an old failure is muted ("Last run 14 d ago: …").
+- **Checks on merged main:** web tsc clean, 1469 tests pass, check-shared ok.
+- **Design system:** §9 Motion gets the accordion entry.
+- **Left:**
+  - the drawer header's red "Failed" badge still shows for an old run;
+  - the agents list's `lastRun` doesn't include workflow runs (server), so the drawer can say "Completed" while the card says Failed;
+  - an 8 px scroll nudge while the card is open.
+- **Merge note for Scout:** commit `2962626` touched `components/agents/drawer/agent-drawer.tsx` (OverviewTab) and `drawer/shared.tsx` (`Stat`). The `scout-ideas` web branch must rebase onto main.
