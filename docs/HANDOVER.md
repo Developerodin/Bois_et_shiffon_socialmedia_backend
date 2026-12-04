@@ -2872,3 +2872,38 @@ L5 is left: the full page always returns to the Calendar.
 - A hydration warning on `/calendar/<id>/edit`.
 
 **Plan rule (owner, 2026-12-04):** every plan gets a four-lens review by four separate agents, never the plan's own author. The Scout plan's four reviews (correctness, security, performance, maintainability) are running now.
+
+**Scout plan, four-lens review by separate agents (~17:15).** Security found no Critical issues. Correctness and maintainability found Critical ones, all routed to the three Scout agents:
+- **The contract had drifted.** `scout-lifecycle` built its own API, which **wins**:
+  - `POST opportunities/bulk {ids, action}`, all-or-none;
+  - snooze presets computed on the server;
+  - fields `statusAt`, `statusByUserId`, `windowStartsAt`, `windowEndsAt` and `evidenceAt`;
+  - facets `tabs`.
+
+  The plan is being rewritten to match it, with an authoritative Contract section.
+- **One owner per file:**
+  - lifecycle owns `opportunity-list.ts`, `shared/ideas.ts` (`IDEA_STATUSES`, `IDEA_TABS`, `IDEA_PLANNABLE`) and the workflow and Planner idea filters;
+  - smart owns all of `scout.ts`, including Phase 2's write path (timing fields, found-again, dismissed reasons in the prompt);
+  - ideas owns the web UI.
+- **Merge order:** lifecycle, then ideas, then smart.
+- **Timing:** `timingKind` (TIMELY, EVERGREEN or UNKNOWN, default UNKNOWN) replaces "validUntil null = evergreen". Without it, every NEW idea older than 90 days would have become NEEDS_REFRESH on deploy.
+- **Where ideas are used:** the Planner and the workflow accept only NEW and SHORTLISTED (`planner.ts:111` and `:300` guarded, `workflow.ts:158`, `:429` and `:618`). Ideas held by a workflow can't be changed by people or by sweeps.
+- **Reads and counts:**
+  - no writes on GET;
+  - tab counts use the same `where` as the lists;
+  - the sweep is housekeeping on the existing daily sweep.
+- **Bulk actions:**
+  - each runs as one guarded statement inside a transaction, recording `from` in the audit;
+  - an out-of-scope id gets the same 404 as a missing one;
+  - rate-limited;
+  - Undo uses `expect` and gets a 409 if the idea changed meanwhile.
+- **Client reviewers** don't see dismissal reasons, deciders or scores.
+- **Migration:** a down-script, `evidenceAt` taken from the AgentRun time, a full transition table.
+- **The drawer:**
+  - behind `WEB_FEATURES=scout-ideas`;
+  - one IdeaCard shared with the Ideas panel;
+  - Plan disabled above the 5-idea cap;
+  - thumbnails http/https only, with `no-referrer`.
+- **Duplicates:** never suppress against dismissed ideas by similarity alone; suppressed candidates are listed in the run summary.
+
+Performance review still to come.
