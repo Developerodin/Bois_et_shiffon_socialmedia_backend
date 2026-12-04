@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   product: { count: vi.fn() },
   contentItem: { findMany: vi.fn() },
   auditEvent: { create: vi.fn() },
+  $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
 }));
 const perms = vi.hoisted(() => ({ set: new Set<string>() }));
 
@@ -124,9 +125,9 @@ describe("timezone", () => {
   it("an unknown zone is a 400; a known one is saved and audited", async () => {
     expect(await status(PUT(req("PUT", { timeZone: "Mars/Olympus" }), { params }))).toBe(400);
     db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" });
-    expect(await status(PUT(req("PUT", { timeZone: "America/Montreal" }), { params }))).toBe(200);
-    expect(db.brandProfile.upsert.mock.calls[0]![0]).toMatchObject({ where: { brandId: "b1" }, update: { timeZone: "America/Montreal" } });
-    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: ["Europe/Paris", "America/Montreal"] } });
+    expect(await status(PUT(req("PUT", { timeZone: "America/Toronto" }), { params }))).toBe(200);
+    expect(db.brandProfile.upsert.mock.calls[0]![0]).toMatchObject({ where: { brandId: "b1" }, update: { timeZone: "America/Toronto" } });
+    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: ["Europe/Paris", "America/Toronto"] } });
   });
 
   it("the brand's own time-zone route reads it (brand.read) and sets it as the campaigns one does (commercial.manage)", async () => {
@@ -136,14 +137,35 @@ describe("timezone", () => {
     expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
     db.brandProfile.findFirst.mockResolvedValue(null);
     expect(await (await getZone(req("GET"), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
-    expect(await status(putZone(req("PUT", { timeZone: "Asia/Kolkata" }), { params }))).toBe(403);
+    expect(await status(putZone(req("PUT", { timeZone: "Asia/Tokyo" }), { params }))).toBe(403);
     perms.set = new Set(COMMERCIAL_OWNER);
-    const res = await putZone(req("PUT", { timeZone: "Asia/Kolkata" }), { params });
-    expect(await res.json()).toEqual({ timeZone: "Asia/Kolkata", timeZoneSet: true });
-    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: [null, "Asia/Kolkata"] } });
+    const res = await putZone(req("PUT", { timeZone: "Asia/Tokyo" }), { params });
+    expect(await res.json()).toEqual({ timeZone: "Asia/Tokyo", timeZoneSet: true });
+    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ action: "brand.timezone_set", metadata: { timeZone: [null, "Asia/Tokyo"] } });
     expect(await status(putZone(req("PUT", { timeZone: "Mars/Olympus" }), { params }))).toBe(400);
     expect(await status(putZone(req("PUT", { timeZone: "" }), { params }))).toBe(400);
     expect(await status(putZone(req("PUT", {}), { params }))).toBe(400);
+  });
+
+  it("refuses an offset (Postgres reads '+05:30' as UTC-05:30) and stores the canonical spelling", async () => {
+    for (const timeZone of ["+05:30", "-03:00", "Etc/GMT+5"]) expect(await status(putZone(req("PUT", { timeZone }), { params }))).toBe(400);
+    expect(db.brandProfile.upsert).not.toHaveBeenCalled();
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: null });
+    const res = await putZone(req("PUT", { timeZone: "europe/paris" }), { params });
+    expect(await res.json()).toEqual({ timeZone: "Europe/Paris", timeZoneSet: true });
+    expect(db.brandProfile.upsert.mock.calls[0]![0]).toMatchObject({ update: { timeZone: "Europe/Paris" } });
+    expect(db.auditEvent.create.mock.calls[0]![0].data).toMatchObject({ metadata: { timeZone: [null, "Europe/Paris"] } });
+    expect(db.$transaction).toHaveBeenCalled();
+  });
+
+  it("writes nothing and audits nothing when the zone doesn't change", async () => {
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" });
+    const res = await putZone(req("PUT", { timeZone: "Europe/PARIS" }), { params });
+    expect(await res.json()).toEqual({ timeZone: "Europe/Paris", timeZoneSet: true });
+    db.brandProfile.findFirst.mockResolvedValue(null);
+    expect(await (await putZone(req("PUT", { timeZone: null }), { params })).json()).toEqual({ timeZone: "UTC", timeZoneSet: false });
+    expect(db.brandProfile.upsert).not.toHaveBeenCalled();
+    expect(db.auditEvent.create).not.toHaveBeenCalled();
   });
 
   it("brand settings editors (context.edit) set it too; null clears it back to UTC, audited; no post's instant moves", async () => {
