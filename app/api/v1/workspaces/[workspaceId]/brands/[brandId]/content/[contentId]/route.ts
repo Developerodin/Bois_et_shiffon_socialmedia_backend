@@ -5,6 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
+import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
@@ -97,7 +98,7 @@ export async function GET(request: Request, context: Params) {
         boards[a.id] = c ? await accessToken(c).then((t) => pinterestBoards(t)).catch(() => null) : null;
       }));
     }
-    return Response.json({ ...state, boards, ...(await storyExtras(scope, contentId, state.requirements)) });
+    return Response.json({ ...state, readiness: withBoards(state.readiness, boards), boards, ...(await storyExtras(scope, contentId, state.requirements)) });
   } catch (error) {
     return toProblem(error);
   }
