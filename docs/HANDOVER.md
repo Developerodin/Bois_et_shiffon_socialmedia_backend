@@ -2746,18 +2746,18 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 - The screenshots show the top of each drawer (the scroll to the end didn't move it); Checks, Publish, History and Timeline were confirmed from the rendered text (`backups/final-1204/logs/p2-out.txt`), not pictured. "Brief ready" shows undated with this fixture; the cause wasn't looked into.
 - No console errors or page errors. Screenshots: `backups/final-1204/shots/01…11`. Servers stopped, DB dropped, worktrees removed.
 
-**Open owner questions:**
-- Instagram hashtag limit: 5 or 30?
-- Should removing a picture also remove its note?
-- A smaller drawer header on phones?
-- Approvers don't have `content.approveDateChange`, so they only see Reload on a changed date (an unmerged branch `perms-phone`, `62e9700`, gives the built-in Approver it by default; not reviewed).
-- Should a new time chosen in Schedule need re-approval? (Today it keeps the approval, records the change and tells the approver.)
+**Owner decisions (answered later on 12-04, all merged):**
+- Instagram hashtag limit is 5, Instagram's own cap since Dec 2025 (the owner first said 30, then chose 5 after the risk was shown). CHANNEL_SPEC is the one source; merge `d1d2270` / web `e655e16`.
+- Removing a carousel picture removes its slide note in the same save (same merge).
+- The drawer header is compact on phones, and the section tabs wrap with no sideways scroll; web merge `21b1391`.
+- The built-in Approver gets `content.approveDateChange` by default; merge `d8b6a6e`, migration `20261204170000_content_approve_date_change_approver` (the owner applies it on Neon). Owner rule: every permission lives in the role matrix, and no access is hardcoded to a role name except the Owner/Admin super-role. The Client reviewer restriction is the one role-name rule left; moving it into the matrix is a separate decision.
+- A new time in Schedule keeps the approval, records the change and notifies the approver (unchanged).
 
 **Before deploying (not done):**
 - PR-1 review checks on Neon (`backups/sma-pr1/premerge-review.md`): check (a) with the Reel exclusion (`JOIN "ContentItem" i ON i.id = a."contentItemId" AND i.channel <> 'INSTAGRAM_REEL'`), and check (c). Tell the owners of any posts found. After deploying, check (d), Pins over the limits.
 - Confirm Neon's `pg_timezone_names` has `Europe/Kyiv` and `Pacific/Kanton` (the modern names the server now stores).
 - After the deploy, re-run the products backfill once, for rows written by the old server in between: `npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
-- Carried over from the `security-fixes-1203` notes above: the `emailVerified` backfill for password users on Neon needs the owner's approval before the claim change goes live. Whether it was done was not checked today.
+- The `emailVerified` backfill from the `security-fixes-1203` notes was done on Neon earlier on 12-04.
 - The EC2 checks in `docs/reviews/2026-12-03-security-20.md`.
 
-**Branches and worktrees left as they were:** `hashtags-note` (no commits past main), `perms-phone` (see above), plus the merged `review-drawer`, `editor-pr5-6-7`, `tz-server` worktrees under `backups/`.
+**Branches and worktrees:** all of today's branches are merged and deleted, and their worktrees are removed. Review notes and screenshots stay under `backups/` in the root folder (never the Desktop). The only other branch left is the server's unmerged `design-doc-emptystate` from 11-25.

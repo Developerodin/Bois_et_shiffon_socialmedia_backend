@@ -226,7 +226,7 @@ The owner's order: integrity (B-S1, B-S3, B-S4, B-S6), then B-S5 and B-S7, then 
 | Block `crm.read`/`ads.read` for the Client reviewer role, as `tasks.all` is | HANDOVER "Phase 2 in progress" (l.1546) |
 | Social landing: keep the Threads row? Wave's role line "Social & Content"? | `2026-11-27-social.md` open questions |
 | SEO Q7: name the top search queries in the digest email? | `2026-11-26-seo-depth.md` |
-| From 12-04: Instagram hashtag limit 5 or 30; remove a picture's note with the picture; smaller drawer header on phones; give Approvers `content.approveDateChange` (branch `perms-phone`, unmerged); should a new time in Schedule need re-approval | HANDOVER "End of day 2026-12-04" |
+| Client reviewer: move its restriction (a role-name rule today) into the permission matrix? Give it `content.approveDateChange` by default? | HANDOVER "End of day 2026-12-04" |
 | Post dates: may New post take past dates? PENDING_VERIFY reconciliation wanted? | HANDOVER 12-03 "Tomorrow" item 5 |
 | UI/UX: button shape (pill or 16 px); persona mapping for built agents; should agents read only confirmed docs; should roles without approve download reels; one word for business, brand and project; and 10 visual items | `2026-11-20-uiux-audit-fixes.md` "Needs owner" |
 | Brief → Creator → Quality pause model for mobile and the monthly automation (they run straight through today "until the owner says otherwise") | `2026-11-27-product-aware-content-workflow.md` answer 2 |
