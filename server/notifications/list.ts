@@ -185,7 +185,8 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
  * are one line in the bell, so they count once: only the newest is counted. Every other kind counts one per notice,
  * also CHANNEL_DISCONNECTED and PUBLISH_PROBLEM, whose bell rows count distinct networks and posts instead.
  * Per row (no DISTINCT), so LIMIT 100 still stops the scan. The newer notice needs no visibility check of its own:
- * a workflow's notices share its brand, so they are visible or hidden together.
+ * a workflow's notices share its brand, so they are visible or hidden together. The same grouping lives in
+ * listNotifications (the groups) and the web bell's header count (noticesIn): change the three together.
  */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
