@@ -81,6 +81,13 @@ const ctx = (ai: (input: { mock: unknown; prompt: string }) => Promise<unknown>)
   ({ runId: "test-run", userId: owner.id, brand: { workspaceId: ws, brandId: brand, displayName: "Oak & Co" }, log: vi.fn(async () => {}), ai: { generateObject: ai } }) as never;
 
 describe("starting a workflow", () => {
+  it("refuses an idea that isn't new or shortlisted (snoozed, expired, archived, planned)", async () => {
+    for (const status of ["SNOOZED", "EXPIRED", "ARCHIVED", "NEEDS_REFRESH", "PLANNED"] as const) {
+      const id = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `not-open-${status}`, title: status, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status } })).id;
+      expect((await post(request({ ideaIds: [id] }))).status, status).toBe(422);
+    }
+  });
+
   it("refuses another brand's product, account or idea, and a channel's wrong network", async () => {
     for (const over of [
       { productIds: [other.product] },
