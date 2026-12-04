@@ -364,8 +364,8 @@ describe("search reads", () => {
 
 describe("GET data-sources", () => {
   it("returns the brand's time zone, or the default", async () => {
-    expect(await (await getSources(new Request("http://x/api"), { params })).json()).toEqual({ sources: [], timeZone: "Europe/Paris" });
+    expect(await (await getSources(new Request("http://x/api"), { params })).json()).toEqual({ sources: [], timeZone: "Europe/Paris", timeZoneSet: true });
     auth.brandId = "sc-b";
-    expect((await (await getSources(new Request("http://x/api"), { params })).json()).timeZone).toBe("UTC");
+    expect(await (await getSources(new Request("http://x/api"), { params })).json()).toMatchObject({ timeZone: "UTC", timeZoneSet: false });
   });
 });

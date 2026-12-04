@@ -105,6 +105,14 @@ describe("Brief writer and campaigns", () => {
     expect(prompt()).not.toContain("Campaign (");
     expect(db.brand.findFirst).not.toHaveBeenCalled();
   });
+
+  it("gives the post's date and time in the brand's zone, named", async () => {
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Asia/Kolkata" } as never);
+    db.contentItem.findMany.mockResolvedValue([planned({ campaignId: null, scheduledFor: new Date("2026-11-29T20:00:00Z") })]);
+    await briefAgent.run(ctx, {});
+    db.brandProfile.findFirst.mockResolvedValue(null);
+    expect(prompt()).toContain("Date: 2026-11-30 01:30 (Asia/Kolkata)");
+  });
 });
 
 describe("Creator and campaigns", () => {

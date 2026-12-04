@@ -18,6 +18,8 @@ export type NotificationMetaInput = {
   alert: { kind?: string; seoUrl?: string } | null;
   /** POST_DATE notices: the post whose date changed (optional: older callers don't send it). */
   postDate?: { itemId: string } | null;
+  /** PUBLISH_PROBLEM notices: the post auto-publish couldn't book (optional: older callers don't send it). */
+  publishProblem?: { itemId: string } | null;
 };
 
 const q = encodeURIComponent;
@@ -81,6 +83,13 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
     if (n.count > 1) return { category: "activity", action: { label: "Open calendar", href: "/calendar" } };
     return { category: "activity", action: n.postDate?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.postDate.itemId)}` } : null };
   }
+  // Auto-publish couldn't book an approved post: one opens the post, a group the calendar.
+  if (n.kind === "PUBLISH_PROBLEM") {
+    if (n.count > 1) return { category: "error", action: { label: "Open calendar", href: "/calendar" } };
+    return { category: "error", action: n.publishProblem?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.publishProblem.itemId)}` } : null };
+  }
+  // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
+  if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };
   const category = TASK_CATEGORY[n.kind] ?? "activity";
   if (!n.taskId) return { category, action: null };
   return n.count > 1

@@ -12,7 +12,7 @@ import { prisma } from "@/server/db/prisma";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { GET as read, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { packageHash } from "@/server/services/publishing";
-import type { Readiness } from "@/server/services/publish-readiness";
+import { REFUSE, type Readiness } from "@/server/services/publish-readiness";
 import { postText } from "@/server/content/post-text";
 
 /**
@@ -23,6 +23,7 @@ import { postText } from "@/server/content/post-text";
 let ws: string;
 let brand: string;
 let conn: string;
+let pinConn: string;
 const editor = { id: "" };
 const approver = { id: "" };
 const publisherOnly = { id: "" };
@@ -49,6 +50,12 @@ beforeAll(async () => {
       encryptedCredentials: encryptCredentials({ accessToken: "tok" }, 1), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
     },
   })).id;
+  pinConn = (await prisma.integrationConnection.create({
+    data: {
+      workspaceId: ws, brandId: brand, provider: "PINTEREST", externalAccountId: "pin-1", displayName: "Bois pins", status: "ACTIVE", scopes: [], connectedByUserId: editor.id,
+      encryptedCredentials: encryptCredentials({ accessToken: "tok" }, 1), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    },
+  })).id;
 });
 beforeEach(() => {
   who.userId = editor.id;
@@ -56,9 +63,9 @@ beforeEach(() => {
 
 const key = (n: number, ext = "jpg") => `${ws}/${brand}/0000000${n}-aaaa.${ext}`;
 const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: ["One", "Two"], script: [], pinTitle: "", altText: "A table" };
-async function approved(channel: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST", photoKeys: string[]) {
+async function approved(channel: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST" | "INSTAGRAM_REEL" | "PINTEREST_PIN", photoKeys: string[], extra: object = {}) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST post", channel, status: "APPROVED" } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys, ...extra } } });
   await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(item, version) } });
   return item.id;
 }
@@ -94,6 +101,28 @@ describe("publishing readiness on the post view", () => {
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST waiting", channel: "INSTAGRAM_CAROUSEL", status: "AWAITING_APPROVAL" } });
     await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)] } } });
     expect((await view(item.id)).readiness.blockers.map((b) => b.code)).toEqual(["approval", "addPicture"]);
+  });
+
+  it("a reel's cover picture is never posted, so it isn't counted (approvedMedia): only the missing video is named", async () => {
+    const id = await approved("INSTAGRAM_REEL", [key(1)]);
+    const { readiness } = await view(id);
+    expect(readiness.blockers).toEqual([{ code: "noVideo", message: REFUSE.reelNoVideo, action: "chooseVideo" }]);
+    expect(await title(await publish(id, 1, []))).toBe(REFUSE.reelNoVideo);
+  });
+
+  it("a Pin's title over CHANNEL_SPEC's limit: the same refusal on the view and when scheduling", async () => {
+    const id = await approved("PINTEREST_PIN", [key(1, "png")], { pinTitle: "t".repeat(101) });
+    const { readiness } = await view(id);
+    expect(readiness.blockers).toEqual([{ code: "pinTitleOver", message: REFUSE.pinTitleOver(100), action: "shorten" }]);
+    expect(await title(await post(id, { action: "publish", version: 1, connectionId: pinConn, boardId: "board-1", mediaKeys: [key(1, "png")] }))).toBe(readiness.blockers[0].message);
+  });
+
+  it("a Pin's text with its hashtags over 500 and its alt text over 500: the view names both, scheduling refuses the first", async () => {
+    const id = await approved("PINTEREST_PIN", [key(1)], { caption: "d".repeat(495), hashtags: ["#oak"], altText: "a".repeat(501) });
+    const { readiness } = await view(id);
+    expect(readiness.blockers.map((b) => b.code)).toEqual(["textOver", "altTextOver"]);
+    expect(readiness.blockers[1].message).toBe(REFUSE.altTextOver(500));
+    expect(await title(await post(id, { action: "publish", version: 1, connectionId: pinConn, boardId: "board-1" }))).toBe(readiness.blockers[0].message);
   });
 });
 
@@ -138,12 +167,12 @@ describe("the posted text on the post view", () => {
     expect((await view(id)).posted).toEqual({ text: postText(body) });
     expect(postText(body)).toBe(["Oak table.", "#oak"].join(String.fromCharCode(10, 10)));
   });
-  it("a Pin's title and description are cut as Pinterest's publisher cuts them, with its link", async () => {
+  it("a Pin's title and description show whole (scheduling refuses them over the limit, nothing is cut), with its link", async () => {
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST pin", channel: "PINTEREST_PIN", status: "APPROVED" } });
     await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, caption: "d".repeat(600), hashtags: [], pinTitle: "t".repeat(150), pinLink: "https://shop.example/oak", photoKeys: [key(1)] } } });
     const { posted } = await view(item.id);
-    expect(posted?.title).toHaveLength(100);
-    expect(posted?.text).toHaveLength(500);
+    expect(posted?.title).toHaveLength(150);
+    expect(posted?.text).toHaveLength(600);
     expect(posted?.link).toBe("https://shop.example/oak");
   });
 });

@@ -25,6 +25,7 @@ vi.mock("@/server/services/credits", () => ({
 vi.mock("@/server/services/publishing", () => ({
   schedulePublication: schedule,
   publishRequirements: (channel: string) => ({ provider: channel === "PINTEREST_PIN" ? "PINTEREST" : "INSTAGRAM", needsBoard: channel === "PINTEREST_PIN" }),
+  PublishingError: class extends Error {},
 }));
 
 import { AutomationsChange, autoPublish, runMonthlyPlans } from "@/server/services/automations";
@@ -72,12 +73,13 @@ describe("monthly content plan", () => {
 describe("auto-publish", () => {
   const approved = (over: object = {}) => ({ channel: "INSTAGRAM_POST", scheduledFor: later, versions: [{ version: 2, body: { photoKeys: ["w1/b1/p.jpg"] } }], ...over });
 
-  it("schedules an approved post with a date on the connected account, with its photos", async () => {
+  it("schedules an approved post with a date on the connected account, sending no pictures (scheduling posts the approved ones)", async () => {
     db.brandProfile.findFirst.mockResolvedValue({ automations: { autoPublish: true } });
     db.contentItem.findFirst.mockResolvedValue(approved());
     db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
     await autoPublish(scope, "i1");
-    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ itemId: "i1", version: 2, connectionId: "c1", mediaKeys: ["w1/b1/p.jpg"], runAt: later }));
+    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ itemId: "i1", version: 2, connectionId: "c1", runAt: later }));
+    expect(schedule.mock.calls[0]![0]).not.toHaveProperty("mediaKeys");
   });
 
   it("does nothing when it's off, the date has passed, there's no account or a board to choose", async () => {

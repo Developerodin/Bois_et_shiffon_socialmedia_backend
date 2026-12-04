@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
 import { generateObject } from "@/server/ai/provider";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { DEFAULT_TIME_ZONE } from "@/server/catalog/campaigns";
+import { resolveBrandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
 import { assigneesOf, notifyManyTx } from "@/server/notifications/tasks";
 import { brandOwners, TX } from "@/server/services/publishing";
@@ -66,7 +66,7 @@ export async function proposeTasks(scope: TaskScope, v: TaskViewer, raw: string,
     brandOwners(scope, { key: "tasks.read" }),
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }),
   ]);
-  const today = wallTime(now, profile?.timeZone ?? DEFAULT_TIME_ZONE).slice(0, 10);
+  const today = wallTime(now, resolveBrandZone(profile?.timeZone).timeZone).slice(0, 10);
   const out = await generateObject(
     { workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, workflowId: FROM_NOTE_WORKFLOW, promptVersion: "1" },
     {

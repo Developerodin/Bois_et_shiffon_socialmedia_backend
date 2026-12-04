@@ -4,7 +4,10 @@ type Row = { id: string; workspaceId: string; brandId: string; channel: string; 
 type Where = { workspaceId: string; brandId: string; channel?: string; status: { in: string[] }; scheduledFor?: { gte: Date } };
 const db = vi.hoisted(() => ({ rows: [] as Row[], asked: [] as string[], contentItem: { groupBy: vi.fn(), findMany: vi.fn() } }));
 
+const cut = vi.hoisted(() => ({ posts: [] as { channel: string }[] }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
+// The disconnected-channel count (server/content/disconnected.ts) has its own DB test: here it answers what a test sets.
+vi.mock("@/server/content/disconnected", () => ({ disconnectedPosts: vi.fn(async () => cut.posts) }));
 vi.mock("@/server/api/brand-route", () => ({
   authorizeBrandRoute: async (_r: Request, _p: unknown, perm: string) => {
     db.asked.push(perm);
@@ -30,6 +33,7 @@ type Answer = { channels: { channel: string; awaiting: number; next: { id: strin
 const of = (a: Answer, channel: string) => a.channels.find((c) => c.channel === channel)!;
 
 beforeEach(() => {
+  cut.posts = [];
   db.rows = [];
   db.contentItem.findMany.mockClear();
   db.asked = [];
@@ -62,6 +66,12 @@ describe("GET content/summary", () => {
     expect(f.where.status.in.sort()).toEqual(["APPROVED", "AWAITING_APPROVAL", "BRIEF_READY", "DRAFT_REVIEW", "PLANNED", "SCHEDULED"]);
     expect(f.where).toMatchObject({ workspaceId: "w1", brandId: "b1" });
     expect(Math.abs(f.where.scheduledFor!.gte.getTime() - Date.now())).toBeLessThan(5_000);
+  });
+
+  it("counts each channel's posts that can't go out because it isn't connected", async () => {
+    cut.posts = [{ channel: "PINTEREST_PIN" }, { channel: "PINTEREST_PIN" }, { channel: "FACEBOOK_POST" }];
+    const a = (await call()) as { channels: { channel: string; disconnected: number }[] };
+    expect(Object.fromEntries(a.channels.filter((c) => c.disconnected).map((c) => [c.channel, c.disconnected]))).toEqual({ PINTEREST_PIN: 2, FACEBOOK_POST: 1 });
   });
 
   it("counts only posts awaiting approval, per channel and brand", async () => {

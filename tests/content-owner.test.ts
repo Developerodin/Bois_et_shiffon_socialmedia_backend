@@ -26,6 +26,7 @@ vi.mock("@/server/content/knowledge", () => ({
   productIdsForPhoto: vi.fn(async () => []),
   liveOfferFor: vi.fn(async () => null),
   brandKnowledge: vi.fn(async () => ({ text: "" })),
+  learningBlock: vi.fn(async () => ""),
   productPhotos: vi.fn(async () => [{ key: "w1/b1/p.jpg", title: "P" }]),
 }));
 vi.mock("@/server/services/credits", async (orig) => ({ ...(await orig<object>()), spendCredits: vi.fn(async () => undefined) }));

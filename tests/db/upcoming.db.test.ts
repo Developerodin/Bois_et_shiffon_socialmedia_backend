@@ -78,7 +78,7 @@ beforeAll(async () => {
 describe("upcomingWork", () => {
   it("uses the brand's local days and keeps open website tasks in the window", async () => {
     const r = await run(scopeOf(staff, ALL));
-    expect([r.timeZone, r.from, r.to]).toEqual(["Europe/Paris", "2026-11-28", "2026-12-04"]);
+    expect([r.timeZone, r.timeZoneSet, r.from, r.to]).toEqual(["Europe/Paris", true, "2026-11-28", "2026-12-04"]);
     expect(titles(r)).toEqual(["first day", "in review", "last day", "member's", "shared"].sort());
     expect(r.website.count).toBe(5);
     // Soonest first.
@@ -119,7 +119,7 @@ describe("upcomingWork", () => {
     const r = await upcomingWork(scopeOf(staff, ALL, false, other), taskViewer(scopeOf(staff, ALL, false, other)), new Date("2027-06-01T12:00:00Z"));
     expect(r.website).toEqual({ count: 0, tasks: [] });
     expect(r.milestones).toEqual({ count: 0, items: [] });
-    expect(r.timeZone).toBe("UTC");
+    expect([r.timeZone, r.timeZoneSet]).toEqual(["UTC", false]);
   });
 
   it("falls back to UTC for a stored zone Intl doesn't know", async () => {
@@ -127,7 +127,7 @@ describe("upcomingWork", () => {
     await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: odd, timeZone: "Mars/Olympus" } });
     const s = scopeOf(staff, ALL, false, odd);
     const r = await upcomingWork(s, taskViewer(s), NOW);
-    expect([r.timeZone, r.from, r.to]).toEqual(["UTC", "2026-11-27", "2026-12-03"]);
+    expect([r.timeZone, r.timeZoneSet, r.from, r.to]).toEqual(["UTC", false, "2026-11-27", "2026-12-03"]);
   });
 
   it("caps the rows at 10 and counts the rest", async () => {

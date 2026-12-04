@@ -244,7 +244,7 @@ describe("publishing a story", () => {
     graph.quota.quota_usage = 98;
     const a = await schedule();
     await run(a);
-    expect(att(a.id)).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Instagram's daily limit leaves room for 2 of 4 frames\. Try after .+\.$/) });
+    expect(att(a.id)).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^Instagram's daily limit leaves room for 2 of 4 frames\. Try after \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/) });
     expect(att(a.id).target.errorCode).toBe("story.dailyLimit");
     expect(graph.created).toEqual([]);
     expect(item().status).toBe("APPROVED");

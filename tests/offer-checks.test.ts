@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LinkedProduct, ProductRow } from "@/server/content/product-checks";
 import {
-  campaignFacts, covers, discountsIn, offerIssues, offerRows, offerSnapshotOf, offerState, wallTime, WallTimeError, zonedInstant,
+  campaignFacts, covers, dayStart, discountsIn, offerIssues, offerRows, offerSnapshotOf, offerState, wallTime, WallTimeError, zonedInstant,
   type CampaignRow,
 } from "@/server/content/offer-checks";
 
@@ -54,6 +54,15 @@ describe("zonedInstant / wallTime", () => {
     }
     expect(() => zonedInstant("2026-02-30T10:00", PARIS)).toThrow(WallTimeError);
     expect(() => zonedInstant("2026-11-30 20:00", PARIS)).toThrow(WallTimeError);
+  });
+});
+
+describe("dayStart", () => {
+  it("is local midnight, or the first real hour when midnight is skipped", () => {
+    expect(dayStart("2026-12-01", "Asia/Kolkata").toISOString()).toBe("2026-11-30T18:30:00.000Z");
+    expect(dayStart("2026-12-01", "America/Los_Angeles").toISOString()).toBe("2026-12-01T08:00:00.000Z");
+    // Santiago springs forward at midnight on 2026-09-06: the day starts at 01:00 local (-03:00).
+    expect(dayStart("2026-09-06", "America/Santiago").toISOString()).toBe("2026-09-06T04:00:00.000Z");
   });
 });
 

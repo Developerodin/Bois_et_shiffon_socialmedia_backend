@@ -1,4 +1,5 @@
 import type { PermissionKey } from "./permissions";
+import type { BrandZoneDto } from "./brand-zone";
 
 /** Outside sources of daily numbers (prisma DataSourceKind). */
 export const DATA_SOURCE_KINDS = ["SEARCH_CONSOLE", "POST_METRICS", "SHOPIFY_ORDERS", "META_ADS", "SHOPIFY_QUOTES"] as const;
@@ -224,7 +225,7 @@ export type SearchQueriesDto = {
 };
 
 /** GET data-sources. `timeZone`: the brand's zone (dates we bucket ourselves); a provider's own is `reportsInZone`. */
-export type DataSourcesDto = { sources: DataSourceDto[]; timeZone: string };
+export type DataSourcesDto = { sources: DataSourceDto[] } & BrandZoneDto;
 
 /** Inclusive days, "YYYY-MM-DD". */
 export type DateRange = { from: string; to: string };

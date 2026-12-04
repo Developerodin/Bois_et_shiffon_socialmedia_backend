@@ -419,6 +419,14 @@ describe("GET data-sources", () => {
     expect(manager[1]!.label).toBe("shop.myshopify.com");
   });
 
+  it("gives the brand's zone with whether it is set: UTC and false without one", async () => {
+    auth.perms = new Set(["brand.read"]);
+    const body = async () => (await (await GET(new Request("http://x/api"), { params })).json()) as { timeZone: string; timeZoneSet: boolean };
+    expect(await body()).toMatchObject({ timeZone: "UTC", timeZoneSet: false });
+    await prisma.brandProfile.upsert({ where: { brandId: "ds-a" }, create: { workspaceId: "w", brandId: "ds-a", timeZone: "Asia/Kolkata" }, update: { timeZone: "Asia/Kolkata" } });
+    expect(await body()).toMatchObject({ timeZone: "Asia/Kolkata", timeZoneSet: true });
+  });
+
   it("says a run is queued or running from the job table, with when it started; nothing for a run due later", async () => {
     auth.perms = new Set(["brand.read", "analytics.read", "crm.read"]);
     const search = await source("ds-a", "SEARCH_CONSOLE");

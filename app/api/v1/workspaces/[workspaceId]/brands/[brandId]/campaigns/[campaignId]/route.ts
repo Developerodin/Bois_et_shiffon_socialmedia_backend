@@ -1,6 +1,7 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { CampaignInput, DEFAULT_TIME_ZONE, affectedPosts, campaignChanges, campaignData, toCampaignDto } from "@/server/catalog/campaigns";
+import { resolveBrandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 
 type Params = BrandRouteParams & { campaignId: string };
@@ -8,14 +9,15 @@ type Params = BrandRouteParams & { campaignId: string };
 const invalid = (detail?: string) => problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid campaign", status: 400, detail });
 const notFound = () => problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });
 
-/** This brand's campaign (archived ones are 404: not editable) and the brand timezone. */
+/** This brand's campaign (archived ones are 404: not editable) and the brand timezone (null: not set, or not valid). */
 async function load(scope: { workspaceId: string; brandId: string }, campaignId: string) {
   const where = { workspaceId: scope.workspaceId, brandId: scope.brandId };
   const [campaign, profile] = await Promise.all([
     prisma.campaign.findFirst({ where: { ...where, id: campaignId, archivedAt: null } }),
     prisma.brandProfile.findFirst({ where, select: { timeZone: true } }),
   ]);
-  return { campaign, timeZone: profile?.timeZone ?? null };
+  const zone = resolveBrandZone(profile?.timeZone);
+  return { campaign, timeZone: zone.timeZoneSet ? zone.timeZone : null };
 }
 
 /**

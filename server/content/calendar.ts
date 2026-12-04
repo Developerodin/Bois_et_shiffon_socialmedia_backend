@@ -1,4 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
+import { wallTime, zonedInstant } from "@/server/content/offer-checks";
 
 /**
  * Posting cadence and slot assignment for the Planner (deterministic; the AI only proposes posts).
@@ -19,20 +20,23 @@ export const WEEKDAYS_BY_CHANNEL: Record<ContentChannel, number[]> = {
   YOUTUBE_VIDEO: [], // never planned: YouTube posts are made by a person from a video (New post)
 };
 
-const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+/** The day `d` falls on in `timeZone`, "YYYY-MM-DD". */
+const dayKey = (d: Date, timeZone: string) => wallTime(d, timeZone).slice(0, 10);
+const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 
 /**
- * Next free day for `channel` on/after `from` (UTC dates), within `horizonDays`. Null if none.
- * `until` (a dated campaign's window): any weekday, the slot is the later of 09:00 UTC and `from`, and before `until`.
+ * Next free day for `channel` on/after `from`'s day, within `horizonDays`, as brand-local days in `timeZone` (the
+ * cadence weekday and the taken day are the brand's): the slot is 09:00 brand-local. Null if none.
+ * `until` (a dated campaign's window): any weekday, the slot is the later of 09:00 and `from`, and before `until`.
  */
-export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>, horizonDays = 30, until?: Date): Date | null {
-  const start = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate()));
-  for (let i = 0; i <= horizonDays; i++) {
-    const d = new Date(start.getTime() + i * 86_400_000);
-    if (!until && !WEEKDAYS_BY_CHANNEL[channel].includes(d.getUTCDay())) continue;
-    const slot = new Date(Math.max(d.getTime() + 9 * 3_600_000, until ? from.getTime() : 0)); // 09:00 UTC (~10:00–11:00 in France)
+export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>, horizonDays = 30, until?: Date, timeZone = "UTC"): Date | null {
+  let day = dayKey(from, timeZone);
+  for (let i = 0; i <= horizonDays; i++, day = nextDay(day)) {
+    // The weekday of a calendar day doesn't depend on the zone: read it from the day itself.
+    if (!until && !WEEKDAYS_BY_CHANNEL[channel].includes(new Date(`${day}T00:00:00Z`).getUTCDay())) continue;
+    const slot = new Date(Math.max(zonedInstant(`${day}T09:00`, timeZone).getTime(), until ? from.getTime() : 0));
     if (until && slot >= until) return null;
-    const key = `${channel}:${dayKey(d)}`;
+    const key = `${channel}:${day}`;
     if (taken.has(key)) continue;
     taken.add(key);
     return slot;
@@ -40,4 +44,5 @@ export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>
   return null;
 }
 
-export const takenKey = (channel: ContentChannel, date: Date) => `${channel}:${dayKey(date)}`;
+/** A dated post's taken key: its channel and brand-local day (as nextSlot reads them). */
+export const takenKey = (channel: ContentChannel, date: Date, timeZone = "UTC") => `${channel}:${dayKey(date, timeZone)}`;

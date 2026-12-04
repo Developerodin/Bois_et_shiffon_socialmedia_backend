@@ -4,11 +4,12 @@ const m = vi.hoisted(() => ({
   perms: new Set<string>(["content.download"]),
   contentItem: { findMany: vi.fn(async () => []) },
   auditEvent: { create: vi.fn(async () => ({})) },
+  brandProfile: { findFirst: vi.fn(async (): Promise<unknown> => null) },
   queryRaw: vi.fn(async () => []),
   auditReport: { findFirst: vi.fn(async () => ({ findings: [{ severity: "high", category: "SEO", title: "No title", detail: "d", urls: ["https://a"], fix: "f" }] })) },
   hit: vi.fn(async () => ({ allowed: true })),
 }));
-vi.mock("@/server/db/prisma", () => ({ prisma: { contentItem: m.contentItem, auditEvent: m.auditEvent, auditReport: m.auditReport, $queryRaw: m.queryRaw } }));
+vi.mock("@/server/db/prisma", () => ({ prisma: { contentItem: m.contentItem, auditEvent: m.auditEvent, brandProfile: m.brandProfile, auditReport: m.auditReport, $queryRaw: m.queryRaw } }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: m.hit }));
 vi.mock("@/server/api/brand-route", async () => {
   const { AccessDeniedError } = await import("@/server/auth/errors");
@@ -61,6 +62,28 @@ describe("GET /content/export", () => {
     expect((await call()).status).toBe(403);
     expect(m.hit).not.toHaveBeenCalled();
   });
+  it("gives each post's ISO date and its brand-local date, time and zone (UTC when the brand has none)", async () => {
+    const rows = [{ id: "i1", title: "T", channel: "INSTAGRAM_POST", status: "APPROVED", scheduledFor: new Date("2026-11-21T20:00:00Z"), postUrl: null, owner: null, campaign: null }];
+    m.contentItem.findMany.mockResolvedValueOnce(rows as never);
+    m.brandProfile.findFirst.mockResolvedValueOnce({ timeZone: "Asia/Kolkata" });
+    let lines = (await (await call()).text()).split("\r\n");
+    expect(lines[0]!.replace(/^﻿/, "")).toBe("Date,Brand date,Brand time,Time zone,Channel,Status,Title,Owner,Campaign,Caption,Post link");
+    expect(lines[1]).toMatch(/^2026-11-21T20:00:00\.000Z,2026-11-22,01:30,Asia\/Kolkata,INSTAGRAM_POST,/);
+    m.contentItem.findMany.mockResolvedValueOnce(rows as never);
+    lines = (await (await call()).text()).split("\r\n");
+    expect(lines[1]).toMatch(/^2026-11-21T20:00:00\.000Z,2026-11-21,20:00,UTC,/);
+  });
+
+  it("names the file by the brand's day", async () => {
+    vi.useFakeTimers({ now: new Date("2026-11-21T20:00:00Z"), toFake: ["Date"] });
+    try {
+      m.brandProfile.findFirst.mockResolvedValueOnce({ timeZone: "Asia/Kolkata" });
+      expect((await call()).headers.get("Content-Disposition")).toMatch(/calendar-2026-11-22\.csv/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns a csv with captions from one raw query", async () => {
     m.contentItem.findMany.mockResolvedValueOnce([
       { id: "i1", title: "T", channel: "INSTAGRAM_POST", status: "APPROVED", scheduledFor: new Date("2026-11-21T10:00:00Z"), postUrl: null, owner: { name: "Ann", email: "ann@x.com" }, campaign: null },
