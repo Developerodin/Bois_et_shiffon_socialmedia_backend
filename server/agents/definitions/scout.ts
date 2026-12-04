@@ -169,7 +169,9 @@ export const scoutAgent: AgentDefinition = {
           refreshed++;
           if (o.decision === "HOLD") summary.needsVerification++;
         } else if (existing.status === "NEEDS_REFRESH" && (await reviveIdea(guard, claimable ? data : { sources: mergeSources(existing.sources, data.sources) }, now))) {
-          refreshed++;
+          // Another workflow's idea is revived but not taken: updated, so this workflow doesn't count it as its own.
+          if (claimable) refreshed++;
+          else summary.updated++;
           if (o.decision === "HOLD") summary.needsVerification++;
         } else {
           if (existing.status !== "DISMISSED" && existing.status !== "NEW") await prisma.opportunity.updateMany({ where: guard, data: { evidenceAt: now } });

@@ -13,6 +13,12 @@ describe("compare", () => {
     expect(compare({ title: "Choosing a dining table" }, { title: "Styling a dining table for winter" }).kind).toBe("separate");
   });
 
+  it("still reads the TV pair as a duplicate with real, differently worded angles and summaries", () => {
+    const a = { title: "TV unit measurement checklist", angle: "Five measurements to take before ordering", summary: "Width, height, depth and the cable gap: what to check in your living room." };
+    const b = { title: "How to measure space for a TV unit", angle: "Measure twice, buy once", summary: "Customers ask how much room to leave around a TV stand." };
+    expect(compare(a, b).kind).toBe("duplicate");
+  });
+
   it("keeps 2-letter words, folds accents and merges word forms", () => {
     expect([...tokens("Le meuble TV en bois")]).toEqual(["meuble", "tv", "wood"]);
     expect(tokens("Entretien d'une table")).toEqual(tokens("entretenir la table"));
@@ -60,7 +66,8 @@ describe("decide", () => {
   });
 
   it("prefers the open idea when a dismissed one matches as well", () => {
-    const a = decide(next, [idea("How to care for a wooden table", "DISMISSED"), idea("How to care for a wooden table", "SHORTLISTED")]);
+    // The dismissed one is the closer match; the open one still wins, or the idea would be saved again beside it.
+    const a = decide(next, [idea("Caring for your wooden dining table", "DISMISSED"), idea("How to care for a wooden table", "SHORTLISTED")]);
     expect(a).toMatchObject({ do: "merge", of: { ref: { status: "SHORTLISTED" } } });
   });
 

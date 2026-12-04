@@ -165,8 +165,8 @@ export type Action =
 const OPEN = new Set(["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH"]);
 
 /**
- * decide(new idea, existing things) → what to do with it, by the closest match (duplicates first, then the highest
- * score). An open idea's duplicate refreshes it (NEW and ours to rewrite) or adds its sources to it (nothing is lost
+ * decide(new idea, existing things) → what to do with it, by the best match: duplicates first, an open idea's before
+ * a post's before a dismissed one's (so an idea never gets saved again beside an open copy), then the highest score. An open idea's duplicate refreshes it (NEW and ours to rewrite) or adds its sources to it (nothing is lost
  * either way); a planned or dismissed idea's, a post's or a campaign's duplicate is flagged, not dropped: word overlap
  * is not sure enough to discard an idea a person never saw (the caller drops only exact-title repeats); a variation is
  * created with its difference stated (and, of a dismissed idea, marked so).
@@ -177,7 +177,7 @@ export function decide(next: Comparable, pool: Existing[]): Action {
   let vari: { e: Existing; score: number; why: string } | null = null;
   for (const e of pool) {
     const v = compare(next, e);
-    if (v.kind === "duplicate" && (!dup || v.score > dup.score || (v.score === dup.score && rank(e) < rank(dup.e)))) dup = { e, score: v.score };
+    if (v.kind === "duplicate" && (!dup || rank(e) < rank(dup.e) || (rank(e) === rank(dup.e) && v.score > dup.score))) dup = { e, score: v.score };
     if (v.kind === "variation" && (!vari || v.score > vari.score)) vari = { e, score: v.score, why: v.why };
   }
   if (dup) {
@@ -189,7 +189,7 @@ export function decide(next: Comparable, pool: Existing[]): Action {
   return { do: "create" };
 }
 
-/** On a tie, an open idea wins (its evidence is kept), then a post, then a dismissed idea. */
+/** Among duplicates an open idea wins (its evidence is kept), then a post, then a planned or dismissed idea. */
 const rank = (e: Existing) => (e.ref.kind === "idea" ? (OPEN.has(e.ref.status) ? 0 : 2) : 1);
 
 /** The note a likely repeat carries in its reason. */
