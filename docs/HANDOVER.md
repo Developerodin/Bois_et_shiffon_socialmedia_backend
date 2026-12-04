@@ -2756,7 +2756,7 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 **Before deploying (not done):**
 - PR-1 review checks on Neon (`backups/sma-pr1/premerge-review.md`): check (a) with the Reel exclusion (`JOIN "ContentItem" i ON i.id = a."contentItemId" AND i.channel <> 'INSTAGRAM_REEL'`), and check (c). Tell the owners of any posts found. After deploying, check (d), Pins over the limits.
 - Confirm Neon's `pg_timezone_names` has `Europe/Kyiv` and `Pacific/Kanton` (the modern names the server now stores).
-- After the deploy, re-run the products backfill once, for rows written by the old server in between: `npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
+- After the deploy, re-run the products backfill once, for rows written by the old server in between: `npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
 - The `emailVerified` backfill from the `security-fixes-1203` notes was done on Neon earlier on 12-04.
 - The EC2 checks in `docs/reviews/2026-12-03-security-20.md`.
 
@@ -3072,9 +3072,10 @@ Pre-merge lenses are running.
 Written Friday 2026-12-04 at about 18:10 IST. This section replaces the running notes above as the starting point; they hold the detail.
 
 ### 1. Where things stand
-- **Local main, unpushed:**
-  - server `be6c571`, 127 commits ahead of `origin/main`;
-  - web `f5b1860`, 161 commits ahead.
+- **Pushed to GitHub on Fri 2026-12-04 at about 18:20 IST, with the owner's OK:**
+  - server `1db9f2d..298c9e7` (128 commits);
+  - web `2f1d735..f5b1860` (161 commits).
+  - Both were fast-forwards. **Not deployed yet.** Commits made after `298c9e7` (this note included) are unpushed.
   - **Push only after an explicit yes from the owner for each push.** GitHub remotes: the Developerodin repos.
 - **Neon:**
   - 121 migrations applied; the last is `20261204180000`.
@@ -3147,7 +3148,11 @@ Written Friday 2026-12-04 at about 18:10 IST. This section replaces the running 
 
 ### 5. Before deploy
 - **Push:** needs the owner's explicit yes.
-- **After the deploy:** re-run the products backfill, `npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
+- **Products backfill:**
+  - Already run on Neon on Fri 2026-12-04 at about 18:30 IST, at the owner's request. A read-only count of posts whose list differs from their latest version's was 0 before and 0 after, and the script executed successfully.
+  - **Run it once more after the deploy**, for rows the old server writes in between. The command needs `--schema` (without it Prisma stops with "Either --url or --schema must be provided"):
+    `npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`
+  - Read-only before/after count: `node "../../backups/neon-checks/backfill-count.cjs"`, run from apps/server.
 - **Pictures:** the owner adds pictures to 7 Boisetchiffons carousels with 0–1 pictures (drawer › Add pictures).
 - **Creator:** its 1-Dec failure ("Link in a post: boisetchiffons.fr/en") predates the own-site link allowance (`e38cfad`, on GitHub). Run again once the deployed code includes it.
 - **posteditor:** the flag stays off until the owner has looked at the full-page editor.
