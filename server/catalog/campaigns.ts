@@ -1,16 +1,17 @@
 import type { Campaign, Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { DEFAULT_TIME_ZONE, resolveBrandZone } from "@/server/brand-zone";
 import { campaignKind, wallTime, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 
 type Scope = { workspaceId: string; brandId: string };
 type Db = Pick<PrismaClient, "brand"> | Prisma.TransactionClient;
 
 /** The zone used when a brand never set one (campaigns can't be saved without one, so only campaign-less brands). */
-export const DEFAULT_TIME_ZONE = "UTC";
+export { DEFAULT_TIME_ZONE };
 
 /**
  * campaignsById(db, scope, ids) → the brand's campaigns among `ids` (archived included; another brand's id is
- * simply missing = withdrawn) and the brand's timeZone, from one query. No ids → no query, UTC.
+ * simply missing = withdrawn) and the brand's effective timeZone (resolveBrandZone), from one query. No ids → no query, UTC.
  */
 export async function campaignsById(db: Db, scope: Scope, ids: (string | null | undefined)[]): Promise<{ campaigns: Map<string, Campaign>; timeZone: string }> {
   const unique = [...new Set(ids.filter((id): id is string => !!id))];
@@ -19,12 +20,12 @@ export async function campaignsById(db: Db, scope: Scope, ids: (string | null | 
     where: { id: scope.brandId, workspaceId: scope.workspaceId },
     select: { profile: { select: { timeZone: true } }, campaigns: { where: { id: { in: unique } } } },
   });
-  return { campaigns: new Map((brand?.campaigns ?? []).map((c) => [c.id, c])), timeZone: brand?.profile?.timeZone ?? DEFAULT_TIME_ZONE };
+  return { campaigns: new Map((brand?.campaigns ?? []).map((c) => [c.id, c])), timeZone: resolveBrandZone(brand?.profile?.timeZone).timeZone };
 }
 
 /**
  * campaignsForPlanning(db, scope, from, to) → campaigns the Planner plans for: not archived, started before `to`,
- * no end or ending after `from` (oldest start first), and the brand's timeZone, from one query.
+ * no end or ending after `from` (oldest start first), and the brand's effective timeZone (resolveBrandZone), from one query.
  */
 export async function campaignsForPlanning(db: Db, scope: Scope, from: Date, to: Date): Promise<{ campaigns: Campaign[]; timeZone: string }> {
   const brand = await db.brand.findFirst({
@@ -34,7 +35,7 @@ export async function campaignsForPlanning(db: Db, scope: Scope, from: Date, to:
       campaigns: { where: { archivedAt: null, startsAt: { lt: to }, OR: [{ endsAt: null }, { endsAt: { gt: from } }] }, orderBy: { startsAt: "asc" } },
     },
   });
-  return { campaigns: brand?.campaigns ?? [], timeZone: brand?.profile?.timeZone ?? DEFAULT_TIME_ZONE };
+  return { campaigns: brand?.campaigns ?? [], timeZone: resolveBrandZone(brand?.profile?.timeZone).timeZone };
 }
 
 // ---------- Campaign routes (app/api/v1/.../brands/[brandId]/campaigns) ----------

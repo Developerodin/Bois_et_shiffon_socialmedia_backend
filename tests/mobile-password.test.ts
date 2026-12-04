@@ -7,6 +7,8 @@ const m = vi.hoisted(() => {
     user: { findUnique: fn(), create: fn(), update: fn(), updateMany: fn() },
     verificationToken: { deleteMany: fn(), create: fn(), findFirst: fn() },
     $executeRaw: vi.fn(async () => 0),
+    // findUserByEmail's any-case fallback after a lowercase miss: no such row here.
+    $queryRaw: vi.fn(async () => []),
     auditEvent: { create: fn() },
   };
   return { db, prisma: { ...db, $transaction: vi.fn(async (f: (t: typeof db) => unknown) => f(db)) }, queueEmail: fn() };

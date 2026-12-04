@@ -1,6 +1,7 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { CampaignInput, DEFAULT_TIME_ZONE, affectedPosts, campaignChanges, campaignData, toCampaignDto } from "@/server/catalog/campaigns";
+import { resolveBrandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 
 const ENDED_SHOWN_MS = 30 * 86_400_000;
@@ -8,8 +9,9 @@ const invalid = (detail?: string) => problemResponse({ type: "https://api.brandp
 
 /**
  * The brand's campaigns for the web section: standing priorities, live, upcoming and those ended in the last 30
- * days (archived hidden), each with its posts awaiting approval, approved or scheduled; and the brand timezone
- * (null = not set yet: the first save asks for it).
+ * days (archived hidden), each with its posts awaiting approval, approved or scheduled; and the brand timezone:
+ * `timeZone` the effective zone (UTC when unset), `timeZoneSet` false = not set yet, the first save asks for it
+ * (shared/brand-zone.ts).
  * ponytail: no pagination; a brand runs a handful of campaigns a month.
  */
 export async function GET(request: Request, context: { params: Promise<BrandRouteParams> }) {
@@ -24,9 +26,9 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       }),
       prisma.brandProfile.findFirst({ where, select: { timeZone: true } }),
     ]);
-    const timeZone = profile?.timeZone ?? null;
+    const zone = resolveBrandZone(profile?.timeZone);
     const posts = await affectedPosts(prisma, scope, campaigns.map((c) => c.id));
-    return Response.json({ timeZone, campaigns: campaigns.map((c) => toCampaignDto(c, timeZone ?? DEFAULT_TIME_ZONE, posts.get(c.id) ?? [])) });
+    return Response.json({ ...zone, campaigns: campaigns.map((c) => toCampaignDto(c, zone.timeZone, posts.get(c.id) ?? [])) });
   } catch (error) {
     return fromAccessError(error);
   }
@@ -41,7 +43,9 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     if (!body.success) return invalid(body.error.issues[0]?.message);
     const where = { workspaceId: scope.workspaceId, brandId: scope.brandId };
     const profile = await prisma.brandProfile.findFirst({ where, select: { timeZone: true } });
-    const timeZone = profile?.timeZone ?? null;
+    // Null (not set, or a stored value that isn't valid): campaignData asks for the zone first.
+    const zone = resolveBrandZone(profile?.timeZone);
+    const timeZone = zone.timeZoneSet ? zone.timeZone : null;
     const data = await campaignData(prisma, scope, body.data, null, timeZone);
     if (typeof data === "string") return invalid(data);
     const campaign = await prisma.campaign.create({ data: { ...data, ...where } });

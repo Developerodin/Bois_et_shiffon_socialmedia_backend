@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   product: { count: vi.fn(), groupBy: vi.fn(), findMany: vi.fn() },
-  contentItem: { groupBy: vi.fn(), findMany: vi.fn() },
+  contentItem: { groupBy: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   brandProfile: { findFirst: vi.fn() },
   $queryRaw: vi.fn(),
 }));
@@ -95,7 +95,33 @@ describe("listPosts", () => {
   beforeEach(() => {
     db.contentItem.groupBy.mockResolvedValue([]);
     db.contentItem.findMany.mockResolvedValue([]);
+    db.contentItem.count.mockResolvedValue(0);
     db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" });
+  });
+
+  it("flags overdue by the shared rule: past and still in the pipeline or by hand, scheduled past its grace; never blocked", async () => {
+    const justNow = new Date(Date.now() - 60_000);
+    db.contentItem.findMany.mockResolvedValue([
+      post("Approved a minute ago", "APPROVED", justNow),
+      post("Scheduled late", "SCHEDULED", past),
+      post("Scheduled a minute ago", "SCHEDULED", justNow),
+      post("Blocked late", "BLOCKED", past),
+      { ...post("By-hand story", "APPROVED", past), byHand: true },
+      post("Draft late", "DRAFT_REVIEW", past),
+    ]);
+    const list = (await posts({})).posts as Record<string, unknown>[];
+    expect(list.map((p) => !!p.overdue)).toEqual([true, true, false, false, true, true]);
+    expect(db.contentItem.findMany.mock.calls[0][0].select).toMatchObject({ byHand: true });
+  });
+
+  it("counts overdue and awaiting-approval posts on the server, over all of them (not the rows shown), on the channel asked", async () => {
+    db.contentItem.count.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => (where.scheduledFor ? 7 : 3));
+    const out = await posts({ channel: "PINTEREST_PIN", limit: 1 });
+    expect(out).toMatchObject({ overdueCount: 7, awaitingApprovalCount: 3, timeZone: "Europe/Paris", timeZoneSet: true });
+    const wheres = db.contentItem.count.mock.calls.map((c) => c[0].where);
+    const overdue = wheres.find((w) => w.scheduledFor)!;
+    expect(overdue).toMatchObject({ ...scoped, channel: "PINTEREST_PIN", scheduledFor: { lt: expect.any(Date) } });
+    expect(wheres.find((w) => !w.scheduledFor)).toEqual({ ...scoped, channel: "PINTEREST_PIN", status: { in: [...STATUS_GROUPS.awaiting] } });
   });
 
   it("lists every open post by default, scoped from the session, overdue ones included and flagged", async () => {
@@ -124,7 +150,7 @@ describe("listPosts", () => {
     expect(((await posts({})).posts as { when: string }[])[0].when).toBe("2030-06-01 10:00");
     db.brandProfile.findFirst.mockResolvedValue(null);
     const out = await posts({});
-    expect(out.timeZone).toBe("UTC");
+    expect(out).toMatchObject({ timeZone: "UTC", timeZoneSet: false });
     expect((out.posts as { when: string }[])[0].when).toBe("2030-06-01 08:00");
   });
 

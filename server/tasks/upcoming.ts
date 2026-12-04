@@ -1,8 +1,8 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { DEFAULT_TIME_ZONE } from "@/server/catalog/campaigns";
-import { addDays, brandTimeZone, zoneToday } from "@/server/data/sources";
+import { brandZone } from "@/server/brand-zone";
+import { addDays, zoneToday } from "@/server/data/sources";
 import { visibleTaskSql, type TaskViewer } from "@/server/tasks/access";
 import { projectWhere } from "@/server/tasks/projects";
 import { dayOf, type TaskScope } from "@/server/tasks/service";
@@ -19,18 +19,12 @@ const WINDOW_DAYS = 7;
  * and staff without tasks.all only their own) and milestones not done in an active project the caller can see
  * (projectWhere). One read for the brand's zone, then the four reads in parallel. Overdue work is left to Today.
  * Tasks come back as id, title and due day only (the Overview opens the full task in its peek), so no DTO work runs.
- * ponytail: the zone comes from BrandProfile in JS (zoneToday), as the data tabs do; brandLocalDay does the same in SQL.
+ * ponytail: the zone comes from BrandProfile in JS (zoneToday), as the data tabs and the task lists (tasks/list.ts) do.
  */
 export async function upcomingWork(scope: TaskScope, v: TaskViewer, now = new Date()): Promise<UpcomingDto> {
-  let timeZone = await brandTimeZone(scope);
-  let from: string;
-  try {
-    from = zoneToday(timeZone, now);
-  } catch {
-    // A stored zone Intl doesn't know: the default, rather than a 500 on every poll.
-    timeZone = DEFAULT_TIME_ZONE;
-    from = zoneToday(timeZone, now);
-  }
+  // A stored zone Intl doesn't know resolves to UTC (brandZone), rather than a 500 on every poll.
+  const { timeZone, timeZoneSet } = await brandZone(scope);
+  const from = zoneToday(timeZone, now);
   const to = addDays(from, WINDOW_DAYS - 1);
   // Filtered on dueSql, the expression the (brand, due, id) indexes have; an undated task is 'infinity', never in range.
   const tasksWhere = Prisma.sql`${visibleTaskSql(v)} AND ${openTaskSql} AND 'WEBSITE'::"TaskArea" = ANY(t.areas)
@@ -53,6 +47,7 @@ export async function upcomingWork(scope: TaskScope, v: TaskViewer, now = new Da
   ]);
   return {
     timeZone,
+    timeZoneSet,
     from,
     to,
     website: { count: taskCount?.count ?? 0, tasks: tasks.map((t) => ({ id: t.id, title: t.title, dueOn: dayOf(t.dueOn)! })) },

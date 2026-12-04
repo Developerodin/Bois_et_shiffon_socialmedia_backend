@@ -2,18 +2,19 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
-import { gateIssues, linkedIds, ProductOverride, snapshotOf } from "@/server/content/product-checks";
+import { gateIssues, linkedIds, ProductOverride, snapshotOf, type ProductRow } from "@/server/content/product-checks";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
@@ -25,6 +26,7 @@ import { decryptCredentials, encryptCredentials } from "@/server/crypto/credenti
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
 import { enqueueStoryRead } from "@/server/data/story-metrics";
+import { publishReadiness, REFUSE } from "@/server/services/publish-readiness";
 
 /**
  * Approval → publishing (design §6 "sealed package", DEC-015/016). Rules:
@@ -65,6 +67,28 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
 // How many images each channel takes [min, max] (shared with New post); Reels take a video, stories their frames.
 const IMAGES: Record<ContentChannel, readonly [number, number]> = CHANNEL_IMAGES;
 const TEXT_LIMIT: Partial<Record<ContentChannel, number>> = CHANNEL_TEXT_MAX;
+
+/**
+ * The pictures an approved version posts: its photoKeys, in their order, on a channel that takes pictures; none on a
+ * channel that takes a video or frames (a non-Studio reel's photoKeys are its calendar cover, never posted). Scheduling,
+ * posting, Move and auto-publish all post this one list, so what goes out is exactly what the approver saw.
+ */
+export function approvedMedia(channel: ContentChannel, body: unknown): string[] {
+  if (IMAGES[channel][1] === 0) return [];
+  const keys = (body as { photoKeys?: unknown } | null | undefined)?.photoKeys;
+  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
+}
+/** A Pin's posted title: its pin title, else its hook, else the post's title (scheduling holds it to CHANNEL_SPEC). */
+export const pinTitleOf = (body: { pinTitle?: string; hook?: string }, title: string) => body.pinTitle || body.hook || title;
+/** The same keys in the same order. */
+export const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
+/** The refusal of pictures or links a request or a booking names besides the approved draft's own. */
+const NOT_APPROVED = "Post the photos on the approved draft, or edit the post first";
+/** The channel's picture cap when `keys` is over it (only channels that post pictures; a reel's cover isn't counted), else null. */
+function overCap(channel: ContentChannel, keys: readonly string[]) {
+  const max = IMAGES[channel][1];
+  return max > 0 && keys.length > max ? max : null;
+}
 /** An attempt that is scheduled, going out or out (the post's account is taken). */
 export const LIVE_STATUSES = ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] as const;
 const LIVE: Prisma.EnumPublicationStatusFilter = { in: [...LIVE_STATUSES] };
@@ -129,7 +153,7 @@ export const postedCount = (progress: FrameProgress) => progress.filter((f) => f
 function readyFrames(body: unknown) {
   const frames = (body as Partial<StoryBody> | null)?.frames ?? [];
   if (!frames.length || frames.some((f) => !f.renderedKey)) {
-    throw new PublishingError("Every frame needs its finished picture or clip before the story can go out. Nothing was posted.", 409, "story.framesNotReady");
+    throw new PublishingError(REFUSE.framesNotReady, 409, "story.framesNotReady");
   }
   return frames as (StoryBody["frames"][number] & { renderedKey: string })[];
 }
@@ -575,6 +599,13 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
       throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
     }
+    // No more pictures than the channel posts, judged on the pictures sent and only when one is added: a whole body
+    // sent back unchanged, or pictures taken off an over-full draft (an older one), still saves. A channel that posts
+    // none (reels, stories, YouTube) isn't capped: a reel's picture is its calendar cover, never posted.
+    const most = body.photoKeys ? overCap(item.channel, body.photoKeys) : null;
+    if (most !== null && body.photoKeys!.some((k) => !had.includes(k))) {
+      throw new PublishingError(`This channel posts ${most} picture${most === 1 ? "" : "s"} at most. Remove one before adding another.`, 400, "media.tooMany");
+    }
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
@@ -588,6 +619,18 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
         action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
       },
     });
+    // Pictures taken off the draft (the drawer's Remove, or an editor's save): who, which (1-based, on the version they
+    // came off) and from which version to which, for the post's history and the next approval (owner, 2026-12-03).
+    const kept = Array.isArray(merged.photoKeys) ? (merged.photoKeys as string[]) : had;
+    const removed = had.flatMap((k, n) => (kept.includes(k) ? [] : [n + 1]));
+    if (removed.length && latest) {
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
+          action: "content.photo.removed", entityType: "ContentItem", entityId: item.id, metadata: { pictures: removed, from: latest.version, to: version.version },
+        },
+      });
+    }
     return version;
   }, TX);
 }
@@ -691,6 +734,10 @@ export async function decide(input: {
     if (dateMoved && !input.dateOverride) throw await dateChangedError(tx, input, item);
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
+      // More pictures than the channel posts can't be approved: some would never go out. Too few, or a PNG on
+      // Instagram, is left to scheduling (pictures can be added after approval, which makes a new version anyway).
+      const most = overCap(item.channel, approvedMedia(item.channel, latest.body));
+      if (most !== null) throw new PublishingError(`This draft has more pictures than this channel posts (${most} at most). Remove the extra ones, then approve.`, 409, "media.tooMany");
       // A rewrite kept the earlier draft's video: approving says whether that video still goes with the new text.
       if ((latest.body as { videoCarried?: unknown } | null)?.videoCarried === true && !input.keepVideo) {
         throw new PublishingError("The rewrite kept the earlier draft's video. Say to keep this video, or choose a new one.", 409, "approval.keepVideo");
@@ -822,14 +869,14 @@ export async function schedulePublication(input: {
     const { item, latest } = await loadItem(input, input.itemId, tx);
     if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. It needs approval first.");
     const approval = await currentApproval(item.id, latest, item.channel, tx);
-    if (item.status === "SCHEDULED") throw new PublishingError("Already scheduled. Cancel it first to change the time or account.");
-    if (item.status === "PUBLISHED") throw new PublishingError("Already published");
-    if (!approval || item.status !== "APPROVED") throw new PublishingError("Only an approved version can be published");
+    if (item.status === "SCHEDULED") throw new PublishingError(REFUSE.scheduled);
+    if (item.status === "PUBLISHED") throw new PublishingError(REFUSE.published);
+    if (!approval || item.status !== "APPROVED") throw new PublishingError(REFUSE.approval);
     const refused = (await productGate(tx, input, { latest, approval, at: runAt })).find((i) => i.refuses);
     if (refused) throw new PublishingError(refused.message);
 
     const req = publishRequirements(item.channel);
-    if (!req.provider) throw new PublishingError("This format can't be published automatically yet. Export it and post it in the app.", 400);
+    if (!req.provider) throw new PublishingError(REFUSE.manual, 400);
     const conn = await tx.integrationConnection.findFirst({
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
     });
@@ -843,8 +890,8 @@ export async function schedulePublication(input: {
       // The approved body names the video and its settings; nothing else is taken.
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
       const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
-      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError("This post has no video", 400, "youtube.noVideo");
-      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : "This post has no YouTube settings. Edit it first.";
+      if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
+      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : REFUSE.youtubeNoSettings;
       if (problem) throw new PublishingError(problem, 400, "post.invalid");
       target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
@@ -855,30 +902,40 @@ export async function schedulePublication(input: {
       const rawLinks = [...(input.imageLinks ?? []), ...(input.imageUrl?.trim() ? [input.imageUrl] : [])].filter((u) => u.trim());
       const links = rawLinks.map(https);
       if (links.some((l) => !l)) throw new PublishingError("Image links must be public https:// addresses", 400);
-      const media = input.mediaKeys ?? [];
+      // Exactly the approved version's pictures go out, in its order (approvedMedia): the approval covered them, not
+      // other files, links, a subset or another order. A draft that names none (an older one) posts none; its pictures
+      // are added as a new draft that is approved again. The list's own problems are named first, then what was sent.
+      if (links.length) throw new PublishingError(NOT_APPROVED, 400, "media.notApproved");
+      const media = approvedMedia(item.channel, latest.body);
       if (media.some((k) => !ownMediaKey(input, k))) throw new PublishingError("Unknown image", 400);
-      // Each approved picture once: a repeated key would post a carousel the approval never saw.
-      if (new Set(media).size !== media.length) throw new PublishingError("Each picture can be posted once", 400);
-      // Only the approved version's pictures (photoKeys) go out: the approval covered them, not other files or links. A
-      // draft that names none (an older one) posts none; its pictures are added as a new draft that is approved again.
-      const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
-      if (links.length || media.some((k) => !approvedPhotos.includes(k))) throw new PublishingError("Post the photos on the approved draft, or edit the post first", 400);
-      const count = media.length + links.length;
-      if (count < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
-      if (count > req.maxImages) throw new PublishingError(req.maxImages === 0 ? "Reels take a video, not images" : `This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
-      if (req.provider === "INSTAGRAM" && media.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
+      if (media.length < req.minImages) throw new PublishingError(req.minImages === 1 ? REFUSE.needsImage : REFUSE.minImages(req.minImages), 400);
+      if (media.length > req.maxImages) throw new PublishingError(REFUSE.maxImages(req.maxImages), 400);
+      // The file types the channel takes (CHANNEL_SPEC): Instagram JPEG only.
+      const types = CHANNEL_SPEC[item.channel].media.types;
+      if (media.some((k) => !types.includes(/\.jpe?g$/i.test(k) ? "jpg" : "png"))) throw new PublishingError(REFUSE.jpegOnly, 400);
+      // `mediaKeys` is optional (the approved list is posted either way); sent, it must be that list exactly. The
+      // phone sends the full ordered list. Reels take none (their picture is the calendar cover).
+      const sent = input.mediaKeys;
+      if (sent?.some((k) => !ownMediaKey(input, k))) throw new PublishingError("Unknown image", 400);
+      if (sent && new Set(sent).size !== sent.length) throw new PublishingError("Each picture can be posted once", 400);
+      if (sent && !sameList(sent, media)) throw new PublishingError(req.maxImages === 0 ? REFUSE.maxImages(0) : NOT_APPROVED, 400, "media.notApproved");
       // A reel posts the video on its approved draft (videoKey), from our storage, signed at posting time; no channel
       // takes a video link at publish time (the approval never saw it). A non-Studio reel's video must still be a
       // verified clip of this brand (verifiedClip); a Studio reel's is its render.
       if (input.videoUrl?.trim()) throw new PublishingError(item.studio ? "This reel posts its own video" : req.needsVideo ? "A reel posts the video on its approved draft. To use another video, add it to the post as a new draft." : "This post doesn't take a video", 400, "video.notApproved");
       const videoKey = req.needsVideo ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
-      if (req.needsVideo && !videoKey) throw new PublishingError("This reel has no video yet", 400, "reel.noVideo");
-      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError("This reel's video isn't a checked upload of this brand. Add the video again as a new draft.", 400, "reel.videoUnknown");
-      const imageUrl = links[0] ?? null;
-      if (req.needsBoard && !input.boardId) throw new PublishingError("Choose a board", 400);
+      if (req.needsVideo && !videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
+      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError(REFUSE.reelVideoUnknown, 400, "reel.videoUnknown");
+      if (req.needsBoard && !input.boardId) throw new PublishingError(REFUSE.chooseBoard, 400);
+      // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
+      // publisher (nothing is ever trimmed silently). Facebook has no limit of ours. publishReadiness says the same.
       const limit = TEXT_LIMIT[item.channel];
-      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(`The text is over this channel's ${limit}-character limit`, 400);
-      target = { boardId: input.boardId ?? null, imageUrl, media, links: links as string[], videoUrl: null, videoKey } satisfies Target;
+      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
+      const fields = CHANNEL_SPEC[item.channel].fields;
+      const b = latest.body as Body;
+      if (fields.pinTitle && pinTitleOf(b, item.title).length > fields.pinTitle) throw new PublishingError(REFUSE.pinTitleOver(fields.pinTitle), 400, "text.tooLong");
+      if (fields.altText && (b.altText ?? "").length > fields.altText) throw new PublishingError(REFUSE.altTextOver(fields.altText), 400, "text.tooLong");
+      target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey } satisfies Target;
     }
 
     const live = await tx.publicationAttempt.findFirst({ where: { contentVersionId: latest.id, connectionId: conn.id, status: LIVE } });
@@ -997,11 +1054,11 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail("The draft changed after approval. Approve the new version, then publish again.", "AWAITING_APPROVAL");
     return;
   }
-  // Only the approved version's pictures go out: checked again here for attempts scheduled before that rule, whose
-  // target may carry pasted links or uploads the approval never saw. Nothing has been sent yet.
+  // Exactly the approved version's pictures go out, in its order: checked again here for attempts booked before that
+  // rule (or carried by a Move), whose target may carry pasted links, other uploads, a subset or another order.
+  // Nothing has been sent yet.
   if (!storyT) {
     const t = a.target as Target;
-    const approvedPhotos = (latest.body as { photoKeys?: string[] }).photoKeys ?? [];
     // The video too: never a link (attempts booked before that rule may carry one), and a reel's must be the one its
     // approved draft names, still a verified clip of this brand for a non-Studio reel.
     const reel = item.channel === "INSTAGRAM_REEL";
@@ -1010,7 +1067,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       await fail("This post's video isn't the approved draft's. Nothing was posted. Add the video to the post as a new draft, approve it, then publish again.", "APPROVED");
       return;
     }
-    if (t.links?.length || t.imageUrl || new Set(t.media ?? []).size !== (t.media ?? []).length || (t.media ?? []).some((k) => !approvedPhotos.includes(k))) {
+    if (t.links?.length || t.imageUrl || !sameList(t.media ?? [], approvedMedia(item.channel, latest.body))) {
       await fail("This post's pictures aren't the approved draft's. Nothing was posted. Add them to the post as a new draft, approve it, then publish again.", "APPROVED");
       return;
     }
@@ -1078,7 +1135,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
+      { text: postText(body), title: pinTitleOf(body, item.title), altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
   });
@@ -1177,8 +1234,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     if (room < todo.length) {
       // A rolling 24 h window, and Instagram doesn't say when each use drops out: after one full window there is room.
-      const after = new Date(Date.now() + duration * 1000).toISOString().slice(0, 16).replace("T", " ");
-      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after} UTC.`, "APPROVED", "story.dailyLimit");
+      // In the brand's zone, named (UTC when it has none), as the apps show every brand time.
+      const after = zonedText(new Date(Date.now() + duration * 1000), (await brandZone(a)).timeZone);
+      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after}.`, "APPROVED", "story.dailyLimit");
       return;
     }
     const save = async (next: FrameProgress) => {
@@ -1503,7 +1561,7 @@ const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META
 
 export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandZone] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1512,8 +1570,19 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
-    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true } }).then((b) => b?.timeZone ?? null),
+    // The brand's zone (resolveBrandZone, as brandZone() reads it) and its website (a Pin's fallback link): one read.
+    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { timeZone: true, websiteUrl: true } }),
+    // Pictures taken off the draft (saveDraft), newest first.
+    prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.photo.removed" }, orderBy: { createdAt: "desc" }, take: 20 }),
+    // Auto-publish's latest refusal (automations.ts autoPublishFailed).
+    prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
   ]);
+  const zone = resolveBrandZone(brandProfile?.timeZone);
+  // Shown while it is about the latest version and nothing was booked since (a person scheduling it settles it).
+  const autoMeta = autoFailed?.metadata as { version?: unknown; message?: unknown } | null | undefined;
+  const autoPublishProblem = autoFailed?.action === "content.autopublish.failed" && latest && autoMeta?.version === latest.version && typeof autoMeta.message === "string" && !(attempts[0] && attempts[0].createdAt > autoFailed.createdAt)
+    ? { message: autoMeta.message, at: autoFailed.createdAt }
+    : null;
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
   // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
   // longer than 10 min (a slow reel polls its container for up to ~28 min), so this can catch one still running: its
@@ -1544,15 +1613,11 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const { issues: productIssues, linked, campaigns, timeZone } = gated
     ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds)
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds)) };
-  // The post's products, in every status (the gate reads them only while it matters): the latest draft's, else the
-  // planned ones. One linkedProducts read, skipped when the gate already made it or there are none.
-  const productIds = latest ? linkedIds(latest.body) : item.productIds;
-  const products = gated ? linked : productIds.length ? await linkedProducts(prisma, scope, productIds) : [];
   const req = publishRequirements(item.channel);
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
-  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...dateEvents.flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
+  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
   // Every decision names the version it was on, not only one on the latest (one read of their version numbers).
   const versionIds = [...new Set(decisions.map((d) => d.contentVersionId))];
   const [users, versions] = await Promise.all([
@@ -1572,7 +1637,63 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accountName = new Map(accounts.map((a) => [a.id, a.displayName]));
   const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`)];
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
+  // Whether it could go out now and every reason it can't, as scheduling words them (publishReadiness). Product issues
+  // count only while gated, as above; a non-Studio reel's clip is checked as scheduling checks it (one read, reels only).
+  const body = (latest?.body ?? {}) as Body & { photoKeys?: unknown; videoKey?: unknown; frames?: { renderedKey?: string }[]; youtube?: YouTubeSettings };
+  const videoKey = typeof body.videoKey === "string" ? body.videoKey : null;
+  const readiness = publishReadiness({
+    status: item.status,
+    provider: req.provider,
+    providerName: req.provider ? PLATFORM_NAME[req.provider] ?? null : null,
+    hasDraft: !!latest,
+    approvalValid: Boolean(approval),
+    requirements: req,
+    studio: item.studio,
+    youtube: item.channel === "YOUTUBE_VIDEO",
+    story: item.channel === "INSTAGRAM_STORY",
+    // What scheduling would post (approvedMedia: a reel's cover never counts), against the channel's spec.
+    media: approvedMedia(item.channel, body).filter((k) => ownMediaKey(scope, k)),
+    mediaTypes: CHANNEL_SPEC[item.channel].media.types,
+    hasVideo: item.channel === "YOUTUBE_VIDEO" ? !!videoKey && ownVideoKey(scope, videoKey) : !!videoKey,
+    videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
+    refusingIssues: productIssues.filter((i) => i.refuses),
+    activeAccounts: accounts.length,
+    framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
+    textLength: latest ? postText(body).length : 0,
+    textLimit: TEXT_LIMIT[item.channel],
+    fields: CHANNEL_SPEC[item.channel].fields,
+    pinTitleLength: pinTitleOf(body, item.title).length,
+    altTextLength: (body.altText ?? "").length,
+    youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : REFUSE.youtubeNoSettings) : null,
+  });
+  // The post's products for the drawer's product cards (up to 10, owner Q9): the rows the gate already read while gated,
+  // else one linkedProducts read. A product gone from the catalogue comes back as gone (no row), never dropped.
+  // The draft's own products (what the gate checks and the approval covers); the post's before there is a draft.
+  const cardIds = (latest ? linkedIds(latest.body) : item.productIds).slice(0, 10);
+  const cardRows = gated ? linked.filter((l) => cardIds.includes(l.id)) : await linkedProducts(prisma, scope, cardIds);
+  const products = cardRows.map((l) => {
+    const r = l.row as (ProductRow & { sku?: string | null }) | null;
+    return {
+      id: l.id, name: l.name, state: l.state, gone: !r || !!r.archivedAt,
+      imageUrl: r?.imageUrl ?? null, url: r?.url ?? null, sku: r?.sku ?? null,
+      price: r?.price != null ? String(r.price) : null, currency: r?.currency ?? null, inStock: r?.inStock ?? null, stockQuantity: r?.stockQuantity ?? null,
+    };
+  });
+  // The text exactly as the publisher sends it (executePublication's payload, publishers.ts): the drawer previews this,
+  // so what is approved reads as what goes out. A Pin's title and description are not cut: scheduling refuses them
+  // over CHANNEL_SPEC's limits (readiness says so), so the preview shows them whole and its count can go over. Null
+  // without a draft.
+  const sentText = latest ? postText(body) : null;
+  const pin = req.provider === "PINTEREST";
+  const posted = sentText === null
+    ? null
+    : pin
+      ? { text: sentText, title: pinTitleOf(body, item.title), link: pinDestination(body.pinLink, brandProfile?.websiteUrl) }
+      : { text: sentText };
   return {
+    readiness,
+    posted,
+    products,
     latestVersion: latest?.version ?? null,
     // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
     latestPackageHash: latest ? packageHash(item, latest) : null,
@@ -1585,16 +1706,22 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
     // The planned date's controls: free (set, change, clear), move (scheduled) or final; why this person can't; the
-    // brand's zone (null: the app shows the browser's); every change so far (append-only audit rows).
+    // brand's zone (`timeZone`, UTC when unset; `timeZoneSet`: shared/brand-zone.ts); every change so far (append-only
+    // audit rows).
     date: {
       mode: postDateMode(item.status),
       refusal: postDateRefusal(item.status, perms),
-      timeZone: brandZone,
+      ...zone,
       history: dateEvents.map((e): PostDateChange => {
         const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string; source?: PostDateChange["source"] };
         return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString(), ...(m.source ? { source: m.source } : {}) };
       }),
     },
+    // Pictures people took off the draft: who, which (1-based on the version they came off), from which version to which.
+    photoRemovals: removals.map((e) => {
+      const m = e.metadata as { pictures?: number[]; from?: number; to?: number };
+      return { by: e.actorUserId ? who(e.actorUserId) : "Someone", pictures: m.pictures ?? [], from: m.from ?? null, to: m.to ?? null, at: e.createdAt.toISOString() };
+    }),
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none).
     goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !(perms.has("publish.execute") || perms.has("content.approve")) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
@@ -1631,12 +1758,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), ...story, code };
     }),
     productIssues,
-    // The products the post links, as the catalogue has them now (row: the live row the link reads; null when gone).
-    products: products.map((l) => ({
-      id: l.id, name: l.name, state: l.state,
-      sku: (l.row as { sku?: string | null } | null)?.sku ?? null, url: l.row?.url ?? null, imageUrl: l.row?.imageUrl ?? null,
-      price: l.row?.price?.toString() ?? null, currency: l.row?.currency ?? null, inStock: l.row?.inStock ?? null,
-    })),
+    // Auto-publish tried to book the latest version and was refused, and nothing was booked since; else null.
+    autoPublishProblem,
     // The post's campaign in brand time (`ends` null: a standing priority); null when it has none.
     campaign: c
       ? {

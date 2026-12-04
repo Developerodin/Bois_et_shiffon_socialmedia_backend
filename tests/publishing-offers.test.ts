@@ -153,7 +153,7 @@ describe("scheduling and publishing against the offer's window", () => {
   it("executePublication one minute after the end is FAILED with the message", async () => {
     vi.setSystemTime(new Date(ENDS.getTime() + 60_000));
     db.publicationAttempt.updateMany.mockResolvedValue({ count: 1 });
-    db.publicationAttempt.findUniqueOrThrow.mockResolvedValue({ id: "a1", ...scope, contentItemId: "i1", contentVersionId: "v2", packageHash: approval().packageHash, connectionId: "conn", provider: "INSTAGRAM", createdByUserId: "boss", target: {} });
+    db.publicationAttempt.findUniqueOrThrow.mockResolvedValue({ id: "a1", ...scope, contentItemId: "i1", contentVersionId: "v2", packageHash: approval().packageHash, connectionId: "conn", provider: "INSTAGRAM", createdByUserId: "boss", target: { media: ["w1/b1/a.jpg"] } });
     db.contentItem.findFirst.mockResolvedValue(item("SCHEDULED"));
     await executePublication({ attemptId: "a1" });
     expect(db.publicationAttempt.updateMany).toHaveBeenCalledWith({

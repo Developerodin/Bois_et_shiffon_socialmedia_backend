@@ -5,6 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
+import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
@@ -74,7 +75,8 @@ const Action = z.discriminatedUnion("action", [
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
   z.object({ action: z.literal("planBoard"), board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).nullable() }),
   // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
-  // `timeZone`: their browser zone, used when the brand has none. Permission depends on the status: setPostDate checks it.
+  // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (dateZone).
+  // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
@@ -100,7 +102,7 @@ export async function GET(request: Request, context: Params) {
         boards[a.id] = c ? await accessToken(c).then((t) => pinterestBoards(t)).catch(() => null) : null;
       }));
     }
-    return Response.json({ ...state, boards, ...(await storyExtras(scope, contentId, state.requirements)) });
+    return Response.json({ ...state, readiness: withBoards(state.readiness, boards), boards, ...(await storyExtras(scope, contentId, state.requirements)) });
   } catch (error) {
     return toProblem(error);
   }
@@ -133,7 +135,7 @@ export async function POST(request: Request, context: Params) {
       return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
     }
     if (body.action === "set-date") {
-      const change = await setPostDate({ ...scope, perms: scope.perms, itemId, from: body.from ? new Date(body.from) : null, to: body.scheduledFor ? new Date(body.scheduledFor) : null, requestId: body.requestId, timeZone: body.timeZone });
+      const change = await setPostDate({ ...scope, perms: scope.perms, itemId, from: body.from ? new Date(body.from) : null, to: body.scheduledFor ? new Date(body.scheduledFor) : null, requestId: body.requestId });
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, dateChange: { from: change.from, to: change.to, timeZone: change.timeZone, warnings: change.warnings, replayed: change.replayed } });
     }

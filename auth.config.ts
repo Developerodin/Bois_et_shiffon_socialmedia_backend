@@ -3,6 +3,10 @@ import type { NextAuthConfig } from "next-auth";
 export const authConfig = {
   pages: {
     signIn: "/login",
+    // Errors that aren't sign-in errors (an adapter error, such as auth.ts refusing to link a Google account to another
+    // signed-in user) come back to the sign-in page as ?error=Configuration, where it says what to do, instead of
+    // Auth.js's own "server configuration" page.
+    error: "/login",
   },
   // Stateless JWT (encrypted cookie). Revocation via User.sessionVersion in auth.ts.
   session: {

@@ -59,7 +59,7 @@ async function edit(id: string, version: number, body: object) {
 }
 async function state(id: string) {
   const res = await view(new Request(`http://x/api/v1/workspaces/${ws}/brands/${brand}/content/${id}`), params(id));
-  return (await res.json()) as { products: { id: string; name: string; sku: string | null; price: string | null; currency: string | null; inStock: boolean | null; imageUrl: string | null; url: string | null; state: string }[] };
+  return (await res.json()) as { products: { id: string; name: string; gone: boolean; stockQuantity: number | null; sku: string | null; price: string | null; currency: string | null; inStock: boolean | null; imageUrl: string | null; url: string | null; state: string }[] };
 }
 
 /** A post with v1 linking `productIds`, a passing check and, when `approved`, an approval of v1. */
@@ -168,9 +168,10 @@ describe("the release state names the products", () => {
     for (const status of ["DRAFT_REVIEW", "AWAITING_APPROVAL", "PUBLISHED"] as const) {
       const id = await post([ids.oak!, ids.gone!], { status });
       const { products } = await state(id);
+      // The review drawer's product cards' shape (releaseState): gone and stockQuantity, gone ones kept, not dropped.
       expect(products).toEqual([
-        { id: ids.oak, name: "Oak chair", sku: "OAK", url: "https://shop.test/oak", imageUrl: "https://cdn.test/oak.jpg", price: "120", currency: "EUR", inStock: true, state: expect.any(String) },
-        { id: ids.gone, name: "Old bench", sku: null, url: null, imageUrl: null, price: null, currency: null, inStock: null, state: "gone" },
+        { id: ids.oak, name: "Oak chair", gone: false, sku: "OAK", url: "https://shop.test/oak", imageUrl: "https://cdn.test/oak.jpg", price: "120", currency: "EUR", inStock: true, stockQuantity: null, state: expect.any(String) },
+        { id: ids.gone, name: "Old bench", gone: true, sku: null, url: null, imageUrl: null, price: null, currency: null, inStock: null, stockQuantity: null, state: "gone" },
       ]);
     }
   });
@@ -178,6 +179,12 @@ describe("the release state names the products", () => {
   it("a planned post with no draft yet shows its planned products", async () => {
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST planned", channel: "FACEBOOK_POST", status: "PLANNED", productIds: [ids.elm!] } });
     expect((await state(item.id)).products.map((p) => p.name)).toEqual(["Elm table"]);
+  });
+
+  it("names at most 10 (a legacy list over 10 shows its first 10)", async () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => ids[`p${i}`]!);
+    const id = await post(eleven, { status: "DRAFT_REVIEW" });
+    expect((await state(id)).products.map((p) => p.id)).toEqual(eleven.slice(0, 10));
   });
 });
 

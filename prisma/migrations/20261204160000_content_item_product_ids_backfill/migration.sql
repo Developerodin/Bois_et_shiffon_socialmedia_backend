@@ -8,7 +8,7 @@
 --   the whole ContentVersion table.
 -- * Re-run safe: only rows whose list differs are written. It takes no per-post lock, so a version saved while it runs
 --   could be overwritten with the older list; run it again once the new server is up:
---   npx prisma db execute --file prisma/migrations/20261204100000_content_item_product_ids_backfill/migration.sql
+--   npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql
 WITH latest AS (
   SELECT i."id", ARRAY(SELECT jsonb_array_elements_text(v.body->'productIds')) AS ids
   FROM "ContentItem" i

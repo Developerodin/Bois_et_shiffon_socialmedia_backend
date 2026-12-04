@@ -1,13 +1,15 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { brandZone } from "@/server/brand-zone";
+import { zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { brandOwners } from "@/server/services/publishing";
 import { ownedBySql, visibleTaskSql, type TaskViewer } from "@/server/tasks/access";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { TaskError } from "@/server/tasks/errors";
 import { TASK_DTO_INCLUDE, toTaskDtos, type TaskScope } from "@/server/tasks/service";
-import { brandLocalDay, dueSql, openTaskSql } from "@/server/tasks/sql";
+import { dueSql, openTaskSql } from "@/server/tasks/sql";
 import { DONE_DAYS, isBlocked, isOverdue, OPEN_STATUSES, TASK_AREAS, TASK_VIEWS, type PostRow, type TaskDto, type TaskView, type TodayDto } from "@/shared";
 
 /**
@@ -49,9 +51,8 @@ const DUE = dueSql;
 /** In review with this person as reviewer: the Approvals view and Today's approvals group. */
 const toReview = (userId: string) => Prisma.sql`t.status = 'IN_REVIEW' AND t."reviewerId" = ${userId}`;
 
-/** The brand's local day at `now` (brandLocalDay). */
-const localToday = (brandId: string, now: Date) =>
-  Prisma.sql`(SELECT ${brandLocalDay(now)} FROM "Brand" b LEFT JOIN "BrandProfile" bp ON bp."brandId" = b.id WHERE b.id = ${brandId})`;
+/** The brand's local day at `now` in its effective zone (brandZone), as a date value. */
+const localToday = (timeZone: string, now: Date) => Prisma.sql`${zoneToday(timeZone, now)}::date`;
 
 const OpenKey = z.object({ due: z.union([z.literal("infinity"), z.iso.date()]), id: z.string().min(1).max(100) });
 const DoneKey = z.object({ completedAt: z.iso.datetime(), id: z.string().min(1).max(100) });
@@ -76,7 +77,7 @@ export function decodeCursor<V extends TaskView>(view: V, s: string): KeyOf<V> {
  * One page of task ids (pageSize + 1, to know if there is more) for a view, on top of visibleTaskSql so a client's page is never
  * short. Open views sort by due day (no day last), then id; Done by completion, newest first (last 30 days).
  */
-export function listSql(v: TaskViewer, q: ListQuery, now = new Date()): Prisma.Sql {
+export function listSql(v: TaskViewer, q: ListQuery, now: Date, timeZone: string): Prisma.Sql {
   const done = q.view === "done";
   const where: Prisma.Sql[] = [visibleTaskSql(v)];
   if (done) where.push(Prisma.sql`t.status = 'DONE' AND t."completedAt" > ${new Date(now.getTime() - DONE_DAYS * 86_400_000).toISOString()}::timestamp`);
@@ -86,8 +87,8 @@ export function listSql(v: TaskViewer, q: ListQuery, now = new Date()): Prisma.S
   if (q.view === "approvals") where.push(toReview(v.userId));
   // The same expression as the ORDER BY and cursor, so the (brand, due, id) index serves the filter too.
   // Overdue too, so the index scan stops before the undated rows (DUE is infinity there, never before today).
-  if (q.view === "due-today") where.push(Prisma.sql`${DUE} = ${localToday(v.brandId, now)}`);
-  if (q.view === "overdue") where.push(Prisma.sql`${DUE} < ${localToday(v.brandId, now)}`);
+  if (q.view === "due-today") where.push(Prisma.sql`${DUE} = ${localToday(timeZone, now)}`);
+  if (q.view === "overdue") where.push(Prisma.sql`${DUE} < ${localToday(timeZone, now)}`);
   if (q.view === "blocked") where.push(Prisma.sql`t."blockedReason" IS NOT NULL`);
   if (q.area) where.push(Prisma.sql`${q.area}::"TaskArea" = ANY(t.areas)`);
   if (q.source) where.push(Prisma.sql`t."findingKind" = ${q.source}::"AuditKind"`);
@@ -146,7 +147,7 @@ type PageRow = { id: string; due: string; completedAt: Date | null };
 
 /** A page of a view. `posts` only on the first page of view=mine, and only for content work (no area, or CONTENT), never with a due range (the calendar). */
 export async function listTasks(scope: TaskScope, v: TaskViewer, q: ListQuery, now = new Date()): Promise<{ tasks: TaskDto[]; posts?: PostRow[]; nextCursor: string | null }> {
-  const sql = listSql(v, q, now);
+  const sql = listSql(v, q, now, (await brandZone(scope)).timeZone);
   const [page, people, posts] = await Promise.all([
     prisma.$queryRaw<PageRow[]>(sql),
     brandOwners(scope, { key: "tasks.read", includeClients: true }),
@@ -169,11 +170,12 @@ export async function listTasks(scope: TaskScope, v: TaskViewer, q: ListQuery, n
  * One count query, one query for the first 5 of each (UNION ALL, each part in its own order), one toTaskDtos.
  */
 export async function todayTasks(scope: TaskScope, v: TaskViewer, now = new Date()): Promise<TodayDto> {
+  const { timeZone } = await brandZone(scope);
   const base = Prisma.sql`FROM "Task" t WHERE ${visibleTaskSql(v)} AND ${OPEN}`;
   const groups = {
     // DUE as the (brand, owner, due, id) and (brand, ownerRole, due, id) indexes have it, so the scan stops before the
     // undated rows (DUE infinity). Yours, or your role's until someone takes it (ownedBySql).
-    mine: Prisma.sql`${ownedBySql(v.userId)} AND ${DUE} <= ${localToday(v.brandId, now)}`,
+    mine: Prisma.sql`${ownedBySql(v.userId)} AND ${DUE} <= ${localToday(timeZone, now)}`,
     approvals: toReview(v.userId),
     // ponytail: person-based; a blocked task of your role shows here once someone takes it.
     blockers: Prisma.sql`t."blockedReason" IS NOT NULL AND (t."ownerId" = ${v.userId} OR t."blockedOnId" = ${v.userId})`,
