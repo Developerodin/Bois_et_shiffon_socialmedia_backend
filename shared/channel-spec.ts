@@ -1,0 +1,61 @@
+/**
+ * What each channel posts, from what server/integrations/publishers.ts actually sends (post editor plan PR-8): the
+ * one source for the Quality rules (server/content/rules.ts), saving and scheduling (server/services/publishing.ts),
+ * the publishers' Pinterest caps and the apps' counters and previews. Facts only: labels and help text stay in the apps.
+ * tests/channel-spec.test.ts holds the rules, the derived limits and the publisher payloads to it.
+ *
+ * - `provider`: the publishing API that posts it (an IntegrationProvider), or null: posted by hand (LinkedIn, X).
+ * - `text.max`: the posted text's limit (postText: the caption, the AI line, the hashtags, a blank line between): a
+ *   Quality blocker over it and refused when scheduling. null: no limit of ours. `text.soft`: advisory levels only,
+ *   never a block (Facebook, owner's decision 2026-12-03: a subtle note past `advisory`, a stronger one past `strong`).
+ * - `fields`: other posted fields' limits (a Pin's title and its alt text; Pinterest refuses longer ones).
+ * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames.
+ * - `altText`: sent with each picture, sent once for all of a carousel's pictures, or not sent at all.
+ * - `hashtags`: Instagram refuses more than 5 (a blocker); elsewhere more is only advised against.
+ * - `notPosted`: body fields that are creative notes for the team: versioned and approved, never posted.
+ */
+export type SpecChannel =
+  | "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "INSTAGRAM_STORY" | "FACEBOOK_POST"
+  | "PINTEREST_PIN" | "THREADS_POST" | "LINKEDIN_POST" | "X_POST" | "YOUTUBE_VIDEO";
+export type PictureType = "jpg" | "png";
+export type ChannelSpec = {
+  provider: "INSTAGRAM" | "META" | "THREADS" | "PINTEREST" | "YOUTUBE" | null;
+  text: { max: number | null; soft?: { advisory: number; strong: number } };
+  fields: { pinTitle?: number; altText?: number };
+  media: { kind: "pictures" | "video" | "frames"; min: number; max: number; types: readonly PictureType[] };
+  altText: "sent" | "sentOnce" | "none";
+  hashtags: { max: number; over: "blocker" | "warn" };
+  notPosted: readonly ("hook" | "slides" | "script" | "caption")[];
+};
+
+const JPEG: readonly PictureType[] = ["jpg"];
+const ANY: readonly PictureType[] = ["jpg", "png"];
+const NOTES = ["hook", "slides", "script"] as const;
+const IG_TAGS = { max: 5, over: "blocker" } as const;
+const TAGS = { max: 5, over: "warn" } as const;
+
+export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
+  // publishers.ts INSTAGRAM: image_url, caption, alt_text.
+  INSTAGRAM_POST: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "pictures", min: 1, max: 1, types: JPEG }, altText: "sent", hashtags: IG_TAGS, notPosted: NOTES },
+  // Each child takes the one alt_text; the caption goes on the carousel container.
+  INSTAGRAM_CAROUSEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "pictures", min: 2, max: 10, types: JPEG }, altText: "sentOnce", hashtags: IG_TAGS, notPosted: NOTES },
+  // video_url and caption, share_to_feed fixed; no alt text. A non-Studio reel's picture is its calendar cover.
+  INSTAGRAM_REEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: NOTES },
+  // A story posts its frames only: no caption, no alt text.
+  INSTAGRAM_STORY: { provider: "INSTAGRAM", text: { max: null }, fields: {}, media: { kind: "frames", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: [...NOTES, "caption"] },
+  // publishers.ts META: a photo's caption or the feed message; no alt text, no link field. Facebook takes far more
+  // than 2,200, so its levels are advice only.
+  FACEBOOK_POST: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // publishers.ts PINTEREST: title (the pin title), description (the posted text), alt_text, link.
+  PINTEREST_PIN: { provider: "PINTEREST", text: { max: 500 }, fields: { pinTitle: 100, altText: 500 }, media: { kind: "pictures", min: 1, max: 1, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
+  // publishers.ts THREADS: text, and image_url with alt_text when it has a picture.
+  THREADS_POST: { provider: "THREADS", text: { max: 500 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
+  // Posted by hand: the approved text is copied and the pictures downloaded (content package).
+  LINKEDIN_POST: { provider: null, text: { max: 3000 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  X_POST: { provider: null, text: { max: 280 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
+  YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+};
+
+/** A channel's spec, for code that holds the channel as a plain string (null for an unknown one). */
+export const channelSpec = (channel: string): ChannelSpec | null => (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel] ?? null;

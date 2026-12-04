@@ -1,3 +1,4 @@
+import { CHANNEL_SPEC, type SpecChannel } from "./channel-spec";
 import { safeHttpUrl } from "./website";
 
 /**
@@ -20,13 +21,11 @@ export const CHANNEL_TEXT_MAX = {
 
 /**
  * How many images each channel publishes [min, max] (server/services/publishing.ts checks it when scheduling; New post
- * and the Creator keep to it). Reels take a video instead; a story posts its frames (publishRequirements).
+ * and the Creator keep to it), from CHANNEL_SPEC. Reels take a video instead; a story posts its frames (publishRequirements).
  */
-export const CHANNEL_IMAGES = {
-  INSTAGRAM_POST: [1, 1], PINTEREST_PIN: [1, 1], INSTAGRAM_CAROUSEL: [2, 10],
-  FACEBOOK_POST: [0, 1], THREADS_POST: [0, 1], LINKEDIN_POST: [0, 1], X_POST: [0, 1],
-  INSTAGRAM_REEL: [0, 0], INSTAGRAM_STORY: [0, 0], YOUTUBE_VIDEO: [0, 0],
-} as const satisfies Record<string, readonly [number, number]>;
+export const CHANNEL_IMAGES = Object.fromEntries(
+  Object.entries(CHANNEL_SPEC).map(([channel, spec]) => [channel, [spec.media.min, spec.media.max] as const]),
+) as Record<SpecChannel, readonly [number, number]>;
 
 /** The most characters a channel's caption (a pin's description) takes, as the draft editor and New post count it. */
 export function captionMaxFor(channel: string): number {
