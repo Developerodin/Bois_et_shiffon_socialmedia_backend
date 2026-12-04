@@ -15,8 +15,7 @@ import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
   MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type PlanPostEdit, type WorkflowGate, type WorkflowIdeaView,
-  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
-} from "@/shared";
+  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, IDEA_PLANNABLE, paidStoryUnwritten } from "@/shared";
 
 /**
  * Content workflows ("create posts with agents"): one row holds what a person chose, and the stages stay AgentRuns
@@ -155,8 +154,8 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   }
   const ideaIds = body.ideaIds ? [...new Set(body.ideaIds)] : undefined;
   if (ideaIds) {
-    const ideas = await prisma.opportunity.findMany({ where: { id: { in: ideaIds }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "DISMISSED" } }, select: { id: true, status: true, workflowId: true } });
-    if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or was dismissed)", 422);
+    const ideas = await prisma.opportunity.findMany({ where: { id: { in: ideaIds }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] } }, select: { id: true, status: true, workflowId: true } });
+    if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or isn't new or shortlisted: planned, dismissed, snoozed, expired or archived)", 422);
     if ((await ideasInWorkflow(scope, ideas)).size) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
   }
   // draftOnly is kept only on a target with no account, and only as sent: absent means a client from before the flag,
@@ -426,7 +425,7 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
   const where = { workflowId: view.id, workspaceId: scope.workspaceId, brandId: scope.brandId };
   const ideas: WorkflowIdeaView[] =
     gate === "ideas"
-      ? (await prisma.opportunity.findMany({ where: { ...where, status: { not: "DISMISSED" } }, orderBy: [{ score: "desc" }, { createdAt: "asc" }], take: REVIEW_ROWS })).map((o) => ({
+      ? (await prisma.opportunity.findMany({ where: { ...where, status: { in: [...IDEA_PLANNABLE] } }, orderBy: [{ score: "desc" }, { createdAt: "asc" }], take: REVIEW_ROWS })).map((o) => ({
           id: o.id, title: o.title, summary: o.summary, angle: o.angle, channels: o.channels, decision: o.decision, reason: o.reason, score: o.score, timing: o.timing,
           status: o.status, productIds: o.productIds, productReasons: (o.productReasons ?? {}) as Record<string, string>,
         }))
@@ -615,8 +614,8 @@ const GATE_POSTS = { plan: "PLANNED", briefs: "BRIEF_READY" } as const;
 async function keepIdeas(scope: Scope, workflowId: string, input: WorkflowInput, kept: ApprovedIdea[]) {
   const ids = kept.map((i) => i.id);
   if (new Set(ids).size !== ids.length) throw new WorkflowError("An idea is listed twice", 422);
-  const found = await prisma.opportunity.count({ where: { id: { in: ids }, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "DISMISSED" } } });
-  if (found !== ids.length) throw new WorkflowError("An idea isn't one of this workflow's (or was dismissed)", 422);
+  const found = await prisma.opportunity.count({ where: { id: { in: ids }, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] } } });
+  if (found !== ids.length) throw new WorkflowError("An idea isn't one of this workflow's (or isn't new or shortlisted: planned, dismissed, snoozed, expired or archived)", 422);
   const updates: { id: string; productIds: string[] }[] = [];
   for (const idea of kept) {
     if (!idea.productIds) continue;

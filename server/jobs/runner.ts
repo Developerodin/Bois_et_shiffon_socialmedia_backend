@@ -200,7 +200,7 @@ async function dailySweep() {
   // read (server/data/fx.ts), one short job outside the data cap; "story reads" queues reads the publish paths missed.
   // "digest" queues Monday's digests for after those syncs, last: a workspace-wide insert that must never hold up the
   // steps before it.
-  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", settleIdeas.bind(null, null)], ["digest", enqueueWeeklyDigests]] as const) {
+  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["digest", enqueueWeeklyDigests]] as const) {
     try {
       await step(now);
     } catch (e) {

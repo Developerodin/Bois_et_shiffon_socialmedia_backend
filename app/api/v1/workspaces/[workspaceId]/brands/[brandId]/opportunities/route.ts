@@ -8,7 +8,7 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  *
  * Without paging parameters: the best 100 of every status, `{ opportunities }`, as every caller before paging reads it.
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
- *   status=open|all|shortlisted (default all) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
+ *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; score, dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   cursor=<nextCursor> · limit=1..100 (default 30)
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.
@@ -22,10 +22,10 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     const params = new URL(request.url).searchParams;
-    if (!isPagedRequest(params)) return Response.json(await legacyIdeas(scope));
+    if (!isPagedRequest(params)) return Response.json(await legacyIdeas(scope, scope.perms.has("content.create")));
     const query = parseIdeasQuery(params);
     if (typeof query === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: query });
-    return Response.json(await listIdeas(scope, query));
+    return Response.json(await listIdeas(scope, query, scope.perms.has("content.create")));
   } catch (error) {
     return fromAccessError(error);
   }

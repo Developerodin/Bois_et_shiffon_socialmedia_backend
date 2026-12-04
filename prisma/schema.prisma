@@ -865,11 +865,18 @@ enum OpportunityDecision {
 enum OpportunityStatus {
   NEW
   SHORTLISTED
-  DISMISSED // kept as history and as negative feedback; who, when and why in statusBy/statusAt/dismissReason
+  DISMISSED // kept as history and as negative feedback; who, when and why in decidedById/decidedAt/dismissReason
   PLANNED // turned into calendar slots (ContentItem.opportunityId names the posts)
   SNOOZED // out of To review until snoozedUntil (a brand-local day start), then NEW again
   EXPIRED // time-sensitive and past validUntil: out of recommendations, kept in History
   NEEDS_REFRESH // evergreen whose evidence must be re-checked before it is recommended again
+  ARCHIVED // put away by a person without a judgement on it; History
+}
+
+enum OpportunityTimingKind {
+  TIMELY
+  EVERGREEN
+  UNKNOWN
 }
 
 /**
@@ -896,20 +903,22 @@ model Opportunity {
   productIds     String[]            @default([])
   productReasons Json?
   workflowId     String? // the content workflow that found it
-  // Lifecycle (server/content/idea-lifecycle.ts): the last status change, who made it (null: the system) and when.
-  // Every change is also an AuditEvent (entityType "Opportunity", metadata { from, to, reason?, until? }).
+  // Lifecycle (server/content/idea-lifecycle.ts): the last person's decision and when (the sweep never writes these).
+  // Every change, the sweep's too, is an AuditEvent (entityType "Opportunity", metadata { from, to, ... }).
   statusAt       DateTime?
   statusByUserId String?
-  snoozedUntil   DateTime? // SNOOZED only: the brand-local day start it returns to To review
-  dismissReason  String? // DISMISSED only, optional
-  // Time-sensitive ideas: the window, the last brand-local day it is good for (stored as that day's end, an instant)
-  // and why timing matters. validUntil null: evergreen. Ideas before 20261204190000 keep only the free-text timing.
+  snoozedUntil   DateTime? // SNOOZED: when it returns to To review (a brand-local day start); kept after it returns
+  dismissReason  String? // DISMISSED only, optional, one line, at most 300 characters
+  // Timing. UNKNOWN: neither expires nor asks for a re-check. TIMELY: window, validUntil (the start of the brand-local
+  // day after the last good day, validUntilFor) and why timing matters. EVERGREEN: re-checked after 90 days.
+  timingKind     OpportunityTimingKind @default(UNKNOWN)
   windowStartsAt DateTime?
   windowEndsAt   DateTime?
   validUntil     DateTime?
   timingWhy      String?
-  // When the idea's evidence was last checked; evergreen ideas older than the refresh age move to NEEDS_REFRESH.
-  evidenceAt     DateTime            @default(now())
+  // When Scout last found or checked the idea (scout.ts writes it on found-again).
+  evidenceAt     DateTime              @default(now())
+  campaignId     String? // a plain id, like ContentItem.campaignId
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
@@ -918,6 +927,7 @@ model Opportunity {
 
   @@unique([brandId, dedupeKey])
   @@index([workspaceId, brandId, status, score])
+  @@index([workspaceId, brandId, status, createdAt])
   @@index([status, snoozedUntil])
   @@index([status, validUntil])
 }
@@ -1046,6 +1056,7 @@ model ContentItem {
   @@index([brandId, scheduledFor])
   @@index([brandId, updatedAt])
   @@index([campaignId])
+  @@index([opportunityId])
   @@index([workflowId])
   // ponytail: Phase 0's indexes were added with a plain CREATE INDEX, which blocks writes to the table while it builds;
   // fine at today's size. Past ~1M rows, add such an index with CREATE INDEX CONCURRENTLY in a migration of its own.

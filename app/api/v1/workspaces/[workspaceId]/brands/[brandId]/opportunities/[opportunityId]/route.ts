@@ -6,10 +6,6 @@ import { prisma } from "@/server/db/prisma";
 
 type Params = { params: Promise<BrandRouteParams & { opportunityId: string }> };
 
-/** Before the lifecycle: `{ status }` (NEW resets, SHORTLISTED, DISMISSED); still accepted. */
-const Legacy = z.object({ status: z.enum(["NEW", "SHORTLISTED", "DISMISSED"]) });
-const LEGACY_ACTION = { NEW: "restore", SHORTLISTED: "shortlist", DISMISSED: "dismiss" } as const;
-
 /**
  * An idea and the posts it became (ContentItem.opportunityId): a PLANNED idea's trace to the Planner's posts.
  */
@@ -18,9 +14,18 @@ export async function GET(request: Request, context: Params) {
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     const { opportunityId } = await context.params;
+    // Explicit fields: brand.read includes client reviewers, who don't see why or by whom an idea was dismissed, nor
+    // the internal score.
+    const decider = scope.perms.has("content.create");
     const idea = await prisma.opportunity.findFirst({
       where: { id: opportunityId, workspaceId: scope.workspaceId, brandId: scope.brandId },
-      include: { items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } } },
+      select: {
+        id: true, title: true, summary: true, angle: true, channels: true, decision: true, reason: true, timing: true, sources: true, status: true,
+        productIds: true, productReasons: true, createdAt: true, updatedAt: true, snoozedUntil: true, timingKind: true, windowStartsAt: true,
+        windowEndsAt: true, validUntil: true, timingWhy: true, evidenceAt: true, campaignId: true, statusAt: true,
+        ...(decider ? { score: true, dismissReason: true, statusByUserId: true } : {}),
+        items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
+      },
     });
     if (!idea) return problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });
     const { items, ...rest } = idea;
@@ -30,23 +35,28 @@ export async function GET(request: Request, context: Params) {
   }
 }
 
+/** Before the lifecycle: `{ status }` (NEW resets, SHORTLISTED, DISMISSED); still accepted. */
+const Legacy = z.object({ status: z.enum(["NEW", "SHORTLISTED", "DISMISSED"]) });
+const LEGACY_ACTION = { NEW: "restore", SHORTLISTED: "shortlist", DISMISSED: "dismiss" } as const;
+
 /**
- * Change one idea: `{ action: "shortlist" | "restore" | "dismiss" (reason?) | "snooze" (until) }`, or the legacy
- * `{ status }`. Planned ideas are locked (their posts exist); expired ones stay in History (server/content/idea-lifecycle.ts).
+ * Change one idea: `{ action: "shortlist" | "restore" | "archive" | "dismiss" (reason?) | "snooze" (until: tomorrow |
+ * next_week | YYYY-MM-DD) }`, or the legacy `{ status }` (server/content/idea-lifecycle.ts). Missing, another brand's
+ * or (legacy body) refused: 404 "Not found or already planned", as before; with an action, a refusal is a 409.
  */
 export async function PATCH(request: Request, context: Params) {
   try {
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;
     const { opportunityId } = await context.params;
-    const json = await request.json().catch(() => null);
+    const json: unknown = await request.json().catch(() => null);
     const legacy = Legacy.safeParse(json);
     const body = legacy.success ? IdeaAction.safeParse({ action: LEGACY_ACTION[legacy.data.status] }) : IdeaAction.safeParse(json);
-    if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 422 });
+    if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 422, detail: body.error.issues[0]?.message });
     const result = await applyIdeaAction(scope, [opportunityId], body.data);
-    // The legacy answer for a planned or missing idea was a 404 "Not found or already planned"; keep it for those callers.
-    if (!result.ok) return legacy.success && result.status === 409 ? problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found or already planned", status: 404 }) : actionProblem(result);
-    return Response.json({ ok: true });
+    if (result.ok) return Response.json({ ok: true });
+    if (legacy.success && result.status !== 422) return problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found or already planned", status: 404 });
+    return problemResponse(actionProblem(result));
   } catch (error) {
     return fromAccessError(error);
   }

@@ -15,7 +15,7 @@ import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workfl
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
-import { parsePostingSlots } from "@/shared";
+import { IDEA_PLANNABLE, parsePostingSlots } from "@/shared";
 
 // The channels and the PLANNER_HAND_CHANNELS switch live in chain.ts, so the workflow service reads them without
 // importing this file (which would load the agent registry before this agent is defined).
@@ -108,7 +108,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out). Else the
       // shortlist, but not ideas another workflow holds for review (notHeldIdeas).
       where: ideaIds?.length
-        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { not: "DISMISSED" } }
+        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { in: [...IDEA_PLANNABLE] } }
         : { brandId: brand.brandId, status: "SHORTLISTED", ...(await notHeldIdeas(brand)) },
       orderBy: { score: "desc" },
       take: MAX_OPPORTUNITIES,
@@ -296,7 +296,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     // A run limited to some channels, or by a workflow's posts per destination, marks only the ideas it planned a post
     // for, or an earlier (retried) run did: the others stay to plan another time.
     const marked = allowed || perDestination ? opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id)) : opps;
-    if (marked.length) await prisma.opportunity.updateMany({ where: { id: { in: marked.map((o) => o.id) } }, data: { status: "PLANNED" } });
+    // Only ideas still new or shortlisted: one a person snoozed, dismissed or archived while this ran keeps that decision.
+    if (marked.length) await prisma.opportunity.updateMany({ where: { id: { in: marked.map((o) => o.id) }, brandId: brand.brandId, status: { in: [...IDEA_PLANNABLE] } }, data: { status: "PLANNED" } });
     // Nothing planned on the chosen channels: the run is refunded and starts no chain.
     if (allowed && !planned) {
       const names = [...allowed].map((c) => c.replace(/_/g, " ").toLowerCase()).join(", ");

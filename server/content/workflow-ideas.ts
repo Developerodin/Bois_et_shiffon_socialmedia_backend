@@ -8,6 +8,12 @@ import { prisma } from "@/server/db/prisma";
 
 type Scope = { workspaceId: string; brandId: string };
 
+/** The workflows (of one brand, or all: the idea sweep) that hold their ideas now. */
+export async function heldWorkflowIds(scope: Scope | null): Promise<string[]> {
+  const rows = await prisma.contentWorkflow.findMany({ where: { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), status: { in: [...HOLDS_IDEAS] } }, select: { id: true } });
+  return rows.map((w) => w.id);
+}
+
 /** The stored statuses in which a workflow still holds its ideas: Scout's to review, or the kept ones being planned. */
 const HOLDS_IDEAS = ["SCOUTING", "REVIEW_IDEAS", "PLANNING"] as const;
 

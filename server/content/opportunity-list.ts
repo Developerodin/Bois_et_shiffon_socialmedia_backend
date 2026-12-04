@@ -1,10 +1,9 @@
 import { Prisma, type Opportunity, type OpportunityStatus } from "@prisma/client";
 import { z } from "zod";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
-import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { ideasInWorkflow, notHeldIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
-import { IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, type IdeaFacets, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
+import { IDEA_LEGACY_STATUSES, IDEA_TABS, IDEAS_MAX_PAGE, IDEAS_PAGE_SIZE, type IdeaFacets, type IdeaTab, type IdeasPage as SharedIdeasPage, type PlatformKey } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string };
 
@@ -14,15 +13,40 @@ const IDEAS_PAGE = IDEAS_PAGE_SIZE;
 const LEGACY_TAKE = 100;
 
 /**
- * "open": still to decide (new or shortlisted), the panel's To decide; "all": every status; "shortlisted": what Plan
- * posts plans (the wizard reads it apart, so a shortlisted idea ranked past the first 100 open ones is never missed).
+ * The status filters, each one predicate as a Prisma where and as SQL (the platform facets), at the request's `now`.
+ * "open", "all", "shortlisted": the sets every caller before the lifecycle knows ("all" never shows a lifecycle status;
+ * "shortlisted" is what Plan posts plans). The lifecycle tabs (shared IDEA_TABS) read snooze dates and windows in the
+ * query, so an idea moves tab on time whatever the daily sweep (server/content/idea-lifecycle.ts settleIdeas) has
+ * written yet: a snooze whose date came is To review; an open idea past its window is History.
  */
-const STATUS_SETS = {
-  open: ["NEW", "SHORTLISTED"], all: ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"], shortlisted: ["SHORTLISTED"],
-  // The lifecycle's tabs (server/content/idea-lifecycle.ts). "all" keeps its four statuses for the callers before them.
-  review: ["NEW"], snoozed: ["SNOOZED"], planned: ["PLANNED"], history: ["DISMISSED", "EXPIRED"], refresh: ["NEEDS_REFRESH"],
-} as const satisfies Record<string, readonly OpportunityStatus[]>;
-export type IdeaStatusFilter = keyof typeof STATUS_SETS;
+const live = (now: Date): Prisma.OpportunityWhereInput => ({ OR: [{ validUntil: null }, { validUntil: { gt: now } }] });
+const liveSql = (now: Date) => Prisma.sql`(o."validUntil" IS NULL OR o."validUntil" > ${now})`;
+const inSet = (set: readonly OpportunityStatus[]) => ({
+  where: (): Prisma.OpportunityWhereInput => ({ status: { in: [...set] } }),
+  sql: () => Prisma.sql`o.status = ANY(${[...set]}::"OpportunityStatus"[])`,
+});
+const FILTERS = {
+  open: inSet(["NEW", "SHORTLISTED"]),
+  all: inSet(IDEA_LEGACY_STATUSES),
+  shortlisted: {
+    where: (now: Date): Prisma.OpportunityWhereInput => ({ status: "SHORTLISTED", AND: [live(now)] }),
+    sql: (now: Date) => Prisma.sql`o.status = 'SHORTLISTED' AND ${liveSql(now)}`,
+  },
+  review: {
+    where: (now: Date): Prisma.OpportunityWhereInput => ({ OR: [{ status: { in: ["NEW", "NEEDS_REFRESH"] } }, { status: "SNOOZED", snoozedUntil: { lte: now } }], AND: [live(now)] }),
+    sql: (now: Date) => Prisma.sql`(o.status IN ('NEW', 'NEEDS_REFRESH') OR (o.status = 'SNOOZED' AND o."snoozedUntil" <= ${now})) AND ${liveSql(now)}`,
+  },
+  snoozed: {
+    where: (now: Date): Prisma.OpportunityWhereInput => ({ status: "SNOOZED", snoozedUntil: { gt: now }, AND: [live(now)] }),
+    sql: (now: Date) => Prisma.sql`o.status = 'SNOOZED' AND o."snoozedUntil" > ${now} AND ${liveSql(now)}`,
+  },
+  planned: inSet(["PLANNED"]),
+  history: {
+    where: (now: Date): Prisma.OpportunityWhereInput => ({ OR: [{ status: { in: ["DISMISSED", "EXPIRED", "ARCHIVED"] } }, { status: { in: ["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH"] }, validUntil: { lte: now } }] }),
+    sql: (now: Date) => Prisma.sql`(o.status IN ('DISMISSED', 'EXPIRED', 'ARCHIVED') OR (o.status IN ('NEW', 'SHORTLISTED', 'SNOOZED', 'NEEDS_REFRESH') AND o."validUntil" <= ${now}))`,
+  },
+} satisfies Record<"open" | "all" | IdeaTab, { where: (now: Date) => Prisma.OpportunityWhereInput; sql: (now: Date) => Prisma.Sql }>;
+export type IdeaStatusFilter = keyof typeof FILTERS;
 
 /**
  * A page's last sort key: (score desc, createdAt desc, id desc). Not fixed: Scout's dedupe rewrites a NEW idea's score
@@ -50,7 +74,7 @@ export const isPagedRequest = (params: URLSearchParams) => PAGED_PARAMS.some((p)
 /** The query from a URL's parameters, or the reason it is refused (a 400). */
 export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
   const status = params.get("status") ?? "all";
-  if (!Object.hasOwn(STATUS_SETS, status)) return `status: ${Object.keys(STATUS_SETS).join(", ")}`;
+  if (!Object.hasOwn(FILTERS, status)) return `status: ${Object.keys(FILTERS).join(", ")}`;
   const platforms = parsePlatformSelection(params.get("platforms"), params.get("unassigned"));
   if (typeof platforms === "string") return platforms;
   const rawCursor = params.get("cursor");
@@ -67,7 +91,6 @@ export function parseIdeasQuery(params: URLSearchParams): IdeasQuery | string {
 
 const ORDER = [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }] satisfies Prisma.OpportunityOrderByWithRelationInput[];
 const brandOnly = (s: Scope) => ({ workspaceId: s.workspaceId, brandId: s.brandId });
-const statusIn = (f: IdeaStatusFilter) => ({ status: { in: [...STATUS_SETS[f]] } });
 
 /** The rows after a cursor in ORDER. */
 function afterCursor(c: CursorKey | null): Prisma.OpportunityWhereInput {
@@ -80,30 +103,32 @@ function afterCursor(c: CursorKey | null): Prisma.OpportunityWhereInput {
  * The one predicate the list, its total and the Unassigned count share: the brand, the status set, the platform
  * selection. Facets pass NO selection (a count says how many you'd see with that option); the cursor is never in it.
  */
-export const ideasWhere = (s: Scope, status: IdeaStatusFilter, platforms: PlatformSelection): Prisma.OpportunityWhereInput => ({
+export const ideasWhere = (s: Scope, status: IdeaStatusFilter, platforms: PlatformSelection, now: Date): Prisma.OpportunityWhereInput => ({
   ...brandOnly(s),
-  ...statusIn(status),
-  AND: [channelsWhere(platforms)],
+  AND: [FILTERS[status].where(now), channelsWhere(platforms)],
 });
 
 /**
  * The facet counts for a status set, ignoring the platform selection. One grouped query for the platforms (channels
  * unnested, joined to the platform map, counted DISTINCT per idea so Instagram post + carousel counts once).
  */
-export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<IdeaFacets> {
-  const statuses = [...STATUS_SETS[status]];
+export async function ideaFacets(s: Scope, status: IdeaStatusFilter, now = new Date()): Promise<IdeaFacets> {
   const free = await notHeldIdeas(s);
-  const [rows, unassigned, byStatus, shortlistedFree] = await Promise.all([
+  const [rows, unassigned, byStatus, shortlistedFree, tabs] = await Promise.all([
     prisma.$queryRaw<{ key: PlatformKey; count: number }[]>`
       SELECT m.platform AS key, count(DISTINCT o.id)::int AS count
       FROM "Opportunity" o
       CROSS JOIN LATERAL unnest(o.channels) AS c(ch)
       JOIN unnest(${PLATFORM_MAP_ROWS.channels}::text[], ${PLATFORM_MAP_ROWS.platforms}::text[]) AS m(ch, platform) ON m.ch = c.ch
-      WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId} AND o.status = ANY(${statuses}::"OpportunityStatus"[])
+      WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId} AND ${FILTERS[status].sql(now)}
       GROUP BY m.platform`,
-    prisma.opportunity.count({ where: ideasWhere(s, status, { platforms: [], unassigned: true }) }),
+    prisma.opportunity.count({ where: ideasWhere(s, status, { platforms: [], unassigned: true }, now) }),
     prisma.opportunity.groupBy({ by: ["status"], where: brandOnly(s), _count: { _all: true } }),
     prisma.opportunity.count({ where: { ...brandOnly(s), status: "SHORTLISTED", ...free } }),
+    // Each tab's count with the tab's own predicate, in one scan of the brand's ideas.
+    prisma.$queryRaw<Record<IdeaTab, number>[]>`
+      SELECT ${Prisma.join(IDEA_TABS.map((t) => Prisma.sql`count(*) FILTER (WHERE ${FILTERS[t].sql(now)})::int AS ${Prisma.raw(`"${t}"`)}`))}
+      FROM "Opportunity" o WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId}`,
   ]);
   const order = PLATFORM_MAP_ROWS.platforms.filter((p, i, a) => a.indexOf(p) === i);
   return {
@@ -112,13 +137,28 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter): Promise<Id
     shortlisted: byStatus.find((r) => r.status === "SHORTLISTED")?._count._all ?? 0,
     shortlistedFree,
     ideas: byStatus.reduce((n, r) => n + r._count._all, 0),
-    tabs: Object.fromEntries(TABS.map((t) => [t, byStatus.filter((r) => (STATUS_SETS[t] as readonly string[]).includes(r.status)).reduce((n, r) => n + r._count._all, 0)])) as IdeaFacets["tabs"],
+    tabs: tabs[0]!,
   };
 }
 
-const TABS = ["review", "shortlisted", "snoozed", "planned", "history", "refresh"] as const;
+/** Fields a reviewer without content.create doesn't get: the internal score, and who dismissed an idea and why. */
+type DeciderOnly = "score" | "dismissReason" | "statusByUserId";
+export type IdeaRow = Omit<Opportunity, DeciderOnly> & Partial<Pick<Opportunity, DeciderOnly>> & { inWorkflow: boolean; postIds?: string[] };
 
-export type IdeaRow = Opportunity & { inWorkflow: boolean };
+/** The page's rows as the caller may see them: inWorkflow, postIds for planned ideas, the decider fields only for deciders. */
+async function toRows(s: Scope, rows: Opportunity[], decider: boolean): Promise<IdeaRow[]> {
+  const planned = rows.filter((r) => r.status === "PLANNED").map((r) => r.id);
+  const [held, posts] = await Promise.all([
+    ideasInWorkflow(s, rows),
+    planned.length ? prisma.contentItem.findMany({ where: { brandId: s.brandId, opportunityId: { in: planned } }, select: { id: true, opportunityId: true } }) : [],
+  ]);
+  return rows.map(({ score, dismissReason, statusByUserId, ...r }) => ({
+    ...r,
+    ...(decider ? { score, dismissReason, statusByUserId } : {}),
+    inWorkflow: held.has(r.id),
+    ...(r.status === "PLANNED" ? { postIds: posts.filter((p) => p.opportunityId === r.id).map((p) => p.id) } : {}),
+  }));
+}
 export type IdeasPage = SharedIdeasPage<IdeaRow>;
 
 /**
@@ -127,29 +167,28 @@ export type IdeasPage = SharedIdeasPage<IdeaRow>;
  * ponytail: scans the brand's ideas for the facets (the brand-first index, then filtering channels in memory); fine to
  * tens of thousands of ideas a brand. Past that, see the migration note in the route.
  */
-export async function listIdeas(s: Scope, q: IdeasQuery): Promise<IdeasPage> {
-  if (!q.cursor) await settleIdeas(s); // due snoozes and expiries apply on read, not only at the daily sweep
-  const where = ideasWhere(s, q.status, q.platforms);
+export async function listIdeas(s: Scope, q: IdeasQuery, decider: boolean, now = new Date()): Promise<IdeasPage> {
+  const where = ideasWhere(s, q.status, q.platforms, now);
   const [rows, total, facets] = await Promise.all([
     prisma.opportunity.findMany({ where: { AND: [where, afterCursor(q.cursor)] }, orderBy: ORDER, take: q.limit + 1 }),
     q.cursor ? undefined : prisma.opportunity.count({ where }),
-    q.cursor || !q.facets ? undefined : ideaFacets(s, q.status),
+    q.cursor || !q.facets ? undefined : ideaFacets(s, q.status, now),
   ]);
   const page = rows.slice(0, q.limit);
-  const held = await ideasInWorkflow(s, page);
   const last = page.at(-1);
   return {
-    opportunities: page.map((r) => ({ ...r, inWorkflow: held.has(r.id) })),
+    opportunities: await toRows(s, page, decider),
     nextCursor: rows.length > page.length && last ? toCursor(last) : null,
     ...(total === undefined ? {} : { total }),
     ...(facets === undefined ? {} : { facets }),
   };
 }
 
-/** The list every caller had before paging: the best 100 of every status, no total or facets. */
-export async function legacyIdeas(s: Scope): Promise<{ opportunities: IdeaRow[] }> {
-  await settleIdeas(s);
-  const rows = await prisma.opportunity.findMany({ where: brandOnly(s), orderBy: [{ score: "desc" }, { createdAt: "desc" }], take: LEGACY_TAKE });
-  const held = await ideasInWorkflow(s, rows);
-  return { opportunities: rows.map((r) => ({ ...r, inWorkflow: held.has(r.id) })) };
+/**
+ * The list every caller had before paging: the best 100 of the four statuses its callers (mobile, reels, the workflow
+ * strip) know, so they never meet a lifecycle status; no total or facets.
+ */
+export async function legacyIdeas(s: Scope, decider: boolean): Promise<{ opportunities: IdeaRow[] }> {
+  const rows = await prisma.opportunity.findMany({ where: { ...brandOnly(s), status: { in: [...IDEA_LEGACY_STATUSES] } }, orderBy: [{ score: "desc" }, { createdAt: "desc" }], take: LEGACY_TAKE });
+  return { opportunities: await toRows(s, rows, decider) };
 }
