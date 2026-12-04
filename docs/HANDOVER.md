@@ -2765,7 +2765,8 @@ the `pg_trgm` ones, it must be removed from any future `prisma migrate dev` diff
 ## Branch review-fixes-1204 (written 2026-12-04, not merged)
 
 The combined review's agreed findings, on `review-fixes-1204` in both repos (worktrees under `backups/sma-fixes/`).
-The final report and the four-lens review are in `backups/sma-fixes/premerge-review.md`.
+The four-lens review, the browser re-check and an incident note (two login attempts reached the Neon-backed dev
+server because the web was built without SERVER_URL) are in `backups/sma-fixes/premerge-review.md`.
 
 **Mobile gets a 409 until it is updated (deliberate).** An approval must now send the planned date the approver saw
 (`seenScheduledFor`, `null` for none). An approval without it is refused with 409 `approval.dateUnknown` ("This post's
