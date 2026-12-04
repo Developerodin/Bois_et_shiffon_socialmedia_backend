@@ -3064,3 +3064,138 @@ Pre-merge lenses are running.
   - the agents list's `lastRun` doesn't include workflow runs (server), so the drawer can say "Completed" while the card says Failed;
   - an 8 px scroll nudge while the card is open.
 - **Merge note for Scout:** commit `2962626` touched `components/agents/drawer/agent-drawer.tsx` (OverviewTab) and `drawer/shared.tsx` (`Stat`). The `scout-ideas` web branch must rebase onto main.
+
+---
+
+## Handover for Monday 2026-12-07: start here
+
+Written Friday 2026-12-04 at about 18:10 IST. This section replaces the running notes above as the starting point; they hold the detail.
+
+### 1. Where things stand
+- **Local main, unpushed:**
+  - server `be6c571`, 127 commits ahead of `origin/main`;
+  - web `f5b1860`, 161 commits ahead.
+  - **Push only after an explicit yes from the owner for each push.** GitHub remotes: the Developerodin repos.
+- **Neon:**
+  - 121 migrations applied; the last is `20261204180000`.
+  - The Scout migrations (`20261204190000`, `20261204190100`) are on the `scout-lifecycle` branch only and are **not** on Neon. They need the owner's OK.
+- **Last checks on merged main:**
+  - web: tsc clean, 1469 tests passed, check-shared ok;
+  - server: tsc clean; the DB tests passed on the branches before merge.
+  - Server lint has 4 old errors in untouched test files (`crm-ads-read`, `data-sources`, `task-assignment`).
+- **Dev servers:** web on 3100 and server on 3101, both against Neon. Never point tests or browser checks at them.
+
+### 2. Open branches and worktrees (all under `backups/`)
+
+| Branch | Repo | Head | Worktree | State |
+|---|---|---|---|---|
+| `scout-lifecycle` | server | `d93c420` | `backups/sma-scout-life/server` | Phase 2 built; merges first |
+| `scout-ideas` | server | `546591c` | `backups/sma-scout/server` | The plan (authoritative Contract section) plus `5bd4fa5` (drop it on rebase: lifecycle took it in as `4ae5f30`) |
+| `scout-ideas` | web | `03cf813` | `backups/sma-scout/web` | IdeaCard slice 1a, behind `WEB_FEATURES=scout-ideas`; must rebase onto web main (the accordion touched `drawer/agent-drawer.tsx` and `drawer/shared.tsx`) |
+| `scout-smart` | server | `12bc3c4` | `backups/sma-scout-smart/server` | Phase 3 built; sits on lifecycle `43b37c9`; rebase onto the latest lifecycle |
+| `design-doc-emptystate` | server | `4c32c51` | none | Old (11-25), unmerged; ask the owner or drop |
+
+**The plan:** `git show scout-ideas:docs/superpowers/plans/2026-12-04-scout-ideas.md`. Its Contract section wins over the phase text.
+
+**Merge order:** lifecycle, then ideas (server, then web), then smart. After each server merge, run sync-shared and commit web.
+
+### 3. Monday plan for Scout, in order
+1. **`scout-lifecycle` gaps** (list API):
+   - `q`, with `%`, `_` and `\` escaped;
+   - `product`, `format`, `fresh` (by `evidenceAt`), `timing=evergreen`;
+   - `sort=best|recent|overlooked`, carried in the cursor (old cursors default to best);
+   - a `stale` facet at 30 days;
+   - the previous status per id in the bulk response, for Undo;
+   - **NEEDS_REFRESH shown in the To review tab and its count** (owner decision);
+   - leave ideas held by a workflow out of the To review count;
+   - the two missing DB tests ("snoozed during a workflow isn't planned over", "planned between read and write isn't touched").
+
+   Then the **four-lens pre-merge review** with four separate agents, the fix pass, and merge.
+2. **`scout-ideas`:** rebase, then build the rest of Phase 1:
+   - the drawer on `useIdeasPages`, with the performance fixes (debounce, a pending-removed set, a one-request tail, a 20–30 s poll, `postIds` replacing the content poll);
+   - tabs and counts, the sort menu, filters and search;
+   - a bulk bar on `POST opportunities/bulk`, with Undo (`expect`), an optional shared dismiss reason, split gates (`content.create` to decide, `agents.run` to plan), and the 5-idea Plan limit **with a post-count preview** ("N ideas × M channels = up to X posts");
+   - keyboard S/Z/D and arrows, scoped to the list;
+   - snooze controls; a "Needs a re-check" label with Keep as is; an Archive action;
+   - the drawer and content panels move to action bodies (they still send `{status}`).
+
+   Then a browser check at 320/375/430/1280 with about 130 seeded ideas, on a local stack only.
+3. **`scout-smart`:** rebase onto lifecycle, then:
+   - timing kind and dates from Scout (zod-bounded; `validUntil` = end of the brand-local day via `zonedInstant`; EXPIRED found again with a future window goes back to NEW);
+   - **the catalogue in the daily Scout run**;
+   - **personalisation** from `ideaDecisionSummary` (pattern lines, at least 3 decisions, ARCHIVED neutral, no product blacklisting, prompt v15, `preferenceMatches` in the run summary);
+   - the M9 prefetch; `THEMES` moved to `shared/`; a cross-brand test for posts.
+4. **After all three:** a combined four-lens review and browser check, merge, then the owner's OK for the Neon migration. Note that evergreen ideas older than 90 days move to NEEDS_REFRESH at the first sweep. Phase 4 (scale and virtualisation) comes after.
+
+### 4. Owner decisions from 2026-12-04 (don't re-ask)
+- **Scout:**
+  - stale after 30 days;
+  - evergreen NEEDS_REFRESH after 90 days, shown inside To review;
+  - keep ARCHIVED as a neutral state;
+  - personalise Scout from shortlist, dismiss, snooze and archive patterns;
+  - a reworded repeat of a dismissed idea is shown with a warning;
+  - an expired idea found again goes back to To review;
+  - no embeddings for now;
+  - bulk dismiss takes one optional shared reason;
+  - the daily run gets the catalogue;
+  - a post-count preview in the drawer.
+- **Other:**
+  - campaign posts follow the preferred days and time, falling back to any free weekday;
+  - Instagram allows 5 hashtags;
+  - every permission goes through the role matrix (only Owner/Admin may be hard-coded);
+  - every plan gets a four-lens review by four separate agents, and again before merge.
+
+### 5. Before deploy
+- **Push:** needs the owner's explicit yes.
+- **After the deploy:** re-run the products backfill, `npx prisma db execute --file prisma/migrations/20261204160000_content_item_product_ids_backfill/migration.sql`.
+- **Pictures:** the owner adds pictures to 7 Boisetchiffons carousels with 0–1 pictures (drawer › Add pictures).
+- **Creator:** its 1-Dec failure ("Link in a post: boisetchiffons.fr/en") predates the own-site link allowance (`e38cfad`, on GitHub). Run again once the deployed code includes it.
+- **posteditor:** the flag stays off until the owner has looked at the full-page editor.
+
+### 6. Small follow-ups (not started)
+- The hydration warning on `/calendar/<id>/edit`. Rerun `backups/browser-pm1204/scripts/hydration.cjs` with the full console text, on a local stack.
+- The agent drawer header's red "Failed" badge still shows for old runs.
+- The agents list's `lastRun` leaves out workflow runs, so the drawer can say "Completed" while the card says Failed.
+- A campaign post dated by the fallback can land before an earlier one; fixing it needs the Planner to pass the last chosen slot.
+- The draft editor still unmounts the approve and publish forms; the alt text editor keeps them.
+- `EDITABLE` is hand-copied between server and web; move it to `shared/`.
+- The badge counts rows for CHANNEL_DISCONNECTED and PUBLISH_PROBLEM while the bell groups them.
+- The full page always returns to the Calendar.
+- An 8 px scroll nudge while the workflow card is open.
+- The 4 old server lint errors.
+
+### 7. Open owner questions
+- **New:**
+  - Do preferred days replace or narrow the channel days?
+  - Several accounts on one channel.
+  - Who receives the started notice.
+  - Should the editor return to the Overview?
+  - A Quality warning for too few carousel pictures.
+  - The Client reviewer in the matrix.
+  - `design-doc-emptystate`: keep or drop.
+- **Older:**
+  - double credits;
+  - the Pinterest board;
+  - the pause model;
+  - CRM retention and erase;
+  - the privacy notice;
+  - the Threads row;
+  - SEO Q7;
+  - past dates;
+  - UI button shape.
+- **Remaining plans:** workflow Phase 4 variants, CRM B, C and D, Google Ads.
+
+### 8. Rules that bite (also in memory)
+- **Test databases:**
+  - Tests, agent browser checks and reviews run only on the local Docker `sma-testdb:55432`, in a fresh database that is dropped afterwards. Never Neon; never credentials from `apps/server/.env`.
+  - Local stacks: set `SERVER_URL` before `next build`; leave `OPENAI_API_KEY` unset (the mock answers); egress guard `NODE_USE_ENV_PROXY=1 HTTP(S)_PROXY=http://127.0.0.1:9 NO_PROXY=localhost,127.0.0.1`.
+- **Builds:** no `next build` in a directory where `next dev` is running.
+- **Commits:**
+  - no Co-Authored-By, no session URLs, no mention of tests;
+  - add files by path; no `git add -A`, no stash.
+- **Scope:** web and server only; keep mobile out.
+- **Backups:** worktrees, screenshots and reviews go in `Social Media Agent\backups`.
+- **The owner's working style:**
+  - implementation runs in background subagents, in parallel;
+  - merges are serial;
+  - questions are asked one at a time.
