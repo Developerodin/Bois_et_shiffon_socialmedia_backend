@@ -573,9 +573,13 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // app sending the whole body back), they carry over, archived ones included. A changed list is the person's choice:
     // at most MAX_EDIT_PRODUCTS, and each added id a live product of this brand, stored as the id posts store
     // (storedProductIds). Part of the body, so a change makes a new version, re-runs Quality and needs a fresh approval.
+    // Compared as sets: a list that only maps back to what it had (a variant id of a linked product, a legacy list with
+    // duplicates sent back without them) is no change, so it doesn't make a version or drop the approval.
     const hadIds = latest ? linkedIds(latest.body) : item.productIds;
+    const hadSet = [...new Set(hadIds)];
     const sentIds = input.body.productIds === undefined ? undefined : [...new Set(input.body.productIds)];
-    const newIds = sentIds && !sameSet(sentIds, hadIds) ? await productChange(tx, input, hadIds, sentIds) : undefined;
+    const changed = sentIds && !sameSet(sentIds, hadSet) ? await productChange(tx, input, hadIds, sentIds) : undefined;
+    const newIds = changed && !sameSet(changed, hadSet) ? changed : undefined;
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
     const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
@@ -682,6 +686,11 @@ export async function decide(input: {
   /** Approve although the date changed since it was shown (the 409's Override): needs content.approveDateChange. */
   dateOverride?: boolean;
   /**
+   * With `dateOverride`: the date the 409 showed (null: none). Required with it: Override approves that date, not
+   * whatever it is by the time of the click; moved again meanwhile, it is a 409 again (review L3).
+   */
+  overrideScheduledFor?: Date | null;
+  /**
    * Decided as the client (the route's `clientReviewer`): kept on the decision (the writer labels a client's note,
    * examples skip a client's approvals, the apps say "by client"), and limits what they can send back.
    */
@@ -701,6 +710,7 @@ export async function decide(input: {
   // Checked here, not only in the route: reels and future callers call decide too.
   if (input.override) await requirePermission(input.workspaceId, input.userId, "rules.approve", input.brandId);
   if (input.dateOverride && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override a date change", 400);
+  if (input.dateOverride && input.overrideScheduledFor === undefined) throw new PublishingError("Say which date the override approves", 400);
   if (input.dateOverride) await requirePermission(input.workspaceId, input.userId, "content.approveDateChange", input.brandId);
   // Checked first outside the transaction (and again inside it): a missing post or a decision that can't happen spends
   // no send-back or AI allowance.
@@ -732,6 +742,8 @@ export async function decide(input: {
     // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
     const dateMoved = input.verdict === "APPROVED" && input.seenScheduledFor !== undefined && !sameInstant(input.seenScheduledFor, item.scheduledFor);
     if (dateMoved && !input.dateOverride) throw await dateChangedError(tx, input, item);
+    // Override approves the date the refusal showed: another one by now is refused the same way, naming it.
+    if (dateMoved && !sameInstant(input.overrideScheduledFor ?? null, item.scheduledFor)) throw await dateChangedError(tx, { ...input, seenScheduledFor: input.overrideScheduledFor }, item);
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
       // More pictures than the channel posts can't be approved: some would never go out. Too few, or a PNG on
@@ -862,11 +874,14 @@ export async function schedulePublication(input: {
   videoUrl?: string;
   runAt?: Date; // omitted = now
 }) {
-  const runAt = input.runAt ?? new Date();
-  if (runAt.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
+  const asked = input.runAt ?? new Date();
+  if (asked.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const attempt = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
+    // A time in the planned date's minute is the planned date (forms pick whole minutes; a planned date with seconds,
+    // from an API client or an old row, stays as it is): scheduling as prefilled doesn't move it or tell the approver.
+    const runAt = input.runAt && item.scheduledFor && Math.floor(item.scheduledFor.getTime() / 60_000) === Math.floor(asked.getTime() / 60_000) ? item.scheduledFor : asked;
     if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. It needs approval first.");
     const approval = await currentApproval(item.id, latest, item.channel, tx);
     if (item.status === "SCHEDULED") throw new PublishingError(REFUSE.scheduled);

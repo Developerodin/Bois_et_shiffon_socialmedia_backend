@@ -117,6 +117,17 @@ describe("every date writer is in the history", () => {
     expect(await notices(own)).toHaveLength(0);
   });
 
+  it("scheduling within the planned date's minute keeps the planned date (one with seconds): no row, no notice", async () => {
+    const planned = new Date(future(30).getTime() + 30_000);
+    const id = await post("APPROVED", { approved: true, scheduledFor: planned });
+    const picked = new Date(planned.getTime() - 30_000);
+    await schedulePublication({ ...scope("publisher"), itemId: id, version: 1, connectionId: conn, mediaKeys: [oak()], runAt: picked });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id } })).scheduledFor).toEqual(planned);
+    expect((await prisma.publicationAttempt.findFirstOrThrow({ where: { contentItemId: id } })).runAt).toEqual(planned);
+    expect(await dateRows(id)).toHaveLength(0);
+    expect(await notices(id)).toHaveLength(0);
+  });
+
   it("Publish now: a row with source publishNow and no notice", async () => {
     const id = await post("APPROVED", { approved: true, scheduledFor: future(20) });
     await schedulePublication({ ...scope("publisher"), itemId: id, version: 1, connectionId: conn, mediaKeys: [oak()] });
@@ -210,14 +221,28 @@ describe("the date on the approval", () => {
     const seen = future(12);
     const now = future(15);
     const id = await post("AWAITING_APPROVAL", { scheduledFor: now });
+    const override = { seenScheduledFor: seen.toISOString(), dateOverride: true, overrideScheduledFor: now.toISOString() };
     as("approver");
-    expect((await decide(id, { seenScheduledFor: seen.toISOString(), dateOverride: true })).status).toBe(403);
+    expect((await decide(id, override)).status).toBe(403);
     expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(0);
     as("lead");
-    expect((await decide(id, { seenScheduledFor: seen.toISOString(), dateOverride: true })).status).toBe(200);
+    expect((await decide(id, override)).status).toBe(200);
     expect((await prisma.approvalDecision.findFirstOrThrow({ where: { contentItemId: id } })).scheduledFor).toEqual(now);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { entityId: id, action: "content.approved" } });
     expect(audit.metadata).toMatchObject({ scheduledFor: now.toISOString(), dateOverride: true, seenScheduledFor: seen.toISOString() });
+  });
+
+  it("Override approves the date the refusal showed: moved again since, 409 again naming the newer date; without that date, 400", async () => {
+    const seen = future(12);
+    const shown = future(15);
+    const later = future(16);
+    const id = await post("AWAITING_APPROVAL", { scheduledFor: later });
+    as("lead");
+    const res = await decide(id, { seenScheduledFor: seen.toISOString(), dateOverride: true, overrideScheduledFor: shown.toISOString() });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "approval.dateChanged", seenScheduledFor: shown.toISOString(), scheduledFor: later.toISOString() });
+    expect((await decide(id, { seenScheduledFor: seen.toISOString(), dateOverride: true })).status).toBe(400);
+    expect(await prisma.approvalDecision.count({ where: { contentItemId: id } })).toBe(0);
   });
 
   it("no seen date (the phone, the reel page) isn't compared; a send-back isn't refused over the date", async () => {

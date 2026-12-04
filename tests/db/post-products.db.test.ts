@@ -154,6 +154,18 @@ describe("edit changes the post's products", () => {
     expect((await latestBody(legacy)).productIds).toHaveLength(11);
   });
 
+  it("a list that maps back to the one it had is Nothing changed: a variant of a linked product, a legacy duplicate list sent deduped", async () => {
+    as("editor");
+    // The live walnut is linked; sending its archived sibling as well maps back to the same list.
+    const variant = await post([ids.walnut!], { status: "APPROVED", approved: true });
+    expect((await edit(variant, 1, { productIds: [ids.walnut!, ids.walnutOld!] })).status).toBe(400);
+    expect(await versions(variant)).toBe(1);
+    expect((await itemOf(variant)).status).toBe("APPROVED");
+    const legacy = await post([ids.oak!, ids.oak!, ids.elm!], { status: "APPROVED", approved: true });
+    expect((await edit(legacy, 1, { productIds: [ids.elm!, ids.oak!] })).status).toBe(400);
+    expect(await versions(legacy)).toBe(1);
+  });
+
   it("leaving productIds out keeps the version's list", async () => {
     as("editor");
     const id = await post([ids.oak!]);
