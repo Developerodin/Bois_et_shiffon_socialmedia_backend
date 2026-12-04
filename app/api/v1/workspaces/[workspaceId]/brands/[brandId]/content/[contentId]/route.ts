@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { YOUTUBE_PRIVACY } from "@/shared";
+import { CAPTION_STORAGE_MAX, YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { startAgentRun } from "@/server/agents/engine";
@@ -29,7 +29,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("edit"),
     version: z.number().int().min(0),
-    body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
+    body: z.object({ hook: text(500), caption: z.string().min(1).max(CAPTION_STORAGE_MAX), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
       // The linked products: sent unchanged (the phone sends the whole body back) they carry over; a changed list is checked
       // by saveDraft (at most MAX_EDIT_PRODUCTS, added ids live in this brand). 20 here so a legacy list still round-trips.
       productIds: z.array(z.string().min(1).max(100)).max(20).optional(),

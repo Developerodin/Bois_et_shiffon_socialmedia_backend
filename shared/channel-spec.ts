@@ -57,6 +57,3 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
   YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
 };
-
-/** A channel's spec, for code that holds the channel as a plain string (null for an unknown one). */
-export const channelSpec = (channel: string): ChannelSpec | null => (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel] ?? null;
