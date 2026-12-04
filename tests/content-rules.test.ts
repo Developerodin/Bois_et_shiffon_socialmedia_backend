@@ -22,7 +22,8 @@ describe("content rules", () => {
     expect(linkedinTags?.status).toBe("warn");
     expect(linkedinTags?.note).not.toContain("Instagram");
     expect(overallOf(checkDraft("FACEBOOK_POST", { ...good, caption: "" }))).toBe("BLOCKER");
-    expect(overallOf(checkDraft("INSTAGRAM_CAROUSEL", { ...good, slides: ["a"] }))).toBe("BLOCKER");
+    // Slides are creative notes, never posted: advice only (owner's decision 2026-12-03).
+    expect(checkDraft("INSTAGRAM_CAROUSEL", { ...good, slides: ["a"] }).find((x) => x.check === "Carousel")?.status).toBe("warn");
     expect(checkDraft("PINTEREST_PIN", good).map((x) => x.check)).toContain("Pin title");
     const pin = { ...good, pinTitle: "Oak table", caption: `${"Oak, oiled by hand. ".repeat(30)}Save it.` };
     expect(checkDraft("PINTEREST_PIN", pin).find((x) => x.check === "Pin description")?.status).toBe("blocker");
@@ -36,6 +37,39 @@ describe("content rules", () => {
     expect(checkDraft("X_POST", good).find((x) => x.check === "X length")).toBeUndefined();
     expect(checkDraft("LINKEDIN_POST", { ...good, caption: `${"a".repeat(3001)} save` }).find((x) => x.check === "LinkedIn length")?.status).toBe("blocker");
     expect(checkDraft("LINKEDIN_POST", { ...good, caption: `${"a".repeat(2500)} save` }).map((x) => x.check)).not.toContain("Caption length");
+  });
+
+  it("counts the posted text against CHANNEL_SPEC: Facebook only advises, Pinterest never cuts, hashtags count", () => {
+    const text = (n: number) => `${"a".repeat(n - 5)} save`;
+    // Facebook: no block at any length; advice past 2,200, stronger past 5,000 (the AI line and hashtags counted).
+    expect(checkDraft("FACEBOOK_POST", { ...good, caption: text(2200), hashtags: [] }).find((x) => x.check === "Length")).toBeUndefined();
+    const fb = checkDraft("FACEBOOK_POST", { ...good, caption: text(3000), hashtags: [] });
+    expect(fb.find((x) => x.check === "Length")).toMatchObject({ status: "warn", note: expect.stringContaining("long for this channel") });
+    expect(fb.find((x) => x.check === "Caption length")).toBeUndefined();
+    expect(checkDraft("FACEBOOK_POST", { ...good, caption: text(4999), hashtags: ["#oak"] }).find((x) => x.check === "Length")?.note).toContain("very long");
+    expect(overallOf(checkDraft("FACEBOOK_POST", { ...good, caption: text(5000), hashtags: [] }))).not.toBe("BLOCKER");
+    // Instagram's 2,200 counts the hashtags too, as it is posted.
+    expect(checkDraft("INSTAGRAM_POST", { ...good, caption: text(2195), hashtags: ["#oak"] }).find((x) => x.check === "Caption length")?.status).toBe("blocker");
+    expect(checkDraft("INSTAGRAM_POST", { ...good, caption: text(2194), hashtags: ["#oak"] }).find((x) => x.check === "Caption length")).toBeUndefined();
+    // A pin's description is the posted text; its title and alt text are refused past Pinterest's caps, not cut.
+    const pin = { ...good, pinTitle: "Oak table", hashtags: ["#oak"] };
+    expect(checkDraft("PINTEREST_PIN", { ...pin, caption: text(495) }).find((x) => x.check === "Pin description")?.status).toBe("blocker");
+    expect(checkDraft("PINTEREST_PIN", { ...pin, caption: text(494) }).find((x) => x.check === "Pin description")).toBeUndefined();
+    expect(checkDraft("PINTEREST_PIN", { ...pin, caption: "Oak. Save it.", pinTitle: "t".repeat(101) }).find((x) => x.check === "Pin title")?.status).toBe("blocker");
+    expect(checkDraft("PINTEREST_PIN", { ...pin, caption: "Oak. Save it.", altText: "a".repeat(501) }).find((x) => x.check === "Alt text")?.status).toBe("blocker");
+  });
+
+  it("asks for alt text only where it is sent with a picture", () => {
+    const bare = { ...good, altText: "" };
+    for (const ch of ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "PINTEREST_PIN"] as const) expect(checkDraft(ch, bare).map((x) => x.check), ch).toContain("Alt text");
+    for (const ch of ["FACEBOOK_POST", "LINKEDIN_POST", "X_POST", "INSTAGRAM_REEL"] as const) expect(checkDraft(ch, { ...bare, photoKeys: ["k.jpg"] } as DraftBody).map((x) => x.check), ch).not.toContain("Alt text");
+    expect(checkDraft("THREADS_POST", bare).map((x) => x.check)).not.toContain("Alt text");
+    expect(checkDraft("THREADS_POST", { ...bare, photoKeys: ["k.jpg"] } as DraftBody).map((x) => x.check)).toContain("Alt text");
+  });
+
+  it("a reel's script is a note, except a Studio reel's, which is its voice-over", () => {
+    expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [] }, undefined, { studio: false }).find((x) => x.check === "Reel script")?.status).toBe("warn");
+    expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [] }, undefined, { studio: true }).find((x) => x.check === "Reel script")?.status).toBe("blocker");
   });
 
   it("flags French AI filler and missing asks", () => {

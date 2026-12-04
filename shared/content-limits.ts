@@ -8,16 +8,16 @@ import { safeHttpUrl } from "./website";
  */
 export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagsMax: 5, hashtagLengthMax: 100, pinTitleMax: 100, pinDescriptionMax: 500, threadsMax: 500, linkedinMax: 3000, xMax: 280 } as const;
 /**
- * Per-channel text limits, the one list for server/content/rules.ts, the publish check (server/services/publishing.ts)
- * and the web draft editor; each says what it counts (caption, or caption plus hashtags). Unlisted: captionMax applies in
- * rules.ts and the editor, nothing at publish.
+ * Per-channel limits of the posted text (postText: caption, AI line, hashtags), from CHANNEL_SPEC: the publish check
+ * (server/services/publishing.ts) and server/content/rules.ts refuse past them. Unlisted (Facebook, a story): no limit
+ * of ours; Facebook's levels are advice only (CHANNEL_SPEC text.soft). YouTube's is characters as the editor counts;
+ * its real limit is 5000 bytes, which youtubeProblem checks.
  */
-export const CHANNEL_TEXT_MAX = {
-  INSTAGRAM_POST: CAPTION_LIMITS.captionMax, INSTAGRAM_CAROUSEL: CAPTION_LIMITS.captionMax, INSTAGRAM_REEL: CAPTION_LIMITS.captionMax,
-  THREADS_POST: CAPTION_LIMITS.threadsMax, LINKEDIN_POST: CAPTION_LIMITS.linkedinMax, X_POST: CAPTION_LIMITS.xMax,
-  // Characters, as the editor counts; YouTube's real limit is 5000 bytes, which youtubeProblem checks.
-  YOUTUBE_VIDEO: 5000,
-} as const;
+export const CHANNEL_TEXT_MAX = Object.fromEntries(
+  Object.entries(CHANNEL_SPEC).flatMap(([channel, spec]) => (spec.text.max === null ? [] : [[channel, spec.text.max]])),
+) as Partial<Record<SpecChannel, number>>;
+/** The most text a draft stores (the edit and New post schemas): where a channel sets no limit of its own, this is the cap. */
+export const CAPTION_STORAGE_MAX = 5000;
 
 /**
  * How many images each channel publishes [min, max] (server/services/publishing.ts checks it when scheduling; New post
@@ -27,10 +27,12 @@ export const CHANNEL_IMAGES = Object.fromEntries(
   Object.entries(CHANNEL_SPEC).map(([channel, spec]) => [channel, [spec.media.min, spec.media.max] as const]),
 ) as Record<SpecChannel, readonly [number, number]>;
 
-/** The most characters a channel's caption (a pin's description) takes, as the draft editor and New post count it. */
+/**
+ * The most characters a channel's posted text (a pin's description) takes, as the draft editor and New post count it:
+ * CHANNEL_SPEC's limit, else the storage cap (Facebook: never Instagram's 2,200, owner's decision 2026-12-03).
+ */
 export function captionMaxFor(channel: string): number {
-  if (channel === "PINTEREST_PIN") return CAPTION_LIMITS.pinDescriptionMax;
-  return (CHANNEL_TEXT_MAX as Record<string, number>)[channel] ?? CAPTION_LIMITS.captionMax;
+  return (CHANNEL_TEXT_MAX as Record<string, number>)[channel] ?? CAPTION_STORAGE_MAX;
 }
 
 /** A pin's destination as the person typed it: https only, no credentials, at most 2000 characters; kept as URL.href. Null when it isn't one. */

@@ -31,6 +31,7 @@ let brand: string;
 let otherBrand: string;
 let ig: string;
 let fb: string;
+let pinterest: string;
 const editor = { id: "" };
 const approver = { id: "" };
 const graph = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => new Response(JSON.stringify({ id: String(url).includes("media_publish") ? "media-1" : "container-1", post_id: "p_1", status_code: "FINISHED", permalink: "https://instagram.example/p/1" }), { status: 200 }));
@@ -51,7 +52,7 @@ beforeAll(async () => {
   };
   editor.id = await user("editor@exact-media.test");
   approver.id = await user("approver@exact-media.test");
-  const account = async (provider: "INSTAGRAM" | "META") => (await prisma.integrationConnection.create({
+  const account = async (provider: "INSTAGRAM" | "META" | "PINTEREST") => (await prisma.integrationConnection.create({
     data: {
       workspaceId: ws, brandId: brand, provider, externalAccountId: `acct-${provider}`, displayName: "Bois", status: "ACTIVE", scopes: [], connectedByUserId: editor.id,
       encryptedCredentials: encryptCredentials({ accessToken: "tok" }, 1), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 30 * 86_400_000),
@@ -59,6 +60,7 @@ beforeAll(async () => {
   })).id;
   ig = await account("INSTAGRAM");
   fb = await account("META");
+  pinterest = await account("PINTEREST");
 });
 beforeEach(() => {
   who.userId = editor.id;
@@ -69,7 +71,7 @@ beforeEach(() => {
 let n = 0;
 const pic = (b = brand, ext = "jpg") => `${ws}/${b}/p-${++n}.${ext}`;
 const body = { hook: "Oak", caption: "Oak table. Comment below.", hashtags: ["#oak"], slides: ["One", "Two", "Three"], script: [], pinTitle: "", altText: "An oak table" };
-type Channel = "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "FACEBOOK_POST";
+type Channel = "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "FACEBOOK_POST" | "PINTEREST_PIN";
 /** An approved post of `channel` whose version 1 names `photoKeys` (as the web and the Creator leave it). */
 async function approved(channel: Channel, photoKeys: string[] | undefined, extra: object = {}, item: object = {}) {
   const it = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: `TEST ${channel}`, channel, status: "APPROVED", ...item } });
@@ -264,5 +266,23 @@ describe("auto-publish's refusals are kept and told", () => {
     expect(await attempts(id)).toHaveLength(1);
     expect(await prisma.auditEvent.count({ where: { entityId: id, action: "content.autopublish.failed" } })).toBe(0);
     expect((await releaseState({ workspaceId: ws, brandId: brand }, id, perms, approver.id)).autoPublishProblem).toBeNull();
+  });
+});
+
+describe("scheduling holds the posted text to CHANNEL_SPEC (PR-8)", () => {
+  it("refuses a pin whose posted text, title or alt text Pinterest would cut; takes one within", async () => {
+    const pin = (extra: object) => approved("PINTEREST_PIN", [pic()], { pinTitle: "Oak table", hashtags: ["#oak"], ...extra });
+    // The posted text is the caption, a blank line and the hashtags: 494 + 6 = 500 passes, 501 doesn't.
+    const ok = await pin({ caption: "a".repeat(494) });
+    expect((await publish(ok, { boardId: "board-1" }, pinterest)).status).toBe(200);
+    for (const extra of [{ caption: "a".repeat(495) }, { pinTitle: "t".repeat(101) }, { altText: "a".repeat(501) }]) {
+      const id = await pin(extra);
+      expect(await problem(await publish(id, { boardId: "board-1" }, pinterest)), JSON.stringify(Object.keys(extra))).toMatchObject({ status: 400, code: "text.tooLong" });
+    }
+  });
+
+  it("a long Facebook post schedules: Facebook has no limit of ours", async () => {
+    const id = await approved("FACEBOOK_POST", undefined, { caption: `${"a".repeat(4990)} save`, hashtags: ["#oak"] });
+    expect((await publish(id, {}, fb)).status).toBe(200);
   });
 });

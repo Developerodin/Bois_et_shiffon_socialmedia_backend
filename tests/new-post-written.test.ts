@@ -47,15 +47,17 @@ beforeEach(() => {
 describe("writtenPostProblem (shared by the route and New post)", () => {
   const ok = { text: "Hello", photos: 0 };
   it("X counts against its 280", () => {
-    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST) })).toBeNull();
-    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST + 1) })).toMatch(/280/);
+    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST!) })).toBeNull();
+    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST! + 1) })).toMatch(/280/);
     // Counted trimmed, as saved.
     expect(writtenPostProblem("X_POST", { ...ok, text: ` ${"a".repeat(280)} ` })).toBeNull();
   });
   it("each channel's text limit", () => {
     expect(captionMaxFor("THREADS_POST")).toBe(500);
     expect(captionMaxFor("LINKEDIN_POST")).toBe(3000);
-    expect(captionMaxFor("FACEBOOK_POST")).toBe(CAPTION_LIMITS.captionMax);
+    // Facebook never inherits Instagram's 2,200: only the storage cap applies (its own levels are advice).
+    expect(captionMaxFor("FACEBOOK_POST")).toBe(5000);
+    expect(writtenPostProblem("FACEBOOK_POST", { ...ok, text: "a".repeat(3000) })).toBeNull();
     expect(captionMaxFor("PINTEREST_PIN")).toBe(CAPTION_LIMITS.pinDescriptionMax);
     expect(writtenPostProblem("THREADS_POST", { ...ok, text: "a".repeat(501) })).toMatch(/500/);
   });

@@ -8,7 +8,7 @@ import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -75,6 +75,8 @@ export function approvedMedia(channel: ContentChannel, body: unknown): string[] 
   const keys = (body as { photoKeys?: unknown } | null | undefined)?.photoKeys;
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
 }
+/** A Pin's posted title: its pin title, else its hook, else the post's title (scheduling holds it to CHANNEL_SPEC). */
+export const pinTitleOf = (body: { pinTitle?: string; hook?: string }, title: string) => body.pinTitle || body.hook || title;
 /** The same keys in the same order. */
 export const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
 /** The refusal of pictures or links a request or a booking names besides the approved draft's own. */
@@ -827,7 +829,9 @@ export async function schedulePublication(input: {
       if (media.some((k) => !ownMediaKey(input, k))) throw new PublishingError("Unknown image", 400);
       if (media.length < req.minImages) throw new PublishingError(req.minImages === 1 ? "This channel needs an image" : `A carousel needs at least ${req.minImages} images`, 400);
       if (media.length > req.maxImages) throw new PublishingError(`This channel takes at most ${req.maxImages} image${req.maxImages === 1 ? "" : "s"}`, 400);
-      if (req.provider === "INSTAGRAM" && media.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
+      // The file types the channel takes (CHANNEL_SPEC): Instagram JPEG only.
+      const types = CHANNEL_SPEC[item.channel].media.types;
+      if (media.some((k) => !types.includes(/\.jpe?g$/i.test(k) ? "jpg" : "png"))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
       // `mediaKeys` is optional (the approved list is posted either way); sent, it must be that list exactly. The
       // phone sends the full ordered list. Reels take none (their picture is the calendar cover).
       const sent = input.mediaKeys;
@@ -842,8 +846,14 @@ export async function schedulePublication(input: {
       if (req.needsVideo && !videoKey) throw new PublishingError("This reel has no video yet", 400, "reel.noVideo");
       if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError("This reel's video isn't a checked upload of this brand. Add the video again as a new draft.", 400, "reel.videoUnknown");
       if (req.needsBoard && !input.boardId) throw new PublishingError("Choose a board", 400);
+      // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
+      // publisher (nothing is ever trimmed silently). Facebook has no limit of ours.
       const limit = TEXT_LIMIT[item.channel];
-      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(`The text is over this channel's ${limit}-character limit`, 400);
+      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(`The text is over this channel's ${limit}-character limit`, 400, "text.tooLong");
+      const fields = CHANNEL_SPEC[item.channel].fields;
+      const b = latest.body as Body;
+      if (fields.pinTitle && pinTitleOf(b, item.title).length > fields.pinTitle) throw new PublishingError(`The pin title is over Pinterest's ${fields.pinTitle}-character limit. Edit the post first.`, 400, "text.tooLong");
+      if (fields.altText && (b.altText ?? "").length > fields.altText) throw new PublishingError(`The alt text is over Pinterest's ${fields.altText}-character limit. Edit the post first.`, 400, "text.tooLong");
       target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey } satisfies Target;
     }
 
@@ -1036,7 +1046,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { text: postText(body), title: body.pinTitle || body.hook || item.title, altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
+      { text: postText(body), title: pinTitleOf(body, item.title), altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
   });
