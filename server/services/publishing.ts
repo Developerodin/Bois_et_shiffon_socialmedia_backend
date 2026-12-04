@@ -12,7 +12,7 @@ import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, cleanP
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts } from "@/server/catalog/linked";
-import { gateIssues, linkedIds, ProductOverride, snapshotOf } from "@/server/content/product-checks";
+import { gateIssues, linkedIds, ProductOverride, snapshotOf, type ProductRow } from "@/server/content/product-checks";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
@@ -1533,6 +1533,19 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     textLimit: TEXT_LIMIT[item.channel],
     youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? (body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : "This post has no YouTube settings. Edit it first.") : null,
   });
+  // The post's products for the drawer's product cards (up to 10, owner Q9): the rows the gate already read while gated,
+  // else one linkedProducts read. A product gone from the catalogue comes back as gone (no row), never dropped.
+  // The draft's own products (what the gate checks and the approval covers); the post's before there is a draft.
+  const cardIds = (latest ? linkedIds(latest.body) : item.productIds).slice(0, 10);
+  const cardRows = gated ? linked.filter((l) => cardIds.includes(l.id)) : await linkedProducts(prisma, scope, cardIds);
+  const products = cardRows.map((l) => {
+    const r = l.row as (ProductRow & { sku?: string | null }) | null;
+    return {
+      id: l.id, name: l.name, state: l.state, gone: !r || !!r.archivedAt,
+      imageUrl: r?.imageUrl ?? null, url: r?.url ?? null, sku: r?.sku ?? null,
+      price: r?.price != null ? String(r.price) : null, currency: r?.currency ?? null, inStock: r?.inStock ?? null, stockQuantity: r?.stockQuantity ?? null,
+    };
+  });
   // The text exactly as the publisher sends it (executePublication's payload, publishers.ts): the drawer previews this,
   // so what is approved reads as what goes out. A Pin's title, description and link are cut as Pinterest's publisher
   // cuts them (100 / 500). Null without a draft.
@@ -1546,6 +1559,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   return {
     readiness,
     posted,
+    products,
     latestVersion: latest?.version ?? null,
     // The latest draft's packageHash, for an approve that has no content-list row to pin it from (the reel page).
     latestPackageHash: latest ? packageHash(item, latest) : null,

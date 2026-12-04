@@ -65,7 +65,7 @@ async function approved(channel: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST", photoK
 const params = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) as never });
 const url = (id: string) => `http://x/api/v1/workspaces/${ws}/brands/${brand}/content/${id}`;
 const post = (id: string, payload: object) => act(new Request(url(id), { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } }), params(id));
-const view = async (id: string) => (await (await read(new Request(url(id)), params(id))).json()) as { readiness: Readiness; approvalValid: boolean; photoRemovals?: { by: string; pictures: number[]; from: number; to: number; at: string }[]; posted: { text: string; title?: string; link?: string | null } | null };
+const view = async (id: string) => (await (await read(new Request(url(id)), params(id))).json()) as { readiness: Readiness; approvalValid: boolean; photoRemovals?: { by: string; pictures: number[]; from: number; to: number; at: string }[]; posted: { text: string; title?: string; link?: string | null } | null; products: { id: string; name: string; gone: boolean; imageUrl: string | null; url: string | null; sku: string | null; price: string | null; currency: string | null; inStock: boolean | null }[] };
 const publish = (id: string, version: number, mediaKeys: string[]) => post(id, { action: "publish", version, connectionId: conn, mediaKeys });
 const title = async (res: Response) => ((await res.json()) as { title?: string }).title;
 
@@ -145,5 +145,17 @@ describe("the posted text on the post view", () => {
     expect(posted?.title).toHaveLength(100);
     expect(posted?.text).toHaveLength(500);
     expect(posted?.link).toBe("https://shop.example/oak");
+  });
+});
+
+describe("product cards on the post view", () => {
+  it("carry each linked product's picture, price, stock, link and SKU, and a product gone from the catalogue as gone", async () => {
+    const p = await prisma.product.create({ data: { workspaceId: ws, brandId: brand, source: "MANUAL", title: "Oslo TV unit", url: "https://shop.example/oslo", sku: "OSLO-1", price: "499.00", currency: "EUR", inStock: true, imageUrl: "https://cdn.example/oslo.jpg" } });
+    const gone = await prisma.product.create({ data: { workspaceId: ws, brandId: brand, source: "MANUAL", title: "Old chair", archivedAt: new Date() } });
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST product", channel: "INSTAGRAM_POST", status: "DRAFT_REVIEW", productIds: [p.id, gone.id] } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)], productIds: [p.id, gone.id] } } });
+    const { products } = await view(item.id);
+    expect(products[0]).toMatchObject({ id: p.id, name: "Oslo TV unit", gone: false, imageUrl: "https://cdn.example/oslo.jpg", url: "https://shop.example/oslo", sku: "OSLO-1", price: "499", currency: "EUR", inStock: true });
+    expect(products[1]).toMatchObject({ id: gone.id, gone: true });
   });
 });
