@@ -3020,3 +3020,18 @@ Four-lens review before merge.
 - state screenshots in `backups/sma-wfacc/shots/state-*`.
 
 Pre-merge lenses are running.
+
+**Owner decisions (Scout):** evergreen ideas move to NEEDS_REFRESH after **90 days** without fresh evidence, and an idea counts as **stale after 30 days**.
+
+**Owner screenshot (Creator drawer):**
+- **The failure:** "The AI's answer failed a security check twice… (Link in a post: https://www.boisetchiffons.fr/en)" dates from 1 December, before the own-site link allowance (e38cfad, 2026-12-03, on origin/main). Run again should pass where that code is deployed.
+- **Drawer bugs, in the accordion fix pass:** the "Finished" stat truncates the time (`Stat` in `drawer/shared.tsx`), and an old failure shows in red.
+
+**`workflow-accordion` pre-merge lenses (3 agents; security and performance in one):**
+- **Security:** clean.
+- **Performance:** one Medium, the relayout from the Next line's height animation.
+- **Maintainability and correctness**, both Important:
+  - a stale failed stage can still turn the card red (the `failedKey` fallback);
+  - a failed workflow's banner and Next line don't offer Try again;
+  - "All stages completed" can sit on stale counts.
+- The fix pass is running, then merge.
