@@ -6,6 +6,7 @@ const m = vi.hoisted(() => {
     $executeRaw: vi.fn(async () => 0),
     contentItem: { findFirst: fn(), update: fn() },
     auditEvent: { create: fn() },
+    brandProfile: { findFirst: fn() },
     reelRender: { findUnique: fn(), findFirst: fn() },
     approvalDecision: { findFirst: fn() },
     publicationAttempt: { findFirst: fn() },

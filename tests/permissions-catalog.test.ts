@@ -74,7 +74,7 @@ describe("rolePermissions", () => {
     // Later migrations add keys to built-in rows; with those applied, the snapshot is the catalog (as sets: appended keys
     // land at the end of a stored row).
     let migrated = rows;
-    for (const name of ["_crm_ads_read", "_crm_manage"]) {
+    for (const name of ["_crm_ads_read", "_crm_manage", "_content_approve_date_change"]) {
       const added = readFileSync(join(dir, readdirSync(dir).find((d) => d.endsWith(name))!, "migration.sql"), "utf8");
       const addedKeys = [...added.match(/unnest\(ARRAY\[([^\]]*)\]/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]!);
       const addedTo = [...added.match(/"slug" IN \(([^)]*)\)/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]);

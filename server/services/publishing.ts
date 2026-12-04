@@ -12,7 +12,8 @@ import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/pos
 import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
-import { linkedProducts } from "@/server/catalog/linked";
+import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
+import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { gateIssues, linkedIds, ProductOverride, snapshotOf, type ProductRow } from "@/server/content/product-checks";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -264,7 +265,9 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
 /** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (verifiedClip). */
-export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings> };
+export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings>; productIds?: string[] };
+/** The most products a person may link to one post when they change its products (owner, 2026-12-03). A list kept as it was isn't capped. */
+export const MAX_EDIT_PRODUCTS = 10;
 
 /**
  * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
@@ -340,6 +343,8 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
     await tx.auditEvent.create({
       data: { workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: input.channel, goal: input.goal, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
+    // The date it was created with starts its date history (no notice: nobody has approved it yet).
+    if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, repeated: false };
   }, TX);
 }
@@ -382,6 +387,8 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     await tx.auditEvent.create({
       data: { workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: input.channel, written: true, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
+    // The date it was created with starts its date history (no notice: nobody has approved it yet).
+    if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
 }
@@ -562,8 +569,19 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       body.hook = scenes[0]?.onScreenText ?? "";
       body.script = scenes.map((s) => s.voiceText);
     }
+    // The linked products (what the product gate, the card and the calendar filter read): left out or sent unchanged (an
+    // app sending the whole body back), they carry over, archived ones included. A changed list is the person's choice:
+    // at most MAX_EDIT_PRODUCTS, and each added id a live product of this brand, stored as the id posts store
+    // (storedProductIds). Part of the body, so a change makes a new version, re-runs Quality and needs a fresh approval.
+    // Compared as sets: a list that only maps back to what it had (a variant id of a linked product, a legacy list with
+    // duplicates sent back without them) is no change, so it doesn't make a version or drop the approval.
+    const hadIds = latest ? linkedIds(latest.body) : item.productIds;
+    const hadSet = [...new Set(hadIds)];
+    const sentIds = input.body.productIds === undefined ? undefined : [...new Set(input.body.productIds)];
+    const changed = sentIds && !sameSet(sentIds, hadSet) ? await productChange(tx, input, hadIds, sentIds) : undefined;
+    const newIds = changed && !sameSet(changed, hadSet) ? changed : undefined;
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
-    const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body };
+    const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
     // A new video chosen settles a video the Creator carried over from an earlier draft (videoCarried, decide).
     if (newVideo) delete merged.videoCarried;
@@ -576,10 +594,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
     // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
     const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
-    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined });
+    const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined, productIds: undefined });
     if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
     else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
-    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey) throw new PublishingError("Nothing changed", 400);
+    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey && !newIds) throw new PublishingError("Nothing changed", 400);
     // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
     const had = (before.photoKeys as string[] | undefined) ?? [];
     if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
@@ -597,11 +615,12 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const version = await tx.contentVersion.create({
       data: { contentItemId: item.id, version: (latest?.version ?? 0) + 1, body: merged as Prisma.InputJsonValue, createdBy: input.userId },
     });
-    await tx.contentItem.update({ where: { id: item.id }, data: { status: "DRAFT_REVIEW" } });
+    // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
+    await tx.contentItem.update({ where: { id: item.id }, data: { status: "DRAFT_REVIEW", ...(newIds ? { productIds: newIds } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
-        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status },
+        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
       },
     });
     // Pictures taken off the draft (the drawer's Remove, or an editor's save): who, which (1-based, on the version they
@@ -618,6 +637,22 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     }
     return version;
   }, TX);
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/**
+ * A person's new product list (saveDraft): ids already linked stay as they are, even archived ones (they are judged by the
+ * product gate, not here); each added one must be a live product of this brand, stored as storedProductIds maps it.
+ */
+async function productChange(tx: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, had: readonly string[], sent: string[]) {
+  if (sent.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
+  const added = sent.filter((id) => !had.includes(id));
+  const stored = added.length ? await storedProductIds(tx, scope, added) : [];
+  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Reload the products and try again.", 400, "product.unknown");
+  const next = [...new Set([...sent.filter((id) => had.includes(id)), ...stored])];
+  if (next.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
+  return next;
 }
 
 export async function decide(input: {
@@ -643,6 +678,19 @@ export async function decide(input: {
    */
   keepVideo?: boolean;
   /**
+   * APPROVED: the planned date the approver was shown (null: none). Another date now gets a 409 "approval.dateChanged"
+   * (owner's call, 2026-12-03: a date changed during review refuses the approval), naming the change, unless
+   * `dateOverride`. Optional: the phone and the reel page send none, and then the date isn't compared.
+   */
+  seenScheduledFor?: Date | null;
+  /** Approve although the date changed since it was shown (the 409's Override): needs content.approveDateChange. */
+  dateOverride?: boolean;
+  /**
+   * With `dateOverride`: the date the 409 showed (null: none). Required with it: Override approves that date, not
+   * whatever it is by the time of the click; moved again meanwhile, it is a 409 again (review L3).
+   */
+  overrideScheduledFor?: Date | null;
+  /**
    * Decided as the client (the route's `clientReviewer`): kept on the decision (the writer labels a client's note,
    * examples skip a client's approvals, the apps say "by client"), and limits what they can send back.
    */
@@ -661,6 +709,9 @@ export async function decide(input: {
   if (input.switchProducts && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can ask for another product", 400);
   // Checked here, not only in the route: reels and future callers call decide too.
   if (input.override) await requirePermission(input.workspaceId, input.userId, "rules.approve", input.brandId);
+  if (input.dateOverride && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override a date change", 400);
+  if (input.dateOverride && input.overrideScheduledFor === undefined) throw new PublishingError("Say which date the override approves", 400);
+  if (input.dateOverride) await requirePermission(input.workspaceId, input.userId, "content.approveDateChange", input.brandId);
   // Checked first outside the transaction (and again inside it): a missing post or a decision that can't happen spends
   // no send-back or AI allowance.
   const pre = await loadItem(input, input.itemId);
@@ -687,6 +738,12 @@ export async function decide(input: {
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
     const latest = await assertDecidable(item, loaded, input, tx);
     let productOverride: ProductOverride | undefined;
+    // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody
+    // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
+    const dateMoved = input.verdict === "APPROVED" && input.seenScheduledFor !== undefined && !sameInstant(input.seenScheduledFor, item.scheduledFor);
+    if (dateMoved && !input.dateOverride) throw await dateChangedError(tx, input, item);
+    // Override approves the date the refusal showed: another one by now is refused the same way, naming it.
+    if (dateMoved && !sameInstant(input.overrideScheduledFor ?? null, item.scheduledFor)) throw await dateChangedError(tx, { ...input, seenScheduledFor: input.overrideScheduledFor }, item);
     if (input.verdict === "APPROVED") {
       if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
       // More pictures than the channel posts can't be approved: some would never go out. Too few, or a PNG on
@@ -730,6 +787,8 @@ export async function decide(input: {
         ...(productOverride ? { productOverride } : {}),
         switchProducts: Boolean(input.switchProducts),
         byClient,
+        // The planned date when it was decided: what the approval was given for.
+        scheduledFor: item.scheduledFor,
       },
     });
     const status = input.verdict === "APPROVED" ? "APPROVED" : input.verdict === "REJECTED" ? "REJECTED" : "DRAFT_REVIEW";
@@ -739,7 +798,11 @@ export async function decide(input: {
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
         action: `content.${input.verdict.toLowerCase()}`, entityType: "ContentItem", entityId: item.id,
-        metadata: { version: latest.version, packageHash: decision.packageHash, ...(input.verdict === "APPROVED" && input.keepVideo ? { keepVideo: true } : {}) },
+        metadata: {
+          version: latest.version, packageHash: decision.packageHash, scheduledFor: item.scheduledFor?.toISOString() ?? null,
+          ...(input.verdict === "APPROVED" && input.keepVideo ? { keepVideo: true } : {}),
+          ...(dateMoved ? { dateOverride: true, seenScheduledFor: input.seenScheduledFor?.toISOString() ?? null } : {}),
+        },
       },
     });
     if (productOverride) {
@@ -753,6 +816,22 @@ export async function decide(input: {
     }
     return decision;
   }, TX);
+}
+
+/**
+ * decide's refusal when the date changed since the approver saw it: what it is now and who changed it last (the latest
+ * date-history row), so the app can say what happened and offer Reload, or Override to those who may.
+ */
+async function dateChangedError(db: Prisma.TransactionClient, input: { workspaceId: string; brandId: string; seenScheduledFor?: Date | null }, item: { id: string; scheduledFor: Date | null }) {
+  const last = await db.auditEvent.findFirst({ where: { workspaceId: input.workspaceId, brandId: input.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" } });
+  const by = last?.actorUserId ? await db.user.findUnique({ where: { id: last.actorUserId }, select: { name: true, email: true } }) : null;
+  const data: Record<string, string> = {
+    seenScheduledFor: input.seenScheduledFor?.toISOString() ?? "",
+    scheduledFor: item.scheduledFor?.toISOString() ?? "",
+    ...(last ? { changedAt: last.createdAt.toISOString() } : {}),
+    ...(by ? { changedBy: personName(by, { reveal: false }) } : {}),
+  };
+  return new PublishingError("The post's date changed while you were reviewing it. Reload to see the new date, then approve.", 409, "approval.dateChanged", data);
 }
 
 /** The latest version, if the decision can be made on it now; else the reason it can't. */
@@ -795,11 +874,14 @@ export async function schedulePublication(input: {
   videoUrl?: string;
   runAt?: Date; // omitted = now
 }) {
-  const runAt = input.runAt ?? new Date();
-  if (runAt.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
+  const asked = input.runAt ?? new Date();
+  if (asked.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const attempt = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
+    // A time in the planned date's minute is the planned date (forms pick whole minutes; a planned date with seconds,
+    // from an API client or an old row, stays as it is): scheduling as prefilled doesn't move it or tell the approver.
+    const runAt = input.runAt && item.scheduledFor && Math.floor(item.scheduledFor.getTime() / 60_000) === Math.floor(asked.getTime() / 60_000) ? item.scheduledFor : asked;
     if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. It needs approval first.");
     const approval = await currentApproval(item.id, latest, item.channel, tx);
     if (item.status === "SCHEDULED") throw new PublishingError(REFUSE.scheduled);
@@ -887,6 +969,14 @@ export async function schedulePublication(input: {
     const boardName = input.boardName?.trim() || null;
     const replan = req.needsBoard && input.boardId !== item.plannedBoardId ? { plannedBoardId: boardName ? input.boardId : null, plannedBoardName: boardName } : {};
     await tx.contentItem.update({ where: { id: item.id }, data: { status: "SCHEDULED", scheduledFor: runAt, ...(story ? { byHand: false } : {}), ...replan } });
+    // Booking sets the planned date to the run time: recorded in the date history. The approver hears of a future time
+    // someone else chose; Publish now (no runAt) is the post going out, not a new plan, so it sends no notice.
+    if (!sameInstant(item.scheduledFor, runAt)) {
+      await recordDateChange(tx, {
+        workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: item.scheduledFor, to: runAt, source: input.runAt ? "schedule" : "publishNow",
+        attemptId: a.id, version: latest.version, approverId: approval.userId, notify: Boolean(input.runAt) && runAt.getTime() > Date.now(),
+      });
+    }
     await enqueueJob({ type: PUBLISH_JOB, workspaceId: input.workspaceId, brandId: input.brandId, payload: { attemptId: a.id }, runAt, maxAttempts: 1, idempotencyKey: `publish:${a.id}` }, tx);
     return a;
   }, TX);
@@ -1638,8 +1728,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       refusal: postDateRefusal(item.status, perms),
       ...zone,
       history: dateEvents.map((e): PostDateChange => {
-        const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string };
-        return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString() };
+        const m = e.metadata as { from?: string | null; to?: string | null; timeZone?: string; source?: PostDateChange["source"] };
+        return { op: e.action.slice("content.date.".length) as PostDateChange["op"], from: m.from ?? null, to: m.to ?? null, timeZone: m.timeZone ?? "UTC", by: e.actorUserId ? who(e.actorUserId) : "Someone", at: e.createdAt.toISOString(), ...(m.source ? { source: m.source } : {}) };
       }),
     },
     // Pictures people took off the draft: who, which (1-based on the version they came off), from which version to which.
@@ -1670,7 +1760,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
-      id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
+      id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, scheduledFor: d.scheduledFor, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
       version: versionOf.get(d.contentVersionId) ?? null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
     })),
     attempts: attempts.map((a) => {

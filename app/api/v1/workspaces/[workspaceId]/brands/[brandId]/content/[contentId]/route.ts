@@ -30,6 +30,9 @@ const Action = z.discriminatedUnion("action", [
     action: z.literal("edit"),
     version: z.number().int().min(0),
     body: z.object({ hook: text(500), caption: z.string().min(1).max(5000), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
+      // The linked products: sent unchanged (the phone sends the whole body back) they carry over; a changed list is checked
+      // by saveDraft (at most MAX_EDIT_PRODUCTS, added ids live in this brand). 20 here so a legacy list still round-trips.
+      productIds: z.array(z.string().min(1).max(100)).max(20).optional(),
       // A non-Studio reel's video: a verified clip of this brand (saveDraft checks it); any other post refuses a new one.
       videoKey: z.string().min(1).max(300).optional(),
       // A YouTube post's settings (checked by saveDraft with youtubeProblem); ignored on other channels.
@@ -38,7 +41,9 @@ const Action = z.discriminatedUnion("action", [
   // noAutoPublish: the app's Schedule approves and then schedules itself, so auto-publish stays out of its way.
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.
   // packageHash: the latest.packageHash of the draft the person was shown (the content list's); optional, the phone omits it.
-  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional() }),
+  // seenScheduledFor: the planned date the approver was shown (null: none); another date now is a 409 unless dateOverride,
+  // which names the date it approves (overrideScheduledFor: the 409's date).
+  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional() }),
   z.object({
     action: z.literal("publish"),
     version: z.number().int(),
@@ -201,7 +206,7 @@ export async function POST(request: Request, context: Params) {
         rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO";
         if (rewrite) await aiCap();
       };
-      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, byClient: scope.clientReviewer, beforeWrite });
+      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, beforeWrite });
       // After an override the person schedules: auto-publish would re-book the first account after a cancelled schedule.
       // A client reviewer's approval never publishes by itself: staff schedule or post it.
       if (body.verdict === "APPROVED" && !body.noAutoPublish && !body.override && !decision.byClient) {

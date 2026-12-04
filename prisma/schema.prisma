@@ -1332,6 +1332,7 @@ model ApprovalDecision {
   productOverride  Json? // { productIds, states }: availability issues approved anyway
   switchProducts   Boolean         @default(false) // CHANGES_REQUESTED: the Creator may pick another product
   byClient         Boolean         @default(false) // made as a client reviewer (decided then, not looked up later)
+  scheduledFor     DateTime? // the post's planned date when it was decided (null: none, or decided before this was kept)
   userId           String
   createdAt        DateTime        @default(now())
 

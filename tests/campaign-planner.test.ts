@@ -5,6 +5,8 @@ const db = vi.hoisted(() => ({
   contentWorkflow: { findMany: vi.fn(async () => []), findFirst: vi.fn(), updateMany: vi.fn() },
   contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1) },
   brandProfile: { findFirst: vi.fn(async () => null) },
+  // A planned slot starts the post's date history (recordDateChange).
+  auditEvent: { create: vi.fn(async () => ({ id: "audit" })) },
   learningNote: { findMany: vi.fn(async () => []) },
   $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),

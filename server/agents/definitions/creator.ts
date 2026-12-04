@@ -285,10 +285,12 @@ export const creatorAgent: AgentDefinition = {
         await tx.contentVersion.create({
           data: { contentItemId: item.id, version, body: body as Prisma.InputJsonValue, createdBy: "agent", agentRunId: ctx.runId, model: answeredBy(out)?.model },
         });
-        // A switch renames the brief's products; item.productIds stays the brief's original links.
+        // A switch renames the brief's products and moves the item's list to the new version's, so the product filter,
+        // the card and the gate read the same products (the version's body is what the gate reads). A switch that found
+        // nothing in stock keeps the item's list: Quality reads a non-empty one as "planned with products" (focused).
         await tx.contentItem.update({
           where: { id: item.id },
-          data: { status: "DRAFT_REVIEW", ...(switchNow ? { brief: { ...(item.brief as object | null), products: names } as Prisma.InputJsonValue } : {}) },
+          data: { status: "DRAFT_REVIEW", ...(switchNow ? { brief: { ...(item.brief as object | null), products: names } as Prisma.InputJsonValue, ...(productIds.length ? { productIds } : {}) } : {}) },
         });
         if (switchNow) {
           await tx.auditEvent.create({

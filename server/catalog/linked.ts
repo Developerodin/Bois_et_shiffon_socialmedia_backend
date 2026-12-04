@@ -108,3 +108,19 @@ export async function linkedProducts(db: Db, scope: Scope, ids: string[], now = 
     return { id, row, group, name: row ? productName(row.title) : mine ? productName(mine.title) : REMOVED_PRODUCT_NAME, state: stockState(group, now) };
   });
 }
+
+/**
+ * The id a post stores for a linked product: its variant group's first row (by externalId), as the campaign picker
+ * stores it, so two variants of one product picked from the paged list are one product. null: no live row.
+ */
+export const representativeId = (l: LinkedProduct): string | null => (l.row ? ([...l.group].sort(byExternalId)[0] ?? l.row).id : null);
+
+/**
+ * Products as a client sent them, each mapped to the id posts store (representativeId; an archived id with a live
+ * successor stores the successor) and deduped, in order. null when one has no live row in this workspace + brand: a
+ * stale list or a forged request, which callers refuse rather than drop. `db` may be the caller's transaction.
+ */
+export async function storedProductIds(db: Db, scope: Scope, ids: string[]): Promise<string[] | null> {
+  const stored = (await linkedProducts(db, scope, ids)).map(representativeId);
+  return stored.some((s) => !s) ? null : [...new Set(stored as string[])];
+}

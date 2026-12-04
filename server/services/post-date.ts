@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { wallTime, zonedInstant } from "@/server/content/offer-checks";
 import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
+import { recordDateChange } from "@/server/services/date-history";
 import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
@@ -112,28 +113,13 @@ export async function setPostDate(input: {
       if (others) warnings.push({ code: "sameDayChannel", message: `Another ${CHAT_CHANNELS[item.channel]} post is already planned for this day.` });
     }
 
-    const op = mode === "move" ? "move" : to ? "set" : "clear";
-    await tx.auditEvent.create({
-      data: {
-        workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: `content.date.${op}`, entityType: "ContentItem", entityId: item.id,
-        metadata: { from: item.scheduledFor?.toISOString() ?? null, to: to?.toISOString() ?? null, timeZone, requestId: input.requestId, status: item.status, warnings, ...(attemptId ? { attemptId } : {}) },
-      },
-    });
-
     // The person who approved an approved or scheduled post hears about it (not when they made the change themselves).
-    if (item.status === "APPROVED" || item.status === "SCHEDULED") {
-      const approval = await currentApproval(item.id, latest, item.channel, tx);
-      if (approval && approval.userId !== input.userId) {
-        await tx.notification.createMany({
-          data: [{
-            userId: approval.userId, workspaceId: input.workspaceId, brandId: input.brandId, kind: "POST_DATE", actorId: input.userId,
-            data: { itemId: item.id, title: item.title, op, from: item.scheduledFor?.toISOString() ?? null, to: to?.toISOString() ?? null, timeZone, version: latest?.version ?? null },
-            dedupeKey: `POST_DATE:${approval.userId}:${item.id}:${input.requestId}`,
-          }],
-          skipDuplicates: true,
-        });
-      }
-    }
+    const approved = item.status === "APPROVED" || item.status === "SCHEDULED";
+    const approval = approved ? await currentApproval(item.id, latest, item.channel, tx) : null;
+    await recordDateChange(tx, {
+      workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: item.scheduledFor, to, op: mode === "move" ? "move" : to ? "set" : "clear",
+      timeZone, requestId: input.requestId, warnings, attemptId, version: latest?.version ?? null, approverId: approval?.userId ?? null, notify: approved,
+    });
     return { from: item.scheduledFor, to, timeZone, warnings, replayed: false };
   }, TX);
 }

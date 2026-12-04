@@ -3,8 +3,8 @@ import { z } from "zod";
 import { plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
-import { linkedProducts } from "@/server/catalog/linked";
-import { destinationOf, representativeId, type WorkflowInput } from "@/server/content/workflow-context";
+import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
+import { destinationOf, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
@@ -88,10 +88,9 @@ function utcDay(day: string): Date | null {
  * is a stale list or a forged request. `db`: the caller's transaction, if it holds one (editPlannedPost, under the lock).
  */
 async function storedProductIds(scope: Scope, ids: string[], db: Prisma.TransactionClient = prisma): Promise<string[]> {
-  const linked = await linkedProducts(db, scope, ids);
-  const stored = linked.map(representativeId);
-  if (stored.some((s) => !s)) throw new WorkflowError("A chosen product isn't in this brand's catalogue", 422);
-  return [...new Set(stored as string[])];
+  const stored = await storedIds(db, scope, ids);
+  if (!stored) throw new WorkflowError("A chosen product isn't in this brand's catalogue", 422);
+  return stored;
 }
 
 /**

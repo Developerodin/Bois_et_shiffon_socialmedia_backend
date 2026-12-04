@@ -1,3 +1,4 @@
+import { recordDateChange } from "@/server/services/date-history";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
@@ -75,6 +76,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
     await tx.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: "YOUTUBE_VIDEO", source: input.source.kind, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
+    if (input.scheduledFor) await recordDateChange(tx, { workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
 }
