@@ -731,3 +731,11 @@ From `backups/reviews-1207/owner-answers.md`, "Ads plan". The body above follows
 - **33 (narrowed):** editing or discarding a suggested reply needs `publish.execute` (or only `content.create`)?
   The auto-send parts are moot.
 - **G draft settings:** which star ratings get an AI draft (all, or some)?
+
+### Follow-up answers (2026-12-07 evening, binding)
+- **Q13 + G draft settings:** automatic drafts get their own limit of 20 an hour per location, separate from the 60 an hour for people. Every new review gets a suggested draft, whatever its rating.
+- **Q32 + Q33:** anyone with `publish.execute` approves, edits or discards suggested replies, as replying does today. No target reply time for now.
+- **Q28:** yes, show each campaign's budget in A's list: daily or lifetime, in the account currency. It is empty when Meta sets the budget per ad set, and a Google shared budget is labelled "shared".
+- **Q29:** one Business Profile location per brand for now.
+- **Q30:** last click (the order's last visit) is the first model. The screen says "last click, unverified".
+- **Q31:** MATCH BY LINKS. For Google campaigns that are not Shopping or PMax, a product counts when the ad's final URL is a product page (the owner's choice; the recommendation was to leave them out). It uses the same rolling totals and top-200 cap, and counts against the shared Google Ads counter.
