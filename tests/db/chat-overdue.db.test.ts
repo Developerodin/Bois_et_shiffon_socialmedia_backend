@@ -24,6 +24,9 @@ beforeAll(async () => {
     { status: "AWAITING_APPROVAL", at: -5 }, { status: "AWAITING_APPROVAL", at: 5 }, { status: "APPROVED", at: -0.1 },
     { status: "SCHEDULED", at: -3 }, { status: "SCHEDULED", at: -0.2 }, { status: "BLOCKED", at: -3 }, { status: "PUBLISHED", at: -3 }, { status: "CANCELLED", at: -3 },
     { status: "APPROVED", at: -3, byHand: true }, { status: "PLANNED", at: null }, { status: "APPROVED", at: 24 },
+    // Closed by-hand stories whose time passed: not overdue, for the chat's query and for isOverdue alike.
+    { status: "PUBLISHED", at: -3, byHand: true }, { status: "REVIEWED", at: -3, byHand: true },
+    { status: "REJECTED", at: -3, byHand: true }, { status: "CANCELLED", at: -3, byHand: true },
   ];
   await prisma.contentItem.createMany({
     data: rows.map((r, i) => ({ workspaceId: ws, brandId: brand, title: `p${i}`, channel: r.channel ?? "INSTAGRAM_POST", status: r.status, byHand: r.byHand ?? false, scheduledFor: r.at === null ? null : new Date(now + r.at * H) })),

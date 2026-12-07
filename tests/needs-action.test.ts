@@ -27,7 +27,8 @@ describe("isOverdue: the one overdue rule (Overview, calendar filter, Today, cha
     expect(isOverdue({ status: "SCHEDULED", scheduledFor: at(5) }, now)).toBe(false);
   });
 
-  it("counts a by-hand story whose time passed", () => {
-    expect(isOverdue({ status: "SCHEDULED", scheduledFor: at(-5), byHand: true }, now)).toBe(true);
+  it("counts a by-hand story whose time passed while it is still open, as the chat's overdueCount does", () => {
+    for (const status of ["APPROVED", "SCHEDULED", "BLOCKED"]) expect(isOverdue({ status, scheduledFor: at(-5 * 60), byHand: true }, now)).toBe(true);
+    for (const status of ["PUBLISHED", "REVIEWED", "REJECTED", "CANCELLED"]) expect(isOverdue({ status, scheduledFor: at(-5 * 60), byHand: true }, now)).toBe(false);
   });
 });
