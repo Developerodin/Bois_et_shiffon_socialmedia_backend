@@ -70,7 +70,7 @@ Design system: `docs/DESIGN_SYSTEM.md` §4 (PageSection, touch sizes, disabled-b
 | Read and save the schedule | GET/PUT `.../posting-slots` via `request` (`components/settings/api`) and `useLoad` | none |
 | Zone math | `wallIn`, `instantOf`, `zoneDay`, `canonicalZone`, `usableZone`, `zoneShort`, `yourTimeHint` (`lib/zoned-time.ts`) | export `offsetOf` and add `offsetMinutes(zone, at)` (additive) |
 | Next posting instant | `nextWeekdayAt` (`lib/posting-slots.ts`) | none |
-| Combobox keys and placement | `nextActive`, `popoverPlacement` (`lib/platform-filter.ts`), the markup pattern of `PlatformFilter` | none |
+| Combobox keys | `nextActive` (`lib/platform-filter.ts`), the markup pattern of `PlatformFilter` (inline here, so no `popoverPlacement` or portal) | none |
 | 24-hour field | `timeProps` (`campaigns.tsx:152`), `typedTime` (`post-date-field.tsx:25`) | move `timeProps` to `lib/time-input.ts` as `TIME_24H_PROPS`; campaigns imports it from there (same value) |
 | Unsaved warning | `useUnsavedGuard`, `guardedNavigate` (`components/context/unsaved.ts`) | none |
 | Section card | `PageSection` | optional `headingLevel?: 2 \| 3`, default 2 (existing callers unchanged) |
@@ -107,10 +107,10 @@ Configure your business timezone and the default posting schedule used by your A
 
 - Two `PageSection` cards with `headingLevel={3}`, the same width (the board's `max-w-5xl`), and `gap-5` between them. The tab title and subtitle are a plain `h2` and `p` above them. There are no nested cards. The preview is a `rounded-xl bg-muted/…` box inside the card, which DESIGN_SYSTEM §4 allows ("`rounded-xl` is for boxes inside `rounded-2xl` cards").
 - The combobox and preview sit side by side from a container query (`@container`, `@2xl:grid-cols-2`), not a viewport breakpoint. At 1280 with the sidebar and assistant docked, the content is narrower than on a tablet.
-- Helper text is one line per section. Badges use `StatusBadge quiet`:
-  - "Saved", tone success.
-  - "Not set · UTC", tone warning.
-  - "Unsaved change", tone neutral.
+- Helper text is one line per section. Badges use `StatusBadge quiet` with `Tone` values from `lib/status.ts`:
+  - "Saved", tone `good`.
+  - "Not set · UTC", tone `warn`.
+  - "Unsaved change", tone `muted`.
 - Read-only roles (`canEdit` false) see the saved zone, the preview and the schedule, with no buttons. They get one muted line: "Ask someone who edits the business context or manages campaigns to change these."
 
 ### 5.1 Timezone combobox (`components/settings/zone-combobox.tsx`)
@@ -191,9 +191,10 @@ This shows inline above Save whenever the selection differs from the saved zone,
   - "Saving…" on the button.
   - "Saved" in the status line and the badge.
   - An error uses `errorMessage(e, …)`, keeps the draft, and keeps Save enabled to retry.
-- Unsaved warning: each section calls `useUnsavedGuard(dirty, { label: "the timezone" | "the posting schedule", save, discard })`.
-  - `settings-board.tsx` `setActive` is wrapped in `guardedNavigate(() => …)`. Tab switches, clicks and arrow keys then ask first. This is a 2-line change outside the tab, needed because `replaceState` bypasses the link guard.
-  - With both sections dirty, the bar shows Discard only, not Save (`onlySaver` needs exactly one). This is accepted and documented.
+- Unsaved warning: each section calls `useUnsavedGuard(dirty, { label: "the timezone" | "the posting schedule", save, discard })`. `save` resolves `false` on failure, as `UnsavedOpts` requires, so the bar knows it failed. `discard` resets the draft.
+  - `settings-board.tsx` `setActive` is wrapped in `guardedNavigate(() => …)`. Tab clicks and arrow keys then ask first. In `onTabKey`, the `focus()` call moves inside the continuation, so focus doesn't jump to a tab that was not opened. This is a small change outside the tab, needed because `replaceState` bypasses the link guard.
+  - A sidebar link to another `/settings?tab=…` (the agents' links, `settings-board.tsx:63-64`) has the same path, so `unsaved.ts:184` skips it and the tab unmounts without asking. Fix it in the board: the `useSearchParams` change is applied through `guardedNavigate`. If the person keeps editing, the URL is put back with `replaceState`. If this proves fiddly, leave it and keep it under Failure modes; the owner decides.
+  - With both sections dirty, the bar shows Discard only, not Save (`unsaved-bar.tsx:48` needs exactly one entry). Its text is generic, not "to the timezone". This is accepted and documented.
 - Unrelated settings are safe: each PUT body carries only its own field, and the server writes only that column.
 
 ## 6. Tasks
@@ -224,6 +225,7 @@ Each task ends with web `npx vitest run <files>`, `npx tsc --noEmit` and `npx es
 4. **Schedule summary (pure).**
    - `scheduleSummary` and `scheduleDirty` in `lib/posting-slots.ts`.
    - Done when tests pass for:
+     - `scheduleDirty`: zero days with any typed time equals saved `null` (tick Mon, type 18:30, untick Mon is not dirty);
      - 1, 2, 3 and 7 days;
      - Monday-first order from Sun-first input;
      - null slots (channel defaults);
@@ -251,6 +253,7 @@ Each task ends with web `npx vitest run <files>`, `npx tsc --noEmit` and `npx es
    - `settings-board.tsx`: `guardedNavigate` in `setActive`, and the tab label "Time & scheduling" with key `timezone` unchanged. Update the board description's last clause to "and its time and posting schedule".
    - Delete `ZonePicker`. `findZones` then has no caller outside `tests/zone-options.test.ts`, so delete it and that test block. Keep `zoneOptions`, `zoneName` and `ZoneSelect`.
    - Done when the full web `vitest run`, `tsc` and `eslint` are clean, `check-shared` is unchanged, and `/settings?tab=timezone` still opens the tab.
+   - Done also when a grep of the new and changed files finds none of these (requirement 4, no browser-local leakage or double conversion): `getHours`, `getDate(`, `getDay(`, `setHours`, `toLocale*String` or `Intl.DateTimeFormat` without a `timeZone` option, and `new Date(` on a wall-time string with no `Z` or offset. The allowed pattern for wall time is `instantOf`/`checkWall`.
 10. **Browser check on a local stack** (see §7). Screenshots go to `backups/sma-time/shots/`.
 11. **Docs.**
     - Server `docs/HANDOVER.md`: a short merge note, the open questions, and the browser-check results.
@@ -267,6 +270,14 @@ Browser check:
 - Throwaway worktrees of the branch. Server on 3901 and web on 3900 (`next dev -p 3900`, `SERVER_URL=http://localhost:3901`). Never 3100 or 3101.
 - A fresh database on Docker `sma-testdb:55432` (`sma_time_1207`): `prisma migrate deploy` plus `prisma/seed.ts`.
 - `OPENAI_API_KEY` unset, so the mock provider is used.
+- Accounts: `playwright.t2.config.ts` runs `e2e/global-setup.ts`, so set `E2E_ROLES=owner,viewer` and `E2E_OWNER_*` / `E2E_VIEWER_*` in the shell (`e2e/README.md`). Make the viewer on the local database as the README says.
+- Planner fixture (cases 9 and 11):
+  - Two `SHORTLISTED` opportunities on the brand. With none, the run stops with "No ideas to plan" (`planner.ts:112-120`).
+  - Under the mock, each idea gives one `INSTAGRAM_CAROUSEL` and one `PINTEREST_PIN` post (`planner.ts:191-196`). Assert on those two channels.
+  - With channel defaults: carousels on Wednesdays (`[3]`) and pins on Mon/Wed/Fri, at 09:00 brand time, from tomorrow on (`planner.ts:90`), and never two of one channel on one day.
+  - With Mon/Wed/Fri at 18:30 saved: both channels only on those days, at 18:30 brand time.
+  - Start the run with POST `.../brands/{brandId}/agents/planner/runs`, or the agent's Run button. Read each run's results from `ContentItem.scheduledFor` in SQL and compare in the brand zone. Check whether the seed workspace needs credits for a run; if so, give it some on the local database only.
+  - Case 10 needs one seeded post with a fixed `scheduledFor` (for example `2026-12-10T09:00:00Z`).
 - `PLAYWRIGHT_BASE_URL=http://localhost:3900 npx playwright test -c playwright.t2.config.ts e2e/time-scheduling.spec.ts`. The spec is added in task 10 and kept.
 - Viewports 1440, 1280 (assistant docked) and 390. Browser `timezoneId: "America/New_York"`, which differs from the brand zone. Fixed clock with `page.clock` where a date matters.
 
@@ -306,6 +317,7 @@ Afterwards: stop the servers, drop the database, and remove the worktrees.
 - **Fall-back hour (an ambiguous time):** the server's `zonedInstant` takes one instant. The UI shows only wall time, so nothing is lost.
 - **Read fails:** `LoadError` with Retry. Never shown as "Not set".
 - **Tab switch with both sections dirty:** one dialog. Discard drops both.
+- **Sidebar link to another settings tab while dirty:** the link guard skips it (same path). Planned fix in §5.5. If that is not built, the draft is lost without asking.
 
 ## 9. Ceiling
 
