@@ -53,11 +53,13 @@ export function ideaTiming(raw: unknown, today: string, timeZone: string): IdeaT
 
 /**
  * What a found-again idea's stored timing becomes: Scout's new timing, except that an UNKNOWN answer keeps what is
- * stored, and an idea whose window has passed (EXPIRED, or not yet swept) takes only a window that is still open,
- * so a vaguer answer never brings it back.
+ * stored, a window that has already closed is never written (a NEEDS_REFRESH or EXPIRED idea is not revived into it,
+ * and an open idea isn't closed by it), and an idea whose window has passed (EXPIRED, or not yet swept) takes only a
+ * window that is still open, so a vaguer answer never brings it back.
  */
 export function timingUpdate(stored: { validUntil: Date | null }, next: IdeaTiming, now: Date): Partial<IdeaTiming> {
   if (next.timingKind === "UNKNOWN") return {};
+  if (next.validUntil !== null && next.validUntil <= now) return {};
   const ended = stored.validUntil !== null && stored.validUntil <= now;
   if (ended && !(next.validUntil && next.validUntil > now)) return {};
   return next;

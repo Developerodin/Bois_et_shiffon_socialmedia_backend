@@ -67,6 +67,15 @@ describe("timingUpdate and opensAgain: a found-again idea's timing", () => {
     expect(timingUpdate({ validUntil: null }, open, now)).toEqual(open);
   });
 
+  it("never writes a window that has already closed: an expired idea stays put, a NEEDS_REFRESH one keeps its stored timing", () => {
+    const closed = ideaTiming(t({ windowStart: "2026-11-20", windowEnd: "2026-12-06" }), "2026-12-07", "UTC");
+    expect(closed.validUntil!.getTime()).toBeLessThanOrEqual(now.getTime());
+    expect(timingUpdate({ validUntil: null }, closed, now)).toEqual({}); // NEEDS_REFRESH (evergreen, undated)
+    expect(timingUpdate(ended, closed, now)).toEqual({}); // EXPIRED: no revival (opensAgain needs a timing)
+    expect(opensAgain(timingUpdate(ended, closed, now), now)).toBe(false);
+    expect(timingUpdate({ validUntil: new Date("2026-12-20T00:00:00Z") }, closed, now)).toEqual({}); // an open one isn't closed by it either
+  });
+
   it("an idea past its window takes only a window that is open again", () => {
     expect(timingUpdate(ended, evergreen, now)).toEqual({});
     expect(timingUpdate(ended, ideaTiming(t({ windowEnd: "2026-12-06" }), "2026-12-07", "UTC"), now)).toEqual({});
