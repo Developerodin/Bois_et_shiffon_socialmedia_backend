@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   contentWorkflow: { findFirst: vi.fn(), updateMany: vi.fn() },
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   contentItem: { findMany: vi.fn(async () => []) },
+  auditEvent: { findMany: vi.fn(async () => []) },
 }));
 const planning = vi.hoisted(() => vi.fn());
 
