@@ -3393,7 +3393,7 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
 
 **State:** everything is on LOCAL main and NOTHING is pushed. EC2 runs old code; Neon is shared.
 - server main fa9c7bb (117 commits ahead of GitHub);
-- web main a0603e8 (96 ahead).
+- web main b14f85b (calendar P1 merged 12-07 ~17:58; unpushed).
 
 Push only with the owner's explicit yes, each time. When the owner says push, follow "Waiting for deploy (2026-12-07)" above, and add `scout-ideas` to EC2's `WEB_FEATURES`.
 
@@ -3454,7 +3454,7 @@ Until EC2 is deployed:
   - the e2e fixture `scripts/settings-fixture.ts`.
   - Four-lens review: no blockers, every finding fixed. The accepted trade-offs are in its HANDOVER entry.
   - jsdom, `@testing-library/react` and `@testing-library/dom` are now web dev dependencies.
-- [~] Calendar P1 bugs R2, R3, R4 (web branch `wf-ui-fixes`, worktree `backups/sma-wfui/web`, NOT merged):
+- [x] Calendar P1 bugs R2, R3, R4: MERGED into local web main 2026-12-07 ~17:58 (fast-forward to b14f85b; not pushed):
   - R2: Approve is hidden while the draft or the alt text is open, with no leak through the peek footer.
   - R3: an old chain failure shows a muted "Last run failed".
   - R4: shell menus wait for hydration, and the e2e fails on a hydration warning.
@@ -3478,7 +3478,17 @@ Until EC2 is deployed:
     - Lows a and c–g done.
     - Typecheck and lint clean; unit suite 168 files / 1620 passed.
     - Backup of the old head on local branch `wfui-pre-rebase` (5a2b12d): delete it after the merge.
-  - **FIRST THING 12-08 (owner: test before merge):**
+  - **e2e on the test DB (12-07, wfui_stack on localhost:55432):**
+    - Hydration block: 4/4 cold and 4/4 warm, as owner and approver, with the editor at 1440 and 390.
+    - IST-midnight block: passes only when the brand is Asia/Kolkata; fails with Paris or a NULL zone. It's a spec assumption, the same on main: "today" follows the brand's zone.
+    - Logs are in `backups/sma-wfui/stack/logs/*-1207b-*`.
+    - /social logged a 500 on `GET .../insights/channel` on the test stack (not hydration). Look at it.
+  - **Still open for 12-08:**
+    - Pin the IST-midnight spec's brand to Asia/Kolkata, or ask the owner whether the person's day should win over the brand's.
+    - Low (b): pin `onSaved → setOwnSave` (`content-panels.tsx:1652`).
+    - The rest of phase6 needs the old seed-t2 data (gone), and `seed-workflow-states.mts` hardcodes dev-brand ids.
+    - Worktrees and branches are removed; the `wfui_stack` DB is kept on sma-testdb.
+  - ~~FIRST THING 12-08 (owner: test before merge):~~ done on 12-07, see above.
     - Run the e2e on the test-DB stack (sma-testdb, ports 3930/3931), at 1440 and 390: the restored IST-midnight block, and the hydration block cold and warm, as owner and approver.
     - Then a fast-forward merge into web main.
     - Still open: Low (b), a test that `DraftSection.onSaved` calls `setOwnSave` (`content-panels.tsx:1652`), or a browser check of it. Review Lows 6 and 7 are unchanged.
