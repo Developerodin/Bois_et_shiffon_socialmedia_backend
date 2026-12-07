@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 const who = vi.hoisted(() => ({ userId: "" }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
 
-import type { OpportunityStatus } from "@prisma/client";
+import type { OpportunityStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { GET as LIST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { GET as ONE, PATCH } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/route";
@@ -74,6 +74,44 @@ describe("idea lifecycle", () => {
     expect(await statusOf(undated)).toBe("NEW"); // UNKNOWN timing neither expires nor asks for a re-check
     expect((await patch(timely, { action: "restore" })).status).toBe(409);
     expect((await patch(timely, { action: "archive" })).status).toBe(200);
+  });
+
+  it("leaves alone an idea planned between the sweep's read and its write, and rolls that batch back", async () => {
+    const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-sweep-race", displayName: "R" } })).id;
+    const past = new Date(Date.now() - DAY);
+    const planned = await idea("SHORTLISTED", { timingKind: "TIMELY", validUntil: past }, b);
+    const bystander = await idea("NEW", { timingKind: "TIMELY", validUntil: past }, b);
+    // The sweep's first batch (expiry): once it has read its rows, the Planner marks one PLANNED on another connection.
+    const real = prisma.$transaction.bind(prisma) as (fn: (tx: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown>;
+    let read = 0;
+    const spy = vi.spyOn(prisma, "$transaction").mockImplementationOnce(((fn: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+      real((tx) => {
+        const opportunity = new Proxy(tx.opportunity, {
+          get: (t, k) => {
+            const v = Reflect.get(t, k) as unknown;
+            if (k !== "findMany") return typeof v === "function" ? v.bind(t) : v;
+            return async (args: Prisma.OpportunityFindManyArgs) => {
+              const rows = await t.findMany(args);
+              read++;
+              await prisma.opportunity.update({ where: { id: planned }, data: { status: "PLANNED" } });
+              return rows;
+            };
+          },
+        });
+        return fn(new Proxy(tx, { get: (t, k) => (k === "opportunity" ? opportunity : Reflect.get(t, k)) }));
+      })) as never);
+    try {
+      await expect(settleIdeas({ workspaceId: ws, brandId: b })).rejects.toThrow(/changed meanwhile/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read).toBe(1);
+    // Planned stays planned; the batch's other idea wasn't expired either, and nothing was audited.
+    expect([await statusOf(planned), await statusOf(bystander)]).toEqual(["PLANNED", "NEW"]);
+    expect(await prisma.auditEvent.count({ where: { entityId: { in: [planned, bystander] } } })).toBe(0);
+    // The next sweep expires the other one and still leaves the planned idea alone.
+    expect((await settleIdeas({ workspaceId: ws, brandId: b })).expired).toBe(1);
+    expect([await statusOf(planned), await statusOf(bystander)]).toEqual(["PLANNED", "EXPIRED"]);
   });
 
   it("asks evergreen ideas with old evidence for a re-check; keep as is vouches for them", async () => {

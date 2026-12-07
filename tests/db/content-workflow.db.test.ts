@@ -17,6 +17,7 @@ import { creditBalance } from "@/server/services/credits";
 import { linkedIds } from "@/server/content/product-checks";
 import { workflowStatus } from "@/server/content/workflow";
 import { ideasInWorkflow } from "@/server/content/workflow-ideas";
+import { applyIdeaAction } from "@/server/content/idea-lifecycle";
 
 /**
  * Content workflows on a real database: the API's checks, idempotency and charge, then the Planner → Brief writer →
@@ -282,6 +283,28 @@ describe("review findings", () => {
     expect((await act(second, { action: "cancel" })).status).toBe(200);
     expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: drafted.id } })).status).toBe("PLANNED");
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: post1.id } })).status).toBe("DRAFT_REVIEW");
+  });
+
+  it("an idea snoozed while its workflow's Planner runs keeps the snooze: the PLANNED write doesn't plan over it", async () => {
+    const idea = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "snoozed-midway", title: "Snoozed midway", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED" } });
+    const { workflow } = (await (await post(request({ ideaIds: [idea.id], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
+    // A chosen idea isn't held (only Scout's ideas for a workflow are), so its person may snooze it while the Planner
+    // waits for the model: after the Planner read it as SHORTLISTED, before it writes PLANNED.
+    let asked = 0;
+    await plannerAgent.run(
+      ctx(async ({ mock }) => {
+        asked++;
+        expect(await applyIdeaAction({ workspaceId: ws, brandId: brand, userId: owner.id }, [idea.id], { action: "snooze", until: "tomorrow" })).toMatchObject({ ok: true });
+        return mock;
+      }),
+      { chain: true, workflowId: workflow.id },
+    );
+    await finish(workflow.id);
+    expect(asked).toBe(1);
+    const after = await prisma.opportunity.findUniqueOrThrow({ where: { id: idea.id } });
+    expect(after.status).toBe("SNOOZED");
+    expect(after.snoozedUntil).not.toBeNull();
+    expect(await prisma.auditEvent.count({ where: { entityId: idea.id } })).toBe(1); // the snooze only
   });
 
   it("two Planner retries at once: one starts and is paid, the other is refused and refunds nothing", async () => {
