@@ -79,7 +79,7 @@ describe("Timing from Scout", () => {
     const gift = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Gift wrapping workshop" } });
     expect(gift).toMatchObject({ timingKind: "TIMELY", windowStartsAt: dayStart(today, ZONE), windowEndsAt: validUntilFor(day(10), ZONE), validUntil: validUntilFor(day(10), ZONE), timingWhy: "Gift season" });
     const advent = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Advent calendar" } });
-    expect(advent).toMatchObject({ timingKind: "UNKNOWN", windowStartsAt: null, validUntil: null, timingWhy: null });
+    expect(advent).toMatchObject({ timingKind: "UNKNOWN", windowStartsAt: null, validUntil: null, timingWhy: "Gift season" });
   });
 
   it("an expired idea found again with an open window goes back to NEW (audited); with no window it stays expired", async () => {

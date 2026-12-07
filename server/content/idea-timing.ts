@@ -20,12 +20,16 @@ const Day = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d);
 
-/** Scout's timing fields, bounded: real days, a short one-line why (control characters dropped). */
+/**
+ * Scout's timing fields, bounded field by field: a field out of bounds is dropped (null; an unknown kind is UNKNOWN), so
+ * junk in a date an evergreen idea doesn't use, or a bad first day, costs only that field. Real days only; a short
+ * one-line why (control characters dropped).
+ */
 export const ScoutTiming = z.object({
-  timingKind: z.enum(["TIMELY", "EVERGREEN", "UNKNOWN"]),
-  windowStart: Day.nullable(),
-  windowEnd: Day.nullable(),
-  timingWhy: z.preprocess((v) => (typeof v === "string" ? v.replace(/\p{Cc}+/gu, " ").trim().slice(0, 300) || null : v), z.string().nullable()),
+  timingKind: z.enum(["TIMELY", "EVERGREEN", "UNKNOWN"]).catch("UNKNOWN"),
+  windowStart: Day.nullable().catch(null),
+  windowEnd: Day.nullable().catch(null),
+  timingWhy: z.preprocess((v) => (typeof v === "string" ? v.replace(/\p{Cc}+/gu, " ").trim().slice(0, 300) || null : v), z.string().nullable()).catch(null),
 });
 
 export type IdeaTiming = { timingKind: OpportunityTimingKind; windowStartsAt: Date | null; windowEndsAt: Date | null; validUntil: Date | null; timingWhy: string | null };
@@ -33,9 +37,9 @@ export type IdeaTiming = { timingKind: OpportunityTimingKind; windowStartsAt: Da
 const UNKNOWN: IdeaTiming = { timingKind: "UNKNOWN", windowStartsAt: null, windowEndsAt: null, validUntil: null, timingWhy: null };
 
 /**
- * The timing to store for Scout's answer (missing or out-of-bounds fields → UNKNOWN). TIMELY needs a last day no
- * more than MAX_WINDOW_DAYS after today and a first day (optional) not after it. A window that has already ended is
- * kept as given: the idea is then past its window, in History, and never back in To review.
+ * The timing to store for Scout's answer (no usable kind, or for TIMELY no usable last day → UNKNOWN). TIMELY needs a
+ * last day no more than MAX_WINDOW_DAYS after today and a first day (optional) not after it. A window that has already
+ * ended is kept as given: the idea is then past its window, in History, and never back in To review.
  */
 export function ideaTiming(raw: unknown, today: string, timeZone: string): IdeaTiming {
   const t = ScoutTiming.safeParse(raw);

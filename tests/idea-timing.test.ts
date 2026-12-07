@@ -35,6 +35,12 @@ describe("ideaTiming: Scout's timing, bounded per idea", () => {
     expect(ideaTiming(raw, "2026-12-07", "UTC")).toMatchObject({ timingKind: "UNKNOWN", windowStartsAt: null, windowEndsAt: null, validUntil: null });
   });
 
+  it("a field out of bounds costs only that field", () => {
+    expect(ideaTiming(t({ timingKind: "EVERGREEN", windowStart: "", windowEnd: "soon", timingWhy: "Any time" }), "2026-12-07", "UTC")).toMatchObject({ timingKind: "EVERGREEN", timingWhy: "Any time" });
+    expect(ideaTiming(t({ windowStart: "early December", windowEnd: "2026-12-31" }), "2026-12-07", "UTC")).toMatchObject({ timingKind: "TIMELY", windowStartsAt: null, validUntil: new Date("2027-01-01T00:00:00Z") });
+    expect(ideaTiming(t({ windowEnd: "2026-12-31", timingWhy: 42 }), "2026-12-07", "UTC")).toMatchObject({ timingKind: "TIMELY", timingWhy: null });
+  });
+
   it("the why is one line of at most 300 characters", () => {
     expect(ideaTiming(t({ timingKind: "EVERGREEN", timingWhy: `a\nb\u0007${"x".repeat(400)}` }), "2026-12-07", "UTC").timingWhy).toBe(`a b ${"x".repeat(296)}`);
   });
