@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Scout's step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
 const db = vi.hoisted(() => ({
-  opportunity: { findMany: vi.fn(async () => []), findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "o1" })), update: vi.fn() },
+  opportunity: { findMany: vi.fn(async (_a?: unknown) => [] as unknown[]), findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "o1" })), update: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
   contentWorkflow: { findFirst: vi.fn(), updateMany: vi.fn() },
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   contentItem: { findMany: vi.fn(async () => []) },
@@ -32,6 +32,7 @@ const noPromptData = (c: ReturnType<typeof ctx>) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  db.opportunity.findMany.mockImplementation(async () => []);
   ai = vi.fn(async () => ({ opportunities: [idea] }));
   planning.mockResolvedValue({ campaigns: [{ name: "Sale", offer: "SECRETCODE -10 %", discountPercent: 10, startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 86_400_000), archivedAt: null }], timeZone: "UTC" });
 });
@@ -60,13 +61,15 @@ describe("Scout step events", () => {
   });
 
   it("an idea found again while NEW is refreshed, its evidence dated from this run", async () => {
-    db.opportunity.findUnique.mockResolvedValueOnce({ id: "o-old", status: "NEW", workflowId: null } as never);
+    // The ideas saved under the run's titles are read in one findMany (by dedupeKey); the refresh is a guarded updateMany.
+    const saved = { id: "o-old", dedupeKey: "oak-care", title: "Oak care", angle: "a", summary: "s", status: "NEW", channels: ["INSTAGRAM_POST"], productIds: [], workflowId: null, sources: [], validUntil: null };
+    db.opportunity.findMany.mockImplementation(async (a?: unknown) => ((a as { where?: { dedupeKey?: unknown } })?.where?.dedupeKey ? [saved] : []));
     const before = Date.now();
     const c = ctx();
     await scoutAgent.run(c as never, {});
     expect(said(c).at(-1)).toBe("0 new idea(s), 1 refreshed");
-    const { where, data } = (db.opportunity.update.mock.calls[0] as unknown as [{ where: { id: string }; data: { evidenceAt: Date } }])[0];
-    expect(where).toEqual({ id: "o-old" });
+    const { where, data } = (db.opportunity.updateMany.mock.calls[0] as unknown as [{ where: { id: string }; data: { evidenceAt: Date } }])[0];
+    expect(where).toMatchObject({ id: "o-old", status: "NEW" });
     expect(data.evidenceAt.getTime()).toBeGreaterThanOrEqual(before);
   });
 
