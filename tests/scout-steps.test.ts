@@ -56,6 +56,17 @@ describe("Scout step events", () => {
     noPromptData(c);
   });
 
+  it("an idea found again while NEW is refreshed, its evidence dated from this run", async () => {
+    db.opportunity.findUnique.mockResolvedValueOnce({ id: "o-old", status: "NEW", workflowId: null } as never);
+    const before = Date.now();
+    const c = ctx();
+    await scoutAgent.run(c as never, {});
+    expect(said(c).at(-1)).toBe("0 new idea(s), 1 refreshed");
+    const { where, data } = (db.opportunity.update.mock.calls[0] as unknown as [{ where: { id: string }; data: { evidenceAt: Date } }])[0];
+    expect(where).toEqual({ id: "o-old" });
+    expect(data.evidenceAt.getTime()).toBeGreaterThanOrEqual(before);
+  });
+
   it("a catalogue workflow reads no catalogue, and nothing found means nothing evaluated", async () => {
     db.contentWorkflow.findFirst.mockResolvedValue(workflow("catalogue"));
     ai = vi.fn(async () => ({ opportunities: [] }));

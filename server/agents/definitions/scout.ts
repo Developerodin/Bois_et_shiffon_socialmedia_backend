@@ -128,8 +128,8 @@ export const scoutAgent: AgentDefinition = {
         await ctx.log(o.decision === "REJECT" ? "INFO" : "SUCCESS", `${o.decision === "RECOMMEND" ? "Recommend" : o.decision === "HOLD" ? "Hold" : "Reject"}: ${o.title}`, { type: "Opportunity", id: row.id });
       } else if (existing.status === "NEW" && (!existing.workflowId || existing.workflowId === wf?.id)) {
         // A workflow takes a NEW idea only when no other workflow has it; a plain run (the daily one) never rewrites a
-        // workflow's idea, which a person may be reviewing.
-        await prisma.opportunity.update({ where: { id: existing.id }, data });
+        // workflow's idea, which a person may be reviewing. Found again: its evidence is from this run.
+        await prisma.opportunity.update({ where: { id: existing.id }, data: { ...data, evidenceAt: new Date() } });
         refreshed++;
       }
     }
