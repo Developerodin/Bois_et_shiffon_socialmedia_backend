@@ -898,13 +898,14 @@ model Opportunity {
   sources        Json                @default("[]") // [{ url, title }]
   status         OpportunityStatus   @default(NEW)
   agentRunId     String?
-  // Catalogue products the idea is about (Scout in a workflow, Phase 3), with Scout's reason per product
-  // ({ [productId]: reason }); the same id array convention as ContentItem.productIds.
+  // Catalogue products the idea is about, with Scout's reason per product ({ [productId]: reason }): set by Scout in a
+  // workflow (Phase 3) and by the daily run, which sees a sample of the catalogue (so a found-again idea the daily run
+  // links none for keeps its links). The same id array convention as ContentItem.productIds.
   productIds     String[]            @default([])
   productReasons Json?
   workflowId     String? // the content workflow that found it
-  // Lifecycle (server/content/idea-lifecycle.ts): the last person's decision and when (the sweep never writes these).
-  // Every change, the sweep's too, is an AuditEvent (entityType "Opportunity", metadata { from, to, ... }).
+  // Lifecycle (server/content/idea-lifecycle.ts): the last person's decision and when (the sweep and Scout's revivals
+  // never write these). Every change, the sweep's and Scout's too, is an AuditEvent (entityType "Opportunity", metadata { from, to, ... }).
   statusAt       DateTime?
   statusByUserId String?
   snoozedUntil   DateTime? // SNOOZED: when it returns to To review (09:00 brand time on the chosen day, that day's start where 09:00 doesn't exist); kept after it returns
@@ -916,8 +917,9 @@ model Opportunity {
   windowEndsAt   DateTime?
   validUntil     DateTime?
   timingWhy      String?
-  // When Scout last found the idea: created, or found again while NEW (scout.ts); a person's "keep as is" on a
-  // NEEDS_REFRESH idea sets it too (idea-lifecycle.ts). Freshness, the recent/overlooked sorts and NEEDS_REFRESH read it.
+  // When Scout last found the idea: created, or found again (scout.ts; not a DISMISSED idea, nor a NEW one another
+  // workflow has); a person's "keep as is" on a NEEDS_REFRESH idea sets it too (idea-lifecycle.ts). Freshness, the
+  // recent/overlooked sorts and NEEDS_REFRESH read it.
   evidenceAt     DateTime              @default(now())
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
