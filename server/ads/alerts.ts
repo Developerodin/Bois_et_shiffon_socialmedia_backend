@@ -1,6 +1,6 @@
-import { Prisma, type DataSource } from "@prisma/client";
+import { Prisma, type AdPlatform, type DataSource } from "@prisma/client";
 import { z } from "zod";
-import type { AdAlertKind, PacingDto } from "@/shared";
+import { AD_PLATFORM_OF, AD_SOURCE_KINDS, type AdAlertKind, type PacingDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { D } from "@/server/data/ads-read";
@@ -13,11 +13,12 @@ import { recordEpisode } from "@/server/alerts/episode";
 import { cleanTitle } from "@/server/text";
 
 /**
- * Meta Ads alerts (docs/superpowers/plans/2026-11-26-chat-data-tools.md, Task 5): after an ad account's complete
- * daily or manual sync, the `ads.alerts` job checks four rules for that account and stores what it finds in AdAlert,
- * one row per episode. Spend and pacing look at S, the account-local yesterday the run read up to; ROAS and
- * zero-purchase look at S − CONV_LAG_DAYS, as Meta keeps attributing purchases for 7 days. Each rule's baseline is the
- * 7 account days before its own day; a day without AdDay rows counts as 0 (Meta returns no rows without delivery).
+ * Meta and Google Ads alerts (docs/superpowers/plans/2026-11-26-chat-data-tools.md, Task 5; Google Ads plan, Task 7):
+ * after an ad account's complete daily or manual sync, the `ads.alerts` job checks four rules for that account and
+ * stores what it finds in AdAlert (with its platform), one row per episode. Spend and pacing look at S, the
+ * account-local yesterday the run read up to; ROAS and zero-purchase look at S − the platform's lag (LAG_DAYS), as
+ * Meta keeps attributing purchases for 7 days and Google for up to 30. Each rule's baseline is the 7 account days
+ * before its own day; a day without AdDay rows counts as 0 (neither platform returns rows without delivery).
  *
  * Ceilings:
  * - Once per account day: if every complete run of a day fails, or the job dies after its 3 attempts, that day is
@@ -29,11 +30,15 @@ import { cleanTitle } from "@/server/text";
  * - OVER_PACE: when two accounts' jobs insert the month's alert at once, the loser's figures aren't written; the next
  *   day's run updates them.
  * - Thresholds are global constants; a per-brand setting is the upgrade if brands differ wildly in size.
+ * - Google's 7-day lag is shorter than its 30-day conversion window: ROAS_DOWN can raise early on a slow-converting
+ *   account (the text says purchases can still grow). Tune LAG_DAYS.GOOGLE after a month of real accounts.
  */
 
 export const ADS_ALERTS_JOB = "ads.alerts";
 /** ROAS_DOWN and NO_PURCHASES look at the day this many days before S: its purchases are far more complete. */
-export const CONV_LAG_DAYS = 3;
+export const LAG_DAYS: Record<AdPlatform, number> = { META: 3, GOOGLE: 7 };
+/** Meta's lag, the default where no platform is given. */
+export const CONV_LAG_DAYS = LAG_DAYS.META;
 /** Days in each rule's baseline, the days just before its own day. */
 const BASELINE_DAYS = 7;
 export const SPEND_UP_RATIO = 1.5;
@@ -49,8 +54,8 @@ export const PACE_MIN_DAYS = 3;
 /** An alert is open while its lastDay is at most this many days before today (UTC). OVER_PACE: its month is this month. */
 export const OPEN_DAYS: Record<Exclude<AdAlertKind, "OVER_PACE">, number> = { SPEND_UP: 2, ROAS_DOWN: 5, NO_PURCHASES: 5 };
 const CONVERSION_KINDS: AdAlertKind[] = ["ROAS_DOWN", "NO_PURCHASES"];
-/** Days before S the job reads: the start of NO_PURCHASES' lookback (its window ends at S − CONV_LAG_DAYS). */
-const READ_BACK_DAYS = CONV_LAG_DAYS + NO_PURCHASE_DAYS - 1 + NO_PURCHASE_LOOKBACK;
+/** Days before S the job reads: the start of NO_PURCHASES' lookback (its window ends at S − the platform's lag). */
+const readBackDays = (lag: number) => lag + NO_PURCHASE_DAYS - 1 + NO_PURCHASE_LOOKBACK;
 
 /** One campaign's figures for one account day. */
 export type AlertDayRow = { campaignId: string; campaignName: string; day: string; spend: Prisma.Decimal; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal };
@@ -75,15 +80,17 @@ export type AccountContext = {
   backfillStart: string | null;
   /** EUR rates for the €20 floors; not needed for an EUR account. */
   rates: { convert(amount: Prisma.Decimal.Value, from: string, to: string, day: string): Converted | null } | null;
+  /** Days between S and the conversion rules' day: the platform's LAG_DAYS (Meta's when left out). */
+  lagDays?: number;
 };
 
 /**
- * The account rules over its AdDay rows (S − READ_BACK_DAYS .. S). Returns the alerts raised and, when the account currency had
+ * The account rules over its AdDay rows (S − readBackDays(lag) .. S). Returns the alerts raised and, when the account currency had
  * no rate for a floor, `noRate` (those rules are skipped, never guessed).
  */
 export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { candidates: Candidate[]; noRate: boolean } {
   const dSpend = ctx.day;
-  const dConv = addDays(dSpend, -CONV_LAG_DAYS);
+  const dConv = addDays(dSpend, -(ctx.lagDays ?? CONV_LAG_DAYS));
   const byDay = new Map<string, { spend: Prisma.Decimal; purchases: Prisma.Decimal; value: Prisma.Decimal }>();
   for (const r of rows) {
     const t = byDay.get(r.day) ?? { spend: D(0), purchases: D(0), value: D(0) };
@@ -184,14 +191,18 @@ export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { can
   return { candidates: out, noRate };
 }
 
-/** OVER_PACE from the brand's Meta pacing (budgets.ts's own "over" rule), once `through` is at least the 3rd. */
+/**
+ * OVER_PACE from one platform's pacing (budgets.ts's own "over" rule), once `through` is at least the 3rd. Meta's
+ * key stays OVER_PACE:<brandId>:<YYYY-MM> (a new key would notify this month's open episode again); Google's names it.
+ */
 export function evaluatePacing(pacing: PacingDto | undefined, brandId: string): Candidate | null {
   if (!pacing || pacing.state !== "ok" || pacing.status !== "over") return null;
   if (Number(pacing.through.slice(8, 10)) < PACE_MIN_DAYS) return null;
+  const month = pacing.through.slice(0, 7);
   return {
     kind: "OVER_PACE",
     day: pacing.through,
-    subjectKey: `OVER_PACE:${brandId}:${pacing.through.slice(0, 7)}`,
+    subjectKey: pacing.platform === "META" ? `OVER_PACE:${brandId}:${month}` : `OVER_PACE:${brandId}:${pacing.platform}:${month}`,
     accountId: null,
     currency: pacing.currency,
     values: {
@@ -201,28 +212,33 @@ export function evaluatePacing(pacing: PacingDto | undefined, brandId: string): 
   };
 }
 
-type AlertFields = { kind: AdAlertKind; accountId: string | null; campaignName: string | null; currency: string; values: unknown };
+/** `platform`: META when left out (every alert from before Google Ads is Meta's). */
+type AlertFields = { kind: AdAlertKind; platform?: AdPlatform; accountId: string | null; campaignName: string | null; currency: string; values: unknown };
+/** A Google customer id as Google Ads shows it: 123-456-7890. Meta's ids as they are. */
+const accountShown = (platform: AdPlatform, id: string) => (platform === "GOOGLE" && /^\d{10}$/.test(id) ? `${id.slice(0, 3)}-${id.slice(3, 6)}-${id.slice(6)}` : id);
 const monthName = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleString("en", { month: "long", timeZone: "UTC" });
 const percent = (v: number) => Math.round(v * 100);
 
 /**
  * One English line per alert, for the bell, the digest email, the web digest and the chat. Every text from a person
- * or Meta (campaign name, account id) goes through cleanTitle here, so no surface can forget it and the plain-text
- * email can't be forged with a line break.
+ * or the platform (campaign name, account id) goes through cleanTitle here, so no surface can forget it and the
+ * plain-text email can't be forged with a line break. Meta's lines are as they were; Google's name Google Ads.
  */
 export function adAlertText(a: AlertFields): string {
   const v = (a.values ?? {}) as Record<string, string>;
-  const account = cleanTitle(a.accountId ?? "");
+  const platform = a.platform ?? "META";
+  const google = platform === "GOOGLE";
+  const account = cleanTitle(accountShown(platform, a.accountId ?? ""));
   const currency = cleanTitle(a.currency);
   switch (a.kind) {
     case "SPEND_UP":
-      return `Ad spend up ${percent(Number(v.ratio) - 1)}% on ${account}: ${v.now} ${currency} on ${v.day} vs ${v.baseline} a day the week before`;
+      return `${google ? "Google Ads spend" : "Ad spend"} up ${percent(Number(v.ratio) - 1)}% on ${account}: ${v.now} ${currency} on ${v.day} vs ${v.baseline} a day the week before`;
     case "ROAS_DOWN":
-      return `ROAS down ${percent(1 - Number(v.roas) / Number(v.baselineRoas))}% on ${account}: ${v.roas} on ${v.day} vs ${v.baselineRoas} the week before (purchases for ${v.day} can still grow a little)`;
+      return `${google ? "Google Ads ROAS" : "ROAS"} down ${percent(1 - Number(v.roas) / Number(v.baselineRoas))}% on ${account}: ${v.roas} on ${v.day} vs ${v.baselineRoas} the week before (purchases for ${v.day} can still grow${google ? "" : " a little"})`;
     case "NO_PURCHASES":
-      return `Campaign "${cleanTitle(a.campaignName ?? "")}" spent ${v.spend} ${currency} with no purchases for ${NO_PURCHASE_DAYS} days to ${v.day} (purchases can still grow a little)`;
+      return `${google ? "Google Ads campaign" : "Campaign"} "${cleanTitle(a.campaignName ?? "")}" spent ${v.spend} ${currency} with no purchases for ${NO_PURCHASE_DAYS} days to ${v.day} (purchases can still grow${google ? "" : " a little"})`;
     case "OVER_PACE":
-      return `Meta spend at ${percent(Number(v.ratio))}% of the ${monthName(v.day)} budget pace`;
+      return `${google ? "Google Ads" : "Meta"} spend at ${percent(Number(v.ratio))}% of the ${monthName(v.day)} budget pace`;
   }
 }
 
@@ -230,6 +246,7 @@ export function adAlertText(a: AlertFields): string {
 export type AdAlertView = {
   id: string;
   kind: AdAlertKind;
+  platform: AdPlatform;
   accountId: string | null;
   currency: string;
   firstDay: string;
@@ -245,12 +262,13 @@ export function isOpen(kind: AdAlertKind, lastDay: string, today: string) {
   return lastDay >= addDays(today, -OPEN_DAYS[kind]);
 }
 
-type AlertRow = AlertFields & { id: string; firstDay: Date; lastDay: Date };
+type AlertRow = AlertFields & { id: string; platform: AdPlatform; firstDay: Date; lastDay: Date };
 export function alertView(a: AlertRow, today = utcToday()): AdAlertView {
   const lastDay = dayOf(a.lastDay);
   return {
     id: a.id,
     kind: a.kind,
+    platform: a.platform,
     accountId: a.accountId,
     currency: a.currency,
     firstDay: dayOf(a.firstDay),
@@ -264,8 +282,8 @@ export function alertView(a: AlertRow, today = utcToday()): AdAlertView {
 /**
  * The brand's alerts, newest episode first, at most `limit`, and how many more. `createdFrom/createdBefore`: raised in
  * that window (the digest's week; index (brandId, createdAt)). `recentFrom` ("YYYY-MM-DD"): seen on or after that day
- * (the chat; index (brandId, lastDay)), the conversion kinds compared CONV_LAG_DAYS earlier, as their day is already
- * that far back when raised.
+ * (the chat; index (brandId, lastDay)), the conversion kinds compared their platform's LAG_DAYS earlier, as their day
+ * is already that far back when raised.
  */
 export async function listAlerts(
   scope: { workspaceId: string; brandId: string },
@@ -279,7 +297,9 @@ export async function listAlerts(
       ? { createdAt: { gte: by.createdFrom, lt: by.createdBefore } }
       : {
           OR: [
-            { kind: { in: CONVERSION_KINDS }, lastDay: { gte: dayDate(addDays(by.recentFrom, -CONV_LAG_DAYS)) } },
+            ...(Object.entries(LAG_DAYS) as [AdPlatform, number][]).map(([platform, lag]) => ({
+              kind: { in: CONVERSION_KINDS }, platform, lastDay: { gte: dayDate(addDays(by.recentFrom, -lag)) },
+            })),
             { kind: { notIn: CONVERSION_KINDS }, lastDay: { gte: dayDate(by.recentFrom) } },
           ],
         }),
@@ -289,7 +309,7 @@ export async function listAlerts(
       where,
       orderBy: [{ firstDay: "desc" }, { id: "asc" }],
       take: limit,
-      select: { id: true, kind: true, accountId: true, campaignName: true, currency: true, firstDay: true, lastDay: true, values: true },
+      select: { id: true, kind: true, platform: true, accountId: true, campaignName: true, currency: true, firstDay: true, lastDay: true, values: true },
     }),
     prisma.adAlert.count({ where }),
   ]);
@@ -299,7 +319,7 @@ export async function listAlerts(
 // ---- the job -------------------------------------------------------------------------------------------------------
 
 /**
- * META_ADS's afterRun hook (sources.ts runs it after a complete daily or manual run only). Queues the evaluation only
+ * META_ADS's and GOOGLE_ADS's afterRun hook (sources.ts runs it after a complete daily or manual run only). Queues the evaluation only
  * when the run read up to its own window's end: then syncedThrough is the account-local yesterday the run computed
  * itself (a fresh "today" could have rolled over midnight). Keyed by source and day, so the daily run and Sync now
  * evaluate a day once.
@@ -319,24 +339,26 @@ export async function enqueueAdAlerts(source: DataSource, outcome: SyncOutcome, 
 const Payload = z.object({ workspaceId: z.string(), brandId: z.string(), dataSourceId: z.string(), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
 
 /**
- * Job handler. Re-reads the source by id AND the payload's workspace and brand, kind META_ADS and not OFF, so a
- * payload naming another brand's source finds nothing. Reads the account's AdDay rows from S − READ_BACK_DAYS (the
- * start of the NO_PURCHASES lookback) to S, the EUR rates for the floors and, while S is in the current UTC month, the
- * month's pacing, then stores each alert. The bell's
+ * Job handler. Re-reads the source by id AND the payload's workspace and brand, an ad kind and not OFF, so a
+ * payload naming another brand's source finds nothing. Reads the account's AdDay rows of its platform from
+ * S − readBackDays(lag) (the start of the NO_PURCHASES lookback) to S, the EUR rates for the floors and, while S is in
+ * the current UTC month, its own platform's pacing only, then stores each alert with the platform. The bell's
  * recipients are read once, before the writes, and only when something was found.
  */
 export async function runAdAlerts(payload: unknown) {
   const p = Payload.parse(payload);
   const source = await prisma.dataSource.findFirst({
-    where: { id: p.dataSourceId, workspaceId: p.workspaceId, brandId: p.brandId, kind: "META_ADS", status: { not: "OFF" } },
+    where: { id: p.dataSourceId, workspaceId: p.workspaceId, brandId: p.brandId, kind: { in: [...AD_SOURCE_KINDS] }, status: { not: "OFF" } },
   });
   if (!source || !source.syncedThrough || dayOf(source.syncedThrough) < p.day) return;
   const settings = (source.settings ?? {}) as AdSettings;
   if (!settings.currency) return;
+  const platform = AD_PLATFORM_OF[source.kind as (typeof AD_SOURCE_KINDS)[number]];
+  const lag = LAG_DAYS[platform];
   const scope = { workspaceId: source.workspaceId, brandId: source.brandId };
-  const dConv = addDays(p.day, -CONV_LAG_DAYS);
+  const dConv = addDays(p.day, -lag);
   const rows = await prisma.adDay.findMany({
-    where: { ...scope, platform: "META", accountId: source.externalId, day: { gte: dayDate(addDays(p.day, -READ_BACK_DAYS)), lte: dayDate(p.day) } },
+    where: { ...scope, platform, accountId: source.externalId, day: { gte: dayDate(addDays(p.day, -readBackDays(lag))), lte: dayDate(p.day) } },
     select: { campaignId: true, campaignName: true, day: true, spend: true, purchases: true, purchaseValue: true },
   });
   const rates = settings.currency === "EUR" ? null : await rateTable(["EUR", settings.currency], addDays(dConv, -2), p.day);
@@ -347,16 +369,17 @@ export async function runAdAlerts(payload: unknown) {
     day: p.day,
     backfillStart: settings.backfill?.start ?? null,
     rates,
+    lagDays: lag,
   });
   if (noRate) console.warn("[ads] no exchange rate: money-floored alerts skipped", source.brandId, source.id, settings.currency);
   // A month's last day is evaluated on the 1st of the next: an OVER_PACE raised then would already be closed (isOpen).
   if (p.day.slice(0, 7) === currentMonth()) {
-    const pace = evaluatePacing((await listBudgets(scope, p.day.slice(0, 7), undefined, { platforms: ["META"] })).pacing.find((x) => x.platform === "META"), source.brandId);
+    const pace = evaluatePacing((await listBudgets(scope, p.day.slice(0, 7), undefined, { platforms: [platform] })).pacing.find((x) => x.platform === platform), source.brandId);
     if (pace) candidates.push(pace);
   }
   if (!candidates.length) return;
   const recipients = await adAlertRecipients(scope);
-  for (const c of candidates) await recordAlert(scope, c, recipients);
+  for (const c of candidates) await recordAlert(scope, platform, c, recipients);
 }
 
 /**
@@ -365,7 +388,7 @@ export async function runAdAlerts(payload: unknown) {
  * NOTHING on dedupeKey makes a rerun, or two accounts' jobs racing on OVER_PACE, insert it once; only the inserted row
  * notifies, so an episode never sends a second notice.
  */
-async function recordAlert(scope: { workspaceId: string; brandId: string }, c: Candidate, recipients: readonly string[]) {
+async function recordAlert(scope: { workspaceId: string; brandId: string }, platform: AdPlatform, c: Candidate, recipients: readonly string[]) {
   const month = c.kind === "OVER_PACE";
   await prisma.$transaction(async (tx) => {
     const { insertedId } = await recordEpisode(tx, {
@@ -379,6 +402,7 @@ async function recordAlert(scope: { workspaceId: string; brandId: string }, c: C
         data: [{
           ...scope,
           kind: c.kind,
+          platform,
           accountId: c.accountId,
           campaignId: c.campaignId ?? null,
           campaignName: c.campaignName ?? null,

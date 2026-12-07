@@ -2236,7 +2236,9 @@ model AdAlert {
   workspaceId  String
   brandId      String
   kind         AdAlertKind
-  /// "act_123"; null for OVER_PACE (brand-wide)
+  /// The platform whose rows or budget raised it (META for every alert from before Google Ads)
+  platform     AdPlatform  @default(META)
+  /// "act_123" (Meta) or the 10-digit customer id (Google); null for OVER_PACE (brand-wide)
   accountId    String?
   campaignId   String?
   campaignName String?
@@ -2245,7 +2247,7 @@ model AdAlert {
   firstDay     DateTime    @db.Date
   lastDay      DateTime    @db.Date
   values       Json
-  /// <kind>:<brandId>:<account>[:<campaign>] or OVER_PACE:<brandId>:<YYYY-MM>: the episode's subject, always brand-scoped
+  /// <kind>:<brandId>:<account>[:<campaign>] or OVER_PACE:<brandId>:<YYYY-MM> (Google: OVER_PACE:<brandId>:GOOGLE:<YYYY-MM>): the episode's subject, always brand-scoped
   subjectKey   String
   /// subjectKey + ":" + firstDay (OVER_PACE: subjectKey, once a month); globally unique because subjectKey holds the brand
   dedupeKey    String      @unique

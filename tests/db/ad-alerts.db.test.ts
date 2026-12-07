@@ -16,19 +16,19 @@ const S = "2026-11-25";
 const A = "aa-a";
 const B = "aa-b";
 
-async function adSource(brandId: string, externalId: string, syncedThrough = S) {
+async function adSource(brandId: string, externalId: string, syncedThrough = S, kind: "META_ADS" | "GOOGLE_ADS" = "META_ADS") {
   return prisma.dataSource.create({
     data: {
-      workspaceId: ws, brandId, kind: "META_ADS", externalId, label: externalId, syncedThrough: new Date(syncedThrough),
+      workspaceId: ws, brandId, kind, externalId, label: externalId, syncedThrough: new Date(syncedThrough),
       settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: { start: "2026-06-01", end: "2026-11-20", days: 7 } },
     },
   });
 }
 /** One campaign's spend per day for an account of a brand. */
-async function spend(brandId: string, accountId: string, byDay: Record<string, number>) {
+async function spend(brandId: string, accountId: string, byDay: Record<string, number>, platform: "META" | "GOOGLE" = "META") {
   await prisma.adDay.createMany({
     data: Object.entries(byDay).map(([day, amount]) => ({
-      workspaceId: ws, brandId, platform: "META" as const, accountId, campaignId: "c1", campaignName: "Campaign", day: new Date(day),
+      workspaceId: ws, brandId, platform, accountId, campaignId: "c1", campaignName: "Campaign", day: new Date(day),
       currency: "EUR", spend: String(amount), impressions: 100, clicks: 5, purchases: 0, purchaseValue: "0",
     })),
   });
@@ -186,6 +186,67 @@ describe("runAdAlerts", () => {
   });
 });
 
+describe("runAdAlerts on Google Ads", () => {
+  const G = "1234567890";
+  const budget = (platform: "META" | "GOOGLE") =>
+    prisma.adBudget.create({ data: { workspaceId: ws, brandId: A, platform, month: new Date("2026-11-01"), amount: "600", currency: "EUR", updatedByUserId: "u1" } });
+
+  it("SPEND_UP, ROAS_DOWN (7 days back) and NO_PURCHASES on Google rows, stored as GOOGLE; Meta's rows are never read", async () => {
+    const s = await adSource(A, G, S, "GOOGLE_ADS");
+    // Purchases: a steady week, then 11-18 (S − 7) with a ROAS drop; c2 spends without purchases 11-16..18 after buying before.
+    const rows: { day: string; campaignId: string; spend: number; purchases: number; value: number }[] = [];
+    for (let d = "2026-11-11"; d <= S; d = addDays(d, 1)) rows.push({ day: d, campaignId: "c1", spend: d === S ? 300 : 100, purchases: 4, value: d === "2026-11-18" ? 0 : 400 });
+    rows.find((r) => r.day === "2026-11-18")!.purchases = 6;
+    rows.find((r) => r.day === "2026-11-18")!.value = 150;
+    for (const [day, purchases] of [["2026-11-10", 1], ["2026-11-16", 0], ["2026-11-17", 0], ["2026-11-18", 0]] as const) rows.push({ day, campaignId: "c2", spend: 30, purchases, value: purchases * 50 });
+    await prisma.adDay.createMany({
+      data: rows.map((r) => ({
+        workspaceId: ws, brandId: A, platform: "GOOGLE" as const, accountId: G, campaignId: r.campaignId, campaignName: `Google ${r.campaignId}`, day: new Date(r.day),
+        currency: "EUR", spend: String(r.spend), impressions: 100, clicks: 5, purchases: String(r.purchases), purchaseValue: String(r.value),
+      })),
+    });
+    await spend(A, "act_1", { ...flat("2026-11-18", "2026-11-24", 40), [S]: 900 }); // Meta: would raise SPEND_UP if read
+    await run(s);
+    const found = await alerts();
+    expect(found.map((a) => [a.kind, a.platform, a.accountId, ymd(a.firstDay)])).toEqual([
+      ["SPEND_UP", "GOOGLE", G, S],
+      ["ROAS_DOWN", "GOOGLE", G, "2026-11-18"],
+      ["NO_PURCHASES", "GOOGLE", G, "2026-11-18"],
+    ]);
+    const { alerts: listed } = await listAlerts({ workspaceId: ws, brandId: A }, { recentFrom: "2026-11-25" }, 10);
+    expect(listed.map((a) => [a.kind, a.platform])).toEqual([["SPEND_UP", "GOOGLE"], ["ROAS_DOWN", "GOOGLE"], ["NO_PURCHASES", "GOOGLE"]]);
+    expect(listed[0].text).toMatch(/^Google Ads spend up 188% on 123-456-7890: 300\.00 EUR on 2026-11-25 vs 104\.29 a day/);
+  });
+
+  it("Meta and Google over pace in one month → two alerts and two notices; a rerun → none; each job paces its own platform only", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-26T06:00:00Z"));
+    const meta = await adSource(A, "act_1");
+    const google = await adSource(A, G, S, "GOOGLE_ADS");
+    await spend(A, "act_1", flat("2026-11-01", S, 30));
+    await spend(A, G, flat("2026-11-01", S, 30), "GOOGLE");
+    await budget("META");
+    await budget("GOOGLE");
+    // Pacing reads spend with one groupBy per platform paced: each job reads its own platform's only.
+    const spendReads = vi.spyOn(prisma.adDay, "groupBy");
+    const platformsRead = () => spendReads.mock.calls.map((c) => (c[0].where?.platform as { in: string[] }).in);
+    await run(meta);
+    expect(platformsRead()).toEqual([["META"]]);
+    spendReads.mockClear();
+    await run(google);
+    expect(platformsRead()).toEqual([["GOOGLE"]]);
+    spendReads.mockRestore();
+    await run(meta);
+    await run(google);
+    const pace = (await alerts()).filter((a) => a.kind === "OVER_PACE");
+    expect(pace.map((a) => [a.platform, a.subjectKey])).toEqual([
+      ["META", `OVER_PACE:${A}:2026-11`],
+      ["GOOGLE", `OVER_PACE:${A}:GOOGLE:2026-11`],
+    ]);
+    expect(await prisma.notification.count({ where: { adAlertId: { in: pace.map((a) => a.id) } } })).toBe(2);
+  });
+});
+
 describe("listAlerts", () => {
   const alert = (brandId: string, kind: "SPEND_UP" | "NO_PURCHASES", key: string, lastDay: string, createdAt: string) =>
     prisma.adAlert.create({
@@ -213,6 +274,18 @@ describe("listAlerts", () => {
 
     const capped = await listAlerts(scope, { recentFrom: "2026-11-01" }, 2);
     expect([capped.alerts.length, capped.more]).toEqual([2, 2]);
+  });
+
+  it("recentFrom: Google's conversion kinds counted from 7 days before, Meta's from 3", async () => {
+    await prisma.adAlert.create({
+      data: {
+        workspaceId: ws, brandId: A, kind: "NO_PURCHASES", platform: "GOOGLE", accountId: "1234567890", campaignName: "Search", currency: "EUR",
+        firstDay: new Date("2026-11-13"), lastDay: new Date("2026-11-13"), values: { day: "2026-11-13", spend: "30.00" }, subjectKey: "g1", dedupeKey: "g1:2026-11-13",
+      },
+    });
+    await alert(A, "NO_PURCHASES", "m1", "2026-11-13", "2026-11-20T06:00:00Z");
+    const recent = await listAlerts({ workspaceId: ws, brandId: A }, { recentFrom: "2026-11-19" }, 10);
+    expect(recent.alerts.map((a) => [a.platform, a.lastDay])).toEqual([["GOOGLE", "2026-11-13"]]);
   });
 
   it("the chat's window: 7 days back, conversion kinds counted from 3 days before; open by kind", async () => {

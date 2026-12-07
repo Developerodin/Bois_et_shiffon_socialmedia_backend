@@ -602,6 +602,16 @@ Pure: no prisma import.
 - **Done-check:** tsc, unit and DB tests green. **`adAlertText` asserts the exact strings** for a Google SPEND_UP,
   a Google OVER_PACE and an unchanged Meta OVER_PACE.
 
+- **Done (2026-12-07), notes:**
+  - Migration `20261207120000_ad_alert_platform`. `LAG_DAYS = { META: 3, GOOGLE: 7 }`; `CONV_LAG_DAYS` stays as
+    Meta's. `evaluateAccount` takes `lagDays` (Meta's when left out).
+  - Meta's texts are word for word as before. Google's: "Google Ads spend up …", "Google Ads ROAS down …",
+    "Google Ads campaign "…" …", "Google Ads spend at …% of the … budget pace"; the account id hyphenated. Google's
+    conversion texts say "can still grow" without "a little" (30-day window).
+  - The bell's notice list (`server/notifications/list.ts`) reads `AdAlert.platform` for the text.
+  - "The Meta job doesn't compute Google pacing" is asserted on the `prisma.adDay.groupBy` calls (the platforms read),
+    not a `listBudgets` mock: an import cycle makes a module mock of budgets miss the alerts module.
+
 ### Task 8: Digest and chat tools
 
 - **Files:** `server/digest/build.ts`, `server/chat/tools.ts`, `server/chat/prompt.ts` (wording),

@@ -175,6 +175,10 @@ describe("OVER_PACE", () => {
     expect(evaluatePacing(ok("2026-11-10", 1.05, "on"), "b1")).toBeNull();
   });
 
+  it("Google's pacing keys its own episode (Meta's key is unchanged), so both can be open in one month", () => {
+    expect(evaluatePacing({ ...ok("2026-11-05", 1.3), platform: "GOOGLE" }, "b1")).toMatchObject({ subjectKey: "OVER_PACE:b1:GOOGLE:2026-11", accountId: null });
+  });
+
   it("no_data, no_rate or no budget → none", () => {
     expect(evaluatePacing({ platform: "META", state: "no_data" }, "b1")).toBeNull();
     expect(evaluatePacing({ platform: "META", state: "no_rate" }, "b1")).toBeNull();
@@ -191,6 +195,27 @@ describe("text and open", () => {
       .toBe("Ad spend up 64% on act_123: 182.40 EUR on 2026-11-25 vs 111.20 a day the week before");
     expect(adAlertText({ kind: "OVER_PACE", accountId: null, campaignName: null, currency: "EUR", values: { day: "2026-11-10", ratio: "1.24" } }))
       .toBe("Meta spend at 124% of the November budget pace");
+  });
+
+  it("Google alerts name Google Ads and show the customer id hyphenated; Meta's lines are unchanged", () => {
+    const google = { platform: "GOOGLE" as const, campaignName: null, currency: "EUR" };
+    expect(adAlertText({ ...google, kind: "SPEND_UP", accountId: "1234567890", values: { day: S, now: "182.40", baseline: "111.20", ratio: "1.64" } }))
+      .toBe("Google Ads spend up 64% on 123-456-7890: 182.40 EUR on 2026-11-25 vs 111.20 a day the week before");
+    expect(adAlertText({ ...google, kind: "OVER_PACE", accountId: null, values: { day: "2026-12-10", ratio: "1.3" } }))
+      .toBe("Google Ads spend at 130% of the December budget pace");
+    expect(adAlertText({ ...google, kind: "ROAS_DOWN", accountId: "1234567890", values: { day: "2026-11-18", roas: "1.50", baselineRoas: "3.00" } }))
+      .toBe("Google Ads ROAS down 50% on 123-456-7890: 1.50 on 2026-11-18 vs 3.00 the week before (purchases for 2026-11-18 can still grow)");
+    expect(adAlertText({ ...google, kind: "NO_PURCHASES", accountId: "1234567890", campaignName: "Search", values: { day: "2026-11-18", spend: "46.10" } }))
+      .toBe('Google Ads campaign "Search" spent 46.10 EUR with no purchases for 3 days to 2026-11-18 (purchases can still grow)');
+    expect(adAlertText({ kind: "OVER_PACE", platform: "META", accountId: null, campaignName: null, currency: "EUR", values: { day: "2026-11-10", ratio: "1.24" } }))
+      .toBe("Meta spend at 124% of the November budget pace");
+  });
+
+  it("Google's lag: the conversion rules look 7 days before S", () => {
+    // 11-18 = S − 7: a ROAS drop there, after a steady week, raises with Google's lag; Meta's lag looks at 11-22.
+    const rows = [...days("2026-11-11", "2026-11-17", 100, 4, 400), row("2026-11-18", 100, 6, 150), ...days("2026-11-19", S, 100, 4, 400)];
+    expect(kinds(rows, ctx({ lagDays: 7 }))).toEqual(["ROAS_DOWN@2026-11-18"]);
+    expect(kinds(rows)).toEqual([]);
   });
 
   it("SPEND_UP last seen 3 days ago is closed; NO_PURCHASES last seen 4 days ago is open; OVER_PACE while its month lasts", () => {

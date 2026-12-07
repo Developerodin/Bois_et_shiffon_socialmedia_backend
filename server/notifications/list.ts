@@ -1,5 +1,5 @@
 import "server-only";
-import { type NotificationKind, Prisma } from "@prisma/client";
+import { type AdPlatform, type NotificationKind, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { requireWorkspaceMember } from "@/server/auth/access";
@@ -38,7 +38,7 @@ const Cursor = z.object({ createdAt: z.iso.datetime(), id: z.string().min(1).max
 type Row = {
   id: string; kind: string; brandId: string; taskId: string | null; taskTitle: string | null; actorId: string | null;
   actorName: string | null; actorEmail: string | null; actorGone: boolean | null; actorClient: boolean | null; readAt: Date | null; createdAt: Date;
-  alertKind: AdAlertKind | null; alertAccountId: string | null; alertCampaignName: string | null; alertCurrency: string | null; alertValues: unknown;
+  alertKind: AdAlertKind | null; alertPlatform: AdPlatform | null; alertAccountId: string | null; alertCampaignName: string | null; alertCurrency: string | null; alertValues: unknown;
   seoKind: SeoAlertKind | null; seoPageKey: string | null; seoValues: unknown; seoRunCount: number | null;
   workflowId: string | null; workflowData: WorkflowNoticeData | null; workflowInput: Partial<StartWorkflowRequest> | null;
   count?: number;
@@ -46,7 +46,7 @@ type Row = {
 
 const COLUMNS = (n: Prisma.Sql) => Prisma.sql`n.id, n.kind::text AS kind, n."brandId", n."taskId", t.title AS "taskTitle", n."actorId", a.name AS "actorName",
            a.email AS "actorEmail", (a."deletedAt" IS NOT NULL OR a.status <> 'ACTIVE') AS "actorGone",
-           ${n} AS "actorClient", n."readAt", n."createdAt", al.kind::text AS "alertKind", al."accountId" AS "alertAccountId",
+           ${n} AS "actorClient", n."readAt", n."createdAt", al.kind::text AS "alertKind", al.platform::text AS "alertPlatform", al."accountId" AS "alertAccountId",
            al."campaignName" AS "alertCampaignName", al.currency AS "alertCurrency", al."values" AS "alertValues",
            sa.kind::text AS "seoKind", sa."pageKey" AS "seoPageKey", sa."values" AS "seoValues",
            (SELECT count(DISTINCT x."pageKey")::int FROM "SeoAlert" x WHERE x."brandId" = sa."brandId" AND x."runKey" = sa."runKey") AS "seoRunCount",
@@ -131,7 +131,7 @@ function toDto(r: Row): NotificationDto {
     : null;
   const seoUrl = r.seoPageKey ? seoAlertUrl(r.seoPageKey) : null;
   const alert = r.alertKind
-    ? { kind: r.alertKind, text: adAlertText({ kind: r.alertKind, accountId: r.alertAccountId, campaignName: r.alertCampaignName, currency: r.alertCurrency ?? "", values: r.alertValues }) }
+    ? { kind: r.alertKind, text: adAlertText({ kind: r.alertKind, platform: r.alertPlatform ?? undefined, accountId: r.alertAccountId, campaignName: r.alertCampaignName, currency: r.alertCurrency ?? "", values: r.alertValues }) }
     : r.seoKind
       ? { kind: r.seoKind, text: seoAlertGroupText({ kind: r.seoKind, pageKey: r.seoPageKey ?? "", values: r.seoValues }, r.seoRunCount ?? 1), ...(seoUrl ? { seoUrl } : {}) }
       : null;
