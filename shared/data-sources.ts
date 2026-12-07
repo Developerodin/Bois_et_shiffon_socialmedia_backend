@@ -349,6 +349,11 @@ export const adAccountShown = (platform: AdBudgetPlatform, id: string) =>
 /** The ad platforms (prisma AdPlatform): what AdDay rows, budgets and alerts are kept per. */
 export const AD_BUDGET_PLATFORMS = ["META", "GOOGLE"] as const;
 export type AdBudgetPlatform = (typeof AD_BUDGET_PLATFORMS)[number];
+/** Each ad platform's facts in one place: its source kind, the name people read, and its URL slug. */
+export const AD_PLATFORMS = {
+  META: { kind: "META_ADS", label: "Meta Ads", slug: DATA_SOURCE_SLUGS.META_ADS },
+  GOOGLE: { kind: "GOOGLE_ADS", label: "Google Ads", slug: DATA_SOURCE_SLUGS.GOOGLE_ADS },
+} as const satisfies Record<AdBudgetPlatform, { kind: AdSourceKind; label: string; slug: string }>;
 /** One platform's budget for a month ("YYYY-MM"), in the currency it was entered in. */
 export type AdBudgetDto = { platform: AdBudgetPlatform; month: string; amount: string; currency: string; updatedAt: string };
 /**

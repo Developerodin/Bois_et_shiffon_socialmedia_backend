@@ -11,7 +11,8 @@ import { brandZone } from "@/server/brand-zone";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 
 /** Kinds behind their own switch: Google Ads only while GOOGLE_ADS_ENABLED is on. The sweep and Sync now skip them. */
-const switchedOffKinds = (): DataSourceKind[] => (googleAdsEnabled() ? [] : ["GOOGLE_ADS"]);
+/** Ad kinds whose platform isn't shown (shownAdKinds): not synced, listed or offered Sync now. */
+const switchedOffKinds = (): DataSourceKind[] => AD_SOURCE_KINDS.filter((k) => !shownAdKinds().includes(k));
 
 /**
  * Data sources (docs/superpowers/plans/2026-11-23-phase-2-data.md, "Sync rules"). One job type, `data.sync`, fills a
@@ -603,10 +604,12 @@ export type LiveSources = {
   syncedThrough: string | null;
   offCount: number;
   /**
-   * Only when a live source is in ERROR (reconnect or permission): the oldest last good sync among those (an ISO time;
-   * null when one never synced). The chat leaves a platform out once this is more than 3 days old.
+   * The oldest last good sync among the live sources (an ISO time), whatever their status; null when one in ERROR
+   * never synced. Absent when none has synced yet and none is in ERROR (a first backfill still running isn't a
+   * stall). The chat leaves a platform out once this is more than 3 days old.
+   * ponytail: a source that never succeeds without going to ERROR (always rate limited) is never called stalled.
    */
-  errorOkAt?: string | null;
+  oldestOkAt?: string | null;
 };
 export async function liveSources(scope: { workspaceId: string; brandId: string }, kind: DataSourceKind): Promise<LiveSources> {
   return (await liveAdSources(scope, [kind]))[kind];
@@ -626,12 +629,14 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
     const mine = all.filter((s) => s.kind === kind);
     const on = mine.filter((s) => s.status !== "OFF");
     const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
-    const failing = on.filter((s) => s.status === "ERROR").map((s) => (s.lastResult as DataSyncResult | null)?.okAt ?? null);
+    const okAts = on.map((s) => ({ okAt: (s.lastResult as DataSyncResult | null)?.okAt ?? null, error: s.status === "ERROR" }));
+    const known = okAts.flatMap((o) => (o.okAt ? [o.okAt] : []));
+    const neverOk = okAts.some((o) => o.okAt === null && o.error);
     out[kind] = {
       externalIds: on.map((s) => s.externalId),
       syncedThrough,
       offCount: mine.length - on.length,
-      ...(failing.length ? { errorOkAt: failing.some((t) => t === null) ? null : failing.sort()[0] } : {}),
+      ...(neverOk ? { oldestOkAt: null } : known.length ? { oldestOkAt: known.sort()[0] } : {}),
     };
   }
   return out;
@@ -659,7 +664,7 @@ export async function liveAds(scope: { workspaceId: string; brandId: string }): 
  * AdDay filters for live ad accounts: one OR branch per platform with accounts on, its accounts only, and with `clip`
  * no day past that platform's own syncedThrough (a platform with none yet gets no branch then), so a stalled platform
  * never cuts another's days. Empty when no branch is left: callers return nothing rather than query. Callers also put
- * `platform: { in: platformsOf(branches) }` at the top, so Postgres uses the (brandId, platform, day) index.
+ * `platform: { in: [...] }` naming the branches' platforms at the top, so Postgres uses the (brandId, platform, day) index.
  */
 export function liveAdBranches(live: Partial<LiveAds>, clip = false) {
   const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { lte: Date } }[] = [];

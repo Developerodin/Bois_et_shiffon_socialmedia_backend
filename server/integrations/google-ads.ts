@@ -10,7 +10,7 @@ import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
-import type { GoogleAdAccountDto, GoogleAdAccountsDto } from "@/shared";
+import { AD_PLATFORMS, type GoogleAdAccountDto, type GoogleAdAccountsDto } from "@/shared";
 
 /**
  * The Google Ads account picker: which ad accounts a connected Google login can read, and choosing the one a brand's
@@ -31,7 +31,7 @@ import type { GoogleAdAccountDto, GoogleAdAccountsDto } from "@/shared";
 type Scope = { workspaceId: string; brandId: string; userId: string };
 
 /** How the Google picker routes name it in their problem responses (adsProblem). */
-export const GOOGLE_ADS_PICKER = { label: "Google Ads", slug: "google-ads" };
+export const GOOGLE_ADS_PICKER = AD_PLATFORMS.GOOGLE;
 
 const PICKS_PER_MIN = 3;
 const ACCOUNTS_TTL_MS = 10 * 60_000;

@@ -29,7 +29,7 @@ vi.mock("@/server/data/ads-read", async (orig) => ({
   shopRevenueOverSpend: data.shopRevenueOverSpend,
 }));
 vi.mock("@/server/data/budgets", async (orig) => ({ ...(await orig<object>()), listBudgets: data.listBudgets }));
-vi.mock("@/server/ads/alerts", () => ({ listAlerts: data.listAlerts }));
+vi.mock("@/server/ads/alerts", () => ({ listAlerts: data.listAlerts, LAG_DAYS: { META: 3, GOOGLE: 7 } }));
 
 import { chatTools } from "@/server/chat/tools";
 import { MAX_DATA_CALLS, MAX_GROUP_CALLS } from "@/server/chat/turn";
@@ -307,7 +307,7 @@ describe("Meta and Google Ads together", () => {
   it("Google failing for over 3 days: left out with a note naming it; Meta's last synced day is in the range", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-26T10:00:00Z"));
-    data.liveAds.mockResolvedValue(ads(META1, { ...G, errorOkAt: "2026-11-21T03:00:00Z" }));
+    data.liveAds.mockResolvedValue(ads(META1, { ...G, oldestOkAt: "2026-11-21T03:00:00Z" }));
     const out = await run(chatTools(scope).adsSummary, {});
     const camps = await run(chatTools(scope).adCampaigns, {});
     vi.useRealTimers();
@@ -321,9 +321,9 @@ describe("Meta and Google Ads together", () => {
   it("Google in ERROR for under 3 days stays in; only Google, failing for long: the note alone", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-26T10:00:00Z"));
-    data.liveAds.mockResolvedValue(ads(META1, { ...G, errorOkAt: "2026-11-24T03:00:00Z" }));
+    data.liveAds.mockResolvedValue(ads(META1, { ...G, oldestOkAt: "2026-11-24T03:00:00Z" }));
     expect(await run(chatTools(scope).adsSummary, {})).not.toHaveProperty("leftOut");
-    data.liveAds.mockResolvedValue(ads(NONE, { ...G, errorOkAt: null }));
+    data.liveAds.mockResolvedValue(ads(NONE, { ...G, oldestOkAt: null }));
     const out = await run(chatTools(scope).adsSummary, {});
     vi.useRealTimers();
     expect(out).toEqual({ note: "Google Ads has failed to sync for over 3 days (see Connections), so it is left out; it was synced through 2026-11-20." });

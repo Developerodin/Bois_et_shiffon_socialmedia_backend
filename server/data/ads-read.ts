@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { dayDate, dayOf, liveAdBranches, liveAds, previousRange, shownAdPlatforms, type LiveAds } from "./sources";
-import { adAccountShown, type AdBudgetPlatform, type AdsCampaignDto, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend } from "@/shared";
+import { AD_PLATFORMS, adAccountShown, type AdBudgetPlatform, type AdsCampaignDto, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
@@ -188,11 +188,11 @@ export const EXPORT_COLUMNS = [
   // Last, so Meta's columns keep their places for anyone reading the file by position.
   { key: "platform", label: "Platform", width: 12 },
 ];
-const PLATFORM_LABEL: Record<AdBudgetPlatform, string> = { META: "Meta Ads", GOOGLE: "Google Ads" };
 
 /**
  * The export: one row per campaign day, numbers as numbers (ROAS to 2 places; empty where it has no divisor).
- * ponytail: built in memory; ~100 campaigns × 366 days is ~37k rows. Stream it if accounts get far bigger.
+ * ponytail: built in memory; ~100 campaigns × 366 days is ~37k rows per platform, ~74k with Meta and Google both.
+ * Stream it if accounts get far bigger.
  */
 export async function adsExportRows(scope: Scope, range: DateRange): Promise<Record<string, string | number | null>[]> {
   const rows = await prisma.adDay.findMany({
@@ -214,7 +214,7 @@ export async function adsExportRows(scope: Scope, range: DateRange): Promise<Rec
       purchaseValue: r.purchaseValue.toNumber(),
       roas: t.roas,
       costPerPurchase: t.costPerPurchase === null ? null : Number(t.costPerPurchase),
-      platform: PLATFORM_LABEL[r.platform],
+      platform: AD_PLATFORMS[r.platform].label,
     };
   });
 }

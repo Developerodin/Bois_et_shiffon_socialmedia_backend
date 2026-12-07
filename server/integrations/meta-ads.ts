@@ -6,7 +6,7 @@ import { prisma } from "@/server/db/prisma";
 import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
 import { metaAdAccounts, ProviderError, type MetaAdAccount } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
-import type { MetaAdAccountDto, MetaAdAccountsDto } from "@/shared";
+import { AD_PLATFORMS, type MetaAdAccountDto, type MetaAdAccountsDto } from "@/shared";
 
 /**
  * The Meta Ads account picker: which ad accounts a connected Meta Ads login can read, and choosing the one a brand's
@@ -16,7 +16,7 @@ import type { MetaAdAccountDto, MetaAdAccountsDto } from "@/shared";
 type Scope = { workspaceId: string; brandId: string; userId: string };
 
 /** How the Meta picker routes name it in their problem responses (adsProblem). */
-export const META_ADS_PICKER = { label: "Meta Ads", slug: "meta-ads" };
+export const META_ADS_PICKER = AD_PLATFORMS.META;
 
 const PICKS_PER_MIN = 10;
 const limit = (scope: Scope) => adsPickerLimit(`meta-ads:accounts:${scope.brandId}:${scope.userId}`, PICKS_PER_MIN, "Meta");

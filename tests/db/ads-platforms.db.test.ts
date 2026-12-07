@@ -121,18 +121,18 @@ describe("ads reads over both platforms", () => {
     expect((await adsCampaigns(scope(), range)).map((c) => c.accountId)).toEqual(["act_off", GOOGLE_ID, "act_1"]); // the Ads tab: everything
   });
 
-  it("liveAds: a source in ERROR gives its last good sync; none in ERROR gives nothing", async () => {
+  it("liveAds: the oldest last good sync of the live sources, whatever their status; none yet (first backfill) gives nothing; one in ERROR that never synced gives null", async () => {
     await source("META_ADS", "act_1", "2026-11-02");
     const g = await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-01");
     expect(await liveAds(scope())).toEqual({
       META: { externalIds: ["act_1"], syncedThrough: "2026-11-02", offCount: 0 },
       GOOGLE: { externalIds: [GOOGLE_ID], syncedThrough: "2026-11-01", offCount: 0 },
     });
-    await prisma.dataSource.update({ where: { id: g.id }, data: { status: "ERROR", lastResult: { at: "2026-11-05T03:00:00Z", okAt: "2026-11-02T03:00:00Z", reason: "reconnect", count: 0, error: "x" } } });
-    expect((await liveAds(scope())).GOOGLE.errorOkAt).toBe("2026-11-02T03:00:00Z");
-    await prisma.dataSource.update({ where: { id: g.id }, data: { lastResult: { at: "2026-11-05T03:00:00Z", okAt: null, reason: "reconnect", count: 0, error: "x" } } });
-    expect((await liveAds(scope())).GOOGLE.errorOkAt).toBeNull();
-    expect((await liveAds(scope())).META).not.toHaveProperty("errorOkAt");
+    await prisma.dataSource.update({ where: { id: g.id }, data: { lastResult: { at: "2026-11-05T03:00:00Z", okAt: "2026-11-02T03:00:00Z", reason: "rate_limited", count: 0, error: "x" } } });
+    expect((await liveAds(scope())).GOOGLE.oldestOkAt).toBe("2026-11-02T03:00:00Z"); // not in ERROR, still counted
+    await prisma.dataSource.update({ where: { id: g.id }, data: { status: "ERROR", lastResult: { at: "2026-11-05T03:00:00Z", okAt: null, reason: "reconnect", count: 0, error: "x" } } });
+    expect((await liveAds(scope())).GOOGLE.oldestOkAt).toBeNull();
+    expect((await liveAds(scope())).META).not.toHaveProperty("oldestOkAt");
   });
 
   it("shop revenue ÷ spend counts both platforms' live spend", async () => {

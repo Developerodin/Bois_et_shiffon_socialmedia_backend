@@ -3,7 +3,7 @@ import { tool } from "ai";
 import { z } from "zod";
 import { ProductPageQuery, productPageWhere, STOCK_UNKNOWN } from "@/server/catalog/products";
 import {
-  AD_BUDGET_PLATFORMS, isOverdue, OPEN_STATUSES, OVERDUE_STATUSES, parseRange, SCHEDULED_GRACE_MS, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type AdBudgetPlatform, type CatalogSync, type DateRange, type PostInsightDto,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, isOverdue, OPEN_STATUSES, purchasesShown, OVERDUE_STATUSES, parseRange, SCHEDULED_GRACE_MS, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type AdBudgetPlatform, type CatalogSync, type DateRange, type PostInsightDto,
 } from "@/shared";
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
@@ -24,7 +24,7 @@ import { prisma } from "@/server/db/prisma";
 import { latestAuditReports } from "@/server/services/audit-reports";
 import { CONTEXT_DOC_KINDS, listContextDocs } from "@/server/services/context-docs";
 import { cleanTitle } from "@/server/text";
-import { listAlerts } from "@/server/ads/alerts";
+import { LAG_DAYS, listAlerts } from "@/server/ads/alerts";
 
 export type ChatScope = { workspaceId: string; brandId: string; userId: string };
 
@@ -56,16 +56,14 @@ const ADS_NOTES = {
   attributionNote:
     "Meta keeps attributing purchases for 7 days and Google Ads for up to 30, so recent days can still grow (Google's for longer). Google Ads purchases are Purchase-category conversions only and can be fractional.",
 };
-const PLATFORM_NAME: Record<AdBudgetPlatform, string> = { META: "Meta Ads", GOOGLE: "Google Ads" };
-/** A platform whose source has been in ERROR this long (since its last good sync) is left out of the ads tools. */
+/** A platform with a live source whose last good sync is this old (whatever its status) is left out of the ads tools. */
 const STALL_MS = 3 * 86_400_000;
-const stalled = (l: LiveSources) => l.errorOkAt !== undefined && (l.errorOkAt === null || Date.now() - Date.parse(l.errorOkAt) > STALL_MS);
+const stalled = (l: LiveSources) => l.oldestOkAt !== undefined && (l.oldestOkAt === null || Date.now() - Date.parse(l.oldestOkAt) > STALL_MS);
 const OFF_NOTE = "Switched-off ad accounts are left out.";
 /** Recent ads alerts adsSummary lists: seen in the last 7 days (conversion kinds counted from their own day back). */
 const ALERT_DAYS = 7;
 const CHAT_ALERTS = 10;
-const ALERTS_NOTE =
-  "Alerts are checked once a day after each ad account's sync; ROAS and no-purchase alerts look at the day 3 days back for Meta Ads and 7 days back for Google Ads.";
+const ALERTS_NOTE = `Alerts are checked once a day after each ad account's sync; ROAS and no-purchase alerts look at the day ${LAG_DAYS.META} days back for Meta Ads and ${LAG_DAYS.GOOGLE} days back for Google Ads.`;
 const RATIO_WHY: Record<string, string> = {
   no_spend: "No ad spend in this period, so there is no ratio.",
   currencies: "The shop sold in several currencies in this period, so one ratio can't be given.",
@@ -183,7 +181,7 @@ export function chatTools(scope: ChatScope) {
     const notes: string[] = [];
     for (const p of AD_BUDGET_PLATFORMS) {
       if (!all[p].externalIds.length) continue;
-      if (stalled(all[p])) notes.push(`${PLATFORM_NAME[p]} has failed to sync for over 3 days (see Connections), so it is left out${all[p].syncedThrough ? `; it was synced through ${all[p].syncedThrough}` : ""}.`);
+      if (stalled(all[p])) notes.push(`${AD_PLATFORMS[p].label} has failed to sync for over 3 days (see Connections), so it is left out${all[p].syncedThrough ? `; it was synced through ${all[p].syncedThrough}` : ""}.`);
       else live[p] = all[p];
     }
     const syncedThrough = Object.fromEntries(Object.entries(live).map(([p, l]) => [p, l.syncedThrough])) as Partial<Record<AdBudgetPlatform, string | null>>;
@@ -632,7 +630,7 @@ export function chatTools(scope: ChatScope) {
           ...(rangeDays(range) <= 31 && {
             days: {
               columns: ["day", "platform", "currency", "spend", "impressions", "clicks", "purchases", "roas"],
-              rows: now.map((r) => [r.day, r.platform, r.currency, r.spend.toFixed(2), r.impressions, r.clicks, purchaseCount(r.purchases), roas(r)]),
+              rows: now.map((r) => [r.day, r.platform, r.currency, r.spend.toFixed(2), r.impressions, r.clicks, purchasesShown(purchaseCount(r.purchases)), roas(r)]),
             },
           }),
           // The alert text is adAlertText's: campaign names cleaned there. The prompt asks to mention the open ones.
@@ -671,7 +669,7 @@ export function chatTools(scope: ChatScope) {
           ...range,
           rankBy,
           columns: ["campaign", "platform", "account", "currency", "spend", "impressions", "clicks", "purchases", "roas", "costPerPurchase"],
-          rows: shown.map((c) => [cleanTitle(c.campaignName), c.platform, c.accountId, c.currency, c.spend, c.impressions, c.clicks, c.purchases, c.roas, c.costPerPurchase]),
+          rows: shown.map((c) => [cleanTitle(c.campaignName), c.platform, c.accountId, c.currency, c.spend, c.impressions, c.clicks, purchasesShown(c.purchases), c.roas, c.costPerPurchase]),
           ...(all.length > limit && { moreCampaigns: all.length - limit }),
           ...ADS_NOTES,
           ...(offCount > 0 && { offNote: OFF_NOTE }),
