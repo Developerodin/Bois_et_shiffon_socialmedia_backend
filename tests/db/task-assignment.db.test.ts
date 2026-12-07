@@ -259,6 +259,7 @@ describe("roles", () => {
     const dir = join(__dirname, "../../prisma/migrations");
     const sql = readFileSync(join(dir, readdirSync(dir).find((d) => d.endsWith("_task_owner_role"))!, "migration.sql"), "utf8");
     const merge = sql.slice(sql.indexOf("-- Commercial owner merges into Manager"));
+    // eslint-disable-next-line no-restricted-syntax -- the migration file's own statements, run as deploy runs them; no values in them
     for (const statement of merge.split(/;\s*\n/).map((x) => x.replace(/^--.*$/gm, "").trim()).filter(Boolean)) await prisma.$executeRawUnsafe(statement);
     expect((await prisma.brandMember.findFirstOrThrow({ where: { userId: merchant } })).roleId).toBe(role.manager);
     expect((await prisma.invitation.findUniqueOrThrow({ where: { id: invite.id } })).roleId).toBe(role.manager);

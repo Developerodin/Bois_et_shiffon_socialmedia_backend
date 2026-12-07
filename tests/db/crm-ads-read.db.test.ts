@@ -56,7 +56,9 @@ beforeAll(async () => {
   // A custom role using a built-in slug, in a workspace whose built-in manager is not seeded.
   ws.custom = (await prisma.workspace.create({ data: { name: "custom", slug: "w-crm-ads-custom" } })).id;
   await prisma.role.create({ data: { workspaceId: ws.custom, slug: "manager", name: "Manager", isSystem: false, scope: "PROJECT", permissions: ["brand.read"] } });
+  // eslint-disable-next-line no-restricted-syntax -- the migration file itself, run as deploy runs it; no values in it
   await prisma.$executeRawUnsafe(migration);
+  // eslint-disable-next-line no-restricted-syntax -- the migration file itself, run as deploy runs it; no values in it
   await prisma.$executeRawUnsafe(migration);
 });
 

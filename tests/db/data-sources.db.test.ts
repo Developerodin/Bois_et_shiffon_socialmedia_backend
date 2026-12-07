@@ -485,7 +485,9 @@ describe("GET data-sources", () => {
     const orders = await source("ds-a", "SHOPIFY_ORDERS");
     await enqueueSourceSync(search, "manual");
     await enqueueSourceSync(orders, "daily", { runAt: new Date(Date.now() + 60 * 60_000) }); // the sweep's slot, an hour out
-    let [s, o] = await get();
+    const both = await get();
+    let s = both[0];
+    const o = both[1];
     expect(s!.sync).toMatchObject({ state: "queued" });
     expect(o!.sync).toBeNull();
 
