@@ -650,16 +650,14 @@ Pure: no prisma import.
     live sources; `revenuePerAdSpend` uses the non-stalled platforms.
   - The web digest view does not render `google` yet: Task 9a/9b.
 
-## Resume here (2026-12-07, builder stopped on the coordinator's usage limit)
+## Resume here (updated 2026-12-07 evening, after the review fix pass)
 
-- Tasks 0–8 are done and committed (server `google-ads`, web `google-ads`). Nothing is half-finished.
-- **Next: Task 9a** (web Connections card, Google picker, per-platform `SyncedAt`, footnote, Platform column), then
-  9b (per-platform totals and budgets, drop `google_later` from `PacingDto` and the web, `git grep google_later`
-  empty in both repos; chat test fixtures still mention it nowhere), then 10 (docs).
-- Also for 9a/9b: `components/digest/digest-view.tsx` should render the ads section's `google` block (Meta Ads /
-  Google Ads), and the Ads tab can use `AdsSummaryDto.byPlatform` and `AdsCampaignDto.platform`.
-- The final local stack check (mock Google, fresh DB on 55432, web on a non-3100 port) has not been run yet.
-- Test DB used: `gads_t6` on 55432, dropped at the stop; create a fresh one.
+- Tasks 0–10 are done and committed, and the four-lens review's fix pass is in (see "Review fix pass" under Task 11).
+  Nothing is half-finished. Both branches are rebased onto local `main`.
+- **Next: Task 11's remaining steps** (merge server, `sync:shared`, merge web), only with the owner's OK. Neon
+  migrations and pushes need the owner's explicit yes.
+- Skipped on purpose: the digest's 3-day rule (the owner scoped it to the chat) and revoking at Google on
+  disconnect (the grant is shared with the login's other Google connections; the card says where to remove access).
 
 ### Task 8b: Owner answers on the open questions (2026-12-07)
 
@@ -686,6 +684,11 @@ Pure: no prisma import.
     - The footnote has one line per connected platform.
     - The campaign table gains a Platform column. No platform filter (roadmap B covers it).
 - **Tests:** web unit tests for picker states and the footnote; `check-shared`; tsc.
+- **Done, notes:** the card reads "configured" from the server (false while switched off). The Ads tab loads
+  connections once for both pickers (`AdPickers`) and shows a platform's picker only when it has a login or the brand
+  has no ad account at all. Google's picker has "Refresh list" (refresh=1, honoured after a minute) and drops an older
+  answer that lands after a newer one. `digest-view.tsx` renders the Google block and honours `hasMeta`. Labels and
+  slugs come from the shared `AD_PLATFORMS`. Stack-checked with the mock (screens in `backups/sma-google-ads/screens`).
 - **Done-check:** web tsc and tests green. A browser check on a local stack: local server and worker on a fresh
   `sma-testdb` database, `scripts/mock-google-ads.mjs` as `GOOGLE_ADS_API_BASE`, the egress guard on, a seeded
   far-future token. At 375 and 1280 px: pick, days fill, export, switch off → hidden. Never against 3100/3101 or
@@ -700,6 +703,9 @@ Pure: no prisma import.
   - Totals: the all-platform line, then per platform.
   - Google pacing renders like Meta's.
   - `google_later` is removed everywhere: this is its last use.
+- **Done, notes:** per-platform totals show under the combined ones only with two platforms (`platformSplit`).
+  `google_later` is gone from code in both repos (only older plans mention it). The Overview's ads tile sums every
+  ad kind (`adSourcesOf`). The budgets panel paces each platform with its own spend.
 - **Done-check:** server and web tsc and tests green. `git grep google_later` is empty in both repos. Browser check
   of budgets at 375 and 1280 px on the local stack.
 
@@ -713,6 +719,8 @@ Pure: no prisma import.
   - `docs/API_CONTRACTS.md`: the two routes and the DTO fields.
   - `docs/HANDOVER.md`: an entry covering the v26 sunset (November 2027), the quota budget (3 calls a day per
     account, 18 per backfill), the deploy order and the rollback.
+- **Done, notes:** all six files updated. The worst-case call counts and the daily rewrite cost live in
+  `server/data/google-ads-sync.ts`; the picker's budget in `server/integrations/google-ads.ts`.
 - **Done-check:** each doc names the same env vars and routes as the code.
 
 ### Task 11: Review, deploy, merge
@@ -720,6 +728,16 @@ Pure: no prisma import.
 - Four-lens pre-merge review by four separate agents, then the fix pass.
 - Merge server, then `sync:shared`, then web.
 - Neon migrations only with the owner's OK. Push only with the owner's explicit yes.
+- **Review fix pass (2026-12-07):**
+  - A sync whose source was switched off or saved again while it ran saves and queues nothing (`replaced`), and
+    `recordSync` never writes an OFF source. A daily run after a gap longer than its re-read queues the gap as a
+    backfill (any kind that reports its window).
+  - No Google alerts, and no Google alert notices in the bell, while switched off.
+  - The picker refuses a login with more than 20 direct accounts or 10 sub-managers, caches refusals for 2 minutes,
+    honours refresh after a minute, merges concurrent reads per instance, and has a daily budget of 500 Google calls
+    per brand.
+  - The chat leaves a platform out once any live account has gone 3 days without a good sync (`oldestOkAt`).
+  - `redirect: "error"` on Google calls; the connect callback's URL names the platform only.
 
 ## Deploy order
 
