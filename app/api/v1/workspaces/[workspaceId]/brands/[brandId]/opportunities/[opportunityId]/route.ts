@@ -21,7 +21,7 @@ export async function GET(request: Request, context: Params) {
       select: {
         id: true, title: true, summary: true, angle: true, channels: true, decision: true, reason: true, timing: true, sources: true, status: true,
         productIds: true, productReasons: true, createdAt: true, updatedAt: true, snoozedUntil: true, timingKind: true, windowStartsAt: true,
-        windowEndsAt: true, validUntil: true, timingWhy: true, evidenceAt: true, campaignId: true, statusAt: true,
+        windowEndsAt: true, validUntil: true, timingWhy: true, evidenceAt: true, statusAt: true,
         score: true,
         ...(decider ? { dismissReason: true, statusByUserId: true } : {}),
         items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },

@@ -865,9 +865,9 @@ enum OpportunityDecision {
 enum OpportunityStatus {
   NEW
   SHORTLISTED
-  DISMISSED // kept as history and as negative feedback; who, when and why in decidedById/decidedAt/dismissReason
+  DISMISSED // kept as history and as negative feedback; who, when and why in statusByUserId/statusAt/dismissReason
   PLANNED // turned into calendar slots (ContentItem.opportunityId names the posts)
-  SNOOZED // out of To review until snoozedUntil (a brand-local day start), then NEW again
+  SNOOZED // out of To review until snoozedUntil (09:00 brand time on the chosen day), then NEW again
   EXPIRED // time-sensitive and past validUntil: out of recommendations, kept in History
   NEEDS_REFRESH // evergreen whose evidence must be re-checked before it is recommended again
   ARCHIVED // put away by a person without a judgement on it; History
@@ -907,7 +907,7 @@ model Opportunity {
   // Every change, the sweep's too, is an AuditEvent (entityType "Opportunity", metadata { from, to, ... }).
   statusAt       DateTime?
   statusByUserId String?
-  snoozedUntil   DateTime? // SNOOZED: when it returns to To review (a brand-local day start); kept after it returns
+  snoozedUntil   DateTime? // SNOOZED: when it returns to To review (09:00 brand time on the chosen day, that day's start where 09:00 doesn't exist); kept after it returns
   dismissReason  String? // DISMISSED only, optional, one line, at most 300 characters
   // Timing. UNKNOWN: neither expires nor asks for a re-check. TIMELY: window, validUntil (the start of the brand-local
   // day after the last good day, validUntilFor) and why timing matters. EVERGREEN: re-checked after 90 days.
@@ -916,9 +916,9 @@ model Opportunity {
   windowEndsAt   DateTime?
   validUntil     DateTime?
   timingWhy      String?
-  // When Scout last found or checked the idea (scout.ts writes it on found-again).
+  // When Scout last found the idea: created, or found again while NEW (scout.ts); a person's "keep as is" on a
+  // NEEDS_REFRESH idea sets it too (idea-lifecycle.ts). Freshness, the recent/overlooked sorts and NEEDS_REFRESH read it.
   evidenceAt     DateTime              @default(now())
-  campaignId     String? // a plain id, like ContentItem.campaignId
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
@@ -927,7 +927,7 @@ model Opportunity {
 
   @@unique([brandId, dedupeKey])
   @@index([workspaceId, brandId, status, score])
-  @@index([workspaceId, brandId, status, createdAt])
+  @@index([workspaceId, brandId, status, evidenceAt])
   @@index([status, snoozedUntil])
   @@index([status, validUntil])
 }

@@ -1,5 +1,6 @@
--- Idea lifecycle columns. Additive: every existing idea keeps its status (NEW, SHORTLISTED, DISMISSED and PLANNED keep
--- their meaning); nothing expires or moves at migration or at the first sweep (see timingKind below).
+-- Idea lifecycle columns. Additive: every existing idea keeps its status at migration (NEW, SHORTLISTED, DISMISSED and
+-- PLANNED keep their meaning), and none expires (validUntil stays null). At the first daily sweep, a NEW idea marked
+-- EVERGREEN below whose evidenceAt is older than 90 days moves to NEEDS_REFRESH (shown in To review; owner accepted).
 CREATE TYPE "OpportunityTimingKind" AS ENUM ('TIMELY', 'EVERGREEN', 'UNKNOWN');
 
 ALTER TABLE "Opportunity"
@@ -12,14 +13,13 @@ ALTER TABLE "Opportunity"
   ADD COLUMN "windowEndsAt" TIMESTAMP(3),
   ADD COLUMN "validUntil" TIMESTAMP(3),
   ADD COLUMN "timingWhy" TEXT,
-  ADD COLUMN "evidenceAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  ADD COLUMN "campaignId" TEXT;
+  ADD COLUMN "evidenceAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
 
 -- evidenceAt: when Scout last found the idea: its run (agentRunId moves to the run that found it again), else when it
 -- was created. Not updatedAt: a person's status change moves that.
 UPDATE "Opportunity" o SET "evidenceAt" = COALESCE((SELECT r."createdAt" FROM "AgentRun" r WHERE r.id = o."agentRunId"), o."createdAt");
--- timingKind: EVERGREEN where the free-text timing says so, with the words of shared/idea-signals.ts EVERGREEN_WORDS
--- (keep the two lists the same); every other idea stays UNKNOWN. No date is parsed from the text, so validUntil stays
+-- timingKind: EVERGREEN where the free-text timing says so, with the words of shared/idea-signals.ts EVERGREEN_WORDS as of
+-- 2026-12-04 (a one-time backfill: a later change to that list doesn't change this); every other idea stays UNKNOWN. No date is parsed from the text, so validUntil stays
 -- null and no existing idea expires; an UNKNOWN idea never goes to NEEDS_REFRESH either.
 UPDATE "Opportunity" SET "timingKind" = 'EVERGREEN'
 WHERE lower("timing") LIKE ANY (ARRAY['%evergreen%', '%any time%', '%anytime%', '%toujours%', '%toute l''année%', '%all year%']);
@@ -33,7 +33,8 @@ FROM (
 ) a
 WHERE a."entityId" = o."id";
 
-CREATE INDEX "Opportunity_workspaceId_brandId_status_createdAt_idx" ON "Opportunity"("workspaceId", "brandId", "status", "createdAt");
+-- The list's recent and overlooked sorts (evidenceAt) per brand and status, as [..., status, score] serves best.
+CREATE INDEX "Opportunity_workspaceId_brandId_status_evidenceAt_idx" ON "Opportunity"("workspaceId", "brandId", "status", "evidenceAt");
 CREATE INDEX "Opportunity_status_snoozedUntil_idx" ON "Opportunity"("status", "snoozedUntil");
 CREATE INDEX "Opportunity_status_validUntil_idx" ON "Opportunity"("status", "validUntil");
 

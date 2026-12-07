@@ -1,7 +1,7 @@
 /**
  * The labels an idea card shows instead of a score: each one is a stored fact, with a "because" a person can check.
  * Pure (no Prisma), shared with the web. Plan: docs/superpowers/plans/2026-12-04-scout-ideas.md.
- * Timely, Campaign relevance and Underused theme arrive with the data they need (Phase 2 dates, campaignId, coverage).
+ * Timely, Campaign relevance and Underused theme arrive with the data they need (Phase 2 dates, a campaign link, coverage).
  */
 
 export type IdeaSignalKey = "product_fit" | "timely" | "evergreen" | "needs_verification" | "campaign" | "underused_theme";
@@ -12,7 +12,9 @@ export type IdeaProduct = { id: string; title: string; sku: string | null; image
 
 /**
  * Words Scout writes for "any time of year" in the brand languages it posts in. One test for the chip and the filter
- * (the SQL side ORs these as case-insensitive contains). Phase 2 replaces it with Opportunity.timingKind.
+ * (the SQL side ORs these as case-insensitive contains). The lifecycle migration set Opportunity.timingKind EVERGREEN
+ * once from these words (as of 2026-12-04); the chip and timing=evergreen still read the free text, until Scout writes
+ * timingKind itself (scout-smart) and they move to it.
  */
 export const EVERGREEN_WORDS = ["evergreen", "any time", "anytime", "toujours", "toute l'année", "all year"] as const;
 export const isEvergreenTiming = (timing: string | null | undefined) => !!timing && EVERGREEN_WORDS.some((w) => timing.toLowerCase().includes(w));

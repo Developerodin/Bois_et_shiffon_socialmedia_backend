@@ -83,8 +83,8 @@ function fromCursor(s: string): CursorKey | null {
 type Row = Pick<Opportunity, "score" | "createdAt" | "evidenceAt" | "id">;
 /**
  * Each sort: its order, the rows after a cursor in it, its cursor for a row, and what it adds to the list's where.
- * ponytail: recent and overlooked sort the brand's rows on evidenceAt with no index (best has the score index); add
- * ("workspaceId", "brandId", "evidenceAt") if a page passes 20 ms at a brand's idea count (plan, Phase 4).
+ * best reads the [workspaceId, brandId, status, score] index; recent and overlooked the [workspaceId, brandId, status,
+ * evidenceAt] one (per status: a tab of several statuses merges or sorts them, fine to tens of thousands a brand).
  */
 const SORTS: Record<IdeaSort, { order: Prisma.OpportunityOrderByWithRelationInput[]; after: (c: CursorKey) => Prisma.OpportunityWhereInput; key: (o: Row) => object; where?: Prisma.OpportunityWhereInput }> = {
   best: {

@@ -16,8 +16,9 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only. total counts
  *   every filter; facets (platforms, tabs, stale, ...) count none but the status set.
- * Indexes: none added. Every query starts from the brand (the [workspaceId, brandId, status, score] index) and tests
- * `channels &&` on that brand's rows; a GIN index on channels alone spans every brand and the planner wouldn't pick it.
+ * Indexes: every query starts from the brand ([workspaceId, brandId, status, score] for sort=best, [workspaceId,
+ * brandId, status, evidenceAt] for recent and overlooked) and tests `channels &&` on that brand's rows; a GIN index on
+ * channels alone spans every brand and the planner wouldn't pick it.
  * Measured (EXPLAIN ANALYZE, 100,000 ideas over 20 brands, 5,000 in the brand): a page under 1 ms, the facets 5 ms,
  * both from that index. ponytail: past ~50,000 ideas a brand, add a btree_gin index on ("brandId", channels).
  */
