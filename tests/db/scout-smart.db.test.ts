@@ -133,6 +133,14 @@ describe("The catalogue in the daily run (owner decision)", () => {
     const row = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Setting the oak table for twelve" } });
     expect(row).toMatchObject({ productIds: [oak], productReasons: { [oak]: "The table in the photo." }, workflowId: null });
   });
+
+  it("found again linking no product, an idea keeps the products it has", async () => {
+    const oak = (await prisma.product.findFirstOrThrow({ where: { brandId: brand, title: "Oak dining table" } })).id;
+    await run([idea("Setting the oak table for twelve", { summary: "again", products: [] })]);
+    expect(await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Setting the oak table for twelve" } })).toMatchObject({
+      summary: "again", productIds: [oak], productReasons: { [oak]: "The table in the photo." },
+    });
+  });
 });
 
 describe("The team's preferences", () => {

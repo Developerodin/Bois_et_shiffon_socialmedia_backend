@@ -219,8 +219,9 @@ export const scoutAgent: AgentDefinition = {
         timing: o.timing || null,
         sources: o.sources.filter((s) => safeHttpUrl(s.url)).slice(0, 6), // model/web output is untrusted
         agentRunId: ctx.runId,
-        productIds: linked.map(([id]) => id),
-        productReasons: Object.fromEntries(linked),
+        // A workflow's ideas take exactly the products it linked; the daily run, offered only a sample of the catalogue,
+        // leaves a found-again idea's links as they are when it links none (a person may have chosen them).
+        ...(wf || linked.length ? { productIds: linked.map(([id]) => id), productReasons: Object.fromEntries(linked) } : {}),
         ...(wf ? { workflowId: wf.id } : {}),
       };
       const timing = ideaTiming(o, today, timeZone);
