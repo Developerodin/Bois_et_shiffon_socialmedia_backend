@@ -3473,7 +3473,15 @@ Until EC2 is deployed:
       - drop the unread `DrawerData.workflow` and the `failedNow` alias;
       - add a "for tests" doc on `SlotsContext`.
     - Owner answered: an Analyst or SEO drawer that shows muted in Overview and red in the header stays as is; just reword the comment.
-  - **FIRST THING 12-08:** fix pass on the above, rerun the web tests, then merge (bug fix, so it goes first).
+  - **Fix pass DONE 12-07 at 17:37:** rebased onto web main a0603e8, new head `b14f85b` (4 commits: 28619c3, caf4845, 3303ede, b14f85b).
+    - Conflicts resolved onto `DEFAULT_ROLES`; the IST-midnight block restored byte-identical; commit messages reworded.
+    - Lows a and c–g done.
+    - Typecheck and lint clean; unit suite 168 files / 1620 passed.
+    - Backup of the old head on local branch `wfui-pre-rebase` (5a2b12d): delete it after the merge.
+  - **FIRST THING 12-08 (owner: test before merge):**
+    - Run the e2e on the test-DB stack (sma-testdb, ports 3930/3931), at 1440 and 390: the restored IST-midnight block, and the hydration block cold and warm, as owner and approver.
+    - Then a fast-forward merge into web main.
+    - Still open: Low (b), a test that `DraftSection.onSaved` calls `setOwnSave` (`content-panels.tsx:1652`), or a browser check of it. Review Lows 6 and 7 are unchanged.
   - The R3 red case is checked by unit test only.
 - [x] Cleanup:
   - finished worktrees and branches removed (Scout ×3, time-layout, settings-redesign);
