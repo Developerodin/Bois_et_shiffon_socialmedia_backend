@@ -3336,6 +3336,9 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
   - Invitations keeps Invite on the title line, shows its description in every state, and its rows switch at `@2xl/settings`.
   - Languages uses a `PageSection` heading. A 403 shows an `EmptyState` ("You can't see this business's languages").
   - Time keeps `@container/time` on a child of `SettingsTab`.
+    Its loading and couldn't-read states stay as they were, with no intro line.
+  - After a schedule save, the schedule is read again quietly, so the cache never holds the pre-save schedule.
+    Checked on the stack: without the reread, switching away and back showed "Channel defaults" first; with it, "Custom days".
   - Cache keys: `invitations`, `languages`, `roles-catalog`, `timezone-slots`, each `:<workspace>:<brand or ->`.
 - e2e: `e2e/support/port-guard.ts` (used by both time specs). `global-setup.ts` has a `readonly` role, signed in only when
   `E2E_ROLES` names it. New spec `e2e/settings-layout.spec.ts`.
@@ -3351,7 +3354,8 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
 
 **Checks** (throwaway stack: web 3900 / server 3901, DB `settings_1a_1207` on `sma-testdb:55432`, mock AI, egress guard):
 - web typecheck clean, eslint clean on the changed files, vitest 1596 / 1596 (164 files; main 1563 / 160).
-- e2e: `settings-layout`, `time-layout` and `time-scheduling` together, 27 / 27, none skipped.
+- e2e: `settings-layout`, `time-layout` and `time-scheduling` together, 27 / 27, none skipped, on the final tree.
+  - One earlier run lost the 1440 case to a Chromium crash ("GPU process launch failed"); the rerun passed.
   - In Git Bash, set `MSYS2_ENV_CONV_EXCL=E2E_TIME_BASE`. Otherwise `/api/...` turns into a Windows path.
   - The cache check fails as it should when the Invitations cache key is removed.
 - Screenshots in `backups/sma-settings/screens/`: BEFORE `before-<tab>-<w>x<h>.png` (44, retaken on today's main) and AFTER
