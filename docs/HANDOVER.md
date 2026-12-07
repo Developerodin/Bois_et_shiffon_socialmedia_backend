@@ -3461,7 +3461,19 @@ Until EC2 is deployed:
   - The owner decided (17:05) to clear the approval note when the person's own save moves the pin. Built at head `5a2b12d`.
     - It also clears after the person's own alt-text or picture save, since that save moves the pin too. Confirm with the owner during review.
     - Web tests pass: 1578.
-  - **FIRST THING 12-08:** run the four-lens review, fix, merge (it's a bug fix, so it goes first).
+  - **Four-lens review DONE 12-07 evening** (reports `backups/reviews-1207/p1-*.md`). Security and performance are clean. Not mergeable yet:
+    - HIGH: commit 1273ac2 deleted the e2e block "day presets just after local midnight east of UTC" (`e2e/phase6.spec.ts`, line 641 in 08d396b). Restore it unchanged.
+    - Merge conflicts with main in `e2e/global-setup.ts` and `e2e/README.md`. Resolve onto main's `DEFAULT_ROLES`: `ROLES = [owner, viewer, admin, readonly, approver]`, and the approver signs in by default only when `E2E_APPROVER_EMAIL` is set. Keep both README rows, plus one sentence that a named `approver` needs its values.
+    - Commit messages mention tests (1273ac2, 0f7c0bf, test-only bfce3b6). Squash bfce3b6 into 0f7c0bf and reword them (unpushed, so safe).
+    - Lows worth doing in the same pass:
+      - an own save should also disarm "Confirm: reject" and reset `dateChanged` (`release-panel.tsx:375`; move the comment at :370);
+      - add a test that `DraftSection.onSaved` calls `setOwnSave`;
+      - wrap `brand-switcher.tsx:52-61` `DialogTrigger` in `UntilHydrated`;
+      - hide `DateChangedDialog` while suspended;
+      - drop the unread `DrawerData.workflow` and the `failedNow` alias;
+      - add a "for tests" doc on `SlotsContext`.
+    - Open for the owner: an Analyst or SEO drawer shows a failure muted in Overview but red in the header (it did before too). Make the Overview red too? Recommended: no, reword the comment.
+  - **FIRST THING 12-08:** fix pass on the above, rerun the web tests, then merge (bug fix, so it goes first).
   - The R3 red case is checked by unit test only.
 - [x] Cleanup:
   - finished worktrees and branches removed (Scout ×3, time-layout, settings-redesign);
@@ -3486,7 +3498,7 @@ Until EC2 is deployed:
 - [ ] F7: browser push, LATER (keep its security and performance requirements).
 
 **Settings (Lane 2), still left:**
-- [ ] Browser check of Phase 1a on 3100 (the automated e2e passed 27/27).
+- [ ] Browser check of Phase 1a (the automated e2e passed 27/27). Run it on the test-DB stack (`sma-testdb`), not 3100 (Neon). Not done 12-07: there wasn't time to start that stack.
 - [ ] Phase 1b: Members, Project access and Connections on the frame (branch `settings-1b` from main).
 - [ ] Phase 2:
   - Resend with "Replaced";
@@ -3503,7 +3515,11 @@ Until EC2 is deployed:
 - [ ] Phase 6: consistency and tests.
 
 **Scout ideas list (Lane 3), still left:**
-- [ ] Four-lens review of the plan, then the owner's 17 questions.
+- [~] Four-lens review of the plan: maintainability, security and performance reports are in `backups/reviews-1207/scout-plan-*.md`; correctness was still running at the 17:40 stop (check whether its file exists; rerun if missing).
+  - Performance headlines: review mode must not refresh the whole list after each decision (`act` gets a `quiet` option, refresh once on leaving); measure the whole `sort=fit` route (not EXPLAIN on Docker), run `liveFitIds` in parallel and limit it to the tab's status; keep the 5 s transaction timeout and read `liveIds`/`productOk` before the bulk transaction. Owner Qs: refresh the page once on leaving review [rec. yes]; the bulk preview gets its own 30-a-minute limit [rec. yes].
+  - Maintainability headlines: Phase 0 and Q17 are out of date (jsdom and RTL are on main now, so Phase 0 shrinks to the IntersectionObserver stub); name `SegmentedRadios size="sm"` for Cards / Lines; update DESIGN_SYSTEM each phase; one helper on `ideasWhere` (no `ideasListWhere` copy); a shared `expiredWhere`; one tiered pagination loop; a container step in the drawer, not `max-sm:`; build Phases 1 and 2 in series; copy the `--unsaved-bar-h` pattern; rebase onto current `shared/`.
+  - New owner questions: N1 one branch per phase, 1→2→3→4→5 (rec. yes); N2 Playwright only for review mode (rec. yes); N3 `SegmentedRadios` (rec. yes). Plus the plan's 17 (Q17 is now moot).
+  - Then fold the findings into the plan and the owner answers it.
 - [ ] Phase 0: test tools.
 - [ ] Phase 1: load on scroll and Jump to top.
 - [ ] Phase 2: compact view and logo filter chips.
@@ -3517,7 +3533,28 @@ Until EC2 is deployed:
 - [x] Connect the Shopify orders API.
 - [x] Daily sync: Shopify orders, plus Meta and Google spend.
 - [~] Date range picker: on the performance tabs; campaign-wise spend and ROAS wait for A.
-- [ ] Four-lens review of the plan (first thing 12-08), then the owner's 10 questions.
+- [x] Four-lens review of the plan DONE 12-07 evening: `backups/reviews-1207/ads-plan-{correctness,security,performance,maintainability}.md`. The plan needs a revision before any build. Headlines:
+  - C would break EC2: old code reading a `GOOGLE_BUSINESS` data-source row on the shared Neon could stop every brand's daily sync. C goes behind an off-by-default switch, and its first row is written only after the deploy.
+  - A must mark campaigns REMOVED only after a complete read of the current ad account, from the after-run hook (never on a partial read or a backfill), and only on the daily run.
+  - Google Ads quota: there is no project-wide counter. The picker's 2,000 per brand plus an uncounted sync can use up Explorer's 2,880 a day. Add one shared counter with a reserve for the nightly syncs.
+  - E: use the last visit, not the first, for last click; bucket days by the ad account's day; raise `ORDER_NODE_COST`; compute on read instead of a stored `AttributedDay` copy.
+  - Meta reads in A, D and F go through `data/meta-ads.ts` (usage throttling), not `providers.ts` `call()`.
+  - The plan still lists the Google Ads connection as to-do (it's merged). It needs a branch and migration order with at most one migration branch open at a time, and a docs line per item.
+  - F: rolling product totals, not per-day rows. G: only draft new reviews, with their own hourly limit.
+  - New owner questions (recommended in brackets), on top of the plan's 10:
+    - Ads tab counts only the accounts connected now [yes];
+    - plain SVG chart [yes];
+    - "no purchases" alert only for sales campaigns, as its own change [yes];
+    - drill-down in the Overview peek [yes];
+    - stop live review reads after the first full sync [yes];
+    - Meta "ongoing" = switched on and not past its end [yes];
+    - attributed sales by the ad account's day [yes];
+    - shared Google Ads daily budget, picker cut to about 300 to 1,000 per brand [yes];
+    - F rolling 7- and 30-day totals, top 200 products [yes];
+    - landing source only from the capture start, said on screen [yes];
+    - AI drafts only for reviews after the sync is on [yes];
+    - a week's delay to hide a deleted review [yes].
+    - Read the security report for its questions too.
 - [ ] A: list ongoing campaigns per platform.
 - [ ] B: daily spend and detailed analytics views.
 - [ ] C: sync the Google Business Profile.
