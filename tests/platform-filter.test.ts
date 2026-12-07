@@ -1,7 +1,7 @@
 import { ContentChannel } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import { channelsWhere, matchesPlatforms, parsePlatformSelection, PLATFORM_MAP_ROWS } from "@/server/content/platform-filter";
-import { isPagedRequest, likeText, parseIdeasQuery } from "@/server/content/opportunity-list";
+import { isPagedRequest, parseIdeasQuery } from "@/server/content/opportunity-list";
 import { PLATFORM_KEYS, platformOfChannel } from "@/shared";
 
 describe("platforms", () => {
@@ -97,9 +97,5 @@ describe("ideas query", () => {
     expect(q(`cursor=${cursor({ o: "best" })}`)).toBe("cursor: invalid");
     expect(q(`sort=recent&cursor=${cursor({ o: "recent", s: 5 })}`)).toBe("cursor: invalid");
     expect(q(`cursor=${cursor({ o: "worst", s: 5 })}`)).toBe("cursor: invalid");
-  });
-  it("escapes LIKE's wildcards and its escape character", () => {
-    expect(likeText(String.raw`50%_a\b`)).toBe(String.raw`50\%\_a\\b`);
-    expect(likeText("plain")).toBe("plain");
   });
 });

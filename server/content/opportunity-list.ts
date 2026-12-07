@@ -1,5 +1,6 @@
 import { Prisma, type Opportunity, type OpportunityStatus } from "@prisma/client";
 import { z } from "zod";
+import { likeLiteral } from "@/server/catalog/products";
 import { channelsWhere, parsePlatformSelection, PLATFORM_MAP_ROWS, type PlatformSelection } from "@/server/content/platform-filter";
 import { heldWorkflowIds, ideasInWorkflow } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
@@ -80,7 +81,11 @@ function fromCursor(s: string): CursorKey | null {
 }
 
 type Row = Pick<Opportunity, "score" | "createdAt" | "evidenceAt" | "id">;
-/** Each sort: its order, the rows after a cursor in it, its cursor for a row, and what it adds to the list's where. */
+/**
+ * Each sort: its order, the rows after a cursor in it, its cursor for a row, and what it adds to the list's where.
+ * ponytail: recent and overlooked sort the brand's rows on evidenceAt with no index (best has the score index); add
+ * ("workspaceId", "brandId", "evidenceAt") if a page passes 20 ms at a brand's idea count (plan, Phase 4).
+ */
 const SORTS: Record<IdeaSort, { order: Prisma.OpportunityOrderByWithRelationInput[]; after: (c: CursorKey) => Prisma.OpportunityWhereInput; key: (o: Row) => object; where?: Prisma.OpportunityWhereInput }> = {
   best: {
     order: [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }],
@@ -160,9 +165,6 @@ const brandOnly = (s: Scope) => ({ workspaceId: s.workspaceId, brandId: s.brandI
 const DAY_MS = 86_400_000;
 const daysAgo = (now: Date, n: number) => new Date(now.getTime() - n * DAY_MS);
 
-/** Text for a parameterised LIKE: its wildcards and escape character (Postgres's default, backslash) taken literally. */
-export const likeText = (text: string) => text.replace(/[\\%_]/g, "\\$&");
-
 /** The channels a format stands for: every platform channel ending in it (post: Instagram, Facebook, Threads, ...). */
 const channelsOfFormats = (formats: readonly IdeaFormat[]) => PLATFORM_CHANNEL_LIST.filter((c) => formats.some((f) => c.endsWith(`_${f.toUpperCase()}`)));
 
@@ -172,14 +174,14 @@ const channelsOfFormats = (formats: readonly IdeaFormat[]) => PLATFORM_CHANNEL_L
  */
 function narrowWhere(n: Narrowing, now: Date, productOk: boolean): Prisma.OpportunityWhereInput[] {
   const out: Prisma.OpportunityWhereInput[] = [];
-  if (n.q) out.push({ title: { contains: likeText(n.q), mode: "insensitive" } });
+  if (n.q) out.push({ title: { contains: likeLiteral(n.q), mode: "insensitive" } });
   if (n.product) out.push(productOk ? { productIds: { has: n.product } } : { id: { in: [] } });
   if (n.format) out.push({ channels: { hasSome: channelsOfFormats(n.format) } });
   if (n.fresh === "new") out.push({ evidenceAt: { gte: daysAgo(now, IDEA_NEW_DAYS) } });
   if (n.fresh === "recent") out.push({ evidenceAt: { lt: daysAgo(now, IDEA_NEW_DAYS), gte: daysAgo(now, IDEA_STALE_DAYS) } });
   if (n.fresh === "stale") out.push({ evidenceAt: { lt: daysAgo(now, IDEA_STALE_DAYS) } });
   // The same words as the Evergreen chip (shared isEvergreenTiming), each a case-insensitive contains.
-  if (n.timing === "evergreen") out.push({ OR: EVERGREEN_WORDS.map((w) => ({ timing: { contains: likeText(w), mode: "insensitive" as const } })) });
+  if (n.timing === "evergreen") out.push({ OR: EVERGREEN_WORDS.map((w) => ({ timing: { contains: likeLiteral(w), mode: "insensitive" as const } })) });
   return out;
 }
 
