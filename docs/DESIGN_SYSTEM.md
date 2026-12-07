@@ -161,12 +161,17 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
 | Day chips | Seven `ToggleChip`s (`components/ui/toggle-chip.tsx`), Mon to Sun, `min-w-12`, wrapping (`components/settings/posting-slots.tsx`). The Creative tone chip: a native checkbox in a `rounded-2xl` label, `min-h-11`; ticked, `has-[:checked]:border-2 border-primary`, `bg-accent`, `text-primary-strong` and a `Check` icon. The same component as the Creative tone chips (`components/library/brand-look.tsx`): change it once |
 | `EmptyState` | Illustration-free: icon tile, title, one line on what goes here (`components/ui/empty-state.tsx`; root marked `data-slot="empty-state"`). `action` puts the one next step under the description when the page has no other place for it (Blog's topic field); when the page header already holds the action, the empty state doesn't repeat it and its line can point at it (Quotes: the header keeps New quote). `variant="card"` is a solid card instead of the dashed outline, for an empty pane beside other cards (the detail pane of `ListDetail`). `size="hero"` and `headingLevel="h1"` when it is the whole page; `eyebrow` adds a small line above the title; `hideIcon` drops the tile when the page shows its own artwork; `headingId` gives the heading an id for focus to land on |
 | `ListDetail` | A list card beside the open item (`components/ui/list-detail.tsx`; Quotes, Blog): `ListCard` (a `PageSection` whose `ListRow` rows run edge to edge; the open row is `bg-accent` and `aria-current`; `top` holds a small block above the rows, such as Blog's topic form), the item's own card, and a `variant="card"` `EmptyState` while nothing is open. Two panes (`18rem` list) from a `48rem` page column (`@3xl`), stacked below it; the split follows the column, not the window. `useListSelection` owns which item is open: `open(id)` scrolls to and focuses the item's heading only when it is out of sight, `open(id, "always")` when the control that held focus is gone, and `closed()` after a delete moves focus to the list heading, or the empty state's once nothing is left |
-| `DataTable` | Sortable columns, filter row |
+| `Table` | The admin and Performance table: a table where its own (unnamed) container has room, stacked cards where it hasn't (`components/admin/table.tsx`; moves to `components/ui/responsive-table.tsx` as `ResponsiveTable` in Settings redesign Phase 2) |
 | `OpportunityCard` | Score, rationale, product chip |
 | `ContentPreview` | IG caption truncation preview (125 chars) — mirrors `caption.py` UX |
 | `ApprovalBanner` | Version id, approver, blocking checks |
 | `IntegrationHealthPill` | Connected / degraded / error |
-| `LoadingSkeleton` | List and card placeholders |
+| `ListSkeleton` | List placeholder rows with `role="status"` and `aria-busy` (`components/settings/shared.tsx`): `label` (screen-reader text), `rows`, `rowClass` (each row's height, default `h-16`; pass the real rows' height so nothing jumps when they arrive) |
+| `PillTabs` | The one pill-tab strip (Settings, Performance, CRM; `components/ui/pill-tabs.tsx`): `tabs` (`key`, `label`), `current`, `onPick`, `idPrefix` (ids `<prefix>-tab-<key>`, `aria-controls` `<prefix>-panel-<key>`; the page renders the panel), `label`. Roving `tabIndex`, Arrow/Home/End; a key calls `onPick` and focuses the tab once `current` equals it (Settings holds the switch while unsaved work asks). On a narrow screen it scrolls sideways: the chosen tab is brought in by setting the strip's own `scrollLeft` (never `scrollIntoView`), and an edge fades (a `mask-image` gradient) only where more tabs lie past it, read from two 1 px sentinels by one `IntersectionObserver` |
+| `SettingsTab` | A Settings tab's root (`components/settings/settings-frame.tsx`): the `@container/settings` container, `flex min-w-0 flex-col gap-5`, optional `intro` (`max-w-prose text-sm text-muted-foreground`). Each tab renders its own, so `/connections` (which renders the Connections tab) needs nothing and nothing nests |
+| `LoadedSection` | A Settings card around one `useLoad` (`components/settings/shared.tsx`): `PageSection` props plus `state`, `onRetry`, `loadingLabel`, `loadingRows`, `rowClass`, `intro`, `empty`, `forbidden`, `children(data)`. Loading: the skeleton in the card. Ready: `children(data)` in the card (`className`, e.g. `pb-0` for an inset list, applies only then). Empty list, forbidden or failed: the card keeps its header and `intro`, and the `EmptyState` or `LoadError` sits below it (never a card in a card). `intro` shows in every state (the Invitations description). The section id and `<id>-h` exist in every state |
+| `useLoad` tab cache | `useLoad(fetcher, { cacheKey })` inside a `LoadCacheContext` (the Settings board provides one `Map` while it is mounted): a cached answer shows at once and the fetch runs as a quiet refresh (a failure keeps the data, a 403 still replaces it); every ready answer is cached. Keys name the load, workspace and business (`invitations:<w>:-`, `languages:<w>:<b>`), so a switch never shows another's data. Without a provider or a key, nothing changes |
+| `ConfirmDialog` | In-app confirm (`components/settings/shared.tsx`). `confirmVariant`: `"destructive"` (default, red) for a loss of access or data, `"default"` (ink) for a step that loses nothing (handing over ownership) |
 
 ---
 
@@ -220,6 +225,22 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
 | `< xl` (below 1280 px) | No docked sidebar: it opens in a sheet from the Menu button; Credits and Logs sit in the top bar's More menu; the assistant is a drawer |
 | `xl+` | Sidebar docked; business name in the breadcrumb; Credits and Logs in the top bar; assistant docked at `w-80` on pages that dock it |
 | `2xl+` | Docked assistant `w-96` |
+
+### Container queries
+
+Some layouts follow their own container's width, not the window's, because the window misleads there: with the sidebar
+and assistant docked (`xl`), a 1280 px window leaves a narrower page (Settings: 680 px) than a 1024 px one (976 px).
+
+| Container | Where | Steps used |
+|-----------|-------|------------|
+| `settings` | Each Settings tab's root (`SettingsTab`) | `@md/settings` (448 px): two-up fields and chips. `@xl/settings` (576): a connection row side by side. `@2xl/settings` (672): tables of up to 3 columns, rows such as an invitation's (email left, status and action right), inline forms in one row. `@3xl/settings` (768): tables of 4–5 columns (Members, Invitations; cards below). `@4xl/settings` (896): side-by-side panes |
+| `time` | Time & scheduling, the child of its `SettingsTab` (two names on one element don't combine) | `xl:@4xl/time:grid-cols-2`: the two cards side by side only when the tab is ≥ 896 px **and** the window is `xl` (assistant docked) |
+| `empty` | `AnalyticsEmpty` (`components/social/analytics/analytics-states.tsx`) | `@min-[44rem]/empty`: the aside beside the main text |
+
+Inside Settings, use **named literals only** (`@3xl/settings:block`), never an unnamed `@3xl:` or a window prefix
+(`sm:`, `md:`) for layout: an unnamed step reads the nearest unnamed container, which may be a component's own wrapper
+(the admin `Table` wraps itself in one). Dialogs are the exception: they render in a portal outside the tab, where only
+the window can drive layout. `tests/uiux-b3-settings.test.ts` checks the tabs moved onto the frame.
 
 Top-bar budget: at 390 px the Overview's row (Menu, Search, New, bell, Recent, More, assistant) is seven 44 px icons with 4 px gaps inside 358 px. Adding a top-bar tool means checking 390, 640, 1024 and 1280 again (`components/shell/top-bar.tsx`).
 
