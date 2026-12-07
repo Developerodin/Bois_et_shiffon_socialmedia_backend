@@ -3,6 +3,11 @@
 Written 2026-12-07 on branch `google-ads`. Plan only. Not yet reviewed: every phase below gets its own detailed plan
 and a four-lens review by four separate agents before work starts. Web + server only; no mobile.
 
+Platform field and endpoint names below (Meta `effective_status`, `promoted_object.product_set_id`, `customaudiences`;
+Google `campaign.primary_status`, `campaign.start_date` / `end_date`, `campaign_criterion`, `shopping_performance_view`;
+Shopify `customerJourneySummary`; the Business Profile Performance API) are from memory and **unverified**. Each
+phase's detailed plan checks them against the current docs first.
+
 Sizes: **S** about a day, **M** 2–4 days, **L** a week or more (one agent, including tests and review fixes).
 
 ## Already done

@@ -49,8 +49,8 @@ Verified:
 - Field names exist: `metrics.cost_micros`, `metrics.impressions`, `metrics.clicks`, `metrics.conversions`,
   `metrics.conversions_value`, `metrics.all_conversions`, `segments.date`, `segments.conversion_action_category`,
   `campaign.status`, `campaign.advertising_channel_type`.
-- `all_conversions` is a double and counts every conversion action. `conversions` counts only actions included in
-  the "Conversions" column.
+- `all_conversions` is a double and counts every conversion action, whatever `include_in_conversions_metric` says.
+  (That `conversions` then counts only the included actions is inferred, not read: see U1.)
 - Errors: `AuthenticationError.OAUTH_TOKEN_INVALID`, `GOOGLE_ACCOUNT_COOKIE_INVALID`;
   `AuthorizationError.USER_PERMISSION_DENIED` (manager access without `login-customer-id`), `CUSTOMER_NOT_ENABLED`
   (account cancelled or not set up), `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`; `QuotaError.RESOURCE_EXHAUSTED`;
@@ -70,6 +70,8 @@ Verified:
 - U6. Whether one searchStream counts as one "operation" for the Explorer daily cap.
 - U7. A conversion is reported on the day of the click (interaction date) and can arrive up to the action's
   conversion window later (30 days by default, up to 90).
+- U9. Whether a Test-level project may call `listAccessibleCustomers` for a login that has only production
+  accounts.
 - U8. Whether `https://www.googleapis.com/auth/adwords` is a sensitive scope that needs OAuth app verification. And
   whether our OAuth consent screen is in "Testing" (Google then expires refresh tokens after 7 days).
 
@@ -208,13 +210,19 @@ calls Google. The egress guard (`NODE_USE_ENV_PROXY=1 HTTP(S)_PROXY=http://127.0
     - Refuse when `adwords` wasn't granted ("Google didn't grant Google Ads access. Connect again and allow it.",
       no "400 " prefix, so the route shows it).
     - Userinfo for `sub` and email.
-    - Call `listAccessibleCustomers` once. Zero accounts → "This Google login has no Google Ads accounts." A Test
-      project refusing a production account is not checked here: listing works at any level.
+    - Call `listAccessibleCustomers` once. Zero accounts → "This Google login has no Google Ads accounts."
+      Unverified (U9): whether a Test-level project may call `listAccessibleCustomers` for a production login. If
+      it may not, the connect fails here with the not-approved code. Show "Google Ads isn't fully set up on this
+      server yet. Ask your administrator." rather than the provider text.
     - Return one `ConnectedAccount`.
   - **`refresh`:** `googleRefresh`.
-  - **Switch:** `providerConfig("GOOGLE_ADS")` returns null unless `GOOGLE_ADS_ENABLED === "true"` (and the Google
-    client keys exist). So `listProviders()` says `configured: false`, `startConnect` refuses, and the web hides the
-    button.
+  - **Switch:** a `googleAdsEnabled()` helper (`GOOGLE_ADS_ENABLED === "true"`) checked in `listProviders()`
+    (`configured: false`), `startConnect` (refuses), the two picker routes (404) and the sync runner (Task 6). The web
+    then hides the button.
+    - **Not in `providerConfig`.** A null config there makes `accessToken` treat every refresh as refused and call
+      `markReconnect`. `refreshExpiringTokens` runs daily on every Google token (they expire hourly), so turning the
+      switch off would mark every Google Ads connection "needs reconnect" within a day. Token refresh keeps working
+      while the switch is off.
   - **`accessToken`:** `GOOGLE_ADS` joins `GOOGLE` / `GOOGLE_BUSINESS` in the 5-minute refresh-ahead. Without it, a
     1-hour Google token would be "expiring within 3 days" on every call and refresh every time.
   - **`MANAGE_ONLY`** gets `GOOGLE_ADS`: only integrations.manage sees the login's email.
@@ -224,6 +232,7 @@ calls Google. The egress guard (`NODE_USE_ENV_PROXY=1 HTTP(S)_PROXY=http://127.0
   - The scope is refused when not granted.
   - Zero accounts refused.
   - The switch off → `configured: false` and `startConnect` throws.
+  - The switch off → `accessToken` still refreshes a `GOOGLE_ADS` token and doesn't mark it for reconnect.
   - `accessToken` doesn't refresh a `GOOGLE_ADS` token that expires in 50 minutes.
   - No token or URL in logged lines.
 - **Done-check:** with `GOOGLE_ADS_ENABLED` unset, GET connections/providers shows Google Ads not configured, and
@@ -318,7 +327,10 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
   - **GET `google-ads/accounts?connectionId=`** (`integrations.manage`): 404 when the switch is off. Loads the
     connection by id + brand + workspace + provider `GOOGLE_ADS` (another brand's id is a 404). Rate limit 10/min
     per brand and person (`hitRateLimit`). Returns `GoogleAdAccountsDto`. `ReconnectNeeded` → 409 "Google Ads access
-    expired. Reconnect it in Connections."
+    expired. Reconnect it in Connections." The not-approved code (`CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` /
+    `ACTION_NOT_PERMITTED`) is expected here first: the `customer_client` queries run against real accounts. It
+    becomes 503 "Google Ads isn't fully set up on this server yet. Ask your administrator.", logged once with the
+    code name. Other refusals → 502 "Google didn't answer. Try again in a minute."
   - **PUT `data-sources/google-ads`** (`integrations.manage`): body `{ connectionId, customerId }` (customer id
     `^\d{10}$`).
     - Re-reads the live list. The account must be in it.
@@ -386,8 +398,8 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
 - **What:**
   - **`liveAdSources(scope)`** in `sources.ts`: one query over `AD_SOURCE_KINDS`.
     - Returns per platform `{ externalIds, syncedThrough, offCount }`.
-    - Combined: `externalIds` as `{ platform, accountId }` pairs, `syncedThrough` = the minimum over every live ad
-      source (the same "least advanced decides" rule), `offCount`.
+    - Combined: `externalIds` as `{ platform, accountId }` pairs and `offCount`. There is no combined
+      `syncedThrough`: one platform stalling must not hold the other back (see Failure modes).
     - `liveSources(scope, kind)` stays for the other kinds.
   - **`ads-read.ts`:**
     - `totals()` groups by `platform, currency`.
@@ -395,7 +407,12 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
     - `adsDays` groups by `platform, currency, day` and takes `{ platform, accountId }` pairs.
     - `adsCampaigns` selects and groups by `platform` and returns it.
     - `adsExportRows` adds a "Platform" column (second, after Day).
-    - Purchases sum as `Decimal`, shown with up to 2 places (whole numbers stay whole).
+    - Purchases sum as `Decimal`, shown with up to 2 places (whole numbers stay whole). Decision 4 ripples here:
+      - `totalsOf(currency, spend, purchases, value)` takes `purchases` as a Decimal. `costPerPurchase` divides by
+        it, and null stays "purchases is zero".
+      - `adsDays`' `AdsDayRow.purchases` and `adsCampaigns`' raw SQL row become Decimal (the SQL `SUM` of a numeric
+        column). `Number(r.purchases)` goes.
+      - `adsExportRows` writes purchases as a number with up to 2 places.
     - Every query keeps `workspaceId` + `brandId` and filters `platform IN (…)`.
     - `shopRevenueOverSpend` uses spend from both platforms (Meta + Google): the blended ratio the owner asked for.
   - **`budgets.ts`:**
@@ -437,6 +454,12 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
   - **`adAlertText`:** "Meta" / "Google Ads" from `platform`. The OVER_PACE line names the platform. Account ids
     show as "Google Ads 123-456-7890" (hyphenated for people only).
   - **`AdAlertView`** gets `platform`.
+  - **Decision 4 ripples:**
+    - `AlertDayRow.purchases` becomes a Decimal.
+    - `evaluateAccount` adds purchases with `.plus`.
+    - `r.purchases === 0` / `> 0` become `.isZero()` / `.gt(0)`.
+    - `ROAS_MIN_PURCHASES_DAY` / `_BASE` compare with `.gte`.
+    - `values` write purchases with `toString()`. Old alert rows hold integers as strings, which still read fine.
 - **Tests:**
   - A Google account's SPEND_UP, ROAS_DOWN and NO_PURCHASES on fixture rows.
   - Meta and Google over pace in the same month → two alerts, two notices.
@@ -453,6 +476,12 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
     platforms), plus `byPlatform` for the email lines.
   - **Chat:**
     - `adSources` → `liveAdSources`.
+    - **Default range:** the 30 days ending at the latest per-platform `syncedThrough`. Each platform's rows are
+      read only up to its own `syncedThrough`, and the answer says how far each is synced. So a stalled Google
+      source never freezes Meta's numbers. A source in ERROR for more than 3 days is left out, with a note naming
+      it.
+    - **Decision 4 ripples:** `foldAds` sums purchases as Decimals. Rows print them with up to 2 places. The digest's
+      `purchases` field becomes a number with up to 2 places (`shared/digest.ts` doc).
     - `adsSummary`, `adCampaigns`, `adBudgets`, `revenuePerAdSpend` descriptions say "Meta and Google Ads".
     - Rows gain a `platform` column.
     - `NO_ADS`: "No ad account is connected or none has finished its first sync."
@@ -465,7 +494,7 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
 - **Tests:**
   - Chat tools with Meta-only, Google-only and both.
   - The gate (`ads.read`) unchanged.
-  - The default range uses the least advanced live ad source.
+  - The default range with Google stuck in ERROR still covers Meta's latest days.
   - Digest with Google only.
 - **Done-check:** a chat answer about "ads last month" lists both platforms separately and never adds currencies.
 
@@ -519,7 +548,8 @@ Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered c
 | Access token expires (1 h) | `accessToken` refreshes 5 min ahead (Task 3). A refresh network blip uses the old token; the next call retries. | Yes |
 | Refresh token revoked (person removed the app, changed password) or expired (consent screen in "Testing": 7 days, U8) | `googleRefresh` gets 400 `invalid_grant` → `markReconnect` → connection ERROR → sync `ReconnectNeeded` → source ERROR "needs reconnecting". Connections shows Reconnect. | Yes. "Testing" status is an owner setup question. |
 | Google answers 401 mid-sync | `reconnect` → `markReconnect`, nothing written for that window, no retry. | Yes |
-| Cloud project still at Test access, real account | `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` / `ACTION_NOT_PERMITTED` → `permission`, nothing written, logged as `project_not_approved` once per run. The tab shows the fixed permission text. The picker lists accounts (listing works at any level), so the problem shows at the first sync. | Partly: the person sees "permission" while the fix is ours. Upgrade: a `setup` reason in `DATA_SYNC_ERRORS` ("Google Ads isn't fully set up on this server yet"). |
+| Cloud project still at Test access, real account | Shows first in the picker (its `customer_client` queries hit real accounts): 503 "Google Ads isn't fully set up on this server yet." Possibly already at connect (U9). If access is lowered after a source exists, the sync gets the code → `permission`, nothing written, logged as `project_not_approved` once per run. | Partly: at sync time the person sees "permission" while the fix is ours. Upgrade: a `setup` reason in `DATA_SYNC_ERRORS`. |
+| A Google source stuck in ERROR (or still backfilling) while Meta is fine | `liveAdSources`' combined `syncedThrough` is the minimum, so the chat's default range would freeze for Meta too. So the chat's default range uses each platform's own `syncedThrough` and says per platform how far it is synced. Only budgets pacing keeps "least advanced account of that platform decides". A source in ERROR for more than 3 days is left out of the default range, with a note naming it. | Yes (Task 9) |
 | Explorer daily cap reached (2,880 operations for all brands) | 429 `RESOURCE_EXHAUSTED` → `rate_limited`. Kept windows are written. The next daily run picks up the rest. | Yes, per run. The cap itself is a Ceiling item. |
 | Burst rate limit | Same as above. The job's partial follow-ups (FOLLOW_UPS) retry after a minute. | Yes |
 | Partial day data (today, yesterday still moving) | Daily windows end yesterday in the account zone. The last 30 days are re-read and replaced every day, so late conversions and invalid-click credits land. | Yes, to 30 days. Older corrections are missed (Ceiling). |
