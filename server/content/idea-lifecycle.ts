@@ -1,76 +1,79 @@
-import { Prisma, type OpportunityStatus } from "@prisma/client";
+import { Prisma, type OpportunityStatus, type OpportunityTimingKind } from "@prisma/client";
 import { z } from "zod";
 import { brandZone } from "@/server/brand-zone";
-import { dayStart, wallTime, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
-import { heldWorkflowIds, ideasInWorkflow } from "@/server/content/workflow-ideas";
+import { DAY_MS, dayStart, wallTime, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
+import { heldWorkflowIds, liveIdea } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
+import {
+  IDEA_ACTION_TARGET, IDEA_BULK_MAX, IDEA_PLANNABLE, IDEA_REASON_MAX, IDEA_REVIVES, IDEA_SNOOZE_MAX_DAYS, IDEA_SNOOZE_PRESET_DAYS,
+  IDEA_SNOOZE_PRESETS, IDEA_STATUSES, ideaActionAllowed, type IdeaActionKey, type IdeaBulkResult, type IdeaRowView, type IdeaStatus,
+} from "@/shared";
 
 /**
- * An idea's lifecycle: a person's decisions on it, and the sweep that moves it on its own. A person's change locks the
- * rows (FOR UPDATE), repeats the full predicate in the write, stamps statusAt/statusByUserId and writes one AuditEvent
- * per idea with its `from`, all in one transaction. Nothing deletes an idea. Transitions:
+ * An idea's lifecycle: a person's decisions on it, and the sweep that moves it on its own. The rules a person's action
+ * follows are pure and shared with the web (shared/ideas.ts: IDEA_ACTION_TARGET, IDEA_ACTION_FROM, IDEA_REVIVES,
+ * ideaActionAllowed); this module applies them. A person's change locks the rows (FOR UPDATE), repeats the full
+ * predicate in the write, stamps statusAt/statusByUserId and writes one AuditEvent per idea with its `from`, all in one
+ * transaction. Nothing deletes an idea. Transitions:
  *
  *   person   NEW|SNOOZED|NEEDS_REFRESH|DISMISSED|ARCHIVED → SHORTLISTED   (shortlist)
  *   person   SHORTLISTED|SNOOZED|NEEDS_REFRESH|DISMISSED|ARCHIVED → NEW   (restore; from NEEDS_REFRESH "keep as is": evidenceAt = now)
- *   person   NEW|SHORTLISTED|NEEDS_REFRESH|SNOOZED → SNOOZED              (snooze; again moves the date)
+ *   person   NEW|SHORTLISTED|NEEDS_REFRESH|SNOOZED → SNOOZED              (snooze, IDEA_EXPIRABLE; again moves the date)
  *   person   any but PLANNED → DISMISSED (reason?) | ARCHIVED              (EXPIRED only goes these two ways)
- *   person   an idea a workflow holds, or PLANNED: refused for every action
+ *   person   PLANNED, or NEW|SHORTLISTED a running workflow holds: refused for every action
+ *   person   shortlist|restore|snooze once validUntil has passed: refused
  *   sweep    NEW|SHORTLISTED|SNOOZED with validUntil passed → EXPIRED   (only ideas with a validUntil; PLANNED never)
  *   sweep    SNOOZED with snoozedUntil passed → NEW                     (the lists read it as To review before that)
  *   sweep    NEW, EVERGREEN, evidenceAt older than REFRESH_AFTER_DAYS → NEEDS_REFRESH (UNKNOWN timing never)
- *   Planner  NEW|SHORTLISTED → PLANNED (planner.ts)
+ *   Planner  NEW|SHORTLISTED in their window → PLANNED (planner.ts)
  *   workflow PLANNED → SHORTLISTED when a cancelled workflow leaves it no live post (workflow-ideas.ts reopenIdeas)
- *   Scout    refreshes only NEW ideas on found-again (scout.ts); a DISMISSED one is never rewritten or resurfaced
+ *   Scout    refreshes only NEW ideas on found-again, evidenceAt = now (scout.ts); a DISMISSED one is never rewritten or resurfaced
  */
 
 type Scope = { workspaceId: string; brandId: string };
 
-/** The most ideas one bulk request changes (all or none). */
-export const BULK_MAX = 100;
+/** IDEA_STATUSES (shared, no Prisma) and the database's enums are the same sets: a value added to one side only fails here. */
+type Same<A, B> = [Exclude<A, B>, Exclude<B, A>] extends [never, never] ? true : false;
+type Assert<T extends true> = T;
+export type IdeaStatusesMatchPrisma = Assert<Same<IdeaStatus, OpportunityStatus>>;
+export type IdeaTimingKindsMatchPrisma = Assert<Same<IdeaRowView["timingKind"], OpportunityTimingKind>>;
+
 /** An evergreen idea whose evidence is older than this asks for a re-check (NEEDS_REFRESH). */
 export const REFRESH_AFTER_DAYS = 90;
-/** The furthest a snooze may go. */
-export const SNOOZE_MAX_DAYS = 180;
 /** A snooze ends at this brand-local time on its day. */
 const SNOOZE_WAKE = "09:00";
-const DAY_MS = 86_400_000;
 
-const reasonText = z.preprocess((v) => (typeof v === "string" ? v.replace(/\p{Cc}+/gu, " ").trim() : v), z.string().max(300));
+// Control, format (zero-width, bidi), line and paragraph separator characters become spaces: shown on one line, and
+// read by Scout as negative feedback.
+const reasonText = z.preprocess((v) => (typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() : v), z.string().max(IDEA_REASON_MAX));
+// The status the caller last saw (the web's Undo sends the `from` the bulk answer named): an idea this request would
+// change that is in another status now is a 409 naming it, nothing changed. An idea already in the action's target
+// counts as done whatever `expect` says, so a retried Undo is still a no-op.
+const expected = { expect: z.enum(IDEA_STATUSES).optional() };
 
 export const IdeaAction = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("shortlist") }),
-  z.object({ action: z.literal("restore") }),
-  z.object({ action: z.literal("archive") }),
-  // Control characters and newlines become spaces: shown on one line, and read by Scout as negative feedback.
-  z.object({ action: z.literal("dismiss"), reason: reasonText.optional() }),
-  // tomorrow / next_week (7 days) / a brand-local day "YYYY-MM-DD": back in To review at 09:00 brand time that day.
-  z.object({ action: z.literal("snooze"), until: z.union([z.literal("tomorrow"), z.literal("next_week"), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]) }),
+  z.object({ action: z.literal("shortlist"), ...expected }),
+  z.object({ action: z.literal("restore"), ...expected }),
+  z.object({ action: z.literal("archive"), ...expected }),
+  z.object({ action: z.literal("dismiss"), reason: reasonText.optional(), ...expected }),
+  // tomorrow / next_week / a brand-local day "YYYY-MM-DD": back in To review at 09:00 brand time that day.
+  z.object({ action: z.literal("snooze"), until: z.union([z.enum(IDEA_SNOOZE_PRESETS), z.string().regex(/^\d{4}-\d{2}-\d{2}$/)]), ...expected }),
 ]);
 export type IdeaAction = z.infer<typeof IdeaAction>;
-
-const TARGET = { shortlist: "SHORTLISTED", restore: "NEW", dismiss: "DISMISSED", snooze: "SNOOZED", archive: "ARCHIVED" } as const satisfies Record<IdeaAction["action"], OpportunityStatus>;
-const FROM: Record<IdeaAction["action"], OpportunityStatus[]> = {
-  shortlist: ["NEW", "SNOOZED", "NEEDS_REFRESH", "DISMISSED", "ARCHIVED"],
-  restore: ["SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "DISMISSED", "ARCHIVED"],
-  snooze: ["NEW", "SHORTLISTED", "NEEDS_REFRESH", "SNOOZED"],
-  dismiss: ["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "EXPIRED", "ARCHIVED"],
-  archive: ["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "EXPIRED", "DISMISSED"],
-};
-/** Actions that put an idea back in play: refused once its window has passed. */
-const REVIVES = new Set<IdeaAction["action"]>(["shortlist", "restore", "snooze"]);
+export type IdeaActionsMatchShared = Assert<Same<IdeaAction["action"], IdeaActionKey>>;
 
 /** changed: each idea this request moved, with the status it had before (the web's Undo restores it); none on a retry. */
-export type ActionResult = { ok: true; changed: { id: string; from: OpportunityStatus }[] } | { ok: false; status: 404 | 409 | 422; detail: string; ids?: string[] };
+export type ActionResult = IdeaBulkResult | { ok: false; status: 404 | 409 | 422; detail: string; ids?: string[] };
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
 /** The instant a snooze ends (09:00 brand time on the chosen day, the day's start if 09:00 doesn't exist), or why not. */
 export function snoozeEnd(until: string, now: Date, timeZone: string): Date | string {
   const today = wallTime(now, timeZone).slice(0, 10);
-  const day = until === "tomorrow" ? addDays(today, 1) : until === "next_week" ? addDays(today, 7) : until;
+  const day = until in IDEA_SNOOZE_PRESET_DAYS ? addDays(today, IDEA_SNOOZE_PRESET_DAYS[until as keyof typeof IDEA_SNOOZE_PRESET_DAYS]) : until;
   if (Number.isNaN(Date.parse(`${day}T00:00:00Z`)) || addDays(day, 0) !== day) return "until: not a date";
   if (day <= today) return "until: a day after today";
-  if (day > addDays(today, SNOOZE_MAX_DAYS)) return `until: at most ${SNOOZE_MAX_DAYS} days ahead`;
+  if (day > addDays(today, IDEA_SNOOZE_MAX_DAYS)) return `until: at most ${IDEA_SNOOZE_MAX_DAYS} days ahead`;
   try {
     return zonedInstant(`${day}T${SNOOZE_WAKE}`, timeZone);
   } catch (e) {
@@ -82,27 +85,35 @@ export function snoozeEnd(until: string, now: Date, timeZone: string): Date | st
 /** validUntil for an idea good through a brand-local day: the end of that day (the next brand-local midnight). */
 export const validUntilFor = (lastDay: string, timeZone: string) => dayStart(addDays(lastDay, 1), timeZone);
 
-const blocked = (r: { status: OpportunityStatus; validUntil: Date | null }, a: IdeaAction["action"], now: Date) =>
-  !FROM[a].includes(r.status) || (REVIVES.has(a) && r.validUntil !== null && r.validUntil <= now);
+const isPlannable = (s: OpportunityStatus) => (IDEA_PLANNABLE as readonly OpportunityStatus[]).includes(s);
+const revives = (a: IdeaActionKey) => (IDEA_REVIVES as readonly IdeaActionKey[]).includes(a);
 
 class Conflict extends Error {}
 
 /**
  * One action on one or more of the brand's ideas, all or none. An id that isn't this brand's (missing, or another
  * brand's or workspace's: the same answer) is a 404 naming them; an idea the action can't take (planned, held by a
- * workflow, expired for a revive) a 409 naming them; nothing changes either way. An idea already in the target status
- * counts as done without a write (a retried request changes nothing), except a snooze, which moves the date.
+ * workflow, expired for a revive, or not in the `expect`ed status) a 409 naming them; nothing changes either way. An
+ * idea already in the target status counts as done without a write (a retried request changes nothing), except a
+ * snooze, which moves the date.
  */
 export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds: string[], act: IdeaAction, now = new Date()): Promise<ActionResult> {
   const ids = [...new Set(rawIds)];
-  if (!ids.length || ids.length > BULK_MAX) return { ok: false, status: 422, detail: `ids: 1 to ${BULK_MAX}` };
-  const to = TARGET[act.action];
+  if (!ids.length || ids.length > IDEA_BULK_MAX) return { ok: false, status: 422, detail: `ids: 1 to ${IDEA_BULK_MAX}` };
+  const to = IDEA_ACTION_TARGET[act.action];
   let snoozedUntil: Date | null = null;
   if (act.action === "snooze") {
     const end = snoozeEnd(act.until, now, (await brandZone(scope)).timeZone);
     if (typeof end === "string") return { ok: false, status: 422, detail: end };
     snoozedUntil = end;
   }
+  // The brand's holding workflows, read before the transaction: a read on the global client inside it would take a
+  // second connection while this one holds the rows locked. ponytail: a hold that starts after this read (Scout taking
+  // a NEW idea it found again for a workflow) isn't seen; the person's decision wins, as it would a moment earlier.
+  const holding = await heldWorkflowIds(scope);
+  const holds = new Set(holding);
+  // ideasInWorkflow's sense: only a NEW or SHORTLISTED idea naming a holding workflow is held.
+  const isHeld = (r: { status: OpportunityStatus; workflowId: string | null }) => !!r.workflowId && holds.has(r.workflowId) && isPlannable(r.status);
   try {
     return await prisma.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<{ id: string; status: OpportunityStatus; validUntil: Date | null; workflowId: string | null }[]>`
@@ -110,25 +121,26 @@ export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds:
         WHERE id = ANY(${ids}::text[]) AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
         FOR UPDATE`;
       if (rows.length !== ids.length) return { ok: false, status: 404, detail: "Not found", ids: ids.filter((id) => !rows.some((r) => r.id === id)) } as const;
-      const held = await ideasInWorkflow(scope, rows);
-      const refused = rows.filter((r) => r.status !== to && (held.has(r.id) || blocked(r, act.action, now)));
-      if (refused.length) return { ok: false, status: 409, detail: "Planned, waiting in a workflow, or past its window", ids: refused.map((r) => r.id) } as const;
       const change = rows.filter((r) => r.status !== to || act.action === "snooze");
+      const moved = act.expect ? change.filter((r) => r.status !== act.expect) : [];
+      if (moved.length) return { ok: false, status: 409, detail: "Changed since you saw it", ids: moved.map((r) => r.id) } as const;
+      const refused = change.filter((r) => !ideaActionAllowed({ status: r.status, validUntil: r.validUntil, inWorkflow: isHeld(r) }, act.action, now));
+      if (refused.length) return { ok: false, status: 409, detail: "Planned, waiting in a workflow, or past its window", ids: refused.map((r) => r.id) } as const;
       if (!change.length) return { ok: true, changed: [] } as const;
-      const holding = await heldWorkflowIds(scope);
       const data: Prisma.OpportunityUpdateManyMutationInput = {
         status: to, statusAt: now, statusByUserId: scope.userId, snoozedUntil,
         dismissReason: act.action === "dismiss" ? act.reason || null : null,
       };
-      // The full predicate again, per status read, never only the ids: scope, from-status, no workflow hold, the window
-      // for a revive. Rows are locked, so a short count means a hold appeared meanwhile: all of it rolls back.
+      // The full predicate again, per status read, never only the ids: scope, from-status (the expected one), no
+      // workflow hold for a NEW or SHORTLISTED idea, the window for a revive. Rows are locked, so a short count means a
+      // hold appeared meanwhile: all of it rolls back.
       for (const from of new Set(change.map((r) => r.status))) {
         const these = change.filter((r) => r.status === from).map((r) => r.id);
-        const where: Prisma.OpportunityWhereInput = {
-          id: { in: these }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: from,
-          OR: [{ workflowId: null }, { workflowId: { notIn: holding } }],
-          ...(REVIVES.has(act.action) ? { AND: [{ OR: [{ validUntil: null }, { validUntil: { gt: now } }] }] } : {}),
-        };
+        const and: Prisma.OpportunityWhereInput[] = [];
+        if (act.expect) and.push({ status: act.expect });
+        if (isPlannable(from)) and.push({ OR: [{ workflowId: null }, { workflowId: { notIn: holding } }] });
+        if (revives(act.action)) and.push(liveIdea(now));
+        const where: Prisma.OpportunityWhereInput = { id: { in: these }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: from, AND: and };
         // "Keep as is" on an idea asking for a re-check: the person vouches for its evidence.
         const vouch = from === "NEEDS_REFRESH" && (to === "NEW" || to === "SHORTLISTED") ? { evidenceAt: now } : {};
         const { count } = await tx.opportunity.updateMany({ where, data: { ...data, ...vouch } });

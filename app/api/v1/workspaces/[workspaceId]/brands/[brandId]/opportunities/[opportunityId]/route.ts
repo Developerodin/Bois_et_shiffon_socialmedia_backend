@@ -40,8 +40,9 @@ const LEGACY_ACTION = { NEW: "restore", SHORTLISTED: "shortlist", DISMISSED: "di
 
 /**
  * Change one idea: `{ action: "shortlist" | "restore" | "archive" | "dismiss" (reason?) | "snooze" (until: tomorrow |
- * next_week | YYYY-MM-DD) }`, or the legacy `{ status }` (server/content/idea-lifecycle.ts). Missing, another brand's
- * or (legacy body) refused: 404 "Not found or already planned", as before; with an action, a refusal is a 409.
+ * next_week | YYYY-MM-DD), expect? }`, or the legacy `{ status }` (server/content/idea-lifecycle.ts). expect: the status
+ * the caller last saw; a change from another one is a 409. Missing, another brand's or (legacy body) refused: 404 "Not
+ * found or already planned", as before; with an action, a refusal is a 409.
  */
 export async function PATCH(request: Request, context: Params) {
   try {

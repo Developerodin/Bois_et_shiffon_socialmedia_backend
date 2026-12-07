@@ -69,6 +69,48 @@ export type IdeaFacets = {
 export type IdeasPage<T> = { opportunities: T[]; nextCursor: string | null; total?: number; facets?: IdeaFacets };
 
 /**
+ * A person's actions on ideas (PATCH opportunities/:id `{ action }`, POST opportunities/bulk): the status each moves
+ * an idea to, and the statuses it may move one from. PLANNED is never a from-status; an idea a running workflow holds
+ * (inWorkflow) takes no action. server/content/idea-lifecycle.ts applies them; its header has the whole table.
+ */
+export const IDEA_ACTIONS = ["shortlist", "restore", "dismiss", "snooze", "archive"] as const;
+export type IdeaActionKey = (typeof IDEA_ACTIONS)[number];
+export const IDEA_ACTION_TARGET = { shortlist: "SHORTLISTED", restore: "NEW", dismiss: "DISMISSED", snooze: "SNOOZED", archive: "ARCHIVED" } as const satisfies Record<IdeaActionKey, IdeaStatus>;
+export const IDEA_ACTION_FROM: Record<IdeaActionKey, readonly IdeaStatus[]> = {
+  shortlist: ["NEW", "SNOOZED", "NEEDS_REFRESH", "DISMISSED", "ARCHIVED"],
+  restore: ["SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "DISMISSED", "ARCHIVED"],
+  snooze: IDEA_EXPIRABLE,
+  dismiss: ["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "EXPIRED", "ARCHIVED"],
+  archive: ["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH", "EXPIRED", "DISMISSED"],
+};
+/** Actions that put an idea back in play: refused once its window (validUntil) has passed. */
+export const IDEA_REVIVES = ["shortlist", "restore", "snooze"] as const satisfies readonly IdeaActionKey[];
+/** The furthest a snooze may go, in brand-local days from today. */
+export const IDEA_SNOOZE_MAX_DAYS = 180;
+/** snooze `until`: one of these, or a brand-local day "YYYY-MM-DD"; each ends at 09:00 brand time that day. */
+export const IDEA_SNOOZE_PRESETS = ["tomorrow", "next_week"] as const;
+export type IdeaSnoozePreset = (typeof IDEA_SNOOZE_PRESETS)[number];
+export const IDEA_SNOOZE_PRESET_DAYS: Record<IdeaSnoozePreset, number> = { tomorrow: 1, next_week: 7 };
+/** The most ideas one bulk request changes (all or none). */
+export const IDEA_BULK_MAX = 100;
+/** A dismissal reason's most characters (one line: control and line-break characters become spaces). */
+export const IDEA_REASON_MAX = 300;
+
+/**
+ * Whether an action may take this idea now: its status is one the action moves from, no running workflow holds it,
+ * and a revive needs its window still open. An idea already in the action's target counts as done (no change) on the
+ * server, except a snooze, which moves the date; this answers for a change. Dates as Date or ISO strings (web rows).
+ */
+export function ideaActionAllowed(row: { status: IdeaStatus; validUntil: Date | string | null; inWorkflow?: boolean }, action: IdeaActionKey, now: Date): boolean {
+  if (row.inWorkflow || !IDEA_ACTION_FROM[action].includes(row.status)) return false;
+  if (!(IDEA_REVIVES as readonly IdeaActionKey[]).includes(action) || row.validUntil === null) return true;
+  return new Date(row.validUntil).getTime() > now.getTime();
+}
+
+/** The bulk route's answer: each idea it moved, with its status before (the web's Undo sends it back as `expect`). */
+export type IdeaBulkResult = { ok: true; changed: { id: string; from: IdeaStatus }[] };
+
+/**
  * An idea row as GET opportunities returns it (JSON: dates as ISO strings). dismissReason and statusByUserId only for
  * a caller with content.create. postIds only for PLANNED ideas.
  */
