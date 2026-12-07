@@ -254,6 +254,16 @@ export type MetaAdAccountsDto = { accounts: MetaAdAccountDto[]; connectionAccoun
 /** PUT data-sources/meta-ads */
 export type ChooseMetaAdAccountBody = { connectionId: string };
 
+/**
+ * GET google-ads/accounts?connectionId[&refresh=1] (integrations.manage): the enabled ad accounts the Google login can
+ * read (cached 10 minutes). `viaManager`: the manager account it is reached through (null: the login is a user of it).
+ * `testAccount`: a Google Ads test account (only choosable outside production).
+ */
+export type GoogleAdAccountDto = { id: string; name: string; currency: string; timeZone: string; viaManager: string | null; testAccount: boolean };
+export type GoogleAdAccountsDto = { accounts: GoogleAdAccountDto[] };
+/** PUT data-sources/google-ads: `customerId` the account's 10 digits, from the list. */
+export type ChooseGoogleAdAccountBody = { connectionId: string; customerId: string };
+
 /** Ads totals in one currency (never summed across currencies). Money as decimal strings, 2 places. */
 export type AdsTotals = {
   currency: string;

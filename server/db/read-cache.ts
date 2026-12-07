@@ -24,4 +24,6 @@ export const readKey = {
   inbox: (brandId: string) => `read:inbox:${brandId}`,
   googleReviews: (brandId: string) => `read:google-reviews:${brandId}`,
   googlePosts: (brandId: string) => `read:google-posts:${brandId}`,
+  /** The Google Ads accounts one Google login can read (server/integrations/google-ads.ts) */
+  googleAdsAccounts: (connectionId: string) => `read:google-ads-accounts:${connectionId}`,
 };

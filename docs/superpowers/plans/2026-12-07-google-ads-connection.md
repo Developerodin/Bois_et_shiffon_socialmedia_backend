@@ -474,6 +474,16 @@ Pure: no prisma import.
     - Switch off → 404.
 - **Done-check:** tsc, unit and DB tests green. No response or log holds a token or Google's text.
 
+- **Done (2026-12-07), notes:**
+  - `googleAccess(conn)` lives in `server/integrations/google-ads.ts` (like `youtubeAccess`: the connection is read
+    again by id, brand and workspace before each token, so a disconnect midway stops the read). Task 5's sync uses it.
+  - `saveAdSource` now also drops the queued backfill windows of the sources it switches OFF (Task 2 kept Meta's
+    rule of dropping only the re-chosen source's). Meta's query shapes are unchanged; its unit-test mock gained
+    `dataSource.findMany`.
+  - The PUT also counts against the 3-a-minute picker limit, like Meta's choose.
+  - Errors: not in the list 409, not enabled 409, test account in production 409, not set up 503, other Google
+    errors 502, reconnect 409 (adsProblem).
+
 ### Task 5: The Google sync
 
 - **Files:**
