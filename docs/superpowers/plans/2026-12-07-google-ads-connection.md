@@ -11,9 +11,10 @@ to Meta.
 ## Facts from the owner (2026-12-07)
 
 - **Cloud project behind `GOOGLE_CLIENT_ID`:**
-  - The Google Ads API is enabled at **Test** access. Explorer is applied for and under review.
-  - Until Explorer is granted, only Google Ads **test accounts** can be read. A real account answers
-    `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`.
+  - The Google Ads API is at **Explorer** access (granted 2026-12-07, after being at Test): 2,880 operations a day
+    on production accounts, 15,000 a day on test accounts. Basic needs brand verification and is not planned for
+    now.
+  - A project that loses that access answers real accounts with `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`.
 - **OAuth consent screen:**
   - **In production**, External, **unverified**, at 3 of 100 users. Branding is not verified yet.
   - The `adwords` scope is added under Data Access.
@@ -105,11 +106,12 @@ Verified:
 2. **`AdDay` is reused** with `platform = "GOOGLE"`. The column and enum value exist (`20261126120000`).
    `accountId` = the customer id. Every read filters by platform.
 3. **"Purchases" = Purchase-category conversions only** (U2). The columns then mean the same as Meta's, and ROAS
-   compares. The footnote says so. Owner question 1.
+   compares. The footnote says so. Owner question 1: confirmed.
 4. **`AdDay.purchases` becomes `Decimal(12,2)`,** because Google's conversions are fractional (U1). Meta's integers
-   convert losslessly. This is gated on owner question 2: if the owner wants whole numbers, the Google client rounds
-   per row (half-even) and Task 1a is dropped.
-5. **Google re-reads 30 days every day** (`GOOGLE_ATTRIBUTION_DAYS = 30`, U7). Meta re-reads 7.
+   convert losslessly. Owner question 2: decimals kept, so Task 1a goes ahead. Stored and sent at 2 places; every
+   place that shows the count to a person (web, digest, alert and chat wording) shows 1 decimal when it isn't whole.
+5. **Google re-reads 30 days every day** (`GOOGLE_ATTRIBUTION_DAYS = 30`, U7). Meta re-reads 7. Owner question 5:
+   confirmed.
 6. **Exactly one window of at most 30 days per sync call.**
    - Daily: the last 30 days.
    - Backfill: 180 days in six 30-day windows, oldest first, chained by `sources.ts`.
@@ -165,7 +167,7 @@ Verified:
 - **What:**
   - Settle U1–U11 from Google's reference pages: field pages, the "selectable with" list of
     `segments.conversion_action_category`, the REST error format, the quota page.
-  - The project is at Test access, so a Google Ads **test manager account with one client** can be queried for
+  - Any project level can read test accounts, so a Google Ads **test manager account with one client** can be queried for
     real. If the owner provides one, run each query once from a machine outside the dev servers, and save the
     answers (ids and names replaced) as fixtures.
   - If U2 is false, the purchase query reads `segments.conversion_action` instead. One more small query reads
@@ -178,8 +180,7 @@ Verified:
 
 ### Task 1a: Decimal purchases (Meta only, no Google yet)
 
-Gated on owner question 2. If the answer is "whole numbers", skip this task. The index and its EXPLAIN check then
-move to Task 6, in a migration of their own.
+Owner question 2 answered: decimals kept, so this task goes ahead.
 
 - **Files:**
   - `prisma/schema.prisma`; migration `…_ad_day_purchases_decimal`.
@@ -196,7 +197,7 @@ move to Task 6, in a migration of their own.
   - Add `@@index([brandId, platform, day])` in the same migration. `ads-read.ts` names it as the upgrade. Never
     edit `20261125123000_ad_day`.
   - Every reader takes Decimal purchases. JSON output stays a number: whole numbers print whole, otherwise 2
-    places.
+    places. Text for people (digest, alert and chat wording, web) shows 1 decimal when not whole (owner).
   - `replaceAdDays` writes Meta's integer as a decimal string.
 - **Lock note:** `ALTER COLUMN TYPE` rewrites `AdDay` under an ACCESS EXCLUSIVE lock, and the index build blocks
   writes. Prisma runs migrations in a transaction, so `CONCURRENTLY` isn't available. The table holds a few thousand
@@ -522,8 +523,8 @@ Pure: no prisma import.
 - **Files:** `server/digest/build.ts`, `server/chat/tools.ts`, `server/chat/prompt.ts` (wording),
   `shared/digest.ts` (wording), `tests/chat-ads-tools.test.ts`.
 - **What:**
-  - **Digest:** one `synced` lookup over both ad kinds. Figures from `adsSummary` (both platforms) with a line per
-    platform from `byPlatform`.
+  - **Digest:** one `synced` lookup over both ad kinds. Two separate blocks, "Meta Ads" and "Google Ads", each
+    from its `byPlatform` entry. No combined total (owner question 6).
   - **Chat setup:**
     - `adSources` → `liveAdSources(scope, AD_SOURCE_KINDS)` once per message.
     - `listBudgets` gets `live` as `Record<AdPlatform, LiveSources>` (today `tools.ts:660` passes Meta's).
@@ -607,7 +608,7 @@ So:
      passed. If it didn't, steps 1 and 2 happen together, with the old server and worker stopped.
 2. Deploy the new server **and** worker on EC2.
 3. Only then set `GOOGLE_ADS_ENABLED=true`, on EC2 first. It stays off on any dev machine pointing at Neon.
-4. Before a real account can be read: Explorer access granted. Also add the callback URL
+4. Explorer access is granted (2026-12-07). Add the callback URL
    `/api/v1/integrations/google_ads/callback` to the OAuth client.
 
 ## Rollback
@@ -634,7 +635,7 @@ So:
 | Access token expires (1 h) | Refreshed 5 min ahead. A 401 anyway → one forced refresh and a retry. | Yes |
 | Refresh token revoked (app removed, password change) | The forced refresh gets `invalid_grant` → `accessToken` marks reconnect → source ERROR, Reconnect in Connections. | Yes |
 | Forced refresh hits a network blip | `accessToken` returns the old token, the retry gets 401 again → `failed`, retried later. Not marked reconnect. | Yes |
-| Project at Test access, real account (today's state) | Connect may fail with the setup text (U9). The picker answers 503 "isn't fully set up". If access drops after a source exists, the sync stops at `permission`, nothing written, logged `project_not_approved`. | Partly: at sync time people see "permission". Upgrade: a `setup` reason in `DATA_SYNC_ERRORS`. |
+| Project loses Explorer access (back to Test), real account | Connect may fail with the setup text (U9). The picker answers 503 "isn't fully set up". If access drops after a source exists, the sync stops at `permission`, nothing written, logged `project_not_approved`. | Partly: at sync time people see "permission". Upgrade: a `setup` reason in `DATA_SYNC_ERRORS`. |
 | Explorer daily cap reached | 429 / `RESOURCE_EXHAUSTED` → `rate_limited`, nothing of that window written, retried by the follow-ups and the next day. | Per run, yes. The cap is a Ceiling item. |
 | Late conversions | The last 30 days are re-read and replaced daily. | To 30 days |
 | Overlapping runs (daily, Sync now, backfill) | One window = one delete-then-insert transaction with `skipDuplicates`. Job keys de-dup. | Yes |
@@ -676,8 +677,18 @@ So:
 
 ## Owner questions
 
-Ordered by what blocks the most. Answered today: Cloud project access level (Test, Explorer under review), consent
+Ordered by what blocks the most. Answered today: Cloud project access level (Explorer since 2026-12-07), consent
 screen state (In production, unverified), the switch (`GOOGLE_ADS_ENABLED`).
+
+**Owner answers (2026-12-07):**
+- Q1: only conversion actions in the **Purchase** category.
+- Q2: keep decimals. `AdDay.purchases` becomes decimal (Task 1a goes ahead); show 1 decimal when not whole.
+- Q3: refuse logins that reach more than 50 ad accounts (same as Meta).
+- Q4: **still open.** Build and test entirely against the mock (`scripts/mock-google-ads.mjs`); facts Task 0 can't
+  check live come from Google's docs and are marked unverified.
+- Q5: re-read the last 30 days each day.
+- Q6: weekly digest has two separate blocks (Meta Ads, Google Ads), no combined total.
+
 
 1. Should Google "purchases" be only Purchase-category conversions (comparable with Meta), or all primary conversions (what Google Ads shows as "Conv.")?
 2. Is a fractional purchase count (for example 2.6) acceptable on screen, or should each campaign day be rounded? (Gates Task 1a.)
