@@ -3388,3 +3388,144 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
 **Open points:**
 - Merging needs the owner's OK. Phase 1b is cut as `settings-1b` from main after this merge.
 - Plan 1a e2e covers 1722, 1440, 1280, 1024, 768 and 390. The 838×900 probe starts in 1b.
+
+## Handover for Tuesday 2026-12-08: start here (written 2026-12-07 ~17:25 IST)
+
+**State:** everything is on LOCAL main and NOTHING is pushed. EC2 runs old code; Neon is shared.
+- server main fa9c7bb (117 commits ahead of GitHub);
+- web main a0603e8 (96 ahead).
+
+Push only with the owner's explicit yes, each time. When the owner says push, follow "Waiting for deploy (2026-12-07)" above, and add `scout-ideas` to EC2's `WEB_FEATURES`.
+
+**Neon is migrated through `20261207120000`:**
+- Scout `20261204190000` and `190100`;
+- Google Ads `20261207100000`, `110000`, `110100` and `120000`.
+
+Until EC2 is deployed:
+- no local Snooze or Archive of ideas;
+- `GOOGLE_ADS_ENABLED` stays off everywhere;
+- never start a two-account workflow (F6) against Neon.
+
+### How we work from 2026-12-08 (owner decisions)
+
+**Four lanes run at once, one builder each:**
+1. calendar and workflow;
+2. Settings;
+3. Scout ideas list;
+4. ads checklist.
+
+**Process for every item:**
+- Every plan gets a four-lens review (correctness, security, performance, maintainability), and so does every branch before it merges.
+- Every open choice goes to the owner as a question with a recommended answer. Builders stop and report instead of deciding.
+- Merges go one at a time, bug fixes first, then whichever branch was ready first. A change to `shared/` merges server first, then web straight after.
+- Local tests use Docker `sma-testdb:55432` only, never Neon.
+
+**Daily:** this "Done / Still left" checklist is carried forward every day, and nothing is dropped.
+
+**Plans and owner answers:**
+- **Calendar and workflow:**
+  - `backups/sma-calroad/server` branch `calendar-roadmap` (7c8be03): `docs/superpowers/plans/2026-12-07-calendar-workflow-roadmap.md`;
+  - owner answers in `backups/sma-calroad/review-and-answers.md`.
+- **Settings:**
+  - `docs/superpowers/plans/2026-12-07-settings-redesign.md` on server main (merged with Phase 1a);
+  - answers in `backups/sma-settings/review-and-answers.md`.
+- **Scout ideas list:** `backups/sma-scoutux/server` branch `scout-ideas-ux` (3564366): `docs/superpowers/plans/2026-12-07-scout-ideas-ux.md`. NOT reviewed yet; 17 owner questions.
+- **Ads checklist:** `docs/superpowers/plans/2026-12-07-ads-checklist-roadmap.md` on server main. NOT reviewed yet; 10 owner questions. The owner asked for its review FIRST THING on 12-08.
+
+### Done / Still left
+
+**Done on 2026-12-07 (local main):**
+- [x] Scout lifecycle, ideas screens and smarter Scout: server merge of scout-smart, plus 9cc9d70; web merge of scout-ideas. Neon migrated.
+- [x] Time & scheduling redesign (web 31cf74f) and its layout (web d63a36d).
+- [x] Top-bar hydration error: menus gated with `useHydrated` (web f5a67f0).
+- [x] Google Ads connection, reviewed and fixed (server a6e4cce, web a0c7943). The picker cap is 2,000 calls per brand per day (d1dbb6d). The switch is off.
+- [x] Design-system doc rows for EmptyState and ListDetail (server 40d9132).
+- [x] Channel logos in the idea-card chips (web 860b5ca, 08d396b).
+- [x] Calendar fixes `cal-fixes-1207` (server cbc37bc, web 3595456):
+  - R6: the bell badge counts groups;
+  - R9: shared `EDITABLE_STATUSES` / `STAGE_WAITING_STATUSES` (Brief, Creator and Quality picks), the brand-day wizard, `UNFINISHED_BY_STAGE`;
+  - R1: the overdue rule;
+  - R10: checked, not a bug;
+  - R12: lint.
+- [x] Settings Phase 1a (server fa9c7bb, web a0603e8):
+  - the shared frame (`SettingsTab`, `LoadedSection`, `PillTabs` for Settings, Performance and CRM);
+  - the tab cache (`useLoad` with `set(data)`);
+  - container-query layout;
+  - the e2e fixture `scripts/settings-fixture.ts`.
+  - Four-lens review: no blockers, every finding fixed. The accepted trade-offs are in its HANDOVER entry.
+  - jsdom, `@testing-library/react` and `@testing-library/dom` are now web dev dependencies.
+- [~] Calendar P1 bugs R2, R3, R4 (web branch `wf-ui-fixes`, worktree `backups/sma-wfui/web`, NOT merged):
+  - R2: Approve is hidden while the draft or the alt text is open, with no leak through the peek footer.
+  - R3: an old chain failure shows a muted "Last run failed".
+  - R4: shell menus wait for hydration, and the e2e fails on a hydration warning.
+  - The owner decided (17:05) to clear the approval note when the person's own save moves the pin. The builder is adding this.
+  - **FIRST THING 12-08:** run the four-lens review, fix, merge (it's a bug fix, so it goes first).
+  - The R3 red case is checked by unit test only.
+- [x] Cleanup:
+  - finished worktrees and branches removed (Scout ×3, time-layout, settings-redesign);
+  - backups from before 12-07 deleted;
+  - test DBs `sma_local` and `sma_local_tpl` dropped.
+  - Lesson repeated: never run plain `npm install` in `apps/*`; use `npm install --prefix .`.
+
+**Calendar and workflow (Lane 1), still left, in order:**
+- [ ] R5: browser walk of last week's features, plus the R6 badge and R9 Kolkata-brand-in-New-York-browser wizard checks.
+- [ ] R7: the calendar shrinks beside the side panel at 1440 (readable = card ≥ 640, day ≥ 80, row ≥ 72, two-row toolbar; otherwise the panel goes over).
+- [ ] F1 and R8: campaign workflows.
+  - Every post is tied to the campaign, at most 2 per account without a schedule, and 30 in total.
+  - An ended campaign is refused at start; one that ends mid-run stops and refunds.
+  - A post with no slot is kept undated but tied, and counted (plain Planner runs too).
+  - Posts are ordered by date within each channel.
+- [ ] F2: Quality warns on a carousel with too few pictures (person-only, wording from `REFUSE.minImages`).
+- [ ] F3: the editor's Back goes to Overview, Calendar or Channels (the origin is carried through the Calendar drawer). Also R11: the phone indicator as an icon, and the 8 px nudge.
+- [ ] F4: `posteditor` on locally, after R2, R4 and R5.
+- [ ] F5: the activity feed reads only new events (`after` cursor).
+- [ ] F6: several accounts on one channel. Test DB only until EC2 is deployed. An account and draft-only can't both be ticked; a duplicate-idea move is refused.
+- [ ] F8: the `content.approveAsClient` permission, in two steps (slug fallback until after the deploy, then the owner's Neon count must be 0).
+- [ ] F7: browser push, LATER (keep its security and performance requirements).
+
+**Settings (Lane 2), still left:**
+- [ ] Browser check of Phase 1a on 3100 (the automated e2e passed 27/27).
+- [ ] Phase 1b: Members, Project access and Connections on the frame (branch `settings-1b` from main).
+- [ ] Phase 2:
+  - Resend with "Replaced";
+  - paged invitations (50 per page, exact counts);
+  - own-role changes refused;
+  - the strict-subset rule for project roles;
+  - signed-in acceptance into existing accounts;
+  - last active per workspace (hourly; "Not recorded yet");
+  - one-row member updates;
+  - the EmailOutbox index.
+- [ ] Phase 3: Roles: holders (only projects the viewer can open), the stale-edit 409 with Overwrite, people counts, delete refused only for pending invites.
+- [ ] Phase 4: Connections in 5 groups, unconfigured providers folded, "Last updated".
+- [ ] Phase 5: Languages and Time leftovers.
+- [ ] Phase 6: consistency and tests.
+
+**Scout ideas list (Lane 3), still left:**
+- [ ] Four-lens review of the plan, then the owner's 17 questions.
+- [ ] Phase 0: test tools.
+- [ ] Phase 1: load on scroll and Jump to top.
+- [ ] Phase 2: compact view and logo filter chips.
+- [ ] Phase 3: best first.
+- [ ] Phase 4: review mode.
+- [ ] Phase 5: bulk on a filter.
+
+**Ads checklist (Lane 4).** The owner's checklist shows 3 of 12 ticked; the real count is 5 done.
+- [x] Connect the Meta Ads API (built earlier; untick → tick on the owner's checklist).
+- [x] Connect the Google Ads API (12-07; off until the deploy and the redirect URI).
+- [x] Connect the Shopify orders API.
+- [x] Daily sync: Shopify orders, plus Meta and Google spend.
+- [~] Date range picker: on the performance tabs; campaign-wise spend and ROAS wait for A.
+- [ ] Four-lens review of the plan (first thing 12-08), then the owner's 10 questions.
+- [ ] A: list ongoing campaigns per platform.
+- [ ] B: daily spend and detailed analytics views.
+- [ ] C: sync the Google Business Profile.
+- [ ] D: targeting and audience per campaign.
+- [ ] E: ROAS and attributed sales per day (needs the owner's privacy decision on order source and UTM).
+- [ ] F: click a campaign to see its products.
+- [ ] G: automate replies to Business Profile reviews (owner rules first).
+
+**Owner actions, still left:**
+- [ ] Permission to push, then the EC2 deploy (`docs/DEPLOY_EC2.md`). Then `scout-ideas` in EC2 `WEB_FEATURES`, and the products backfill re-run.
+- [ ] Google OAuth redirect URI `<server>/api/v1/integrations/google_ads/callback`, then `GOOGLE_ADS_ENABLED` on EC2.
+- [ ] Google branding verification, privacy-policy wording, production domain, demo video.
+- [ ] 7 Boisetchiffons carousels need pictures before they can be scheduled.
