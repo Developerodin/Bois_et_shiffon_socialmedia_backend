@@ -131,6 +131,38 @@ export const scoutAgent: AgentDefinition = {
       if (summary.duplicates.length < 20) summary.duplicates.push({ title, matched: { kind: of.ref.kind, id: of.ref.id, title: of.title } });
     };
     if (out.opportunities.length) await ctx.log("INFO", "Evaluating content opportunities");
+    // The ideas already saved under these titles, read once (M9). A run that saves a title adds it here, so the same title
+    // later in the run is found again, as before.
+    const keys = [...new Set(out.opportunities.map((o) => dedupeKey(o.title)).filter(Boolean))];
+    const byKey = new Map(
+      (await prisma.opportunity.findMany({ where: { workspaceId: brand.workspaceId, brandId: brand.brandId, dedupeKey: { in: keys } }, select: SAVED_SELECT })).map((r) => [r.dedupeKey, r]),
+    );
+    /**
+     * Found again under the same title, guarded by the status read (a person may change it meanwhile):
+     * - NEW: refreshed, when this run may rewrite it (a workflow takes a NEW idea only when no other workflow has it;
+     *   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing);
+     * - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (audited as the lifecycle's moves are);
+     * - SHORTLISTED, SNOOZED, PLANNED, EXPIRED: evidenceAt only (EXPIRED stays until Scout gives dates);
+     * - DISMISSED: untouched.
+     * ponytail: EXPIRED found again with a new future window should go back to NEW; needs Scout to return dates.
+     */
+    const foundAgain = async (o: FoundIdea, data: IdeaData, existing: SavedIdea) => {
+      const claimable = !existing.workflowId || existing.workflowId === wf?.id;
+      const guard = { id: existing.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: existing.status };
+      if (existing.status === "NEW" && claimable && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, evidenceAt: now } })).count) {
+        refreshed++;
+        if (o.decision === "HOLD") summary.needsVerification++;
+      } else if (existing.status === "NEEDS_REFRESH" && (await reviveIdea(guard, claimable ? data : { sources: mergeSources(existing.sources, data.sources) }, now))) {
+        byKey.set(existing.dedupeKey, { ...existing, status: "NEW" });
+        // Another workflow's idea is revived but not taken: updated, so this workflow doesn't count it as its own.
+        if (claimable) refreshed++;
+        else summary.updated++;
+        if (o.decision === "HOLD") summary.needsVerification++;
+      } else {
+        if (existing.status !== "DISMISSED" && existing.status !== "NEW") await prisma.opportunity.updateMany({ where: guard, data: { evidenceAt: now } });
+        skip(o.title, ideaRef(existing, wf?.id));
+      }
+    };
     for (const o of out.opportunities) {
       const key = dedupeKey(o.title);
       if (!key) continue;
@@ -140,7 +172,7 @@ export const scoutAgent: AgentDefinition = {
         ? [...new Map((o.products ?? []).filter((p) => scope.offered.includes(p.id)).map((p) => [p.id, p.reason.trim().slice(0, 300)])).entries()].slice(0, MAX_IDEA_PRODUCTS)
         : [];
       const onTargets = scope ? channels.filter((c) => scope.channels.includes(c)) : channels;
-      const data = {
+      const data: IdeaData = {
         title: o.title,
         summary: o.summary,
         angle: o.angle,
@@ -154,29 +186,9 @@ export const scoutAgent: AgentDefinition = {
         agentRunId: ctx.runId,
         ...(wf ? { workflowId: wf.id, productIds: linked.map(([id]) => id), productReasons: Object.fromEntries(linked) } : {}),
       };
-      const existing = await prisma.opportunity.findUnique({ where: { brandId_dedupeKey: { brandId: brand.brandId, dedupeKey: key } } });
+      const existing = byKey.get(key);
       if (existing) {
-        // Found again under the same title, guarded by the status read (a person may change it meanwhile):
-        // - NEW: refreshed, when this run may rewrite it (a workflow takes a NEW idea only when no other workflow has it;
-        //   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing);
-        // - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (audited as the lifecycle's moves are);
-        // - SHORTLISTED, SNOOZED, PLANNED, EXPIRED: evidenceAt only (EXPIRED stays until Scout gives dates);
-        // - DISMISSED: untouched.
-        // ponytail: EXPIRED found again with a new future window should go back to NEW; needs Scout to return dates.
-        const claimable = !existing.workflowId || existing.workflowId === wf?.id;
-        const guard = { id: existing.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: existing.status };
-        if (existing.status === "NEW" && claimable && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, evidenceAt: now } })).count) {
-          refreshed++;
-          if (o.decision === "HOLD") summary.needsVerification++;
-        } else if (existing.status === "NEEDS_REFRESH" && (await reviveIdea(guard, claimable ? data : { sources: mergeSources(existing.sources, data.sources) }, now))) {
-          // Another workflow's idea is revived but not taken: updated, so this workflow doesn't count it as its own.
-          if (claimable) refreshed++;
-          else summary.updated++;
-          if (o.decision === "HOLD") summary.needsVerification++;
-        } else {
-          if (existing.status !== "DISMISSED" && existing.status !== "NEW") await prisma.opportunity.updateMany({ where: guard, data: { evidenceAt: now } });
-          skip(o.title, ideaRef(existing, wf?.id));
-        }
+        await foundAgain(o, data, existing);
         continue;
       }
       const action = decide({ title: o.title, angle: o.angle, summary: o.summary, channels: data.channels, productIds: data.productIds }, pool);
@@ -205,7 +217,18 @@ export const scoutAgent: AgentDefinition = {
         action.do === "variation" ? `${variationNote(action.of, action.why)} ${data.reason}`.slice(0, 2000)
         : action.do === "flag" ? `${repeatNote(action.of)} ${data.reason}`.slice(0, 2000)
         : data.reason;
-      const row = await prisma.opportunity.create({ data: { ...data, reason, workspaceId: brand.workspaceId, brandId: brand.brandId, dedupeKey: key } });
+      let row: SavedIdea;
+      try {
+        row = await prisma.opportunity.create({ data: { ...data, reason, workspaceId: brand.workspaceId, brandId: brand.brandId, dedupeKey: key }, select: SAVED_SELECT });
+      } catch (e) {
+        // Another run (the daily one beside a workflow's, or a retry) saved this title after the read above: found again.
+        const raced = (e as { code?: string }).code === "P2002" && (await prisma.opportunity.findUnique({ where: { brandId_dedupeKey: { brandId: brand.brandId, dedupeKey: key } }, select: SAVED_SELECT }));
+        if (!raced) throw e;
+        byKey.set(key, raced);
+        await foundAgain(o, data, raced);
+        continue;
+      }
+      byKey.set(key, row);
       created++;
       if (action.do === "variation") summary.variations++;
       if (action.do === "flag" && summary.possibleRepeats.length < 20) summary.possibleRepeats.push({ title: o.title, matched: { kind: action.of.ref.kind, id: action.of.ref.id, title: action.of.title } });
@@ -252,6 +275,10 @@ export type RunSummary = {
 
 type Source = { url: string; title: string };
 type HistoryIdea = { id: string; title: string; angle: string; summary: string; status: string; channels: string[]; productIds: string[]; workflowId: string | null; sources: unknown; dismissReason: string | null };
+/** What the save path reads of an idea saved under a title. */
+const SAVED_SELECT = { id: true, dedupeKey: true, title: true, angle: true, summary: true, status: true, channels: true, productIds: true, workflowId: true, sources: true } as const satisfies Prisma.OpportunitySelect;
+type SavedIdea = Prisma.OpportunityGetPayload<{ select: typeof SAVED_SELECT }>;
+type IdeaData = Omit<Prisma.OpportunityUncheckedCreateInput, "workspaceId" | "brandId" | "dedupeKey"> & { channels: string[]; sources: Source[]; reason: string; productIds?: string[] };
 
 /** NEEDS_REFRESH found again: back to NEW with fresh evidence, guarded and audited in one transaction (as idea-lifecycle.ts moves). */
 async function reviveIdea(guard: { id: string; workspaceId: string; brandId: string; status: OpportunityStatus }, data: Prisma.OpportunityUpdateManyMutationInput, now: Date) {
@@ -266,7 +293,7 @@ async function reviveIdea(guard: { id: string; workspaceId: string; brandId: str
   });
 }
 
-const ideaRef = (i: Omit<HistoryIdea, "sources">, workflowId: string | undefined): Existing => ({
+const ideaRef = (i: Omit<HistoryIdea, "sources" | "dismissReason">, workflowId: string | undefined): Existing => ({
   title: i.title, angle: i.angle, summary: i.summary, channels: i.channels, productIds: i.productIds,
   ref: { kind: "idea", id: i.id, status: i.status, claimable: !i.workflowId || i.workflowId === workflowId },
 });
