@@ -3472,7 +3472,7 @@ Until EC2 is deployed:
       - hide `DateChangedDialog` while suspended;
       - drop the unread `DrawerData.workflow` and the `failedNow` alias;
       - add a "for tests" doc on `SlotsContext`.
-    - Open for the owner: an Analyst or SEO drawer shows a failure muted in Overview but red in the header (it did before too). Make the Overview red too? Recommended: no, reword the comment.
+    - Owner answered: an Analyst or SEO drawer that shows muted in Overview and red in the header stays as is; just reword the comment.
   - **FIRST THING 12-08:** fix pass on the above, rerun the web tests, then merge (bug fix, so it goes first).
   - The R3 red case is checked by unit test only.
 - [x] Cleanup:
@@ -3523,7 +3523,26 @@ Until EC2 is deployed:
   - Maintainability headlines: Phase 0 and Q17 are out of date (jsdom and RTL are on main now, so Phase 0 shrinks to the IntersectionObserver stub); name `SegmentedRadios size="sm"` for Cards / Lines; update DESIGN_SYSTEM each phase; one helper on `ideasWhere` (no `ideasListWhere` copy); a shared `expiredWhere`; one tiered pagination loop; a container step in the drawer, not `max-sm:`; build Phases 1 and 2 in series; copy the `--unsaved-bar-h` pattern; rebase onto current `shared/`.
   - New owner questions: N1 one branch per phase, 1→2→3→4→5 (rec. yes); N2 Playwright only for review mode (rec. yes); N3 `SegmentedRadios` (rec. yes). Plus the plan's 17 (Q17 is now moot).
   - Then fold the findings into the plan and the owner answers it.
-- [ ] Phase 0: test tools.
+- [x] Owner answered EVERY Scout question 2026-12-07 evening (binding; full text in `backups/reviews-1207/owner-answers.md`):
+  - Best first: advice first, product fit within each tier. It's the default, and "Scout's ranking" stays in the menu. The EC2 server deploys first, and the web falls back to Scout's ranking on a refused sort.
+  - Review mode:
+    - starts at the focused card; progress reads "40 of 151", with the total fixed at entry;
+    - leaving goes to the last idea reviewed, with one refresh on leaving;
+    - Dismiss without a reason;
+    - **Undo key is Ctrl/Cmd+Z** (not U), only while review has focus and no text field is focused, plus the button.
+  - Compact line date: "found" age, the window end when there is one, the snooze date on Snoozed.
+  - Logo chips show counts, plus Unassigned only when needed; the drawer hides the platform filter row.
+  - Bulk on a filter:
+    - every page, applying exactly the previewed ideas (409 + re-confirm if changed), all or none;
+    - expired ideas: Archive (first) or Dismiss, final, no Undo;
+    - 500 per request; a shared 2,000-rows-per-10-min budget (Undo exempt); the preview limited to 30 a minute;
+    - a batch id in the audit; `content.create`;
+    - the generic menu only.
+  - Load on scroll stops at 200; drawer only; inside the `scout-ideas` flag; Cards/Lines per browser with SegmentedRadios.
+  - A 120-a-minute read limit on the ideas GET.
+  - Branch per phase (1 → 2 → 3 → 4 → 5, with 1 and 2 in series); Playwright for review mode only. Q17 is moot.
+- [~] Plan revision (findings + answers) running on `scout-ideas-ux` (rebased onto main). Check that it committed.
+- [ ] Phase 0: the IntersectionObserver stub only (the test tools are already on main).
 - [ ] Phase 1: load on scroll and Jump to top.
 - [ ] Phase 2: compact view and logo filter chips.
 - [ ] Phase 3: best first.
@@ -3569,6 +3588,17 @@ Until EC2 is deployed:
       - no `catalog_management`; use URL matching [yes];
       - auto-reply never replaces a person's reply [yes];
       - store only the matched campaign id, not raw `utm_campaign` [yes].
+- [x] Owner answered EVERY ads question 2026-12-07 evening (binding; full text in `backups/reviews-1207/owner-answers.md`):
+  - E: store landing source + MATCHED campaign id only, from the capture date; the owner asks AskCart for journey fields and adds the UTM tags (Meta `utm_campaign={{campaign.id}}`, Google `{campaignid}` via the Final URL suffix). Attributed figures are "unverified", information only; days are by the ad account's day.
+  - G: drafts only (a person approves every reply); AI drafts only for new reviews, with their own hourly limit; no public AI label.
+  - C: store reviews while connected; blank a review deleted on Google (keep the rating); delete 30 days after a disconnect or location switch; stop live reads after the first full sync; store the daily profile numbers; a weekly delete re-read is fine.
+  - A: "ongoing" = switched on and not past its end; mark removed only after a complete read. The "no purchases" alert fires only for sales campaigns, as its own small change after A.
+  - F: Google Shopping/PMax first; Meta later by URL matching (never `catalog_management`); rolling 7/30-day totals, top 200 products.
+  - D: basics only (locations, age, gender), read-only.
+  - B: spend + ROAS chart in plain SVG; the drill-down is a side panel reusing the Overview peek.
+  - The Ads tab counts only the accounts connected now, everywhere.
+  - Google Ads: one shared daily counter, about 1,500 reserved for the nightly syncs, the picker cut to about 300 per brand.
+- [~] Plan revision (findings + answers) running on branch `ads-plan-rev` (`backups/sma-adsplan/server`). Check that it committed, then merge it into main (docs only).
 - [ ] A: list ongoing campaigns per platform.
 - [ ] B: daily spend and detailed analytics views.
 - [ ] C: sync the Google Business Profile.
