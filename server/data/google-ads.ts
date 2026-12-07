@@ -302,10 +302,16 @@ export const MAX_SUB_MANAGERS = 10;
 export const MAX_GOOGLE_AD_ACCOUNTS = 50;
 const LIST_DEADLINE_MS = 30_000;
 
-/** More accounts than MAX_GOOGLE_AD_ACCOUNTS: refused like Meta's (owner question 3). */
+/**
+ * More accounts than MAX_GOOGLE_AD_ACCOUNTS: refused like Meta's (owner question 3). Also more seeds than MAX_SEEDS or
+ * sub-managers than MAX_SUB_MANAGERS: the list would leave accounts out, so it is refused rather than shown short
+ * (`partial`: `count` is then only what was seen before stopping).
+ */
 export class TooManyGoogleAdAccounts extends Error {
-  constructor(readonly count: number) {
-    super(`This Google login can reach ${count} ad accounts; at most ${MAX_GOOGLE_AD_ACCOUNTS} can be listed. Use a login with only this business's accounts.`);
+  constructor(readonly count: number, partial = false) {
+    super(partial
+      ? `This Google login reaches more ad accounts than can be listed here (at most ${MAX_GOOGLE_AD_ACCOUNTS}). Use a login with only this business's accounts.`
+      : `This Google login can reach ${count} ad accounts; at most ${MAX_GOOGLE_AD_ACCOUNTS} can be listed. Use a login with only this business's accounts.`);
   }
 }
 
@@ -318,12 +324,15 @@ const CLIENTS_QUERY =
  * MAX_SUB_MANAGERS sub-managers. An account reached directly wins over the same one via a manager (no header needed).
  * Calls: 1 + one per seed + one per sub-manager, within LIST_DEADLINE_MS.
  * A seed Google refuses (account not enabled, no permission) is skipped; not-approved, reconnect, quota, failures and
- * the deadline stop the whole list (GoogleAdsStop). More than MAX_GOOGLE_AD_ACCOUNTS → TooManyGoogleAdAccounts.
+ * the deadline stop the whole list (GoogleAdsStop). More than MAX_GOOGLE_AD_ACCOUNTS, more than MAX_SEEDS reached
+ * directly (checked after the first call, so such a login costs one) or more than MAX_SUB_MANAGERS → TooManyGoogleAdAccounts.
+ * Calls: at most 1 + MAX_SEEDS + MAX_SUB_MANAGERS = 31.
  */
 export async function listGoogleAdAccounts(access: GoogleAccess, signal?: AbortSignal): Promise<GoogleAdAccount[]> {
   const deadline = AbortSignal.timeout(LIST_DEADLINE_MS);
   const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const seeds = (await listAccessibleCustomers(access, sig)).slice(0, MAX_SEEDS);
+  const seeds = await listAccessibleCustomers(access, sig);
+  if (seeds.length > MAX_SEEDS) throw new TooManyGoogleAdAccounts(seeds.length, true);
   const found = new Map<string, GoogleAdAccount>();
   const add = (a: GoogleAdAccount) => {
     const held = found.get(a.id);
@@ -362,7 +371,8 @@ export async function listGoogleAdAccounts(access: GoogleAccess, signal?: AbortS
       }
     }
   }
-  for (const sub of subs.slice(0, MAX_SUB_MANAGERS)) {
+  if (subs.length > MAX_SUB_MANAGERS) throw new TooManyGoogleAdAccounts(found.size, true);
+  for (const sub of subs) {
     const rows = await clients(sub.id, sub.root);
     for (const c of rows ?? []) {
       if (String(c.level ?? "") !== "1") continue;

@@ -22,6 +22,8 @@ import type { IntegrationConnection } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { DATA_SYNC_JOB } from "@/server/data/sources";
+import { hitRateLimit } from "@/server/auth/rate-limit";
+import { PICKER_CALLS_PER_DAY } from "@/server/integrations/google-ads";
 import { GET as accounts } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google-ads/accounts/route";
 import { PUT as choose } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/google-ads/route";
 
@@ -83,7 +85,7 @@ afterEach(() => {
 });
 
 describe("Google Ads picker routes", () => {
-  it("lists the login's accounts once, then from the cache", async () => {
+  it("lists the login's accounts once, then from the cache; a refresh within the minute reads nothing", async () => {
     const res = await list();
     expect(res.status).toBe(200);
     expect((await res.json()).accounts.map((a: { id: string; viaManager: string | null }) => [a.id, a.viaManager])).toEqual([
@@ -93,7 +95,18 @@ describe("Google Ads picker routes", () => {
     await list();
     expect(fetches).toHaveLength(4);
     await list(conn.id, "&refresh=1");
-    expect(fetches).toHaveLength(8);
+    expect(fetches).toHaveLength(4);
+  });
+
+  it("the brand's daily picker budget: a list read is charged 31 calls, and past 500 the next read is refused", async () => {
+    await hitRateLimit("google-ads:picker-day:ga-a", PICKER_CALLS_PER_DAY, 86_400_000, PICKER_CALLS_PER_DAY - 40);
+    expect((await list()).status).toBe(200); // 460 + 31 = 491
+    expect(fetches).toHaveLength(4);
+    await prisma.transientEntry.deleteMany({});
+    const res = await list();
+    expect(res.status).toBe(429);
+    expect(fetches).toHaveLength(4);
+    expect(await prisma.rateLimitBucket.findUnique({ where: { key: "google-ads:picker-day:ga-a" } })).toMatchObject({ count: 522 });
   });
 
   it("choose → one source and one backfill chain; again → no second chain; another → the first OFF, its windows gone", async () => {

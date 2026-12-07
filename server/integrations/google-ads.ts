@@ -1,9 +1,11 @@
 import type { IntegrationConnection } from "@prisma/client";
 import { saveAdSource } from "@/server/data/ad-sources";
 import { adsBackfillPlan } from "@/server/data/ad-sync";
-import { GoogleAdsStop, listGoogleAdAccounts, MAX_WINDOW_DAYS, readCustomer, TooManyGoogleAdAccounts, type GoogleAccess, type GoogleAdAccount } from "@/server/data/google-ads";
-import { cachedRead, forgetRead, readKey } from "@/server/db/read-cache";
+import { GoogleAdsStop, listGoogleAdAccounts, MAX_SEEDS, MAX_SUB_MANAGERS, MAX_WINDOW_DAYS, readCustomer, TooManyGoogleAdAccounts, type GoogleAccess, type GoogleAdAccount } from "@/server/data/google-ads";
+import { readKey } from "@/server/db/read-cache";
+import { getTransient, putTransient } from "@/server/db/transient";
 import { prisma } from "@/server/db/prisma";
+import { hitRateLimit } from "@/server/auth/rate-limit";
 import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
@@ -15,10 +17,16 @@ import type { GoogleAdAccountDto, GoogleAdAccountsDto } from "@/shared";
  * ad data comes from. The connection is always loaded with its brand, workspace and provider, so another brand's
  * connection id is a 404; with GOOGLE_ADS_ENABLED off everything here is a 404. Google's text never reaches an answer.
  *
- * The list costs 1 + one call per seed + one per sub-manager (up to 31), so it is cached per connection for
- * ACCOUNTS_TTL_MS and limited to PICKS_PER_MIN a minute per brand and person; `?refresh=1` drops the cache first and
- * still counts. Choosing reads the cached list (the account and its manager come from it, never from the request),
- * then one `customer` call on the account for its current currency, zone, status and test flag.
+ * The list costs 1 + one call per seed + one per sub-manager (up to 31), so:
+ * - it is cached per connection for ACCOUNTS_TTL_MS; a refusal (too many accounts, not set up, Google failing) for
+ *   REFUSED_TTL_MS; a reconnect isn't cached (the person reconnects and tries again at once);
+ * - `?refresh=1` reads it again only once the cached list is REFRESH_AFTER_MS old;
+ * - concurrent misses on one connection share one read (per API instance: two instances may each read once);
+ * - requests are limited to PICKS_PER_MIN a minute per brand and person, and Google calls to PICKER_CALLS_PER_DAY a day
+ *   per brand: a list read is charged its worst case (LIST_CALLS) before it starts, a choose its one call.
+ * Worst case per brand a day: PICKER_CALLS_PER_DAY (500) of Explorer's 2,880 operations, if someone refreshes all day.
+ * Choosing reads the cached list (the account and its manager come from it, never from the request), then one
+ * `customer` call on the account for its current currency, zone, status and test flag.
  */
 type Scope = { workspaceId: string; brandId: string; userId: string };
 
@@ -27,7 +35,18 @@ export const GOOGLE_ADS_PICKER = { label: "Google Ads", slug: "google-ads" };
 
 const PICKS_PER_MIN = 3;
 const ACCOUNTS_TTL_MS = 10 * 60_000;
+const REFUSED_TTL_MS = 2 * 60_000;
+const REFRESH_AFTER_MS = 60_000;
+export const PICKER_CALLS_PER_DAY = 500;
+const LIST_CALLS = 1 + MAX_SEEDS + MAX_SUB_MANAGERS;
 const limit = (scope: Scope) => adsPickerLimit(`google-ads:accounts:${scope.brandId}:${scope.userId}`, PICKS_PER_MIN, "Google");
+
+/** Charges `calls` Google calls to the brand's daily picker budget; over it, a 429 until the day's window ends. */
+async function dailyBudget(scope: Scope, calls: number) {
+  if (!(await hitRateLimit(`google-ads:picker-day:${scope.brandId}`, PICKER_CALLS_PER_DAY, 24 * 60 * 60_000, calls)).allowed) {
+    throw new AdsPickerError("Google Ads has been asked too often for this business today. Try again tomorrow.", 429);
+  }
+}
 
 /**
  * A Google Ads connection's access for the client: read again before each use (accessToken refreshes it 5 minutes
@@ -65,8 +84,42 @@ function pickerError(e: unknown, conn: IntegrationConnection): never {
   throw new AdsPickerError("Google didn't answer. Try again in a minute.", 502);
 }
 
-const accounts = (conn: IntegrationConnection) =>
-  cachedRead(readKey.googleAdsAccounts(conn.id), ACCOUNTS_TTL_MS, () => listGoogleAdAccounts(googleAccess(conn)).catch((e) => pickerError(e, conn)));
+/** The cached answer for one connection: its list, or the refusal people were shown. `at`: when Google was read. */
+type Held = { at: number; accounts?: GoogleAdAccount[]; refused?: { status: number; message: string } };
+const loading = new Map<string, Promise<Held>>();
+
+async function load(scope: Scope, conn: IntegrationConnection, key: string): Promise<Held> {
+  await dailyBudget(scope, LIST_CALLS);
+  let held: Held;
+  try {
+    held = { at: Date.now(), accounts: await listGoogleAdAccounts(googleAccess(conn)) };
+  } catch (e) {
+    try {
+      pickerError(e, conn);
+    } catch (refusal) {
+      if (!(refusal instanceof AdsPickerError)) throw refusal; // reconnect: not cached
+      held = { at: Date.now(), refused: { status: refusal.status, message: refusal.message } };
+    }
+  }
+  await putTransient(key, held!, held!.refused ? REFUSED_TTL_MS : ACCOUNTS_TTL_MS).catch((e: unknown) => console.error("[google-ads] cache put", e));
+  return held!;
+}
+
+/** The connection's accounts: cached, else read once however many ask at the same time; `refresh` re-reads a list a minute old. */
+async function accounts(scope: Scope, conn: IntegrationConnection, refresh = false): Promise<GoogleAdAccount[]> {
+  const key = readKey.googleAdsAccounts(conn.id);
+  let held = await getTransient<Held>(key).catch(() => null);
+  if (!held || (refresh && Date.now() - held.at >= REFRESH_AFTER_MS)) {
+    let pending = loading.get(key);
+    if (!pending) {
+      pending = load(scope, conn, key).finally(() => loading.delete(key));
+      loading.set(key, pending);
+    }
+    held = await pending;
+  }
+  if (held.refused) throw new AdsPickerError(held.refused.message, held.refused.status);
+  return held.accounts ?? [];
+}
 
 const toDto = (a: GoogleAdAccount): GoogleAdAccountDto => ({ id: a.id, name: a.name, currency: a.currency, timeZone: a.timeZone, viaManager: a.viaManager, testAccount: a.testAccount });
 
@@ -75,8 +128,7 @@ export async function listGoogleAdAccountsFor(scope: Scope, connectionId: string
   switchedOn();
   const conn = await adsConnection(scope, connectionId);
   await limit(scope);
-  if (opts.refresh) await forgetRead(readKey.googleAdsAccounts(conn.id));
-  return { accounts: (await accounts(conn)).map(toDto) };
+  return { accounts: (await accounts(scope, conn, opts.refresh)).map(toDto) };
 }
 
 /**
@@ -89,9 +141,10 @@ export async function chooseGoogleAdAccount(scope: Scope, input: { connectionId:
   switchedOn();
   const conn = await adsConnection(scope, input.connectionId);
   await limit(scope);
-  const account = (await accounts(conn)).find((a) => a.id === input.customerId);
+  const account = (await accounts(scope, conn)).find((a) => a.id === input.customerId);
   if (!account) throw new AdsPickerError("This ad account isn't in the Google login's list any more. Refresh the list, or reconnect Google Ads.", 409);
   const target = { customerId: account.id, loginCustomerId: account.viaManager };
+  await dailyBudget(scope, 1);
   const info = await readCustomer(googleAccess(conn), target).catch((e) => pickerError(e, conn));
   if (!info.enabled) throw new AdsPickerError("This ad account isn't enabled in Google Ads.", 409);
   if (info.testAccount && process.env.NODE_ENV === "production") throw new AdsPickerError("A Google Ads test account can't be chosen here.", 409);

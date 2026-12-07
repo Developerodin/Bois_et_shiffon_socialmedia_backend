@@ -2,17 +2,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import customer from "./fixtures/google-ads/customer.json";
 import errors from "./fixtures/google-ads/errors.json";
+import accessible from "./fixtures/google-ads/accessible-customers.json";
+import direct from "./fixtures/google-ads/customer-client-direct.json";
+import manager from "./fixtures/google-ads/customer-client-manager.json";
+import subManager from "./fixtures/google-ads/customer-client-sub-manager.json";
 
 const db = vi.hoisted(() => ({ integrationConnection: { findFirst: vi.fn() } }));
-const cache = vi.hoisted(() => ({ held: new Map<string, unknown>(), cachedRead: vi.fn(), forgetRead: vi.fn() }));
+const cache = vi.hoisted(() => ({ held: new Map<string, unknown>(), put: vi.fn() }));
+const limits = vi.hoisted(() => ({ hit: vi.fn() }));
 const save = vi.hoisted(() => vi.fn(async () => "src1"));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
-vi.mock("@/server/db/read-cache", async (orig) => ({
-  ...(await orig<object>()),
-  cachedRead: cache.cachedRead,
-  forgetRead: cache.forgetRead,
+vi.mock("@/server/db/transient", () => ({
+  getTransient: vi.fn(async (key: string) => cache.held.get(key) ?? null),
+  putTransient: cache.put,
 }));
-vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: vi.fn(async () => ({ allowed: true })) }));
+vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: limits.hit }));
 vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "ya29.token") }));
 vi.mock("@/server/data/ad-sources", () => ({ saveAdSource: save }));
 
@@ -31,7 +35,8 @@ beforeEach(() => {
   vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
   db.integrationConnection.findFirst.mockResolvedValue(conn);
   cache.held.clear();
-  cache.cachedRead.mockImplementation(async (key: string, _ttl: number, load: () => Promise<unknown>) => (cache.held.has(key) ? cache.held.get(key) : load()));
+  cache.put.mockImplementation(async (key: string, value: unknown) => void cache.held.set(key, value));
+  limits.hit.mockResolvedValue({ allowed: true });
   fetch = vi.fn(async () => new Response(JSON.stringify(customer)));
   vi.stubGlobal("fetch", fetch);
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -43,16 +48,52 @@ afterEach(() => {
 });
 
 describe("Google Ads picker", () => {
-  it("a cached list costs no Google call; refresh drops the cache first", async () => {
-    cache.held.set("read:google-ads-accounts:c1", listed);
+  const pickerGoogle = () => {
+    const seeds: Record<string, unknown> = { "1234567890": direct, "9876543210": manager, "5550001111": subManager };
+    fetch.mockImplementation(async (url: string) => {
+      if (url.endsWith(":listAccessibleCustomers")) return new Response(JSON.stringify(accessible));
+      return new Response(JSON.stringify(seeds[/customers\/(\d{10})\//.exec(url)![1]]));
+    });
+  };
+
+  it("a cached list costs no Google call; refresh re-reads it only once it is a minute old", async () => {
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
     expect(await listGoogleAdAccountsFor(scope, "c1")).toEqual({ accounts: listed });
+    expect(await listGoogleAdAccountsFor(scope, "c1", { refresh: true })).toEqual({ accounts: listed });
     expect(fetch).not.toHaveBeenCalled();
-    await listGoogleAdAccountsFor(scope, "c1", { refresh: true });
-    expect(cache.forgetRead).toHaveBeenCalledWith("read:google-ads-accounts:c1");
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now() - 61_000, accounts: listed });
+    pickerGoogle();
+    expect((await listGoogleAdAccountsFor(scope, "c1", { refresh: true })).accounts.map((a) => a.id)).toEqual(["2223334444", "1234567890", "6667778888"]);
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("two people opening the picker at once share one read; it is charged its worst case to the brand's day", async () => {
+    pickerGoogle();
+    const [a, b] = await Promise.all([listGoogleAdAccountsFor(scope, "c1"), listGoogleAdAccountsFor({ ...scope, userId: "u2" }, "c1")]);
+    expect(a).toEqual(b);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 500, 86_400_000, 31);
+  });
+
+  it("a refusal is cached for 2 minutes (no second Google call); a reconnect isn't", async () => {
+    fetch.mockResolvedValue(new Response(JSON.stringify(errors.not_approved.body), { status: 403 }));
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 503 });
+    expect(cache.put).toHaveBeenCalledWith("read:google-ads-accounts:c1", expect.objectContaining({ refused: expect.objectContaining({ status: 503 }) }), 120_000);
+    fetch.mockClear();
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 503 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("over the brand's daily budget: 429 before any Google call, list or choose", async () => {
+    limits.hit.mockImplementation(async (key: string) => ({ allowed: !key.startsWith("google-ads:picker-day:") }));
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 429, message: "Google Ads has been asked too often for this business today. Try again tomorrow." });
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
+    await expect(chooseGoogleAdAccount(scope, { connectionId: "c1", customerId: "1234567890" })).rejects.toMatchObject({ status: 429 });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("choosing from the cached list is one customer call; the manager comes from the list", async () => {
-    cache.held.set("read:google-ads-accounts:c1", listed);
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
     const uk = JSON.parse(JSON.stringify(customer));
     Object.assign(uk[0].results[0].customer, { currencyCode: "GBP", timeZone: "Europe/London" });
     fetch.mockResolvedValueOnce(new Response(JSON.stringify(uk)));
@@ -68,7 +109,7 @@ describe("Google Ads picker", () => {
   });
 
   it("an account not in the list, a disabled one, a test one in production, and Google's errors are refused with fixed text", async () => {
-    cache.held.set("read:google-ads-accounts:c1", listed);
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
     await expect(chooseGoogleAdAccount(scope, { connectionId: "c1", customerId: "5555555555" })).rejects.toMatchObject({ status: 409 });
     const closed = JSON.parse(JSON.stringify(customer));
     closed[0].results[0].customer.status = "CANCELED";

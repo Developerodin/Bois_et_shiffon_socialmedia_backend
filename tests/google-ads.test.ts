@@ -249,6 +249,20 @@ describe("listGoogleAdAccounts", () => {
     expect(e.message).toBe("This Google login can reach 52 ad accounts; at most 50 can be listed. Use a login with only this business's accounts.");
   });
 
+  it("more than 20 accounts reached directly (60) is refused after the first call; more than 10 sub-managers too", async () => {
+    const sixty = { resourceNames: Array.from({ length: 60 }, (_, i) => `customers/${4000000000 + i}`) };
+    stub((c) => (c.url.endsWith(":listAccessibleCustomers") ? [200, sixty] : [200, direct]));
+    const e = await listGoogleAdAccounts(access()).catch((x) => x);
+    expect(e).toBeInstanceOf(TooManyGoogleAdAccounts);
+    expect(e.message).toBe("This Google login reaches more ad accounts than can be listed here (at most 50). Use a login with only this business's accounts.");
+    expect(calls).toHaveLength(1);
+
+    const subs = JSON.parse(JSON.stringify(manager));
+    subs[0].results = Array.from({ length: 11 }, (_, i) => ({ customerClient: { ...manager[0].results[1].customerClient, id: String(5000000000 + i), level: "1", manager: true } }));
+    stub(pickerAnswer({ "9876543210": [200, subs] }));
+    await expect(listGoogleAdAccounts(access())).rejects.toBeInstanceOf(TooManyGoogleAdAccounts);
+  });
+
   it("stops at the caller's deadline", async () => {
     const ctl = new AbortController();
     calls = [];
