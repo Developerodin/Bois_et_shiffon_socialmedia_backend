@@ -29,6 +29,8 @@ function throwawayDb(url: string | undefined): string | null {
     return null;
   }
   const name = u.pathname.replace(/^\//, "");
+  // libpq honours `?host=` over the URL's host (a socket or another server): allow no query but `schema`.
+  if ([...u.searchParams.keys()].some((k) => k !== "schema")) return null;
   return u.hostname === "localhost" && u.port === "55432" && /^(sma_)?settings_[a-z0-9_]+$/.test(name) ? name : null;
 }
 
