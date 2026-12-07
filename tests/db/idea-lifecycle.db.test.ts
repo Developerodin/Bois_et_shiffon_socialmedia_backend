@@ -9,7 +9,9 @@ import { GET as LIST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brand
 import { GET as ONE, PATCH } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/route";
 import { POST as BULK } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/bulk/route";
 import { ideaDecisionSummary, settleIdeas } from "@/server/content/idea-lifecycle";
-import { IDEA_TABS } from "@/shared";
+import { ideasInWorkflow, liveIdea, notHeldIdeas } from "@/server/content/workflow-ideas";
+import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
+import { IDEA_PLANNABLE, IDEA_STATUSES, IDEA_TABS, ideaPlannable } from "@/shared";
 
 /** The idea lifecycle through the real routes and brand guard: actions, bulk, tabs, the sweep, isolation. */
 let ws: string;
@@ -195,6 +197,24 @@ describe("idea lifecycle", () => {
     expect(await (await bulk({ action: "restore", ids: [fresh], expect: "DISMISSED" })).json()).toEqual({ ok: true, changed: [] });
   });
 
+  it("answers one idea's action with what it changed and from what, as bulk does; the legacy body too", async () => {
+    const id = await idea("NEW");
+    expect(await (await patch(id, { action: "shortlist" })).json()).toEqual({ ok: true, changed: [{ id, from: "NEW" }] });
+    expect(await (await patch(id, { action: "shortlist" })).json()).toEqual({ ok: true, changed: [] }); // already done
+    expect(await (await patch(id, { status: "DISMISSED" })).json()).toEqual({ ok: true, changed: [{ id, from: "SHORTLISTED" }] });
+  });
+
+  it("caps one person's single actions at 120 a minute", async () => {
+    const id = await idea("NEW");
+    const key = limitKey("ideas-action", users.editor!);
+    await resetRateLimit(key);
+    await hitRateLimit(key, 120, 60_000, 120);
+    expect((await patch(id, { action: "archive" })).status).toBe(429);
+    expect(await statusOf(id)).toBe("NEW");
+    await resetRateLimit(key);
+    expect((await patch(id, { action: "archive" })).status).toBe(200);
+  });
+
   it("refuses a change from a status other than the expected one, naming the ids, nothing changed", async () => {
     const a = await idea("NEW");
     const b = await idea("DISMISSED");
@@ -325,6 +345,23 @@ describe("idea lifecycle", () => {
     expect(await settleIdeas({ workspaceId: ws, brandId: b })).toMatchObject({ expired: 5, woke: 1 });
     const after = (await list("status=review", b)).facets!.tabs;
     expect(after).toEqual(facets!.tabs);
+  });
+});
+
+describe("ideaPlannable (shared, for the web) and the server's plannable query", () => {
+  it("pick the same ideas: every status, in or past the window or undated, held or not", async () => {
+    const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-plannable", displayName: "P" } })).id;
+    const scope = { workspaceId: ws, brandId: b };
+    const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: b, requestId: "plannable", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } });
+    const now = new Date();
+    const windows = [null, new Date(now.getTime() - 1000), now, new Date(now.getTime() + DAY)];
+    for (const status of IDEA_STATUSES) for (const validUntil of windows) for (const workflowId of [null, wf.id]) await idea(status, { validUntil, workflowId }, b);
+    const rows = await prisma.opportunity.findMany({ where: { brandId: b }, select: { id: true, status: true, validUntil: true, workflowId: true } });
+    const held = await ideasInWorkflow(scope, rows);
+    const shared = rows.filter((r) => ideaPlannable({ status: r.status, validUntil: r.validUntil, inWorkflow: held.has(r.id) }, now)).map((r) => r.id).sort();
+    const server = (await prisma.opportunity.findMany({ where: { brandId: b, status: { in: [...IDEA_PLANNABLE] }, AND: [liveIdea(now), await notHeldIdeas(scope)] }, select: { id: true } })).map((r) => r.id).sort();
+    expect(shared.length).toBe(4); // NEW and SHORTLISTED, undated or still to come, not held
+    expect(shared).toEqual(server);
   });
 });
 
