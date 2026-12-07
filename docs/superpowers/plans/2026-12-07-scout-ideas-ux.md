@@ -895,3 +895,7 @@ Source: `backups/reviews-1207/owner-answers.md`, section "Scout ideas UX plan". 
 - Q26: `SegmentedRadios size="sm"` for Cards/Lines.
 - Q27: one branch per phase, 1 → 2 → 3 (server, then web) → 4 → 5, with 1 and 2 in series.
 - Q28: Playwright specs for review mode only.
+
+### Follow-up answers (2026-12-07 evening, binding)
+- **Q25:** EXCLUDE held ideas from History · Window passed, so the filter matches the card.
+- **Q21a, revised:** Undo is offered after a bulk change on a filter, except for expired groups, which stay final. There is no flat exemption: the per-person budget leaves headroom for one full undo (2,000 rows + 500 headroom per 10 min). Nothing is exempted by the form of the request.
