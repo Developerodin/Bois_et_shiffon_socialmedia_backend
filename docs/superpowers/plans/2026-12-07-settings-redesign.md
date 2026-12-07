@@ -21,8 +21,10 @@ Setup: web `next dev` on 3920 and server on 3921 from these worktrees; fresh DB 
 PROJECT role "Content lead" with real keys, two `BrandMember` grants, invitations in all four states incl. two project
 invitations, three connections: Instagram ACTIVE, Facebook Page ERROR, Pinterest ACTIVE, no credentials). Mock AI
 (`OPENAI_API_KEY=` empty, `server/ai/provider.ts:75` picks `mock`), egress guard, `devIndicators: false` for the run only.
-Headless Chromium, Europe/Paris, signed in as the seed owner. Inter loaded at every size (`document.fonts`), so the
-screenshots show the real type. The DB was dropped and the env files, session state and logs deleted afterwards.
+Headless Chromium, Europe/Paris, signed in as the seed owner. Type caveat: `next/font/google` could not
+download Inter through the egress guard (no `.woff2` in `web/.next`), so the pages used the stack's fallback ("Inter"
+if installed on this PC, else "Inter Fallback"/system-ui). Metrics are close, but text widths in the shots are not
+proof of production wrapping; the AFTER run has the same caveat, so BEFORE/AFTER compare like with like. The DB was dropped and the env files, session state and logs deleted afterwards.
 
 Width of the board (`#content > div`, `SettingsBoard`'s root) at each size:
 
@@ -68,7 +70,7 @@ Consequences that drive the width rules (§2.3):
 | `EmptyState` | `components/ui/empty-state.tsx` | Empty and forbidden states (outside the card). Unchanged. |
 | `StatusBadge` + `lib/status.ts` | `components/ui/status-badge.tsx` | Member, invitation and connection status. Unchanged. |
 | `FilterSelect` | `components/ui/filter-select.tsx` | Role / status filters (Phase 2+). Unchanged. |
-| `SegmentedRadios` | `components/ui/segmented-radios.tsx` | Invitation status filter (Pending · Accepted · Expired · Revoked). |
+| `SegmentedRadios` | `components/ui/segmented-radios.tsx` | 2–4 choices only (its documented range), e.g. Roles "Workspace · Project". Not the five-way invitation filter (§4 Phase 2). |
 | `Sheet` | `components/ui/sheet.tsx` | Role edit drawer (Phase 3) with a wider `className`; sides already exist. |
 | `Table` | `components/admin/table.tsx` | Container-query table/cards. Its outer border makes a card in a card here: extended, not copied (§2.2). |
 | `Avatar` | `components/ui/avatar.tsx` | Initials in Members / Project access (Phase 2). |
@@ -87,7 +89,7 @@ Not present (to build once, in the phase that first needs it): a shared search f
 
 ### 1.4 Server: what each tab gets today
 
-Full inventory in the research notes; the facts the plan depends on:
+The facts the plan depends on (read from the routes and services on `edddabe`):
 
 - **Permissions**: `shared/permissions.ts:2-45` (`[key, group, description]`, 32 keys in 17 groups); scope from
   `server/auth/permissions.catalog.ts:15-22`; `GET /api/v1/permissions` → `{permissions:[{key,category,description,scope}]}`.
@@ -144,7 +146,7 @@ helpers are in `components/settings/shared.tsx`. The plan keeps that.
 | `SaveRow`, `useSingleSave` | `components/settings/shared.tsx` (unchanged) | 1 (Time already), 5 (Languages) | The one save row: Save, Cancel when dirty, the "why off" line linked by `aria-describedby`, the saved/failed note. |
 | `Table` → `ResponsiveTable` | move `components/admin/table.tsx` to `components/ui/responsive-table.tsx`; `components/admin/table.tsx` re-exports `Table` so admin callers don't change | 1 (Members only) | Adds optional `bare` (no outer border/radius; rows run edge to edge with `-mx-5`, for use inside a `PageSection`), `rowKey`, `columnClass` (widths), and `cardTitle` (custom card head) — all optional, admin output unchanged. Breakpoint picked by the caller (`at="@2xl"`), default unchanged. |
 | `SearchField` | `components/ui/search-field.tsx` (new) | 2 | `type="search"` `Input` with the leading `Search` icon, `aria-label`, `maxLength`, clear on Esc. The six ad hoc copies can move to it later (not in this work). |
-| `ListToolbar` | `components/settings/settings-frame.tsx` | 2 | Search + filters (`FilterSelect` / `SegmentedRadios`) + "N of M" count in one wrapping row; a "No matches" line with "Clear filters" (the Calendar pattern, DESIGN_SYSTEM §11). |
+| `ListToolbar` | `components/settings/settings-frame.tsx` | 2 | Search + filters (`FilterSelect`) + "N of M" count in one wrapping row; a "No matches" line with "Clear filters" (the Calendar pattern, DESIGN_SYSTEM §11). |
 | `PermissionGroups` | `components/settings/permission-groups.tsx` | 3 | The grouped, searchable permission view; read mode (summary) and edit mode (checkboxes) share it. |
 | `RoleDrawer` | `components/settings/role-drawer.tsx` (replaces `role-dialog.tsx`) | 3 | `Sheet` side right, `sm:max-w-xl`, full screen below `sm`. |
 
@@ -160,11 +162,15 @@ helpers are in `components/settings/shared.tsx`. The plan keeps that.
   inline forms (email + role + button) lay out in one row from `@2xl/settings` and stack below; prose `max-w-prose`.
 - **Container**: one named container on each tab root, `@container/settings`. Steps used:
   - `@md` (448): two-up chips/fields; below it everything is one column (390 phone = 358 px board).
-  - `@2xl` (672): tables instead of cards for ≤ 5 columns; inline forms in one row. 1280 (680 px) keeps the table.
-  - `@4xl` (896): side-by-side panes (Roles list + summary, Time's two cards keep their own `xl:@4xl/time` rule).
-- **Time & scheduling** keeps `@container/time` and its `xl:` gate (owner 2026-12-07); `SettingsTab` must not add a
-  second container between the tab root and that grid (the frame puts `@container/settings` on the same element and the
-  Time tab keeps its own name on it via `className`, or nests only above it — tested in Phase 1).
+  - `@2xl` (672): tables of ≤ 3 columns instead of cards; inline forms (email + role + button) in one row.
+  - `@3xl` (768): tables of 4+ columns (Members, Invitations) instead of cards. The container is the tab root (= the
+    board width): 840 at 1440, 976 at 1024 and 1058 at 1722 show the table with ≥ 70 px margin; 1280 (680) and 768
+    (720) show cards. A 672 step would put the Members table at 1280 with 8 px to spare, which is no rule.
+  - `@4xl` (896): side-by-side panes (Roles list + summary).
+- **Time & scheduling** keeps `@container/time` and its `xl:` gate (owner 2026-12-07). Two `@container/<name>` classes
+  on one element don't combine (one name wins), so the nesting is fixed: `@container/settings` on the tab root
+  (`SettingsTab`), `@container/time` on the Time tab's own inner div that holds the grid, as now. Both are as wide as
+  the tab, so the `@4xl/time` rule reads the same width as before.
 - **Tab strip**: one row, scrolls sideways with a fade on the overflowing edge; the chosen tab scrolls into view on load
   and on change. A phone gets the same strip (Q3).
 
@@ -236,7 +242,7 @@ For each tab: wrap in `SettingsTab`, replace the `inCard` block with `LoadedSect
 | Tab | File | Visual change only |
 |---|---|---|
 | Project access | `project-access-tab.tsx` | Invite form in one row from `@2xl/settings`, stacked below (was viewport `sm:`); inline form row capped at `max-w-3xl` (three controls side by side). Status line → `SettingsNotice` (link input kept). |
-| Members | `members-tab.tsx` | `ResponsiveTable bare at="@2xl"` replaces the hand-written table + `md:` card list; actions column `w-24` with the two icon buttons in one row; role column `w-44`. Hand-over confirm gets `tone="default"`. Row order unchanged in Phase 1 (primary-owner-first is Phase 2). |
+| Members | `members-tab.tsx` | `ResponsiveTable bare at="@3xl"` replaces the hand-written table + `md:` card list; actions column `w-24` with the two icon buttons in one row; role column `w-44`. Hand-over confirm gets `tone="default"`. Row order unchanged in Phase 1 (primary-owner-first is Phase 2). |
 | Roles | `roles-tab.tsx` | `LoadedSection` only. Chips stay until Phase 3 (no half-redesign). |
 | Invitations | `invitations-tab.tsx` | `LoadedSection`; the Invite button sits on the title line (the action no longer wraps under the description: description moves into the body like the Time cards, DESIGN_SYSTEM §4). |
 | Connections | `connections-tab.tsx` | `LoadedSection` + `SettingsNotice` for the banner (same text and roles). Row layout switches at `@xl/settings` instead of viewport `sm:`. Also renders on `/connections` (`app/(shell)/connections/page.tsx`): that page wraps it in `SettingsTab` too, nothing else changes there. |
@@ -260,7 +266,9 @@ For each tab: wrap in `SettingsTab`, replace the `inCard` block with `LoadedSect
   `inCard` pattern; `languages-tab.tsx` has no `font-semibold` heading; every tab file renders inside `SettingsTab`.
 - Existing that must stay green: `uiux-b3-settings`, `role-undo`, `settings-format-date`, `posting-slots`,
   `zone-section`, `unsaved`, `unsaved-bar`, `connect-return`, `shared-helpers`, `pagination`-dependent tests, and
-  `e2e/time-layout.spec.ts` + `e2e/time-scheduling.spec.ts`.
+  `e2e/time-layout.spec.ts` + `e2e/time-scheduling.spec.ts`. Those two skip unless the web app is on **port 3900**, so
+  they run on their own throwaway stack (web 3900 / server 3901, fresh DB, `-c playwright.t2.config.ts`,
+  `E2E_ROLES=owner,viewer`, `E2E_TIME_BASE` set), and the run must report **zero skipped**; a skip is not a pass.
 - `npm run typecheck`, `npm run lint`, `npm test` in web. No `next build` while a dev server runs.
 
 ### Phase 1 browser check (throwaway stack)
@@ -269,10 +277,14 @@ Same recipe as §1.1: web 3920 / server 3921, fresh `sma_settings_<date>` DB on 
 (`backups/sma-settings/scripts/fixture.ts`, guarded to that DB name), mock AI, egress guard, `devIndicators:false` for
 the run only. New read-only spec `e2e/settings-layout.spec.ts` (port-3920 skip guard like `time-layout.spec.ts`):
 
-- Sizes: 1722×900, 1440×900, 1280×800, 1024×768, 768×1024, 390×844 — all seven tabs, owner; Members/Roles/Connections
-  also as a read-only role (the fixture's Member).
+- Fixture addition for the read-only check: a user with a known throwaway password, holding a **custom workspace role**
+  "Read only" with `members.read`, `roles.read`, `brand.read` and `inbox.read` (one `CONNECTIONS_READ` key) and nothing
+  else. (The built-in `member` role holds no permissions, so a Member sees none of these tabs; the fixture's other users
+  have no password.)
+- Sizes: 1722×900, 1440×900, 1280×800, 1024×768, 768×1024, 390×844 — all seven tabs, owner; Members, Roles,
+  Connections, Project access, Languages and Time also as "Read only" (no edit controls, the ask-line shown).
 - Assertions per size and tab: no sideways overflow; the chosen tab fully inside the strip; every `PageSection` within
-  the board; Members is a table at ≥ 672 px tab width and cards below; empty/error boxes are not inside a `section`;
+  the board; Members is a table at ≥ 768 px tab width and cards below; empty/error boxes are not inside a `section`;
   `#settings-panel-<tab>` and each `<id>-h` exist; Time's two-column rule unchanged (two columns only at 1722).
 - AFTER screenshots `after-<tab>-<w>x<h>.png` beside the BEFORE ones; side-by-side review before merge.
 - Keyboard pass at 1440: Tab/arrow through the strip, open and close each dialog, focus returns (`rememberFocus`).
@@ -296,8 +308,8 @@ Web:
   owner first, marked "Primary owner" (badge + crown, text not colour), no role select or remove on that row; hand-over
   only for the primary owner (rules unchanged). Search (name/email) + role and status filters, client-side.
 - **Invitations**: management table: email, scope ("Workspace" or the project name), role, invited by, sent, expires
-  (only for Pending; Accepted/Revoked/Expired show the date it happened where known, else "—"), status. `SegmentedRadios`
-  filter All · Pending · Accepted · Expired · Revoked with counts; search; actions per status: Pending → Resend, Revoke;
+  (only for Pending; Accepted/Revoked/Expired show the date it happened where known, else "—"), status. A `FilterSelect`
+  status filter (All · Pending · Accepted · Expired · Revoked, counts in the labels; five pills with counts do not fit 358 px); search; actions per status: Pending → Resend, Revoke;
   Expired → Resend; others none. Copy link: in the create and resend result only (the link is not stored, by design).
   Empty state per filter ("No expired invitations").
 
@@ -400,14 +412,14 @@ Server (additive):
 | R3 | RBAC: role editor hides a refusal reason | Owner can't tell why a key won't save | Phase 3 shows `assertCanGive` and "can't edit a role you hold" as visible reasons before Save. |
 | R4 | Deep links `?tab=` | Old links (`?tab=connections` from OAuth, sidebar agent links) stop working | Keys unchanged; unknown/hidden key → first visible tab (today's rule); OAuth `connected`/`connectError` params still read by the page; test the callback path. |
 | R5 | Unsaved guard | A tab switch or link loses a draft; or the guard fires twice | Board's `okToDiscard` effect unchanged; every editor registers `useUnsavedGuard` once; Phase 3 drawer registers while open. Tested: switch tab with a dirty Time zone and a dirty role drawer. |
-| R6 | Two containers named on one element (Time) | `@4xl/time` stops matching | Phase 1 keeps the Time grid's own container; `time-layout.spec.ts` must pass unchanged. |
+| R6 | Container names (Time) | Two names on one element: one wins, `@4xl/time` stops matching | `settings` on the tab root, `time` on the inner div (§2.3); `time-layout.spec.ts` run on its 3900 stack with zero skips. |
 | R7 | `ResponsiveTable` renders rows twice (table + cards) | Duplicate interactive controls in the DOM | One form is `display:none` (out of the a11y tree), as in admin today; ids inside rows must not be static (`useId` per row). |
 | R8 | Concurrent role edits (Phase 3) | Last write wins silently today | `expectedUpdatedAt` + 409; old clients unaffected. A role deleted while open → 404 → "This role was deleted". |
 | R9 | Resend (Phase 2) | Old link dies; double click sends two emails; partial failure leaves no valid invite | One transaction (revoke + create); button busy while in flight (`useSingleSave` pattern); email via outbox after commit; refused for accepted invites. |
 | R10 | Client-side search over capped lists | Invitations past 200 are invisible to search | `truncated` flag shown as text; server params are the upgrade path (§4 Phase 2). |
 | R11 | Holders endpoint leaks emails | A `roles.read`-only user sees emails | Requires `roles.read` and `members.read`; project-grant emails follow `project.members.manage` masking. |
 | R12 | Connections shared with `/connections` | A Settings-only change breaks the page | Same component; e2e covers both routes. |
-| R13 | Phone (web) | Strip unreadable; tables overflow | Container-query cards below `@2xl`; strip scroll-into-view + fade; 390 in every check. Mobile app untouched. |
+| R13 | Phone (web) | Strip unreadable; tables overflow | Container-query cards below `@3xl` (4+ columns) or `@2xl` (≤ 3); strip scroll-into-view + fade; 390 in every check. Mobile app untouched. |
 | R14 | Brand-scoped tabs with no brand open | Tabs vanish | Unchanged rule (project, connections, languages, time need a brand). |
 | R15 | Owner/Admin roles are code-defined | Edit UI suggests they can change | No edit affordance; "Everything, always" summary. |
 | R16 | Performance | Whole board refetches after each action | Tab-local reloads; Phase 2–4 update one row from write responses; roles reload only when membership changed (today). |
