@@ -188,6 +188,40 @@ describe("once per episode", () => {
   });
 });
 
+describe("two Creator rounds ending apart (R10: a failed notice only from the Creator's newest run)", () => {
+  // A ends FAILED for good (its last event isn't INFO) while B still runs; then B succeeds before any Quality run;
+  // then Quality passes every draft. Run with A created before B (B the newest Creator run) and after it (A the newest).
+  for (const aFirst of [true, false]) {
+    it(aFirst ? "A created first: B, the newest, decides; no failed notice" : "A created last: A, the newest, decides; one failed notice, then drafts", async () => {
+      const wf = await workflow("RUNNING");
+      const first = await run(wf.id, "creator", "RUNNING");
+      const second = await run(wf.id, "creator", "RUNNING");
+      const [a, b] = aFirst ? [first, second] : [second, first];
+      await post(wf.id, "DRAFT_REVIEW");
+      await post(wf.id, "BRIEF_READY");
+      const events = async () => (await notices(wf.id)).map((n) => (n.data as { event: string }).event);
+
+      await prisma.agentRun.update({ where: { id: a.id }, data: { status: "FAILED" } });
+      await prisma.agentEvent.create({ data: { workspaceId: ws, brandId: brand, runId: a.id, agentKey: "creator", level: "ERROR", message: "Failed" } });
+      await notifyWorkflowSettled(scope(), wf.id);
+      expect(await events()).toEqual([]); // B still runs
+
+      await prisma.agentRun.update({ where: { id: b.id }, data: { status: "SUCCEEDED" } });
+      await prisma.contentItem.updateMany({ where: { workflowId: wf.id, status: "BRIEF_READY" }, data: { status: "DRAFT_REVIEW" } });
+      await notifyWorkflowSettled(scope(), wf.id);
+      // No Quality run yet: the drafts wait for it (needs attention). Failed only when the newest Creator run failed.
+      expect(await events()).toEqual(aFirst ? ["attention"] : ["failed"]);
+
+      await run(wf.id, "quality");
+      await prisma.contentItem.updateMany({ where: { workflowId: wf.id }, data: { status: "AWAITING_APPROVAL" } });
+      await notifyWorkflowSettled(scope(), wf.id);
+      const after = await events();
+      expect(after.filter((e) => e === "failed")).toHaveLength(aFirst ? 0 : 1);
+      expect((await notices(wf.id)).filter((n) => (n.data as { event: string }).event === "drafts").map((n) => n.to).sort()).toEqual(["approver", "owner", "starter"]);
+    });
+  }
+});
+
 describe("the engine", () => {
   it("a workflow run saved SUCCEEDED tells, once settled; a redelivered job tells nothing new", async () => {
     const wf = await workflow("REVIEW_PLAN");
