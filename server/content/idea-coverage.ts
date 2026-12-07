@@ -1,5 +1,5 @@
 import { themesOf } from "@/server/content/idea-similarity";
-import { THEMES, type Theme } from "@/shared";
+import { IDEA_THEMES, type IdeaTheme } from "@/shared";
 
 /**
  * What the brand's real content already covers (planned and published posts), by product, theme, channel and format,
@@ -24,7 +24,7 @@ export const FORMAT: Record<string, string> = {
 export type Coverage = {
   posts: number;
   products: Map<string, number>;
-  themes: Map<Theme, number>;
+  themes: Map<IdeaTheme, number>;
   channels: Map<string, number>;
   formats: Map<string, number>;
 };
@@ -32,9 +32,9 @@ export type Coverage = {
 const bump = <K>(m: Map<K, number>, k: K) => m.set(k, (m.get(k) ?? 0) + 1);
 
 /** A post's themes: its pillar's when the pillar names one, else read from its title (and pillar) words. */
-function postThemes(p: CoveredPost): Set<Theme> {
+function postThemes(p: CoveredPost): Set<IdeaTheme> {
   const pillar = p.pillar?.trim().toLowerCase() ?? "";
-  const named = THEMES.find((t) => t === pillar);
+  const named = IDEA_THEMES.find((t) => t === pillar);
   return named ? new Set([named]) : themesOf(`${p.title} ${p.pillar ?? ""}`);
 }
 
@@ -67,7 +67,7 @@ export function coverageBlock(c: Coverage, channels: readonly string[], products
     `- themes: ${counts(c.themes)}`,
     `- channels: ${counts(c.channels)}`,
     `- formats: ${counts(c.formats)}`,
-    `Underused themes: ${under(THEMES, c.themes).join(", ") || "none"}.`,
+    `Underused themes: ${under(IDEA_THEMES, c.themes).join(", ") || "none"}.`,
     `Underused channels: ${under(channels, c.channels).join(", ") || "none"}. Underused formats: ${under(formats, c.formats).join(", ") || "none"}.`,
   ];
   if (products.length) {

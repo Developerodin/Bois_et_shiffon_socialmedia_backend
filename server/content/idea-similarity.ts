@@ -10,7 +10,7 @@
  * report's field requests) in place of `textScore`, keeping the theme/product/channel rules on top.
  */
 
-import { IDEA_EXPIRABLE, THEMES, type Theme } from "@/shared";
+import { IDEA_EXPIRABLE, IDEA_THEMES, type IdeaTheme } from "@/shared";
 
 const STOP = new Set(
   (
@@ -55,7 +55,7 @@ const dice = (a: Set<string>, b: Set<string>) => {
 };
 
 /** Words that put a text in a theme (folded, as `tokens` gives them, or a prefix with a trailing "*"). */
-const THEME_WORDS: Record<Theme, string[]> = {
+const THEME_WORDS: Record<IdeaTheme, string[]> = {
   care: ["care", "clean*", "nettoy*", "wax*", "oil*", "huile*", "stain*", "tache*", "scratch*", "rayure*", "repair*"],
   "buying guidance": ["choose", "buy", "buyer*", "which", "quel*", "right"],
   styling: ["style", "look*", "inspiration*", "mood*", "ambiance*", "dress*", "habiller"],
@@ -69,10 +69,10 @@ const THEME_WORDS: Record<Theme, string[]> = {
 };
 
 /** The themes a text reads as (none when no theme word is in it). */
-export function themesOf(text: string): Set<Theme> {
+export function themesOf(text: string): Set<IdeaTheme> {
   const ws = [...tokens(text)];
-  const found = new Set<Theme>();
-  for (const theme of THEMES) {
+  const found = new Set<IdeaTheme>();
+  for (const theme of IDEA_THEMES) {
     if (THEME_WORDS[theme].some((t) => (t.endsWith("*") ? ws.some((w) => w.startsWith(t.slice(0, -1))) : ws.includes(t)))) found.add(theme);
   }
   return found;
@@ -86,7 +86,7 @@ export type Comparable = {
   productIds?: string[];
   channels?: string[];
   /** Set when known (a post's pillar); otherwise read from the words. */
-  themes?: Theme[];
+  themes?: IdeaTheme[];
 };
 
 export type Verdict =
