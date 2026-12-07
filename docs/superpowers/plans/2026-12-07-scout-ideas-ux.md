@@ -78,8 +78,9 @@ export type IdeaBulkResult = { ok: true; changed: { id: string; from: IdeaStatus
 Flow, as the HANDOVER describes: after the server merge, from the server repo
 `MOBILE_DIR=<scratch folder> WEB_DIR=<web worktree> npm run sync:shared` (the script deletes and rewrites each target,
 so `MOBILE_DIR` points at a scratch folder: mobile is out of scope), then `npm run typecheck` in web (runs
-`scripts/check-shared.mjs`, which compares `shared/.hash`), and commit the web copy with the web change. `.hash`
-conflicts on merge are resolved by re-running the sync, never by hand.
+`scripts/check-shared.mjs`, which compares `shared/.hash`). The script also rewrites the server's own
+`shared/.hash`: commit that with the server change, and the web copy (`web/shared/**` and its `.hash`) with the web
+change. `.hash` conflicts on merge are resolved by re-running the sync, never by hand.
 
 API, additive (route comment in `opportunities/route.ts` updated to list them):
 - `GET opportunities?…&sort=fit`: the "Best first" order below. Cursor `{ o: "fit", t, s, at, id }`.
@@ -96,8 +97,10 @@ API, additive (route comment in `opportunities/route.ts` updated to list them):
 ## Phase 0: web test tooling (one small commit, before Phase 1)
 
 - `jsdom` and `@testing-library/react` are approved as dev deps but NOT installed (checked: no
-  `node_modules/jsdom`, no `node_modules/@testing-library`). `npm i -D jsdom @testing-library/react` in web (lockfile
-  change; nothing else).
+  `node_modules/jsdom`, no `node_modules/@testing-library`). Current `@testing-library/react` (v16) takes
+  `@testing-library/dom` as a peer dependency, so the install is three packages:
+  `npm i -D jsdom @testing-library/react @testing-library/dom` in web (lockfile change; nothing else). The third one
+  wasn't in the approval: owner question Q17.
 - `vitest.config.ts`: `include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"]`; the default environment stays
   `node`. A DOM test opts in per file with `// @vitest-environment jsdom`.
 - `tests/stubs/intersection-observer.ts`: a stub class the tests drive by hand (`trigger(entries)`), installed with
@@ -130,7 +133,9 @@ Files: `web/components/agents/drawer/idea-list.tsx`, new `web/components/workspa
   - No observer (old browser, SSR): nothing happens; the button remains.
 - `idea-list.tsx`:
   - A sentinel `<div aria-hidden data-ideas-sentinel />` after the `<ul>`, before the Load more row.
-    `useLoadOnScroll(ref, autoLoadOn(...), ideas.loadMore)`.
+    `useLoadOnScroll(ref, autoLoadOn(...) && !reviewing, ideas.loadMore)`. Off while review mode (Phase 4) is open:
+    the list is `hidden` then and the sentinel's rect is all zeros, which the re-check would read as "in view". The
+    hook also treats a sentinel with no layout box (`offsetParent === null` or a zero-size rect) as not in view.
   - The button stays, always visible while `hasMore`. Its label: `Load more` (unchanged) with a `sr-only` " ideas,
     showing 40 of 151". At `AUTO_LOAD_MAX`, a line beside it: "Scroll loading stops at 200 ideas: load more by hand,
     or narrow the filters."
@@ -243,10 +248,14 @@ Server files: `server/content/opportunity-list.ts`, `shared/ideas.ts`, the GET r
   - `SORTS.fit = { tiers, order: best.order, after: best.after, key: (o, t) => ({ o: "fit", t, s, at, id }) }`.
   - `listIdeas` for a tiered sort:
     1. Start at the cursor's tier `t` (0 without a cursor), with `best.after(cursor)` in that tier only.
-    2. `findMany({ where: AND[where, tier[t], after], orderBy, take: need + 1 })`; move to the next tier with no
-       `after` while the page isn't full.
-    3. `nextCursor` from the last row and the tier it came from. A page touches at most 6 small queries, each served
-       by `[workspaceId, brandId, status, score]`.
+    2. `findMany({ where: AND[where, tier[t], after], orderBy, take: need + 1 })`, where `need` = `limit + 1` minus
+       the rows already read; move to the next tier (no `after`) until `limit + 1` rows are read or the tiers run
+       out. The lookahead row may come from a later tier, so a tier that ends exactly on the page edge still knows
+       whether more follow.
+    3. The page is the first `limit` rows. `nextCursor` is the `limit`-th row's key with the tier it came from, and
+       only when a `limit + 1`-th row was read. If that row was the last of its tier, the next request reads its
+       tier after the cursor, gets nothing, and moves on. A page touches at most 6 small queries, each served by
+       `[workspaceId, brandId, status, score]`.
     4. `total` is one `count({ where })` as today.
   - `Cursor` zod: `o` gains `"fit"`, `t: z.number().int().min(0).max(5).optional()`, and the refine becomes
     "`s` present iff `o` is best or fit; `t` present iff `o` is fit". A cursor from another sort is a 400, as now.
@@ -259,14 +268,15 @@ Server files: `server/content/opportunity-list.ts`, `shared/ideas.ts`, the GET r
   `{ OR: [{ status: "EXPIRED" }, { status: { in: [...IDEA_EXPIRABLE] }, validUntil: { lte: now } }] }`, the same reading
   as `ideaView`'s `expired` and the history filter's second branch.
 - `PAGED_PARAMS` gets `signal` and `kind` through `NARROW_HELP`'s keys (automatic).
-- Facets: unchanged (Q12 asks whether chips/menus should show counts for product fit and expired; default no, the bulk
-  preview gives the count when it matters).
+- Facets: unchanged. No counts for product fit or expired in the menu; the bulk preview (Phase 5) gives the count when
+  it matters, and one-click presets with counts are Q12.
 - Indexes: none added. Measure first: `EXPLAIN ANALYZE` each tier query and `liveFitIds` on 5,000 ideas a brand (DB test
   helper seeds them) and record the numbers in the route comment like the existing ones. Add an index only if a page
   passes 20 ms (2026-12-04 Phase 4 rule).
 - Web (after the server merge and `sync:shared`):
   - `idea-list.tsx` Sort select: "Best first" → `fit` and becomes the drawer's default (Q2). The current `best` stays
-    as "Scout's score" (Q2 also asks whether to keep it visible). `DEFAULT_DRAWER_FILTER.sort = "fit"`.
+    as "Scout's ranking" (no number shown: the score stays an internal key, 2026-12-04 decision; Q2 also asks
+    whether to keep it in the menu). `DEFAULT_DRAWER_FILTER.sort = "fit"`.
     `ideasPageUrl` already puts any non-`best` sort in the URL.
   - `cleanIdeasFilter` keeps `signal` and `kind` (only known values; `kind` only with `status: "history"`); a saved
     filter from before falls back cleanly.
@@ -290,7 +300,8 @@ Server files: `server/content/opportunity-list.ts`, `shared/ideas.ts`, the GET r
 ## Phase 4: review mode (web only; uses Phase 3's sort if merged, works without it)
 
 Files: new `web/components/agents/drawer/idea-review.tsx`, `idea-list.tsx`, `idea-actions.ts` (pure helpers),
-`idea-card.tsx` (props only).
+`idea-card.tsx` (props only), `web/components/workspace/use-ideas-pages.ts` (one additive return field:
+`nextCursor`, the last loaded page's, which the hook computes today but doesn't return; the Ideas panel ignores it).
 
 - Entry: a "Review ideas (151)" button in the toolbar, shown on a tab with ideas when the person has `content.create`.
   It opens the current tab, filters and sort, starting at Q5 (default: the focused card, else the first).
@@ -311,8 +322,14 @@ Files: new `web/components/agents/drawer/idea-review.tsx`, `idea-list.tsx`, `ide
   details by default, title as an `<h3 tabIndex={-1}>` focus target) and `onAction` routed to review's handler.
   Translate and More work as in the list.
 - Actions:
-  - Shortlist, Dismiss, Snooze (menu: Tomorrow / Next week / Pick a date) go through `act` from `idea-list.tsx`, made
-    to return the server's `changed` and to take an optional `expect`.
+  - Shortlist, Dismiss, Snooze (menu: Tomorrow / Next week / Pick a date) go through `act` from `idea-list.tsx`, with
+    three additive changes:
+    - it returns the server's `changed`;
+    - it takes an optional `expect`;
+    - it takes an optional row. Today it returns early when the id isn't in `itemsNow.current`, which would make the
+      ideas review fetched itself undecidable. With a row given, it uses that row (for `hide`, the Undo snapshot and
+      `before`).
+    The list keeps calling `act(id, body)` as now.
   - Review always sends `expect: row.status`. Someone else's decision since the snapshot comes back as a 409: review
     says "Someone changed this idea meanwhile" in its status line and moves on without counting it as decided.
   - On success: the idea counts as decided, review moves to the next idea, focus goes to its `<h3>` (the clicked
@@ -353,8 +370,13 @@ Files: new `web/components/agents/drawer/idea-review.tsx`, `idea-list.tsx`, `ide
     motion). Q4 asks whether "same spot" means the entry position or the last reviewed idea; the default is the last
     reviewed idea.
   - Decided ideas are already hidden from the list by `act`'s `hide`.
-- Phones (390): the card scrolls inside the drawer and the decision buttons sit in a sticky bottom row (above the bulk
-  bar, which is hidden in review because nothing is selected there), each `min-h-11`, full-width thirds.
+- Phones (390): the card scrolls inside the drawer and the decision buttons sit in a sticky bottom row, each
+  `min-h-11`, full-width thirds. The list's bottom bar is not hidden by review: `wantBar` raises it when 1 to 5 free
+  shortlisted ideas make Plan possible, and `barShown` keeps it once shown, so shortlisting in review will bring it up.
+  The bar stays mounted (`PlanWithAgents`), and review's action row sits directly above it (`bottom:
+  var(--ideas-bar-h)`, the variable from Phase 1). At 390 the bar plus the action row take about 120 px; the browser
+  check confirms the card keeps at least half the drawer's height. If it doesn't, the bar collapses to its Plan
+  button alone while review is open (a `compact` prop on the bar's wrapper, not an unmount).
 - Reduced motion: the move to the next idea is instant (no slide) under `motion-reduce`; otherwise a 150 ms opacity
   fade, never a transform on the whole drawer.
 - Failure modes:
@@ -398,13 +420,21 @@ Server files: `server/content/idea-lifecycle.ts`, `server/content/opportunity-li
   2. Preview: `count({ where: AND[listWhere, actionWhere] })` → `{ count, max: IDEA_FILTER_BULK_MAX }`. No writes.
   3. Write: in one `prisma.$transaction` with `{ timeout: 15_000 }` (Prisma's default is 5 s; measure 500 rows in the
      DB test and keep the default if far under):
-     - `tx.opportunity.findMany({ where: AND[listWhere, actionWhere], select: { id: true }, orderBy: { id: "asc" },
-       take: max + 1 })`;
+     - `tx.opportunity.findMany({ where: AND[listWhere, actionWhere], select: { id: true, status: true }, orderBy:
+       { id: "asc" }, take: max + 1 })`;
      - more than `max` → 422 with `count`;
      - `ids.length !== expectCount` → 409 `{ detail: "The group changed", count }`;
-     - else `applyIdeaActionTx(...)` with the same ids, audit metadata `{ ..., bulk: true, byFilter: true }`.
-  4. All or none (Q11 offers skip-and-report instead). A row that changed between the select and its lock is refused
-     by the core's checks (409 naming it) and everything rolls back; the web re-previews.
+     - else `applyIdeaActionTx(...)` with the same ids and a new optional `expectStatus: Map<id, status>` (the status
+       each row had in that select), audit metadata `{ ..., bulk: true, byFilter: true }`.
+  4. The core does NOT by itself refuse a row that left the group between the select and its lock. Under the lock it
+     only checks the action's from-statuses, so if someone dismisses the group in between, "Shortlist all" would
+     shortlist those rows (DISMISSED → SHORTLISTED is legal). So `applyIdeaActionTx` takes `expectStatus` (the
+     per-row form of today's single `expect`, with the same rule that a row already in the action's target counts as
+     done): any locked row whose status differs from the one selected and isn't the target → 409 "The group changed"
+     naming those ids, nothing changed, the web re-previews. The per-row `updateMany` predicate
+     repeats it (`status: from` already does, since `from` is the locked status, which must equal the selected one).
+     The bulk and PATCH routes don't pass it, so they behave as today.
+  5. All or none (Q11 offers skip-and-report instead).
 - Route: `POST opportunities/bulk-filter`.
   - Gate `content.create`; rate limit `ideas-bulk-filter`, 10 a minute a person.
   - Body zod: `filter` validated by building `URLSearchParams` from it and calling `parseIdeasQuery`, so the list and
@@ -413,7 +443,8 @@ Server files: `server/content/idea-lifecycle.ts`, `server/content/opportunity-li
   - Errors as `actionProblem` plus `count`.
 - Racing the sweep: the sweep's batches lock with `FOR UPDATE SKIP LOCKED`, so rows this request holds are left for
   the next day's sweep. A row the sweep moved before this request locked it is refused (status changed) → 409 → the web
-  re-previews with the new count. The lists read windows and snoozes live, so nothing shows wrong meanwhile.
+  re-previews with the new count. That covers both the status check (`expectStatus`) and, for a revive, the window
+  check. The lists read windows and snoozes live, so nothing shows wrong meanwhile.
 - Web:
   - An "All n matching…" menu in the count row, shown when the person has `content.create` and the tab has ideas.
   - Items per tab follow the bulk bar's rules (no Shortlist on Shortlisted, no Snooze on History, Back to review off
@@ -439,8 +470,12 @@ Server files: `server/content/idea-lifecycle.ts`, `server/content/opportunity-li
     Q12 asks whether to add one-click presets for these two.
 - Failure modes:
   - A count of 0: the menu items are disabled with "No ideas here can take this".
-  - Two people at once: one wins; the other's request 409s on a changed count or refused rows, or, if it locked
-    second, finds the rows already in the target and they no longer count (`expectCount` mismatch → re-preview).
+  - Two people at once on the same group: one wins. The other either selected after the first committed (its rows are
+    in the target now, so they're not in its select: `expectCount` mismatch → 409 with the new count), or selected
+    before and waited on the lock. In that case the core sees each row already in the target and counts it as done:
+    `ok` with `changed: []` (or fewer than `expectCount`). The web treats a `changed` shorter than `expectCount` as
+    "Someone else got there first: n of 12 changed" and refreshes. A row someone moved to any other status is a
+    409 (`expectStatus`).
   - A Scout run between preview and apply changes the count → re-preview.
   - A retried request after success: the rows are in the target, the count is 0 ≠ `expectCount` → 409 with count 0
     → the confirm says "Nothing left to change".
@@ -458,7 +493,10 @@ Server files: `server/content/idea-lifecycle.ts`, `server/content/opportunity-li
     - another brand's ideas are never counted or changed;
     - audit rows carry `byFilter`;
     - `changed[]` carries `snoozedUntil`/`dismissReason`;
-    - two concurrent requests on the same group: no deadlock, one wins, the other 409s;
+    - two concurrent requests on the same group: no deadlock; one wins; the other gets a count 409 or `changed`
+      shorter than `expectCount`;
+    - a row moved out of the group between the select and the lock (e.g. dismissed while "Shortlist all" runs: the
+      test pauses after the select): 409 naming it, nothing changed, the dismissed row stays dismissed;
     - `settleIdeas` running during a held transaction skips the locked rows and catches them next run.
     - `applyIdeaAction` behaviour unchanged (the existing `idea-lifecycle.db.test.ts` passes untouched).
   - Web node: `chunkSteps`; `undoSteps` with values from `changed[]`; the confirm text per action and group;
@@ -501,7 +539,7 @@ four-lens review on its plan slice before Task 1 and again before merge (owner r
 
 | # | Phase | Repos | Depends on |
 |---|---|---|---|
-| 0 | Web test tooling (jsdom, testing-library, include .tsx, observer stub) | web | owner OK to install (approved) |
+| 0 | Web test tooling (jsdom, testing-library, include .tsx, observer stub) | web | approved deps; Q17 for the third (`@testing-library/dom`) |
 | 1 | Load on scroll, Jump to top, count bar | web | 0 for its jsdom tests |
 | 2 | Compact view, logo chips | web | — |
 | 3 | Best first (`sort=fit`), `signal=product_fit`, `kind=expired` | server → web | — |
@@ -515,7 +553,8 @@ first server change. 4 is the biggest web change. 5 is last: it is the only one 
 
 1. Best first: which comes first, Scout's advice or product fit? Recommended: advice first (Recommended → hold → skip),
    product fit first within each. That way a "skip" idea with a product never outranks a recommended one.
-2. Default sort in the drawer: the new Best first, or keep today's Scout score? And keep "Scout's score" as a choice?
+2. Default sort in the drawer: the new Best first, or keep today's order (Scout's own ranking)? And keep "Scout's
+   ranking" as a choice?
    Recommended: Best first as the default; keep the score order as "Scout's ranking" in the menu.
 3. Review progress "12 of 151": the denominator fixed at entry, or live (shrinking as others decide, growing after a
    Scout run)? Recommended: fixed at entry, with a note when new ideas arrive.
@@ -552,3 +591,7 @@ first server change. 4 is the biggest web change. 5 is last: it is the only one 
 15. Flags: these ship inside the existing `scout-ideas` flag, or each behind its own? Recommended: inside `scout-ideas`.
 16. Compact view remembered per browser for all brands (as the calendar's List/Month), or per brand? Recommended: per
     browser, as asked.
+17. Web test deps: `@testing-library/react` v16 needs `@testing-library/dom` as a peer, a third dev dependency beyond
+    the two approved (jsdom, @testing-library/react). Add it, or skip the DOM tests and pin the wiring from source
+    (as `tests/drawer-focus.test.ts` does) plus browser checks? Recommended: add it (dev only, needed for the review
+    mode focus tests).
