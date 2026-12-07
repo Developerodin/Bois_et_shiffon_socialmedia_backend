@@ -659,7 +659,7 @@ Pure: no prisma import.
 - Also for 9a/9b: `components/digest/digest-view.tsx` should render the ads section's `google` block (Meta Ads /
   Google Ads), and the Ads tab can use `AdsSummaryDto.byPlatform` and `AdsCampaignDto.platform`.
 - The final local stack check (mock Google, fresh DB on 55432, web on a non-3100 port) has not been run yet.
-- Test DB used: `gads_t6` on 55432 (drop it when done).
+- Test DB used: `gads_t6` on 55432, dropped at the stop; create a fresh one.
 
 ### Task 9a: Web: connect, choose, show Google (worktree `backups/sma-google-ads/web`)
 
