@@ -155,8 +155,8 @@ Design system: `docs/DESIGN_SYSTEM.md` §4, §5, §10, §12. Its colour table st
   - Old names match through `RENAMED_ZONES`.
 - Empty query: "Suggested". The browser's zone comes first, as "Your browser", when it differs from the saved zone. Then come Paris, London, New York, Los Angeles, Kolkata, Dubai, Singapore and Sydney. Picking one only fills the draft.
 - Index (`lib/zone-options.ts`):
-  - `buildZoneIndex()` runs on first focus with no Intl date formatting. It holds id, city, country code and name, aliases, and pre-folded text.
-  - `fillZoneNames(index, now)` then adds abbreviations and long names in idle chunks of about 50 (`requestIdleCallback`, falling back to `setTimeout`). Search uses whatever is filled so far.
+  - `buildZoneIndex()` runs when the tab opens, with no Intl date formatting. It holds id, city, country code and name, aliases, and pre-folded text.
+  - `fillZoneNames(index, now)` then adds abbreviations and long names (pre-folded) while each idle turn has time left (`requestIdleCallback`'s `timeRemaining() > 2`, falling back to `setTimeout` with an 8 ms budget). It runs once per index from when the tab opens, not tied to the list being open, and skips zones already named, so a fill cut short by leaving the tab resumes. Search uses whatever is filled so far.
   - Built once per page load.
 - Row offsets are computed with `useMemo` on the hits list, not in JSX.
 
@@ -326,7 +326,7 @@ Screenshots go to `backups/sma-time/screens/`. Afterwards, stop the servers, dro
 ## 9. Ceiling
 
 - One zone and one schedule per brand. Per-channel days would need a new `postingSlots` shape and server rules.
-- The first-focus index build has no date formatting (a few ms for about 420 entries). The names fill in about 9 idle chunks, roughly 25–60 ms in total, never in one long task. Search is a linear scan under 1 ms. The country table is fetched once, on first focus.
+- The index build when the tab opens has no date formatting (a few ms for about 420 entries). Filling the names takes about 140–410 ms in total (measured), spread over idle turns by `timeRemaining`, never in one long task. Search is a linear scan under 1 ms. The country table is fetched once, when the tab opens.
 - The country table is static. A new IANA zone shows city-only until the script is rerun, and the coverage test names it.
 - The clock ticks each minute.
 - Labels are English only.
