@@ -176,7 +176,7 @@ describe("search and filters", () => {
 });
 
 describe("the To review tab", () => {
-  it("shows NEEDS_REFRESH, leaves out ideas a running workflow holds, and counts what it lists; stale counts its old NEW ideas", async () => {
+  it("shows NEEDS_REFRESH, leaves out ideas a running workflow holds, and counts what it lists; stale counts what fresh=stale lists", async () => {
     const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-review", displayName: "R" } })).id;
     const held = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: b, requestId: "held-review", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } });
     const done = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: b, requestId: "done-review", source: "web-wizard", status: "DONE", input: {} } });
@@ -196,13 +196,15 @@ describe("the To review tab", () => {
     expect(res.body.opportunities.every((o) => !o.inWorkflow)).toBe(true);
     expect(res.body.total).toBe(4);
     expect(res.body.facets!.tabs.review).toBe(4);
-    expect(res.body.facets!.stale).toBe(1); // old only: not the held one, not shortlisted, snoozed or NEEDS_REFRESH
-    // fresh=stale in To review lists the same NEW idea, beside NEEDS_REFRESH (which is its own label, not "stale").
-    expect((await get(`status=review&fresh=stale`, b)).body.opportunities.map((o) => o.id).sort()).toEqual([old, refresh].sort());
+    // stale is To review with fresh=stale: old and NEEDS_REFRESH ideas, not the held one, nor shortlisted or snoozed ones.
+    expect(res.body.facets!.stale).toBe(2);
+    const stale = await get(`status=review&fresh=stale`, b);
+    expect(stale.body.opportunities.map((o) => o.id).sort()).toEqual([old, refresh].sort());
+    expect(stale.body.total).toBe(res.body.facets!.stale);
     // The workflow ends: its idea is back in To review, and counted.
     await prisma.contentWorkflow.update({ where: { id: held.id }, data: { status: "DONE" } });
     const after = await get(`status=review&limit=100`, b);
     expect(after.body.opportunities.map((o) => o.id)).toContain(heldNew);
-    expect([after.body.total, after.body.facets!.tabs.review, after.body.facets!.stale]).toEqual([5, 5, 2]);
+    expect([after.body.total, after.body.facets!.tabs.review, after.body.facets!.stale]).toEqual([5, 5, 3]);
   });
 });

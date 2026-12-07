@@ -7,7 +7,7 @@ import type { OpportunityStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { matchesPlatforms, type PlatformSelection } from "@/server/content/platform-filter";
-import { PLATFORM_KEYS, type PlatformKey } from "@/shared";
+import { IDEAS_PAGE_SIZE, PLATFORM_KEYS, type PlatformKey } from "@/shared";
 
 /** GET opportunities with filters and paging, through the real brand guard, against 130 ideas with many sort ties. */
 let ws: string;
@@ -124,7 +124,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect([...ids].sort()).toEqual(seeded.map((o) => o.id).sort());
     for (let i = 1; i < rows.length; i++) expect(rows[i - 1].score).toBeGreaterThanOrEqual(rows[i].score);
     // Default page size.
-    expect((await get("?status=all")).body.opportunities).toHaveLength(30);
+    expect((await get("?status=all")).body.opportunities).toHaveLength(IDEAS_PAGE_SIZE);
   });
 
   it("combines status AND (platform OR platform), each idea matching when any chosen platform is on it", async () => {

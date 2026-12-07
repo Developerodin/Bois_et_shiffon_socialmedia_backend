@@ -2,6 +2,7 @@ import { z } from "zod";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { actionProblem, applyIdeaAction, IdeaAction } from "@/server/content/idea-lifecycle";
+import { IDEA_DECIDER_SELECT, IDEA_READER_SELECT } from "@/server/content/opportunity-list";
 import { prisma } from "@/server/db/prisma";
 
 type Params = { params: Promise<BrandRouteParams & { opportunityId: string }> };
@@ -14,16 +15,14 @@ export async function GET(request: Request, context: Params) {
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     const { opportunityId } = await context.params;
-    // Explicit fields: brand.read includes client reviewers, who don't see why or by whom an idea was dismissed.
+    // The list's fields (IDEA_READER_SELECT): brand.read includes client reviewers, who don't see why or by whom an idea
+    // was dismissed.
     const decider = scope.perms.has("content.create");
     const idea = await prisma.opportunity.findFirst({
       where: { id: opportunityId, workspaceId: scope.workspaceId, brandId: scope.brandId },
       select: {
-        id: true, title: true, summary: true, angle: true, channels: true, decision: true, reason: true, timing: true, sources: true, status: true,
-        productIds: true, productReasons: true, createdAt: true, updatedAt: true, snoozedUntil: true, timingKind: true, windowStartsAt: true,
-        windowEndsAt: true, validUntil: true, timingWhy: true, evidenceAt: true, statusAt: true,
-        score: true,
-        ...(decider ? { dismissReason: true, statusByUserId: true } : {}),
+        ...IDEA_READER_SELECT,
+        ...(decider ? IDEA_DECIDER_SELECT : {}),
         items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
       },
     });

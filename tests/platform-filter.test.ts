@@ -2,7 +2,7 @@ import { ContentChannel } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import { channelsWhere, matchesPlatforms, parsePlatformSelection, PLATFORM_MAP_ROWS } from "@/server/content/platform-filter";
 import { isPagedRequest, parseIdeasQuery } from "@/server/content/opportunity-list";
-import { PLATFORM_KEYS, platformOfChannel } from "@/shared";
+import { IDEAS_PAGE_SIZE, PLATFORM_KEYS, platformOfChannel } from "@/shared";
 
 describe("platforms", () => {
   it("puts every content channel on exactly one platform, Instagram's formats together, Facebook alone, no Meta", () => {
@@ -53,8 +53,10 @@ describe("ideas query", () => {
       expect(isPagedRequest(new URLSearchParams(p)), p).toBe(true);
     }
   });
-  it("defaults to every status, 30 a page, no cursor", () => {
-    expect(q("limit=30")).toEqual({ status: "all", platforms: { platforms: [], unassigned: false }, sort: "best", narrow: {}, cursor: null, limit: 30, facets: true });
+  it("defaults to every status, IDEAS_PAGE_SIZE (20) a page, no cursor", () => {
+    expect(IDEAS_PAGE_SIZE).toBe(20);
+    expect(q("status=all")).toEqual({ status: "all", platforms: { platforms: [], unassigned: false }, sort: "best", narrow: {}, cursor: null, limit: 20, facets: true });
+    expect(q("limit=30")).toMatchObject({ limit: 30 });
     expect(q("facets=0")).toMatchObject({ facets: false });
     expect(q("facets=no")).toMatch(/facets/);
   });

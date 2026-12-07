@@ -10,9 +10,9 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
  *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   q=<title text, case-insensitive> · product=<this brand's product id> · format=post,carousel,reel,story,pin,video (OR) ·
- *   fresh=new|recent|stale (evidenceAt: up to 7 days, 8-30, older) · timing=evergreen (all ANDed) ·
+ *   fresh=new|recent|stale (evidenceAt: up to 7 days, 8-30, older; facets.stale = status=review&fresh=stale) · timing=evergreen (all ANDed) ·
  *   sort=best|recent|overlooked (default best; overlooked: NEW ideas only, oldest evidence first) ·
- *   cursor=<nextCursor> (only with the sort it came from: another is a 400) · limit=1..100 (default 30)
+ *   cursor=<nextCursor> (only with the sort it came from: another is a 400) · limit=1..100 (default 20, shared IDEAS_PAGE_SIZE)
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only. total counts
  *   every filter; facets (platforms, tabs, stale, ...) count none but the status set.
