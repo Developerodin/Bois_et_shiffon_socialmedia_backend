@@ -170,11 +170,12 @@ describe("Scout in a workflow", () => {
     expect(await statusOf(workflow.id)).toBe("CANCELLED");
   });
 
-  it("a plain Scout run (the daily one) is unchanged: no workflow, no products", async () => {
+  it("a plain Scout run (the daily one) has no workflow and links only the brand's own products (owner decision)", async () => {
     await scoutAgent.run(ctx(async ({ mock }) => mock), {});
     const plain = await prisma.opportunity.findMany({ where: { brandId: brand, workflowId: null, agentRunId: "test-run" } });
     expect(plain.length).toBeGreaterThan(0);
-    for (const o of plain) expect(o.productIds).toEqual([]);
+    expect(plain.some((o) => o.productIds.length)).toBe(true);
+    for (const o of plain) for (const id of o.productIds) expect(products).toContain(id);
   });
 });
 

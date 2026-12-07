@@ -36,11 +36,12 @@ beforeEach(() => {
 });
 
 describe("Scout step events", () => {
-  it("a plain run: business context, the search, evaluating the ideas; no catalogue read", async () => {
+  it("a plain run (the daily one): business context, the catalogue, the search, evaluating the ideas", async () => {
     const c = ctx();
     await scoutAgent.run(c as never, {});
     expect(said(c)).toEqual([
       "Analysing business context",
+      "Reading the product catalogue",
       "Looking for seasonal moments, trends and customer questions",
       "Evaluating content opportunities",
       "Recommend: Oak care",
