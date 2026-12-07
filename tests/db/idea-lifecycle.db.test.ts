@@ -119,11 +119,26 @@ describe("idea lifecycle", () => {
     expect(refused.status).toBe(409);
     expect(((await refused.json()) as { ids: string[] }).ids).toEqual([planned]);
     expect([await statusOf(a), await statusOf(b)]).toEqual(["NEW", "NEW"]);
-    const done = await bulk({ action: "shortlist", ids: [a, b, a] });
-    expect(await done.json()).toEqual({ ok: true, changed: 2 });
+    const done = (await (await bulk({ action: "shortlist", ids: [a, b, a] })).json()) as { ok: boolean; changed: { id: string; from: string }[] };
+    expect(done.ok).toBe(true);
+    expect(done.changed).toHaveLength(2);
+    expect(done.changed).toEqual(expect.arrayContaining([{ id: a, from: "NEW" }, { id: b, from: "NEW" }]));
     expect(await prisma.auditEvent.count({ where: { entityId: { in: [a, b] }, action: "opportunity.shortlisted", metadata: { path: ["bulk"], equals: true } } })).toBe(2);
     // A retry changes nothing more.
-    expect(await (await bulk({ action: "shortlist", ids: [a, b] })).json()).toEqual({ ok: true, changed: 0 });
+    expect(await (await bulk({ action: "shortlist", ids: [a, b] })).json()).toEqual({ ok: true, changed: [] });
+  });
+
+  it("names each changed idea's previous status, so Undo can put a mixed selection back", async () => {
+    const fresh = await idea("NEW");
+    const kept = await idea("SHORTLISTED");
+    const snoozed = await idea("SNOOZED", { snoozedUntil: new Date(Date.now() + DAY) });
+    const res = (await (await bulk({ action: "dismiss", ids: [fresh, kept, snoozed] })).json()) as { changed: { id: string; from: string }[] };
+    expect(res.changed).toEqual(expect.arrayContaining([{ id: fresh, from: "NEW" }, { id: kept, from: "SHORTLISTED" }, { id: snoozed, from: "SNOOZED" }]));
+    expect(res.changed).toHaveLength(3);
+    // Undo: each back to what it was.
+    expect((await (await bulk({ action: "restore", ids: [fresh] })).json()) as object).toMatchObject({ changed: [{ id: fresh, from: "DISMISSED" }] });
+    expect((await bulk({ action: "shortlist", ids: [kept] })).status).toBe(200);
+    expect([await statusOf(fresh), await statusOf(kept)]).toEqual(["NEW", "SHORTLISTED"]);
   });
 
   it("refuses ideas a workflow holds, for every action", async () => {

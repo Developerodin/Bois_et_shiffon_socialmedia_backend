@@ -8,7 +8,8 @@ const Body = z.intersection(IdeaAction, z.object({ ids: z.array(z.string().min(1
 
 /**
  * One action on up to BULK_MAX of the brand's ideas, all or none (content.create): `{ ids, action, reason?, until? }`
- * → `{ ok, changed }`, or a 404/409 naming the ids that stopped it, nothing changed. 30 requests a minute a person.
+ * → `{ ok, changed: { id, from }[] }` (each idea moved and its status before, for Undo; [] on a retry), or a 404/409
+ * naming the ids that stopped it, nothing changed. 30 requests a minute a person.
  */
 export async function POST(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {

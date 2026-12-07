@@ -59,7 +59,8 @@ const FROM: Record<IdeaAction["action"], OpportunityStatus[]> = {
 /** Actions that put an idea back in play: refused once its window has passed. */
 const REVIVES = new Set<IdeaAction["action"]>(["shortlist", "restore", "snooze"]);
 
-export type ActionResult = { ok: true; changed: number } | { ok: false; status: 404 | 409 | 422; detail: string; ids?: string[] };
+/** changed: each idea this request moved, with the status it had before (the web's Undo restores it); none on a retry. */
+export type ActionResult = { ok: true; changed: { id: string; from: OpportunityStatus }[] } | { ok: false; status: 404 | 409 | 422; detail: string; ids?: string[] };
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
@@ -113,7 +114,7 @@ export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds:
       const refused = rows.filter((r) => r.status !== to && (held.has(r.id) || blocked(r, act.action, now)));
       if (refused.length) return { ok: false, status: 409, detail: "Planned, waiting in a workflow, or past its window", ids: refused.map((r) => r.id) } as const;
       const change = rows.filter((r) => r.status !== to || act.action === "snooze");
-      if (!change.length) return { ok: true, changed: 0 } as const;
+      if (!change.length) return { ok: true, changed: [] } as const;
       const holding = await heldWorkflowIds(scope);
       const data: Prisma.OpportunityUpdateManyMutationInput = {
         status: to, statusAt: now, statusByUserId: scope.userId, snoozedUntil,
@@ -139,7 +140,7 @@ export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds:
           metadata: { from: r.status, to, ...(act.action === "dismiss" && act.reason ? { reason: act.reason } : {}), ...(snoozedUntil ? { until: snoozedUntil.toISOString() } : {}), ...(ids.length > 1 ? { bulk: true } : {}) },
         })),
       });
-      return { ok: true, changed: change.length } as const;
+      return { ok: true, changed: change.map((r) => ({ id: r.id, from: r.status })) } as const;
     });
   } catch (e) {
     if (e instanceof Conflict) return { ok: false, status: 409, detail: "An idea changed meanwhile; nothing was changed" };
