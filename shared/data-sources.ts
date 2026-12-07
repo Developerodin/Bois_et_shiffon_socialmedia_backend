@@ -355,12 +355,11 @@ export type AdBudgetDto = { platform: AdBudgetPlatform; month: string; amount: s
  * Pacing of a month's budget so far. ok: spend from the 1st to `through` (the least advanced ad account's last full
  * day), converted to the budget's currency, against budget × days elapsed ÷ days in the month: under < 90 %,
  * on 90–110 %, over > 110 %, each platform against its own accounts' days. no_data: none of the platform's ad
- * accounts synced into the month yet; no_rate: an exchange rate is missing. google_later is no longer produced (its
- * last reader, the web's budgets panel, drops it next).
+ * accounts synced into the month yet; no_rate: an exchange rate is missing.
  */
 export type PacingDto =
   | { platform: AdBudgetPlatform; state: "ok"; through: string; spent: string; expected: string; ratio: number; status: "under" | "on" | "over"; currency: string; staleRateFrom: string | null }
-  | { platform: AdBudgetPlatform; state: "no_data" | "no_rate" | "google_later" };
+  | { platform: AdBudgetPlatform; state: "no_data" | "no_rate" };
 /** GET ads/budgets?month=YYYY-MM. `defaultCurrency`: the ad account's, else the shop's, else EUR. */
 export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: PacingDto[]; defaultCurrency: string };
 /** PUT ads/budgets. `amount` a decimal string; "0" removes the month's budget. */
