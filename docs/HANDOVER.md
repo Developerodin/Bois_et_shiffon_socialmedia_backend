@@ -3204,3 +3204,41 @@ Written Friday 2026-12-04 at about 18:10 IST. This section replaces the running 
   - implementation runs in background subagents, in parallel;
   - merges are serial;
   - questions are asked one at a time.
+
+## Time & scheduling, branch `time-scheduling` (written 2026-12-07, not merged, not pushed)
+
+Plan: `docs/superpowers/plans/2026-12-07-time-scheduling.md` (revision 2, after the four-lens review; the owner accepted all ten defaults).
+Settings → Time zone is now "Time & scheduling" (URL still `?tab=timezone`). Web only; no server code change.
+
+**Web commits** (from main `f5b1860`): `bb9c4f1` `88ef808` `2b33e08` `c1d9a59` `82aafa8` `1d9e1b2` `25480ed` `44aac3f` `b297d26` `c206fc4`.
+- A searchable time zone combobox (city, country, IANA id, abbreviation) with a preview: local date and 24-hour time, offset, next clock change.
+- Saved, unset, unsaved and couldn't-read states. The browser zone is only a suggestion; nothing saves without Save.
+- An inline notice before a zone change: posts keep their moment; future planning uses the new zone.
+- The posting schedule: day chips, a 24-hour text time (`lib/time-input.ts`, shared with campaigns and the post date field), a plain summary (`scheduleSummary`, worded from `calendar.ts` `nextSlot`), and "Use channel defaults" (saves null; the time goes back to 09:00).
+- Each section saves on its own, one request per save (the in-flight promise), and uses the PUT answer.
+- Settings tab switches and sidebar links to another `?tab=` now ask before dropping unsaved work (the workspace.tsx pattern in `settings-board.tsx`).
+- `countryName` moved to `lib/country-name.ts`, `nextActive` to `lib/listbox.ts`, `offsetMinutes` added to `lib/zoned-time.ts`.
+- `ZonePicker` and `findZones` removed.
+
+**Checks:**
+- web vitest 1501 / 1501 (155 files; main had 1469 / 151); tsc clean; eslint clean on touched files; check-shared unchanged.
+- Browser (`e2e/time-scheduling.spec.ts`, 5 / 5): Playwright with `playwright.t2.config.ts` against `next dev` on 3900/3901, local DB `sma_time_1207` on `sma-testdb:55432`, mock AI, egress guard, browser in New York.
+  - Covered: unset, Kolkata by keyboard, save (one PUT on a double click), refresh, Paris by country plus Cancel, the guard on a tab click and a sidebar link, days plus "1830" giving 18:30, channel defaults, 1280 and 390 (no sideways scroll), DST in Paris (29 Mar, 25 Oct), Kiritimati at the year's end, and the viewer as read-only.
+  - Screenshots: `backups/sma-time/screens/`.
+- Planner (scripted, mock AI, through the API):
+
+  | Case | Setting | Result |
+  |---|---|---|
+  | P1 | Channel defaults, Paris | carousels on Wed and pins on Wed/Fri, at 08:00Z |
+  | P2 | Mon/Wed/Fri at 18:30, Paris | all at 17:30Z on Wed/Fri |
+  | P3 | Zone switched to Kolkata | posts already dated kept their instants; the next run dated at 13:00Z on Mon/Wed |
+  | P4 | Audit | one `brand.timezone_set` / `brand.posting_slots_set` row per real change |
+
+  At most one post per channel a day held. The DB was dropped and the env and scripts deleted afterwards.
+
+**Open points:**
+- Merge needs the owner's OK.
+- The campaigns page still writes "timezone" as one word (out of this tab's scope).
+- `PageHeader` doesn't render its context line, so the owner's subtitle sits at the top of the tab panel instead of in the board description.
+- With both sections dirty, the unsaved bar shows Discard only.
+
