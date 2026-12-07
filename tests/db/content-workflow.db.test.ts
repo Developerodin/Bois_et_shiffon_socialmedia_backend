@@ -82,11 +82,13 @@ const ctx = (ai: (input: { mock: unknown; prompt: string }) => Promise<unknown>)
   ({ runId: "test-run", userId: owner.id, brand: { workspaceId: ws, brandId: brand, displayName: "Oak & Co" }, log: vi.fn(async () => {}), ai: { generateObject: ai } }) as never;
 
 describe("starting a workflow", () => {
-  it("refuses an idea that isn't new or shortlisted (snoozed, expired, archived, planned)", async () => {
+  it("refuses an idea that isn't new or shortlisted (snoozed, expired, archived, planned), or is past its window", async () => {
     for (const status of ["SNOOZED", "EXPIRED", "ARCHIVED", "NEEDS_REFRESH", "PLANNED"] as const) {
       const id = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `not-open-${status}`, title: status, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status } })).id;
       expect((await post(request({ ideaIds: [id] }))).status, status).toBe(422);
     }
+    const pastWindow = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "not-open-past-window", title: "past", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status: "SHORTLISTED", validUntil: new Date(Date.now() - 1000) } })).id;
+    expect((await post(request({ ideaIds: [pastWindow] }))).status).toBe(422);
   });
 
   it("refuses another brand's product, account or idea, and a channel's wrong network", async () => {
@@ -312,6 +314,16 @@ describe("review findings", () => {
     expect(after.status).toBe("SNOOZED");
     expect(after.snoozedUntil).not.toBeNull();
     expect(await prisma.auditEvent.count({ where: { entityId: idea.id } })).toBe(1); // the snooze only
+  });
+
+  it("an idea whose window passes after its workflow started gets no post from the Planner", async () => {
+    const idea = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "window-passes", title: "Window passes", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED", validUntil: new Date(Date.now() + 86_400_000) } });
+    const { workflow } = (await (await post(request({ ideaIds: [idea.id], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
+    await prisma.opportunity.update({ where: { id: idea.id }, data: { validUntil: new Date(Date.now() - 1000) } });
+    await plannerAgent.run(ctx(async ({ mock }) => mock), { chain: true, workflowId: workflow.id }).catch(() => undefined);
+    await finish(workflow.id);
+    expect(await prisma.contentItem.count({ where: { opportunityId: idea.id } })).toBe(0);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: idea.id } })).status).toBe("SHORTLISTED");
   });
 
   it("two Planner retries at once: one starts and is paid, the other is refused and refunds nothing", async () => {

@@ -328,6 +328,19 @@ describe("idea lifecycle", () => {
   });
 });
 
+describe("the daily sweep, unscoped", () => {
+  it("settles every brand's ideas when given no scope, as the runner calls it", async () => {
+    const ws3 = (await prisma.workspace.create({ data: { name: "W3", slug: "w3-idea-life" } })).id;
+    const b3 = (await prisma.brand.create({ data: { workspaceId: ws3, slug: "b", displayName: "B" } })).id;
+    const due = (await prisma.opportunity.create({ data: { workspaceId: ws3, brandId: b3, dedupeKey: "due", title: "T", summary: "s", angle: "a", reason: "r", decision: "RECOMMEND", channels: [], score: 1, status: "SNOOZED", snoozedUntil: new Date(Date.now() - 1000) } })).id;
+    const gone = await idea("NEW", { validUntil: new Date(Date.now() - 1000) });
+    const out = await settleIdeas(null);
+    expect(out.woke).toBeGreaterThanOrEqual(1);
+    expect(out.expired).toBeGreaterThanOrEqual(1);
+    expect([await statusOf(due), await statusOf(gone)]).toEqual(["NEW", "EXPIRED"]);
+  });
+});
+
 describe("ideaDecisionSummary", () => {
   it("counts people's decisions per product and channel, archive apart from dismiss, with recent reasons", async () => {
     const since = new Date();

@@ -426,7 +426,7 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
   const where = { workflowId: view.id, workspaceId: scope.workspaceId, brandId: scope.brandId };
   const ideas: WorkflowIdeaView[] =
     gate === "ideas"
-      ? (await prisma.opportunity.findMany({ where: { ...where, status: { in: [...IDEA_PLANNABLE] } }, orderBy: [{ score: "desc" }, { createdAt: "asc" }], take: REVIEW_ROWS })).map((o) => ({
+      ? (await prisma.opportunity.findMany({ where: { ...where, status: { in: [...IDEA_PLANNABLE] }, AND: [liveIdea(new Date())] }, orderBy: [{ score: "desc" }, { createdAt: "asc" }], take: REVIEW_ROWS })).map((o) => ({
           id: o.id, title: o.title, summary: o.summary, angle: o.angle, channels: o.channels, decision: o.decision, reason: o.reason, score: o.score, timing: o.timing,
           status: o.status, productIds: o.productIds, productReasons: (o.productReasons ?? {}) as Record<string, string>,
         }))

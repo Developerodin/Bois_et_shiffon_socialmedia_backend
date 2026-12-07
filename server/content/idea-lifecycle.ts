@@ -70,7 +70,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 /** The instant a snooze ends (09:00 brand time on the chosen day, the day's start if 09:00 doesn't exist), or why not. */
 export function snoozeEnd(until: string, now: Date, timeZone: string): Date | string {
   const today = wallTime(now, timeZone).slice(0, 10);
-  const day = until in IDEA_SNOOZE_PRESET_DAYS ? addDays(today, IDEA_SNOOZE_PRESET_DAYS[until as keyof typeof IDEA_SNOOZE_PRESET_DAYS]) : until;
+  const day = Object.hasOwn(IDEA_SNOOZE_PRESET_DAYS, until) ? addDays(today, IDEA_SNOOZE_PRESET_DAYS[until as keyof typeof IDEA_SNOOZE_PRESET_DAYS]) : until;
   if (Number.isNaN(Date.parse(`${day}T00:00:00Z`)) || addDays(day, 0) !== day) return "until: not a date";
   if (day <= today) return "until: a day after today";
   if (day > addDays(today, IDEA_SNOOZE_MAX_DAYS)) return `until: at most ${IDEA_SNOOZE_MAX_DAYS} days ahead`;

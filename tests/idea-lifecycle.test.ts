@@ -17,6 +17,7 @@ describe("idea lifecycle times in the brand zone", () => {
     expect(snoozeEnd("2026-12-05", now, "Asia/Kolkata")).toBe("until: a day after today");
     expect(snoozeEnd("2026-02-30", now, "UTC")).toBe("until: not a date");
     expect(snoozeEnd("2027-12-01", now, "UTC")).toMatch(/at most/);
+    expect(snoozeEnd("constructor", now, "UTC")).toBe("until: not a date");
   });
 
   it("ends validUntil at the brand's next midnight", () => {
