@@ -3,7 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import { adsCampaigns, adsDays, adsExportRows, adsSummary, EXPORT_COLUMNS, shopRevenueOverSpend } from "@/server/data/ads-read";
 import { listBudgets } from "@/server/data/budgets";
 import { saveRates } from "@/server/data/fx";
-import { liveAds } from "@/server/data/sources";
+import { listDataSources, liveAds } from "@/server/data/sources";
 
 /** Meta and Google Ads side by side in AdDay: per-platform reads, export, budgets and pacing (Google Ads plan, Task 6). */
 let ws: string;
@@ -164,6 +164,7 @@ describe("Google Ads switched off", () => {
     const live = await liveAds(scope());
     expect(live.GOOGLE).toEqual({ externalIds: [], syncedThrough: null, offCount: 0 });
     expect((await adsDays(scope(), range, live)).map((r) => r.platform)).toEqual(["META"]);
+    expect((await listDataSources(scope(), new Set(["ads.read"]))).map((s) => s.kind)).toEqual(["META_ADS"]);
     await prisma.dataSource.deleteMany({ where: { kind: "META_ADS" } });
     expect((await listBudgets(scope(), MONTH)).defaultCurrency).toBe("EUR"); // not the hidden Google account's GBP
   });

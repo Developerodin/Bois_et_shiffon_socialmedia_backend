@@ -475,7 +475,8 @@ export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Pro
  * ad account name) only with integrations.manage. `error` is rebuilt from the reason, so only fixed strings leave.
  */
 export async function listDataSources(scope: { workspaceId: string; brandId: string }, perms: ReadonlySet<string>): Promise<DataSourceDto[]> {
-  const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]));
+  // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web then hides its tab parts.
+  const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]) && !switchedOffKinds().includes(k));
   if (!kinds.length) return [];
   const rows = await prisma.dataSource.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: kinds } },
