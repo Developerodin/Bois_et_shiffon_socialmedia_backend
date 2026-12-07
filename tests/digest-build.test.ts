@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
-  dataSource: { findFirst: vi.fn() },
+  dataSource: { findFirst: vi.fn(), findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
@@ -33,6 +33,7 @@ beforeEach(() => {
   clearSectionMemo();
   db.$queryRaw.mockResolvedValue([{ published: 2, scheduled: 1, awaitingApproval: 0 }]);
   db.dataSource.findFirst.mockResolvedValue({ syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null });
+  db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
   vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)] } as never);
   vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [] });
   vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [] });
@@ -108,6 +109,31 @@ describe("brandSections", () => {
       { currency: "EUR", orders: 3, netExVat: "25.00", exVatFrom: "2026-11-18", exVatMissing: 0 },
       { currency: "USD", orders: 1, netExVat: null, exVatFrom: "2026-11-23", exVatMissing: 0 },
     ] });
+  });
+
+  it("ads: Meta Ads and Google Ads as two blocks from their own platform's totals, never added together", async () => {
+    const t = (currency: string, spend: string) => ({ currency, spend, purchases: 2.5, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
+    vi.mocked(adsSummary).mockResolvedValue({
+      totals: [t("EUR", "30.00")], previous: [], previousRange: WEEK,
+      byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [] }, { platform: "GOOGLE", totals: [t("EUR", "20.00")], previous: [] }],
+    });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
+    ]);
+    const row = (spend: string) => ({ currency: "EUR", spend, purchases: 2.5, purchaseValue: "10.00", roas: 1 });
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")] });
+    expect(adsSummary).toHaveBeenCalledTimes(1);
+    // Google connected but not synced yet: its block is No data yet; no Google account: no Google block at all.
+    clearSectionMemo();
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", syncedThrough: null, lastResult: null },
+    ]);
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toMatchObject({ data: [row("10.00")], google: null });
+    clearSectionMemo();
+    db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).not.toHaveProperty("google");
   });
 
   it("a failing section drops only itself", async () => {

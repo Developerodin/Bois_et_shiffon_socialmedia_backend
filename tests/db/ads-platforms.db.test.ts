@@ -99,6 +99,38 @@ describe("ads reads over both platforms", () => {
     expect(await adsDays(scope(), range, {})).toEqual([]);
   });
 
+  it("campaigns with live sources (the chat): only live accounts, each platform clipped to its own synced day", async () => {
+    for (const d of ["2026-11-01", "2026-11-02"]) {
+      await day("META", d, "1.00");
+      await day("GOOGLE", d, "2.00");
+    }
+    await prisma.adDay.create({
+      data: { workspaceId: ws, brandId: "pl-a", platform: "META", accountId: "act_off", campaignId: "off", campaignName: "Off", day: new Date("2026-11-01T00:00:00Z"),
+        currency: "EUR", spend: "50", impressions: 1, clicks: 1, purchases: "0", purchaseValue: "0" },
+    });
+    await source("META_ADS", "act_1", "2026-11-02");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-01");
+    const range = { from: "2026-11-01", to: "2026-11-02" };
+    const rows = await adsCampaigns(scope(), range, await liveAds(scope()));
+    expect(rows.map((c) => [c.platform, c.accountId, c.spend])).toEqual([["GOOGLE", GOOGLE_ID, "2.00"], ["META", "act_1", "2.00"]]); // a spend tie: by account id
+    expect(await adsCampaigns(scope(), range, {})).toEqual([]);
+    expect((await adsCampaigns(scope(), range)).map((c) => c.accountId)).toEqual(["act_off", GOOGLE_ID, "act_1"]); // the Ads tab: everything
+  });
+
+  it("liveAds: a source in ERROR gives its last good sync; none in ERROR gives nothing", async () => {
+    await source("META_ADS", "act_1", "2026-11-02");
+    const g = await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-01");
+    expect(await liveAds(scope())).toEqual({
+      META: { externalIds: ["act_1"], syncedThrough: "2026-11-02", offCount: 0 },
+      GOOGLE: { externalIds: [GOOGLE_ID], syncedThrough: "2026-11-01", offCount: 0 },
+    });
+    await prisma.dataSource.update({ where: { id: g.id }, data: { status: "ERROR", lastResult: { at: "2026-11-05T03:00:00Z", okAt: "2026-11-02T03:00:00Z", reason: "reconnect", count: 0, error: "x" } } });
+    expect((await liveAds(scope())).GOOGLE.errorOkAt).toBe("2026-11-02T03:00:00Z");
+    await prisma.dataSource.update({ where: { id: g.id }, data: { lastResult: { at: "2026-11-05T03:00:00Z", okAt: null, reason: "reconnect", count: 0, error: "x" } } });
+    expect((await liveAds(scope())).GOOGLE.errorOkAt).toBeNull();
+    expect((await liveAds(scope())).META).not.toHaveProperty("errorOkAt");
+  });
+
   it("shop revenue ÷ spend counts both platforms' live spend", async () => {
     await source("META_ADS", "act_1", "2026-10-10");
     await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-10");

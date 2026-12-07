@@ -31,6 +31,12 @@ describe("digest email: ads alerts", () => {
     expect(digestText(body({ kind: "ads", key: "ads.read", data }), "https://u")).toContain("B (2026-11-16 to 2026-11-22)\nAds: 120.00 EUR spent, 4 purchases\n\n");
     expect(digestText(body({ kind: "ads", key: "ads.read", data: null }), "https://u")).toContain("Ads: no data yet\n\n");
   });
+
+  it("with a Google Ads account: two named blocks, never added together", () => {
+    const google = [{ currency: "EUR", spend: "30.00", purchases: 2.5, purchaseValue: "90.00", roas: 3 }];
+    expect(digestText(body({ kind: "ads", key: "ads.read", data, google }), "https://u")).toContain("Meta Ads: 120.00 EUR spent, 4 purchases\nGoogle Ads: 30.00 EUR spent, 2.5 purchases\n\n");
+    expect(digestText(body({ kind: "ads", key: "ads.read", data, google: null }), "https://u")).toContain("Google Ads: no data yet");
+  });
 });
 
 describe("digest email: declining pages", () => {

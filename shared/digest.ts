@@ -25,16 +25,22 @@ export type DigestSection =
   /** Per currency, never added across currencies. */
   | { kind: "sales"; key: "crm.read"; data: DigestSales[] | null }
   /**
-   * `alerts`: the Meta Ads alerts raised during the digest's week (each in exactly one digest), text cleaned on the
-   * server; `moreAlerts` beyond those listed. Both absent on digests built before alerts existed.
+   * Two separate blocks, never added together: `data` is Meta Ads' week, `google` Google Ads' (absent when the brand
+   * has no Google Ads account; null until it has synced). `alerts`: the ads alerts raised during the digest's week
+   * (each in exactly one digest), text cleaned on the server; `moreAlerts` beyond those listed. Both absent on digests
+   * built before alerts existed.
    */
   | {
       kind: "ads";
       key: "ads.read";
-      data: { currency: string; spend: string; purchases: number; purchaseValue: string; roas: number | null }[] | null;
+      data: DigestAds[] | null;
+      google?: DigestAds[] | null;
       alerts?: { kind: AdAlertKind; text: string; firstDay: string; lastDay: string }[];
       moreAlerts?: number;
     };
+
+/** One platform's week of ads in one currency. */
+export type DigestAds = { currency: string; spend: string; purchases: number; purchaseValue: string; roas: number | null };
 
 /**
  * One currency's week of sales. `netExVat`: net sales without VAT (from `exVatFrom` when set; null = not known for the

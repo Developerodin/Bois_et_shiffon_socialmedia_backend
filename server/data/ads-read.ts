@@ -138,8 +138,20 @@ type CampaignRow = {
   spend: Prisma.Decimal; purchaseValue: Prisma.Decimal; purchases: Prisma.Decimal; impressions: bigint; clicks: bigint;
 };
 
-/** One row per campaign (and currency) over the range, every platform, highest spend first; the name is the latest day's. */
-export async function adsCampaigns(scope: Scope, range: DateRange): Promise<AdsCampaignDto[]> {
+/**
+ * One row per campaign (and currency) over the range, every platform, highest spend first; the name is the latest
+ * day's. `live` (the chat): only those platforms' live accounts, each clipped to its own synced day, as adsDays.
+ */
+export async function adsCampaigns(scope: Scope, range: DateRange, live?: Partial<LiveAds>): Promise<AdsCampaignDto[]> {
+  let only = Prisma.empty;
+  if (live) {
+    const branches = liveAdBranches(live, true);
+    if (!branches.length) return [];
+    only = Prisma.sql`AND (${Prisma.join(
+      branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
+      " OR ",
+    )})`;
+  }
   const rows = await prisma.$queryRaw<CampaignRow[]>`
     SELECT "platform", "accountId", "campaignId", "currency",
            (array_agg("campaignName" ORDER BY "day" DESC))[1] AS "campaignName",
@@ -147,7 +159,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange): Promise<AdsC
            SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
     FROM "AdDay"
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN ('META', 'GOOGLE')
-      AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date
+      AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
     GROUP BY "platform", "accountId", "campaignId", "currency"
     ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
   return rows.map((r) => ({

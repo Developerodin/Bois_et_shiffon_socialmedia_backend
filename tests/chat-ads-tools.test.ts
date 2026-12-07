@@ -1,11 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// The ads tools over a stubbed data layer: what they let through, refuse, clean and say. adsDays and liveSources
-// are checked against a real Postgres in tests/db/ad-day.db.test.ts.
+// The ads tools over a stubbed data layer: what they let through, refuse, clean and say. adsDays and liveAds are
+// checked against a real Postgres in tests/db/ad-day.db.test.ts and tests/db/ads-platforms.db.test.ts.
 const perms = vi.hoisted(() => ({ set: new Set(["ads.read"]) }));
 const data = vi.hoisted(() => ({
-  liveSources: vi.fn(),
+  liveAds: vi.fn(),
   adsDays: vi.fn(),
   adsCampaigns: vi.fn(),
   adsSummary: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async 
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
 vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, salesSummary: data.salesSummary }));
-vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveSources: data.liveSources, brandTimeZone: async () => "Europe/Paris" }));
+vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveAds: data.liveAds, brandTimeZone: async () => "Europe/Paris" }));
 vi.mock("@/server/data/ads-read", async (orig) => ({
   ...(await orig<object>()),
   adsDays: data.adsDays,
@@ -42,17 +42,21 @@ const parse = (t: AnyTool, input: object) => (t.inputSchema as { safeParse: (v: 
 const d = (v: string) => new Prisma.Decimal(v);
 const range = { from: "2026-11-01", to: "2026-11-30" };
 const ADS = ["adsSummary", "adCampaigns", "adBudgets"] as const;
-const day = (day: string, currency: string, spend: string, extra: Partial<{ impressions: number; clicks: number; purchases: number; purchaseValue: string }> = {}) => ({
-  day, currency, spend: d(spend), impressions: extra.impressions ?? 100, clicks: extra.clicks ?? 10, purchases: d(String(extra.purchases ?? 1)), purchaseValue: d(extra.purchaseValue ?? "50"),
+const day = (day: string, currency: string, spend: string, extra: Partial<{ impressions: number; clicks: number; purchases: number; purchaseValue: string; platform: string }> = {}) => ({
+  platform: extra.platform ?? "META", day, currency, spend: d(spend), impressions: extra.impressions ?? 100, clicks: extra.clicks ?? 10, purchases: d(String(extra.purchases ?? 1)), purchaseValue: d(extra.purchaseValue ?? "50"),
 });
 const campaign = (campaignId: string, accountId: string, spend: string, purchases: number, roas: number | null, name = `Campaign ${campaignId}`) => ({
-  campaignId, accountId, campaignName: name, currency: "EUR", spend, purchases, purchaseValue: "0", roas, costPerPurchase: null, impressions: 10, clicks: 1,
+  platform: "META", campaignId, accountId, campaignName: name, currency: "EUR", spend, purchases, purchaseValue: "0", roas, costPerPurchase: null, impressions: 10, clicks: 1,
 });
+
+const NONE = { externalIds: [], syncedThrough: null, offCount: 0 };
+const META1 = { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 };
+const ads = (META: object = META1, GOOGLE: object = NONE) => ({ META, GOOGLE });
 
 beforeEach(() => {
   vi.clearAllMocks();
   perms.set = new Set(["ads.read"]);
-  data.liveSources.mockResolvedValue({ externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 });
+  data.liveAds.mockResolvedValue(ads());
   data.adsDays.mockResolvedValue([]);
   data.adsCampaigns.mockResolvedValue([]);
   data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [], pacing: [], defaultCurrency: "EUR" });
@@ -116,8 +120,8 @@ describe("adsSummary", () => {
       .mockResolvedValueOnce([day("2026-11-01", "EUR", "10.00", { purchases: 1, purchaseValue: "40" }), day("2026-11-01", "INR", "900.00"), day("2026-11-02", "EUR", "30.00", { purchases: 2, purchaseValue: "80" })])
       .mockResolvedValueOnce([day("2026-10-05", "EUR", "20.00")]);
     const out = await run(chatTools(scope).adsSummary, range);
-    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, range, { META: { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 } });
-    expect(data.adsDays).toHaveBeenNthCalledWith(2, scope, { from: "2026-10-02", to: "2026-10-31" }, { META: { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 } });
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, range, { META: META1 });
+    expect(data.adsDays).toHaveBeenNthCalledWith(2, scope, { from: "2026-10-02", to: "2026-10-31" }, { META: META1 });
     expect(out.totals).toEqual([
       { currency: "EUR", spend: "40.00", purchases: 3, purchaseValue: "120.00", roas: 3, costPerPurchase: "13.33", impressions: 200, clicks: 20, ctr: 0.1, cpc: "2.00" },
       { currency: "INR", spend: "900.00", purchases: 1, purchaseValue: "50.00", roas: 0.06, costPerPurchase: "900.00", impressions: 100, clicks: 10, ctr: 0.1, cpc: "90.00" },
@@ -135,19 +139,19 @@ describe("adsSummary", () => {
   });
 
   it("defaults to the 30 days ending at the slowest account's last synced day", async () => {
-    data.liveSources.mockResolvedValue({ externalIds: ["act_1", "act_2"], syncedThrough: "2026-11-20", offCount: 0 });
+    data.liveAds.mockResolvedValue(ads({ externalIds: ["act_1", "act_2"], syncedThrough: "2026-11-20", offCount: 0 }));
     const out = await run(chatTools(scope).adsSummary, {});
-    expect(out).toMatchObject({ from: "2026-10-22", to: "2026-11-20", syncedThrough: "2026-11-20" });
+    expect(out).toMatchObject({ from: "2026-10-22", to: "2026-11-20", syncedThrough: { META: "2026-11-20" } });
     expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-22", to: "2026-11-20" }, { META: { externalIds: ["act_1", "act_2"], syncedThrough: "2026-11-20", offCount: 0 } });
   });
 
-  it("says Meta Ads isn't connected when no account has synced, also for a period given", async () => {
-    data.liveSources.mockResolvedValue({ externalIds: [], syncedThrough: null, offCount: 0 });
+  it("says no ad account is connected when none has synced, also for a period given", async () => {
+    data.liveAds.mockResolvedValue(ads(NONE));
     perms.set = new Set(["ads.read", "crm.read"]);
     const t = chatTools(scope);
     for (const name of ["adsSummary", "adCampaigns", "revenuePerAdSpend"] as const) {
-      expect(await run(t[name], {})).toEqual({ note: "Meta Ads isn't connected or hasn't finished its first sync." });
-      expect(await run(t[name], range)).toEqual({ note: "Meta Ads isn't connected or hasn't finished its first sync." });
+      expect(await run(t[name], {})).toEqual({ note: "No ad account (Meta Ads or Google Ads) is connected or has finished its first sync." });
+      expect(await run(t[name], range)).toEqual({ note: "No ad account (Meta Ads or Google Ads) is connected or has finished its first sync." });
     }
     expect(reads()).toBe(false);
   });
@@ -155,7 +159,7 @@ describe("adsSummary", () => {
   it("lists days only up to 31 days", async () => {
     data.adsDays.mockResolvedValue([day("2026-11-01", "EUR", "10.00")]);
     const month = await run(chatTools(scope).adsSummary, { from: "2026-11-01", to: "2026-12-01" });
-    expect(month.days).toEqual({ columns: ["day", "currency", "spend", "impressions", "clicks", "purchases", "roas"], rows: [["2026-11-01", "EUR", "10.00", 100, 10, 1, 5]] });
+    expect(month.days).toEqual({ columns: ["day", "platform", "currency", "spend", "impressions", "clicks", "purchases", "roas"], rows: [["2026-11-01", "META", "EUR", "10.00", 100, 10, 1, 5]] });
     expect(await run(chatTools(scope).adsSummary, { from: "2026-11-01", to: "2026-12-02" })).not.toHaveProperty("days");
   });
 
@@ -194,11 +198,14 @@ describe("adsSummary: recent alerts", () => {
 });
 
 describe("adCampaigns", () => {
-  it("leaves a switched-off account's campaigns out and says so", async () => {
-    data.liveSources.mockResolvedValue({ externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 1 });
-    data.adsCampaigns.mockResolvedValue([campaign("c1", "act_1", "10.00", 1, 2), campaign("c2", "act_off", "99.00", 5, 3)]);
+  it("reads only the live accounts (the reader clips them) and says switched-off ones are left out", async () => {
+    const live = { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 1 };
+    data.liveAds.mockResolvedValue(ads(live));
+    data.adsCampaigns.mockResolvedValue([campaign("c1", "act_1", "10.00", 1, 2)]);
     const out = await run(chatTools(scope).adCampaigns, range);
-    expect((out.rows as unknown[][]).map((r) => r[0])).toEqual(["Campaign c1"]);
+    expect(data.adsCampaigns).toHaveBeenCalledWith(scope, range, { META: live });
+    expect(out.columns).toEqual(["campaign", "platform", "account", "currency", "spend", "impressions", "clicks", "purchases", "roas", "costPerPurchase"]);
+    expect(out.rows).toEqual([["Campaign c1", "META", "act_1", "EUR", "10.00", 10, 1, 1, 2, null]]);
     expect(out.offNote).toBe("Switched-off ad accounts are left out.");
     data.adsDays.mockResolvedValue([]);
     expect((await run(chatTools(scope).adsSummary, range)).offNote).toBe("Switched-off ad accounts are left out.");
@@ -235,15 +242,15 @@ describe("adBudgets", () => {
       budgets: [{ platform: "META", month: "2026-11", amount: "1000.00", currency: "EUR", updatedAt: "x" }, { platform: "GOOGLE", month: "2026-11", amount: "1.00", currency: "EUR", updatedAt: "x" }],
       pacing: [
         { platform: "META", state: "ok", through: "2026-11-24", spent: "900.00", expected: "800.00", ratio: 1.13, status: "over", currency: "EUR", staleRateFrom: "2026-11-10" },
-        { platform: "GOOGLE", state: "google_later" },
+        { platform: "GOOGLE", state: "no_data" },
       ],
       defaultCurrency: "EUR",
     });
     const out = await run(chatTools(scope).adBudgets, {});
     vi.useRealTimers();
-    expect(data.listBudgets).toHaveBeenCalledWith(scope, "2026-11", { META: { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 } });
-    expect(data.liveSources).toHaveBeenCalledTimes(1);
-    expect(out.notes).toEqual(["Spend converted at ECB rates; uses a rate from 2026-11-10.", "Google Ads spend arrives in Phase 3."]);
+    expect(data.listBudgets).toHaveBeenCalledWith(scope, "2026-11", ads());
+    expect(data.liveAds).toHaveBeenCalledTimes(1);
+    expect(out.notes).toEqual(["Spend converted at ECB rates; uses a rate from 2026-11-10.", "No spend synced for this platform and month yet."]);
     expect(out.budgets).toEqual([{ platform: "META", amount: "1000.00", currency: "EUR" }, { platform: "GOOGLE", amount: "1.00", currency: "EUR" }]);
   });
 });
@@ -256,13 +263,79 @@ describe("revenuePerAdSpend", () => {
   it("explains a missing ratio and a stale rate", async () => {
     data.shopRevenueOverSpend.mockResolvedValue({ ratio: null, currency: "EUR", why: "vat_missing", staleRateFrom: "2026-11-02" });
     const out = await run(chatTools(scope).revenuePerAdSpend, range);
-    expect(data.shopRevenueOverSpend).toHaveBeenCalledWith(scope, range, { META: { externalIds: ["act_1"], syncedThrough: "2026-11-24", offCount: 0 } });
-    expect(data.liveSources).toHaveBeenCalledTimes(1);
+    expect(data.shopRevenueOverSpend).toHaveBeenCalledWith(scope, range, { META: META1 });
+    expect(data.liveAds).toHaveBeenCalledTimes(1);
     expect(out.notes).toEqual([
-      "Shop net sales without VAT ÷ Meta spend converted to EUR at the ECB daily rates.",
+      "Shop net sales without VAT ÷ ad spend converted to EUR at the ECB daily rates.",
       "Shopify days and ad account days may differ by a few hours.",
       "Uses a rate from 2026-11-02.",
       "Some orders' VAT couldn't be read, so revenue would read low; no ratio given.",
     ]);
+  });
+});
+
+describe("Meta and Google Ads together", () => {
+  const G = { externalIds: ["1234567890"], syncedThrough: "2026-11-20", offCount: 0 };
+
+  it("Google only: reads Google's accounts, defaults to the 30 days ending at its synced day", async () => {
+    data.liveAds.mockResolvedValue(ads(NONE, G));
+    data.adsDays.mockResolvedValueOnce([day("2026-11-20", "EUR", "12.00", { platform: "GOOGLE", purchases: 1.5 })]);
+    const out = await run(chatTools(scope).adsSummary, {});
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-22", to: "2026-11-20" }, { GOOGLE: G });
+    expect(out).toMatchObject({ syncedThrough: { GOOGLE: "2026-11-20" }, totals: [{ currency: "EUR", spend: "12.00", purchases: 1.5 }] });
+    expect(out).not.toHaveProperty("byPlatform");
+    expect(out.attributionNote).toMatch(/Google Ads for up to 30/);
+  });
+
+  it("both: per-platform rows beside the per-currency totals, two currencies never added; the range ends at the later synced day", async () => {
+    data.liveAds.mockResolvedValue(ads(META1, G));
+    data.adsDays
+      .mockResolvedValueOnce([day("2026-11-20", "EUR", "10.00"), day("2026-11-20", "EUR", "5.00", { platform: "GOOGLE" }), day("2026-11-20", "USD", "7.00", { platform: "GOOGLE" })])
+      .mockResolvedValueOnce([]);
+    const out = await run(chatTools(scope).adsSummary, {});
+    expect(out).toMatchObject({ from: "2026-10-26", to: "2026-11-24", syncedThrough: { META: "2026-11-24", GOOGLE: "2026-11-20" } });
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1, GOOGLE: G });
+    expect((out.totals as { currency: string; spend: string }[]).map((t) => [t.currency, t.spend])).toEqual([["EUR", "15.00"], ["USD", "7.00"]]);
+    const by = out.byPlatform as { platform: string; totals: { currency: string; spend: string }[] }[];
+    expect(by.map((b) => [b.platform, b.totals.map((t) => [t.currency, t.spend])])).toEqual([
+      ["META", [["EUR", "10.00"]]],
+      ["GOOGLE", [["EUR", "5.00"], ["USD", "7.00"]]],
+    ]);
+    expect((out.days as { rows: unknown[][] }).rows.map((r) => r[1])).toEqual(["META", "GOOGLE", "GOOGLE"]);
+  });
+
+  it("Google failing for over 3 days: left out with a note naming it; Meta's last synced day is in the range", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-26T10:00:00Z"));
+    data.liveAds.mockResolvedValue(ads(META1, { ...G, errorOkAt: "2026-11-21T03:00:00Z" }));
+    const out = await run(chatTools(scope).adsSummary, {});
+    const camps = await run(chatTools(scope).adCampaigns, {});
+    vi.useRealTimers();
+    expect(out).toMatchObject({ from: "2026-10-26", to: "2026-11-24", syncedThrough: { META: "2026-11-24" } });
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1 });
+    expect(out.leftOut).toEqual(["Google Ads has failed to sync for over 3 days (see Connections), so it is left out; it was synced through 2026-11-20."]);
+    expect(camps.leftOut).toEqual(out.leftOut);
+    expect(data.adsCampaigns).toHaveBeenCalledWith(scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1 });
+  });
+
+  it("Google in ERROR for under 3 days stays in; only Google, failing for long: the note alone", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-26T10:00:00Z"));
+    data.liveAds.mockResolvedValue(ads(META1, { ...G, errorOkAt: "2026-11-24T03:00:00Z" }));
+    expect(await run(chatTools(scope).adsSummary, {})).not.toHaveProperty("leftOut");
+    data.liveAds.mockResolvedValue(ads(NONE, { ...G, errorOkAt: null }));
+    const out = await run(chatTools(scope).adsSummary, {});
+    vi.useRealTimers();
+    expect(out).toEqual({ note: "Google Ads has failed to sync for over 3 days (see Connections), so it is left out; it was synced through 2026-11-20." });
+  });
+
+  it("adBudgets passes every platform's live sources and returns Google pacing as computed", async () => {
+    data.liveAds.mockResolvedValue(ads(META1, G));
+    const google = { platform: "GOOGLE", state: "ok", through: "2026-11-20", spent: "300.00", expected: "400.00", ratio: 0.75, status: "under", currency: "EUR", staleRateFrom: null };
+    data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [{ platform: "GOOGLE", month: "2026-11", amount: "600.00", currency: "EUR", updatedAt: "x" }], pacing: [google], defaultCurrency: "EUR" });
+    const out = await run(chatTools(scope).adBudgets, { month: "2026-11" });
+    expect(data.listBudgets).toHaveBeenCalledWith(scope, "2026-11", ads(META1, G));
+    expect(out.pacing).toEqual([google]);
+    expect(out).not.toHaveProperty("notes");
   });
 });

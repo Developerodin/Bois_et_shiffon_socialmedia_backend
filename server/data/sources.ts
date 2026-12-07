@@ -561,7 +561,16 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
  * sync, as a lagging one's missing days would read as a drop), and how many are switched off. Budgets' pacing and
  * spend and the chat's default ranges read it. The digest's `synced()` keeps its own, wider rule.
  */
-export type LiveSources = { externalIds: string[]; syncedThrough: string | null; offCount: number };
+export type LiveSources = {
+  externalIds: string[];
+  syncedThrough: string | null;
+  offCount: number;
+  /**
+   * Only when a live source is in ERROR (reconnect or permission): the oldest last good sync among those (an ISO time;
+   * null when one never synced). The chat leaves a platform out once this is more than 3 days old.
+   */
+  errorOkAt?: string | null;
+};
 export async function liveSources(scope: { workspaceId: string; brandId: string }, kind: DataSourceKind): Promise<LiveSources> {
   return (await liveAdSources(scope, [kind]))[kind];
 }
@@ -573,14 +582,20 @@ export async function liveSources(scope: { workspaceId: string; brandId: string 
 export async function liveAdSources<K extends DataSourceKind>(scope: { workspaceId: string; brandId: string }, kinds: readonly K[]): Promise<Record<K, LiveSources>> {
   const all = await prisma.dataSource.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...kinds] } },
-    select: { kind: true, status: true, externalId: true, syncedThrough: true },
+    select: { kind: true, status: true, externalId: true, syncedThrough: true, lastResult: true },
   });
   const out = {} as Record<K, LiveSources>;
   for (const kind of kinds) {
     const mine = all.filter((s) => s.kind === kind);
     const on = mine.filter((s) => s.status !== "OFF");
     const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
-    out[kind] = { externalIds: on.map((s) => s.externalId), syncedThrough, offCount: mine.length - on.length };
+    const failing = on.filter((s) => s.status === "ERROR").map((s) => (s.lastResult as DataSyncResult | null)?.okAt ?? null);
+    out[kind] = {
+      externalIds: on.map((s) => s.externalId),
+      syncedThrough,
+      offCount: mine.length - on.length,
+      ...(failing.length ? { errorOkAt: failing.some((t) => t === null) ? null : failing.sort()[0] } : {}),
+    };
   }
   return out;
 }

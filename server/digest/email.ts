@@ -1,5 +1,5 @@
 import "server-only";
-import { purchasesShown, type DigestBody, type DigestSales, type DigestSection } from "@/shared";
+import { purchasesShown, type DigestAds, type DigestBody, type DigestSales, type DigestSection } from "@/shared";
 import { appUrl } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { readableDigest, readerAccess } from "@/server/digest/build";
@@ -16,6 +16,10 @@ function salesLine(c: DigestSales) {
   const missing = c.exVatMissing ? ` (${n(c.exVatMissing)} orders left out: their VAT couldn't be read)` : "";
   return `${orders}, ${c.netExVat} ${c.currency} net excl. VAT${c.exVatFrom ? ` from ${c.exVatFrom}` : ""}${missing}`;
 }
+
+/** One platform's week, currencies kept apart. */
+const adsLine = (label: string, rows: DigestAds[] | null) =>
+  rows ? `${label}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : `${label}: no data yet`;
 
 function sectionLines(s: DigestSection): string[] {
   switch (s.kind) {
@@ -37,7 +41,8 @@ function sectionLines(s: DigestSection): string[] {
       return s.data ? [`Sales: ${s.data.length ? s.data.map(salesLine).join("; ") : "no orders"}`] : ["Sales: no data yet"];
     case "ads":
       return [
-        s.data ? `Ads: ${s.data.length ? s.data.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : "Ads: no data yet",
+        // Without a Google Ads account (and on digests built before it) the one block reads "Ads" as before.
+        ...(s.google === undefined ? [adsLine("Ads", s.data)] : [adsLine("Meta Ads", s.data), adsLine("Google Ads", s.google)]),
         // One line each: adAlertText cleaned the text (no line breaks, control or bidi characters) when it was built.
         ...(s.alerts ?? []).map((a) => `  - alert: ${a.text}`),
         ...(s.moreAlerts ? [`  - ${n(s.moreAlerts)} more alerts in the app`] : []),
