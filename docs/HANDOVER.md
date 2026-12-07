@@ -3258,3 +3258,25 @@ Server (docs only): `f493e01` (plan §5/§9: fill timing, index loads when the t
 - Not done from the review: an allow-list for the "every zone has a country" test. No zone in this runtime lacks one, so the list would be empty; the test's comment says how to refresh the table.
 - The fill timing (140–410 ms in total) comes from the reviewer's measurement and wasn't re-measured.
 
+
+## Time & scheduling layout, branch `time-layout` (written 2026-12-07, not merged, not pushed)
+
+Plan: `docs/superpowers/plans/2026-12-07-time-layout.md`, revision 2 (§0: owner decisions and the four-lens self-review).
+Web only, layout only; no server code change.
+
+**Web commits** (from `31cf74f`): `2f7cf51` (settings board `max-w-7xl`), `efb854c` (two-column grid, zone card header),
+`2cf150e` (preview box), `4b09105` (schedule row, summary box, schedule header), `b61f924` (`max-w-prose` on the text, not
+the boxes), `484b575` (`e2e/time-layout.spec.ts`). Server (docs): plan revision 2, DESIGN_SYSTEM §4, this section.
+- The cards sit side by side only at `xl:@4xl/time:grid-cols-2`: the tab ≥ 896 px AND an `xl` viewport (where the
+  assistant docks, `XL` in `lib/media-query.ts`). So 1640 and 1920 are two columns; 1440, 1280, 1024, 768 and 390 stack.
+- Card descriptions moved into the body so the title and status badge share a line (the schedule's badge still wraps at 390).
+- Every settings tab now fills to 1280 px; at 1920 the board is 1256 px with a 24 px gap to the assistant (was 1024 / 140).
+
+**Checks:** tsc clean, eslint clean on touched files, vitest 1504 / 1504 (156 files). Browser: `time-layout.spec.ts`
+8 / 8 and `time-scheduling.spec.ts` 5 / 5 on a fresh DB (`sma_timelayout2_1207` on `sma-testdb:55432`, dropped), mock AI,
+egress guard, `devIndicators:false` for the run only. The run used ports **3910/3911**: 3900/3901 were held by the scout
+worktrees' servers for 10+ minutes. The specs' `"3900"` guard was switched for the run only and reverted.
+A viewer account was added to that DB by SQL for the viewer test. Screenshots: `backups/sma-time2/screens/after-*.png`
+(plus `-states`, `-bottom`, `-drawer`, and `after-tabs-{1920,1440}-<tab>.png` for the other settings tabs).
+
+**Open points:** merge needs the owner's OK; the Edge (classic scrollbar) check at 1640 from plan §9 wasn't run.
