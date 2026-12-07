@@ -3280,3 +3280,23 @@ A viewer account was added to that DB by SQL for the viewer test. Screenshots: `
 (plus `-states`, `-bottom`, `-drawer`, and `after-tabs-{1920,1440}-<tab>.png` for the other settings tabs).
 
 **Open points:** merge needs the owner's OK; the Edge (classic scrollbar) check at 1640 from plan §9 wasn't run.
+
+## Waiting for deploy (2026-12-07): read this before the next push
+
+Owner's call on 2026-12-07: work locally only, no push or deploy yet. Tell the owner these steps when they say "push".
+
+**State**
+- Local `main` in both repos is ahead of origin (about 65 server and 64 web commits). It holds:
+  - Time & scheduling and its layout;
+  - the top-bar hydration fix;
+  - the Scout lifecycle, smarter ideas and the ideas screens.
+- **Neon already has Scout's two migrations** (`20261204190000_opportunity_status_values`, `20261204190100_opportunity_lifecycle`). So the deploy needs no database step.
+- **Until EC2 runs the new code, don't Snooze or Archive ideas locally.** EC2's old Prisma client can't read SNOOZED, EXPIRED, NEEDS_REFRESH or ARCHIVED. No local worker runs, so the nightly sweep doesn't write them.
+
+**When the owner says push**
+1. Push server and web `main`. This needs the owner's explicit yes.
+2. On EC2, pull, then rebuild and restart the server, worker and web (see `docs/DEPLOY_EC2.md`).
+3. **Add `scout-ideas` to the web's `WEB_FEATURES` on EC2.** Without it, the old idea list hides snoozed, re-check, expired and archived ideas.
+4. Check Settings → Time & scheduling and the Scout drawer on EC2.
+
+Google Ads is not part of this deploy. It stays on its own `google-ads` branch until reviewed and merged. Its own deploy order: migrate, deploy, then `GOOGLE_ADS_ENABLED=true` on EC2 only.
