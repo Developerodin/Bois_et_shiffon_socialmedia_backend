@@ -50,7 +50,7 @@ Consequences that drive the width rules (§2.3):
 
 ### 1.2 What the BEFORE shots show (the problems the redesign answers)
 
-- **Roles**: every role prints every permission key as a mono chip (`roles-tab.tsx:121-131`): Owner and Admin are
+- **Roles**: every role prints every permission key as a mono chip (`roles-tab.tsx:122-132`): Owner and Admin are
   4–5 rows of chips each. The editor is a `max-w-2xl` dialog of checkboxes grouped by the raw category string
   (`role-dialog.tsx:72-77`), no search, no "who is affected", last write wins.
 - **Members**: the primary owner sorts last (`workspace-admin.ts:146`, `orderBy createdAt`); the actions column is
@@ -201,9 +201,16 @@ errors). There are already two error components (`settings/shared` `LoadError`, 
 
 - **Save/Cancel/Saved**: editable sections use `useSingleSave` + `SaveRow` + `useUnsavedGuard(label, save, discard)`.
   Immediate actions (role select in a row, remove, revoke, resend) act at once with a toast (Undo where it exists).
-- **Tab switching (A10)**: the board provides `LoadCacheContext` (a `useRef(new Map())`); each tab's main load passes
-  `cacheKey = \`${tab}:${workspaceId}:${brandId ?? "-"}\``. Switching back shows the last data at once and refreshes
-  quietly; no skeleton flash. Invalidation: a tab's own writes reload its load (which rewrites the cache); a brand or
+- **Tab switching (A10)**: the board provides `LoadCacheContext` (a `useRef(new Map())`); the loads below pass
+  `cacheKey = \`<name>:${workspaceId}:${brandId ?? "-"}\``. Switching back shows the last data at once and refreshes
+  quietly; no skeleton flash. Which load, per tab:
+  - Members `members`, Invitations `invitations` (Phase 2: `invitations:<page>:<status>:<q>`), Project access
+    `project`, Connections `connections`, Languages `languages`: the tab's one `useLoad`.
+  - Roles: its list is the **board's** `roles` load (`settings-board.tsx:52-56`), which already survives tab switches
+    (the board never unmounts); only the permission catalogue (`roles-tab.tsx:30-34`) gets `roles-catalog`.
+  - Time: the zone comes from `useBrandZone` → `useJob` (`components/shell/brand-zone.ts:56-58`), whose shared response
+    store already answers a remount at once (`components/workspace/use-job.ts:132-136`); the posting slots' `useLoad`
+    (`posting-slots.tsx:36-37`) gets `timezone-slots`. Invalidation: a tab's own writes reload its load (which rewrites the cache); a brand or
   workspace switch changes the key (no other brand's data ever shows); the cache dies with the board (sign-out, leaving
   Settings). Cross-tab staleness (a role change in Members while Roles is cached) is fixed by the quiet refresh on show.
   Failure mode: a quiet refresh that fails keeps the old data with no error shown; the next show or the `online` event
@@ -226,8 +233,10 @@ errors). There are already two error components (`settings/shared` `LoadError`, 
 ### 2.5 Migrations and EC2 compatibility
 
 EC2 runs older server code against the **same Neon database** (`feedback-local-test-db`, `project-2026-12-04-work`).
-Each migration below is additive, nullable or index-only, applied before or with the deploy, and safe while the old
-code runs. Old Prisma clients select only the columns in their own schema, so an unknown nullable column is invisible
+Each migration below is additive, nullable or index-only, and safe while the old code runs. Each is applied
+**before** the new server starts, never with or after it: the new code selects the new columns, and MG2's column is
+read by the session check on every request (Task 2S.9), so a new server on a database without it would fail that read
+and mark **every** session unverified (every page "didn't load") until the migration ran. Old Prisma clients select only the columns in their own schema, so an unknown nullable column is invisible
 to them, and their inserts leave it `NULL`.
 
 | # | Phase | Migration | SQL shape | What EC2's old code does with it |
@@ -271,7 +280,8 @@ built on their own branch from main, reviewed, browser-checked and merged on the
 
 ### Phase 1a: frame + Roles, Invitations, Languages, Time
 
-Branch: `settings-1a` from main (web only; no server change).
+Branch: `settings-1a` in both repos from main. No server code changes: the server repo gets only the guarded fixture
+script (1a.1) and the DESIGN_SYSTEM/HANDOVER edits.
 
 **Task 1a.0 BEFORE shots on today's main.** Re-run the BEFORE recipe (§1.1, but on the 3900/3901 stack below) at
 1722×900, 1440×900, 1280×800, 1024×768, 768×1024 and 390×844 for the seven tabs, plus `/performance` and `/crm` at 390.
@@ -315,15 +325,18 @@ Files: `backups/sma-settings/screens/before-<tab>-<w>x<h>.png` (overwrite the ol
 
 | Tab | File | Change |
 |---|---|---|
-| Roles | `roles-tab.tsx` | `SettingsTab` + `LoadedSection` (cache key `roles`). Chips stay until Phase 3. |
+| Roles | `roles-tab.tsx` | `SettingsTab` + `LoadedSection` over the board's `roles` load (no cache key needed, §2.4; the catalogue load gets `roles-catalog`). Chips stay until Phase 3. |
 | Invitations | `invitations-tab.tsx` | `SettingsTab` + `LoadedSection`; Invite button in `actions` (title line); the description moves to `intro` so it shows in every state incl. empty/error/forbidden (A5). Rows keep their current layout but switch at `@2xl/settings:` instead of `sm:` (`:91`). |
 | Languages | `languages-tab.tsx` | `SettingsTab` + `PageSection id="languages"` (heading now matches every card), fields in a `max-w-xl` block. Loading → skeleton in the card; forbidden → `EmptyState` (icon `Languages`, "You can't see this business's languages", "Ask an owner or admin for access."); error → `LoadError` with `useLoad`'s message (A5). Selects, Save and the ask line unchanged (Phase 5). |
-| Time & scheduling | `time-zone-tab.tsx` | `SettingsTab intro="Configure your business time zone and the default posting schedule used by your AI agents."`; the `@container/time` div (`:49`) becomes its child, minus the intro `<p>` (`:51`). Grid classes untouched. |
+| Time & scheduling | `time-zone-tab.tsx` | Posting slots' load gets `timezone-slots` (§2.4). `SettingsTab intro="Configure your business time zone and the default posting schedule used by your AI agents."`; the `@container/time` div (`:49`) becomes its child, minus the intro `<p>` (`:51`). Grid classes untouched. |
 
 - Source checks (extend `tests/uiux-b3-settings.test.ts`), naming the files explicitly: for `roles-tab.tsx`,
-  `invitations-tab.tsx`, `languages-tab.tsx`, `time-zone-tab.tsx`: renders `SettingsTab`; no `inCard`; no viewport
-  layout prefixes (`/\b(sm|md|lg):(flex|grid|block|hidden|items|justify|gap|col|row)/`), except the documented `xl:` in
-  `time-zone-tab.tsx`; `languages-tab.tsx` has no `font-semibold`.
+  `invitations-tab.tsx`, `languages-tab.tsx`, `time-zone-tab.tsx`: renders `SettingsTab` and `LoadedSection` (Time:
+  `SettingsTab` only); no viewport layout prefixes (`/\b(sm|md|lg):(flex|grid|block|hidden|items|justify|gap|col|row)/`)
+  outside dialog components, except the documented `xl:` in `time-zone-tab.tsx`; `languages-tab.tsx` has no
+  `font-semibold`. Dialogs are exempt because they render in a portal outside `@container/settings`, where only the
+  viewport can drive layout: the check skips the bodies of the named dialog components (`InviteDialog`,
+  `SystemTokenDialog`, `ShopifyDialog`, and all of `role-dialog.tsx`), e.g. `connections-tab.tsx:498`.
 
 **Phase 1a e2e: `web/e2e/settings-layout.spec.ts`** (new; `requireThrowawayPort(3900)`; read-only, never writes).
 Runs on the existing throwaway stack: web 3900 / server 3901, fresh `sma_settings_<mmdd>` DB, migrated, seeded,
@@ -339,7 +352,8 @@ report **zero skipped**.
   disclosure buttons); the ask line present on Languages and Time (the only tabs that have one today).
 - Unsaved guard (finding C6), owner: dirty the time zone → click the Members tab, and separately press ArrowRight on the
   strip → the unsaved dialog shows → "Keep editing" → the URL is back at `?tab=timezone` and the Time panel shows.
-- Tab cache: open Roles, switch to Time, back to Roles: no `[aria-busy=true]` skeleton appears.
+- Tab cache: open Invitations, switch to Time, back to Invitations: no `[aria-busy=true]` skeleton appears; the same
+  for Languages. (Roles can't prove it: its list is board-owned and never reloads on a switch.)
 - Existing specs that must pass unchanged on the same stack: `time-layout.spec.ts`, `time-scheduling.spec.ts`.
 
 **Phase 1a browser check** (same stack): AFTER shots `after-<tab>-<w>x<h>.png` for the four tabs + `/performance`,
@@ -355,7 +369,7 @@ before merge.
 
 ### Phase 1b: Members, Project access, Connections
 
-Branch: `settings-1b` from main after 1a merged (web only).
+Branch: `settings-1b` in both repos from main after 1a merged (server repo: DESIGN_SYSTEM/HANDOVER only).
 
 **Task 1b.1 `Notice`.** New `components/ui/notice.tsx`. Before editing `analytics-states.tsx`, record
 `renderToStaticMarkup(<AnalyticsDataNotice …/>)` for both tones as inline strings in `tests/notice.test.ts`; after the
@@ -395,8 +409,9 @@ step) and `HANDOVER.md` **in its own merge**. No new permission names. Server te
 
 ### Phase 2: Members, Invitations, Project access (server + web)
 
-Blocked parts: Task 2S.3's re-invite marking (Q2), Task 2S.7's incomparable-role row (Q3), the Members "never active"
-label (Q5) and where last-active lives (Q6). Everything else in this phase is decided.
+Blocked parts: Task 2S.3's re-invite marking (Q2), Task 2S.6's equal-or-wider self change (Q4), Task 2S.7's
+incomparable-role row (Q3), the Members "never active" label (Q5) and where last-active lives (Q6). Everything else in
+this phase is decided.
 
 #### Server
 
@@ -487,15 +502,18 @@ fixture with two addresses and several sends.
 
 **Task 2S.6 Self-demotion (A18).**
 - `changeMemberRole`: after "Member not found", if `member.userId === actorUserId` and `roleId` differs from their
-  current role → 403 `member.selfRole` "You can't change your own role. Ask another owner or admin." Any change counts:
-  raising is already refused by `assertCanGive`, and a sideways move to a role missing one of your keys is a demotion.
-  The primary owner is already refused earlier (`assertNotPrimaryOwner`).
+  current role and the new role lacks any key of the current one (a demotion) → 403 `member.selfRole` "You can't
+  lower your own role. Ask another owner or admin." Raising is already refused by `assertCanGive`. A move to a role
+  with every key of the current one (equal or wider, which only an Owner could do) waits on Q4; Q4's recommendation is
+  to refuse every change to your own role, which makes this check simply "different role id". The primary owner is
+  already refused earlier (`assertNotPrimaryOwner`).
 - `changeProjectRole`: read the grant first (`findFirst({ where: { id: grantId, workspaceId, brandId }, include: { role:
-  true } })`, 404 as today), then if `grant.userId === actorUserId` → 403 `project.selfRole` "You can't change your own
-  project role. Ask a workspace owner or admin." The write stays an `updateMany` scoped by `workspaceId` and `brandId`.
+  true } })`, 404 as today), then if `grant.userId === actorUserId` and the new role lacks a key of the current one →
+  403 `project.selfRole` "You can't lower your own project role. Ask a workspace owner or admin." (Equal or wider:
+  Q4, as above.) The write stays an `updateMany` scoped by `workspaceId` and `brandId`.
 - Removing yourself (leaving) is unchanged (Q4).
-- Tests: self change refused at both levels with the code; another person's change still works; an Owner changing
-  their own role is refused too.
+- Tests: a self demotion refused at both levels with the code; another person's change still works; an Owner lowering
+  their own role is refused too; the equal-or-wider case per Q4's answer.
 
 **Task 2S.7 Equal-or-higher project rule (A24a).** In `project-members.ts`, `assertOutranks({ workspaceId, brandId },
 actorUserId, targetRole)`, called by `changeProjectRole` (on the grant's **current** role, after the self check, before
@@ -509,7 +527,7 @@ actorUserId, targetRole)`, called by `changeProjectRole` (on the grant's **curre
 
 | Actor (on this project) | Target's project role | Result |
 |---|---|---|
-| Workspace Owner | any | allowed |
+| Workspace Owner | any other person's grant | allowed |
 | Workspace role holds `project.members.manage` (e.g. Admin) | any | allowed (`assertCanGive` still limits the new role) |
 | Grant "Project admin" = P | "Content lead" ⊊ P | allowed |
 | Grant "Project admin" = P | "Project admin" (same keys) | refused |
@@ -586,9 +604,10 @@ actorUserId, targetRole)`, called by `changeProjectRole` (on the grant's **curre
     card's `aria-label`; one name, `cardTitle` dropped).
   - `empty?: string`: absent and no rows → renders nothing (`LoadedSection` shows the empty state).
 - Settings callers always pass `rowKey` (filtered lists keyed by index would hand one row's select state to another).
-- Card `li`s get `[content-visibility:auto] [contain-intrinsic-size:auto_6rem]`; table rows don't (CSS containment
-  doesn't apply to table-row boxes). Comment: both forms are in the DOM, so 500 rows is the ceiling per table; past it,
-  pages.
+- Card `li`s get `[content-visibility:auto] [contain-intrinsic-size:auto_6rem]`. Table rows get it only if the Phase 2
+  browser check (500 members, Performance panel, rendering time with and without) shows an effect on `tr`; CSS
+  containment is specified for block-level boxes, so it may do nothing on table rows. Comment: both forms are in the
+  DOM, so 500 rows is the ceiling per table; past it, pages.
 - `SegmentedRadios`: additive `scrollable?: boolean` (`max-w-full overflow-x-auto`, pills `shrink-0`); its doc comment's
   "2–4 choices" becomes "2–4, or up to 6 with `scrollable`".
 
@@ -641,12 +660,13 @@ actorUserId, targetRole)`, called by `changeProjectRole` (on the grant's **curre
 **Phase 2 tests**: the server tests above; web unit tests for the Ends wording, the pill counts and the peer-rule
 mirror; the `uiux-b3-settings` source checks still hold.
 **Phase 2 browser check**: fixture `--members=500`: Members renders, filters and scrolls without a long task over
-200 ms at 1440 (Performance panel); Invitations with 120 rows: pills, counts, pages, search; Resend end to end (old link
+200 ms at 1440 (Performance panel), with and without `content-visibility` on table rows (keep it only if it helps); Invitations with 120 rows: pills, counts, pages, search; Resend end to end (old link
 refused, history shows Replaced); signed-in acceptance: signed out → sign in → back on the invite → accept; read-only
 user on the three tabs; six sizes + probe; AFTER shots.
 **Phase 2 done-check**: server and web typecheck/lint/test green; db tests green on the local test DB; MG1–MG3 applied
 locally with `prisma migrate deploy` and their SQL read once more against §2.5; HANDOVER notes for EC2 ("MG1–MG3 are
-additive; old code reads Replaced rows as Revoked; deploy server before or with web"); DESIGN_SYSTEM §7 rows
+additive; apply them before the new server starts; old code reads Replaced rows as Revoked; deploy the server before
+or with the web"); DESIGN_SYSTEM §7 rows
 `ResponsiveTable`, `SearchField`, `SegmentedRadios` (scrollable); four-lens review.
 
 ### Phase 3: Roles
@@ -679,21 +699,25 @@ Tests: matching `expected` → 200 and `updatedAt` moved; an old `expected` → 
 permissions; no `expected` → today's behaviour; another workspace's role id → 404; the existing refusals (Owner/Admin
 409, held role 403, can't give 403) still win over the stale check.
 
-**Task 3S.3 Holders (A17).** `GET /api/v1/workspaces/:w/roles/:id/holders`, `workspaceHandler("roles.read")`. The role
-is read by `{ id, workspaceId }` (404 otherwise). The caller's workspace permissions are read once
+**Task 3S.3 Holders (A17, S4).** `GET /api/v1/workspaces/:w/roles/:id/holders`, `workspaceHandler("roles.read")`, then
+a second gate in the handler: the caller needs `members.read` (names) **or** `roles.manage` (counts); with `roles.read`
+alone → 403 (finding S4's "403 with `roles.read` only"; A17's "`roles.manage` without `members.read`: counts only").
+The web shows "Who has this role" only to those two groups. The role is read by `{ id, workspaceId }` (404 otherwise). The caller's workspace permissions are read once
 (`effectivePermissions(w, caller)`), and the projects they can open once (`listAccessibleBrands(w, caller)`).
 
 | Caller holds | Workspace role | Project role |
 |---|---|---|
 | `roles.read` + `members.read` | `{ total, people: [{ memberId, name, email }] }` (≤ 50, by name) | `{ total, projects: [{ brandId, brandName, count, people: [{ grantId, name, email }] }], otherPeople }`: only projects the caller can open; ≤ 50 people over all projects, by project then name |
-| `roles.read` without `members.read` (incl. `roles.manage`) | `{ total }` | `{ total, projects: [{ brandId, brandName, count }], otherPeople }` |
+| `roles.manage` without `members.read` | `{ total }` | `{ total, projects: [{ brandId, brandName, count }], otherPeople }` |
+| `roles.read` only | 403 | 403 |
 
 `otherPeople` = people holding this role only on projects the caller can't open, never named: one `$queryRaw` returns
 `COUNT(DISTINCT "userId")` overall and `COUNT(DISTINCT "userId") FILTER (WHERE "brandId" = ANY(${visibleIds}))`, and
 `otherPeople = overall − visible`. Every query filters `workspaceId` and selects only the fields above. One email rule:
 `members.read` shows emails (as the Members list). Fetched when a role card is expanded or the drawer opens, never per
 card.
-Tests: 403 without `roles.read`; `roles.read` only → no `people` or `email` keys anywhere; a caller with a grant on
+Tests: 403 without `roles.read`; 403 with `roles.read` only; `roles.manage` without `members.read` → no `people` or
+`email` keys anywhere; a caller with a grant on
 project A only sees A's names and counts B-only holders in `otherPeople`; another workspace's role → 404.
 
 **Task 3S.4 Deleting a role that invitations used (finding C14).** Today `deleteRole` refuses while **any** invitation
@@ -799,7 +823,7 @@ connect or disconnect accounts."
 | R8 | Concurrent role edits | Last write wins | `expectedUpdatedAt` + 409 `role.stale`; old clients unaffected; a deleted role → 404 message. |
 | R9 | Resend races | Two live links; old link alive; two emails | Guarded claim first in the transaction; 409 for the loser; one email per success; the old row refused by `findOpenInvitation`. |
 | R10 | Invitations past one page | Hidden rows | Server pages + filters + exact counts; Pending always reachable. |
-| R11 | Holders leak names/emails | A `roles.read`-only caller sees people | Counts only without `members.read`; other projects as a number only; every query scoped by `workspaceId`. |
+| R11 | Holders leak names/emails | A `roles.read`-only caller sees people | 403 for `roles.read` alone; counts only for `roles.manage` without `members.read`; other projects as a number only; every query scoped by `workspaceId`. |
 | R12 | Last-active write load | One write per request | The read rides on the existing session read; the write is ≤ hourly per person, conditional, fire-and-forget with logging. |
 | R13 | Last active misleads | "Never" for active people | Null until the person's next request on new code; EC2 doesn't write it until deployed; label per Q5. |
 | R14 | Signed-in acceptance | Someone can't accept | A clear sign-in path with `next=`; codes drive the page; new accounts unchanged. |
@@ -833,7 +857,7 @@ Binding. They replace revision 1's "questions with defaults"; there are no build
 | A14 | Resending an expired invitation: the old row shows "Replaced" (additive column; EC2 reads it as revoked or expired). | MG1, 2S.2, 2S.3 |
 | A15 | Paginate the whole list, filters and counts on the server; pages of 50; exact counts from one aggregate query; pending always reachable. | 2S.2, 2W.3 |
 | A16 | Resend: same permission as revoke; no rate limit. | 2S.3 |
-| A17 | "Who holds this role": only projects the viewer can open (`listAccessibleBrands`) + "and N people on other projects"; every query by workspaceId; `members.read` shows emails; `roles.manage` without `members.read` → counts only. | 3S.3, R11 |
+| A17 | "Who holds this role": only projects the viewer can open (`listAccessibleBrands`) + "and N people on other projects"; every query by workspaceId; `members.read` shows emails; `roles.manage` without `members.read` → counts only. | 3S.3 (with S4: `roles.read` alone → 403), R11 |
 | A18 | The server refuses lowering your own role (workspace and project), with a clear error; the UI disables it on your own row with the reason. | 2S.6, 2W.2, 2W.4 |
 | A19 | Permission dependencies: a hint only, no automatic ticking. | 3W.2 |
 | A20 | Two editors: show the other version with an explicit Overwrite; `expectedUpdatedAt` → 409 `role.stale` with a code; web branches on the code; re-read scoped by workspaceId; stale check after all existing checks; offered only when GET returned `updatedAt`. | 2S.1, 3S.2, 3W.3 |
@@ -866,10 +890,13 @@ New product choices raised by folding the findings. Each names the task it block
 - **Q3 "Equal or higher" when two project roles are incomparable (blocks one row of 2S.7).** Roles are sets of keys,
   not ranks; a "Social lead" and a "Shop lead" may each hold something the other lacks. *Recommended:* refuse (someone
   is "lower" only when their role's keys are a strict subset of yours on that project).
-- **Q4 Leaving (no build change if the recommendation holds).** A18 refuses changing your own role. Should removing
-  yourself (workspace Members bin on your own row; your own project grant) also be refused? *Recommended:* leave
-  workspace self-removal as it is (leaving isn't a demotion; the last-owner and primary-owner rules already guard it);
-  project self-removal by a grant-based manager is already refused by the peer rule (2S.7).
+- **Q4 Self changes that aren't a demotion, and leaving (blocks one case of 2S.6).** A18 refuses *lowering* your own
+  role. Two cases it doesn't name: (a) moving yourself to a different role with every key of your current one (equal
+  or wider; in practice only an Owner can, since `assertCanGive` stops everyone else from widening); (b) removing
+  yourself (the Members bin on your own row; your own project grant). *Recommended:* (a) refuse every change to your
+  own role, so the rule and the UI are simply "not on your own row"; (b) leave workspace self-removal as it is (leaving
+  isn't a demotion; the last-owner and primary-owner rules already guard it); project self-removal by a grant-based
+  manager is already refused by the peer rule (2S.7).
 - **Q5 What "Last active" says when nothing is recorded (blocks the label in 2W.2).** The column starts empty for
   everyone at deploy, and EC2's requests don't write it until EC2 runs the new code, so "Never" would be wrong for
   people who were active yesterday. *Recommended:* "Never" only for people who joined after tracking began (a fixed
@@ -906,7 +933,7 @@ Every review finding in `review-and-answers.md` and where it landed. Owner answe
 | S1 | Resend: reuse `createInvitation` with `replacesId`; guarded claim with workspaceId/brandId, 409 unless one row; pending or expired only; re-check member and owner rules; resender as inviter; project route filters brandId; `kickRunner` after; explicit DTO; `inviteUrl` in component state only | 2S.3, 2W.3 |
 | S2 | workspaceId in the role `updateMany` and the 409 re-read; 409 body from the `listRoles` mapping | 3S.2 |
 | S3 | Shopify `lastSyncAt`: one timestamp from `catalogSync`, SHOPIFY only, the route's own workspace/brand, skipped when no SHOPIFY row survives; whitelist test | 4S.1 |
-| S4 | Negative tests for every new route (resend, holders, stale PATCH, self-demotion) | 2S.3, 3S.3, 3S.2, 2S.6 |
+| S4 | Negative tests for every new route (resend, holders incl. 403 with `roles.read` only, stale PATCH, self-demotion) | 2S.3, 3S.3 (three-tier gate), 3S.2, 2S.6 |
 | S5 | Read-only test user via `E2E_<ROLE>_*`, session in `e2e/.auth/`; grep the diff for the password; scripts never copied unless a guarded fixture is committed (it is) | 1a.1 |
 
 ### Correctness
@@ -937,7 +964,7 @@ Every review finding in `review-and-answers.md` and where it landed. Owner answe
 | P3 | Holders: caller's grants once, by name, `count()` totals, narrow selects, fetched on open | 3S.3 |
 | P4 | `listProjectPeople`: role ids with `brand.read` first, then `roleId in`, narrow selects | 2S.10 |
 | P5 | Members: narrow user select, ceiling 500 with a comment, 500-member fixture in the browser check | 2S.5, 1a.1, Phase 2 browser check |
-| P6 | `ResponsiveTable`: `rowKey` when filtering, `useDeferredValue`, `content-visibility:auto`, DOM ceiling | 2W.1, 2W.2. **Partly rejected**: `content-visibility` goes on the card `li`s only; CSS containment (which `content-visibility` relies on) doesn't apply to table-row boxes, so on `tr` it would do nothing. |
+| P6 | `ResponsiveTable`: `rowKey` when filtering, `useDeferredValue`, `content-visibility:auto`, DOM ceiling | 2W.1, 2W.2. On card `li`s always; on `tr` only if the Phase 2 browser check measures an effect (containment may not apply to table rows). |
 | P7 | Notices: reserve height or don't clear before the request | §2.4 (don't clear) |
 | P8 | Skeleton rows as tall as real rows | §2.4 (`rowClass`), 1a browser check measures |
 | P9 | Label the free items: role `_count` already loaded; `acceptedAt`/`revokedAt`/`grantedAt` already loaded; the Table move has no bundle effect | 3S.1 (`peopleCount` for workspace roles reuses `_count`), 2S.2, 2S.10, 2W.1 (all three cost no extra query or bundle) |
