@@ -6,7 +6,7 @@ import { enqueueJob } from "@/server/jobs/queue";
 import { D } from "@/server/data/ads-read";
 import { currentMonth, listBudgets } from "@/server/data/budgets";
 import { rateTable, type Converted } from "@/server/data/fx";
-import type { AdSettings } from "@/server/data/meta-ads-sync";
+import type { AdSettings } from "@/server/data/ad-sync";
 import { addDays, dayDate, dayOf, utcToday, type SyncOutcome } from "@/server/data/sources";
 import { adAlertRecipients, notifyAdAlert } from "@/server/notifications/ads";
 import { recordEpisode } from "@/server/alerts/episode";

@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH } from "@/server/integrations/providers";
-import type { SyncStop } from "@/server/data/sync-stop";
+import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
+
+export type { AdDayResult, AdWindow, CampaignDay, StopReason } from "./ad-window";
 
 /**
  * Meta Marketing API insights client. Pure: it takes an access token and an ad account id and returns buffered
@@ -52,23 +54,8 @@ const RETRIES = 2;
 const MAX_MS = 4 * 60_000;
 const FIELDS = "campaign_id,campaign_name,spend,impressions,clicks,actions,action_values,account_currency";
 
-export type StopReason = Exclude<SyncStop, "missing_scope">;
-
 /** Shown instead of the permission message when the account itself is switched off (`disabled: true` on the window). */
 export const DISABLED_MESSAGE = "This ad account is disabled in Meta";
-
-export type CampaignDay = {
-  campaignId: string;
-  name: string;
-  spend: string;
-  impressions: number;
-  clicks: number;
-  /** A decimal string: whole for Meta, fractional for Google (AdDay.purchases is Decimal(12,2)). */
-  purchases: string;
-  purchaseValue: string;
-};
-export type AdDayResult = { day: string; campaigns: CampaignDay[] };
-export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true };
 
 type Action = { action_type?: string; value?: string };
 type Row = {

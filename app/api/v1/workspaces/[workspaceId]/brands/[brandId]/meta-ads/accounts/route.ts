@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { listMetaAdAccounts, metaAdsProblem } from "@/server/integrations/meta-ads";
+import { listMetaAdAccounts, META_ADS_PICKER } from "@/server/integrations/meta-ads";
+import { adsProblem } from "@/server/integrations/ads-picker";
 
 type Params = { params: Promise<BrandRouteParams> };
 
@@ -21,7 +22,7 @@ export async function GET(request: Request, context: Params) {
     if (!id.success) return invalid();
     return Response.json(await listMetaAdAccounts(scope, id.data));
   } catch (error) {
-    return metaAdsProblem(error);
+    return adsProblem(error, META_ADS_PICKER);
   }
 }
 

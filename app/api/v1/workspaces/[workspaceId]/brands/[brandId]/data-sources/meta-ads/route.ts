@@ -2,7 +2,8 @@ import { z } from "zod";
 import { problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { listDataSources } from "@/server/data/sources";
-import { chooseMetaAdAccount, metaAdsProblem } from "@/server/integrations/meta-ads";
+import { chooseMetaAdAccount, META_ADS_PICKER } from "@/server/integrations/meta-ads";
+import { adsProblem } from "@/server/integrations/ads-picker";
 import { kickRunner } from "@/server/jobs/runner";
 
 // The first backfill window runs after the response (kickRunner); give it room to finish.
@@ -25,6 +26,6 @@ export async function PUT(request: Request, context: { params: Promise<BrandRout
     const source = (await listDataSources(scope, scope.perms)).find((s) => s.id === id) ?? null;
     return Response.json({ source }, { status: 200 });
   } catch (error) {
-    return metaAdsProblem(error);
+    return adsProblem(error, META_ADS_PICKER);
   }
 }

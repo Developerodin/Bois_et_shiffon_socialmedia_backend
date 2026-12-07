@@ -10,7 +10,7 @@ const db = vi.hoisted(() => ({
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db)),
 }));
 const backfill = vi.hoisted(() => vi.fn(async () => ({})));
-vi.mock("@/server/data/meta-ads-sync", () => ({ enqueueAdsBackfill: backfill, adsBackfillPlan: () => ({ start: "2026-05-27", end: "2026-11-22", days: 7 }) }));
+vi.mock("@/server/data/ad-sync", () => ({ enqueueAdsBackfill: backfill, adsBackfillPlan: () => ({ start: "2026-05-27", end: "2026-11-22", days: 7 }) }));
 const rate = vi.hoisted(() => vi.fn(async () => ({ allowed: true })));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));

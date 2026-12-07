@@ -352,6 +352,14 @@ Together, because tsc breaks otherwise: `PROVIDERS` is a `Record<OAuthProvider, 
 - **Done-check:** tsc, unit and DB tests green. `git grep MetaAdsError` finds nothing. The Meta picker answers are
   byte-identical in tests.
 
+- **Done (2026-12-07), notes (follow the code):**
+  - `adSyncRunner` also takes `chunkDays` (Meta 7, Google 30): the write chunks follow the platform's window.
+  - `adsBackfillPlan(zone, windowDays, now?)` as planned; Meta passes `CHUNK_DAYS`.
+  - `adsProblem(error, { label, slug })` and `adsPickerLimit(key, perMin, asked)`: Meta's 429 names "Meta" and its
+    reconnect text "Meta Ads", so both names are passed. Meta's routes pass `META_ADS_PICKER`.
+  - `meta-ads.ts` re-exports the window types from `ad-window.ts`, so existing imports keep working.
+  - The disabled-account log line is now `[ads] <label> ad account disabled`.
+
 ### Task 3: The Google Ads client (`server/data/google-ads.ts`)
 
 Pure: no prisma import.

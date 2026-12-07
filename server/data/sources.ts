@@ -553,18 +553,31 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
 /**
  * The brand's sources of `kind` that are on: their external ids (ad accounts "act_…", the site), the last day every one
  * of them has read in full (their minimum `syncedThrough`; null when there is none or any hasn't finished its first
- * sync, as a lagging one's missing days would read as a drop), and how many are switched off. One query; budgets'
- * pacing and spend and the chat's default ranges read it. The digest's `synced()` keeps its own, wider rule.
+ * sync, as a lagging one's missing days would read as a drop), and how many are switched off. Budgets' pacing and
+ * spend and the chat's default ranges read it. The digest's `synced()` keeps its own, wider rule.
  */
-export type LiveSources = Awaited<ReturnType<typeof liveSources>>;
-export async function liveSources(scope: { workspaceId: string; brandId: string }, kind: DataSourceKind) {
+export type LiveSources = { externalIds: string[]; syncedThrough: string | null; offCount: number };
+export async function liveSources(scope: { workspaceId: string; brandId: string }, kind: DataSourceKind): Promise<LiveSources> {
+  return (await liveAdSources(scope, [kind]))[kind];
+}
+
+/**
+ * liveSources for several kinds in one query (Meta and Google Ads): one entry per kind asked for. There is no
+ * combined syncedThrough: each platform is clipped to its own.
+ */
+export async function liveAdSources<K extends DataSourceKind>(scope: { workspaceId: string; brandId: string }, kinds: readonly K[]): Promise<Record<K, LiveSources>> {
   const all = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind },
-    select: { status: true, externalId: true, syncedThrough: true },
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...kinds] } },
+    select: { kind: true, status: true, externalId: true, syncedThrough: true },
   });
-  const on = all.filter((s) => s.status !== "OFF");
-  const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
-  return { externalIds: on.map((s) => s.externalId), syncedThrough, offCount: all.length - on.length };
+  const out = {} as Record<K, LiveSources>;
+  for (const kind of kinds) {
+    const mine = all.filter((s) => s.kind === kind);
+    const on = mine.filter((s) => s.status !== "OFF");
+    const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
+    out[kind] = { externalIds: on.map((s) => s.externalId), syncedThrough, offCount: mine.length - on.length };
+  }
+  return out;
 }
 
 /** The brand's own zone (BrandProfile.timeZone, else the default: brandZone), for days we bucket ourselves. */
