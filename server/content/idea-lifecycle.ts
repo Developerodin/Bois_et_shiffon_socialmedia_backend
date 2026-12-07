@@ -19,7 +19,7 @@ import {
  *   person   NEW|SNOOZED|NEEDS_REFRESH|DISMISSED|ARCHIVED → SHORTLISTED   (shortlist)
  *   person   SHORTLISTED|SNOOZED|NEEDS_REFRESH|DISMISSED|ARCHIVED → NEW   (restore; from NEEDS_REFRESH "keep as is": evidenceAt = now)
  *   person   NEW|SHORTLISTED|NEEDS_REFRESH|SNOOZED → SNOOZED              (snooze, IDEA_EXPIRABLE; again moves the date)
- *   person   any but PLANNED → DISMISSED (reason?) | ARCHIVED              (EXPIRED only goes these two ways)
+ *   person   any but PLANNED → DISMISSED (reason?) | ARCHIVED              (a person moves EXPIRED only these two ways)
  *   person   PLANNED, or NEW|SHORTLISTED a running workflow holds: refused for every action
  *   person   shortlist|restore|snooze once validUntil has passed: refused
  *   sweep    NEW|SHORTLISTED|SNOOZED|NEEDS_REFRESH with validUntil passed → EXPIRED (IDEA_EXPIRABLE; PLANNED never)
@@ -27,7 +27,12 @@ import {
  *   sweep    NEW, EVERGREEN, evidenceAt older than REFRESH_AFTER_DAYS → NEEDS_REFRESH (UNKNOWN timing never)
  *   Planner  NEW|SHORTLISTED in their window → PLANNED (planner.ts)
  *   workflow PLANNED → SHORTLISTED when a cancelled workflow leaves it no live post (workflow-ideas.ts reopenIdeas)
- *   Scout    refreshes only NEW ideas on found-again, evidenceAt = now (scout.ts); a DISMISSED one is never rewritten or resurfaced
+ *   Scout    found again: a NEW idea is refreshed, any other but DISMISSED gets evidenceAt = now (scout.ts)
+ *   Scout    NEEDS_REFRESH → NEW, found again                                 (scout.ts reviveIdea)
+ *   Scout    EXPIRED → NEW, found again with a window still open, written in the same update (scout.ts reviveIdea)
+ *   Scout    a DISMISSED idea is never rewritten or resurfaced
+ * The sweep's and Scout's moves are the system's: guarded by the status read, no actor (statusAt/statusByUserId stay the
+ * last person's decision), one AuditEvent each (actorUserId null) in the same transaction.
  */
 
 type Scope = { workspaceId: string; brandId: string };
