@@ -23,8 +23,9 @@ Note: "Showing 20 of 151" is the drawer (`idea-list.tsx:417`); "Load more ideas"
 (`content-panels.tsx:466`). The drawer's own button says "Load more". This plan changes the drawer only; whether the
 Ideas panel gets the same is owner question Q14.
 
-Where a requirement below depends on an open owner question, it is written at the recommended answer and tagged
-`(Qn)`. A different answer changes only that requirement.
+The owner answered the questions on 2026-12-07 evening ("Owner answers" at the end, binding). A `(Qn)` tag marks a
+requirement that follows answer Qn. One question is still open (Q25); its requirement is written at the recommended
+answer until the owner says otherwise.
 
 ## What exists, and whether it fits (reuse first)
 
@@ -35,7 +36,7 @@ Where a requirement below depends on an open owner question, it is written at th
 | Poll | Drawer page 1 every 20 s (`DRAWER_POLL = JOB_INTERVALS.agentWatch`), facets once per status and on total change | Yes, unchanged. |
 | Single action | `act(id, body)` in `idea-list.tsx`: PATCH, `hide`, focus next, Undo toast (`offerUndo`), then `void refresh()` | Yes, for review mode, with one additive options argument and a result (Phase 4). |
 | Bulk by ids | `POST opportunities/bulk` (`IDEA_BULK_MAX` 100 ids, all or none, 30/min/person), `applyIdeaAction` (`idea-lifecycle.ts`), bulk bar, `undoSteps`/`runUndo` | The core (`applyIdeaAction`'s transaction) is reused for bulk on a filter. The route is not: a filter can match more than 100 and the web must not load every id. |
-| Keys | `listKey`/`keyDecision` (`idea-actions.ts`): Up/Down, S, D, Z (opens the Snooze menu), Enter, X, on the list container, focused card only | Yes. Review mode adds a sibling `reviewKey` (Left/Right, S, D, Z, U, Escape) in the same file, same guards. Z stays snooze everywhere. |
+| Keys | `listKey`/`keyDecision` (`idea-actions.ts`): Up/Down, S, D, Z (opens the Snooze menu), Enter, X, on the list container, focused card only | Yes. Review mode adds a sibling `reviewKey` (Left/Right, S, D, Z, Ctrl/Cmd+Z, Escape) in the same file, same guards. Z stays snooze everywhere. |
 | Filters | `IdeasFilter` + `useIdeasFilter(base, "drawer")` (sessionStorage `scout-ideas-filter:<base>`), `NarrowMenu`, `PlatformFilter` + `PlatformChips` (`components/filters/platform-filter.tsx`), `platformOptions`/`toggleValue` (`lib/platform-filter.ts`) | Yes. The logo chips write `filter.platforms` through `toggleValue`: one state, one query, no second filter. |
 | List where (server) | `ideasWhere(s, status, platforms, at)` (`opportunity-list.ts`, exported, "the predicate the Unassigned count and the list share"); `listIdeas` adds `heldWorkflowIds`, the `product` lookup, `narrowWhere` and the sort's `where` inline | Yes: one async resolver built on `ideasWhere` serves the list, the bulk preview and the bulk write (Phase 5). No second where builder. |
 | Expired predicate | `FILTERS.history.where`/`.sql` second branch (`{ status in IDEA_EXPIRABLE, validUntil <= now }`), `ideaView`'s `expired` in `idea-actions.ts` | Yes: lifted into one `expiredWhere(now)` used by `FILTERS.history` and `kind=expired` (Phase 3). |
@@ -49,7 +50,7 @@ Where a requirement below depends on an open owner question, it is written at th
 | Scroller | `peek.tsx:164` `<div data-peek-body … overflow-y-auto>`; Escape on the peek's `aside` closes it unless `e.defaultPrevented`. The drawer body is an `@container` (`agent-drawer.tsx:119`); from `lg` the drawer is `min(var(--peek-w), 75vw)` wide (`peek.tsx:98`) | Review mode's Escape must `preventDefault()` so it leaves review, not the drawer. Layout steps inside the drawer use container queries, not window breakpoints (`DESIGN_SYSTEM.md` "Container queries"). |
 | Server sort and filters | `opportunity-list.ts` `SORTS` (best, recent, overlooked), `Narrow` (q, product, format, fresh, timing), keyset cursor carrying its sort | Extended additively: one sort, two filter params, one paging loop for all sorts. |
 | Web tests | `jsdom`, `@testing-library/react` and `@testing-library/dom` are on web main (7f8cccb); `tests/use-load-effect.test.ts` is the pattern (`// @vitest-environment jsdom` in a `.ts` file, `createElement`) | Yes: nothing to install. |
-| Browser automation | Web `e2e/` Playwright stack with a guarded throwaway DB (the settings fixture refuses anything but `localhost:55432`, see `settings-layout.spec.ts`) | Candidate for Phase 4's checks (Q28). |
+| Browser automation | Web `e2e/` Playwright stack with a guarded throwaway DB (the settings fixture refuses anything but `localhost:55432`, see `settings-layout.spec.ts`) | Yes, for Phase 4 only (Q28). |
 
 Other branches: server `scout-ideas` (546591c, plan-doc commits and the superseded 5bd4fa5) and `calendar-roadmap`
 are unmerged; neither touches `opportunity-list.ts`, `idea-lifecycle.ts` or the opportunities routes today. Web has no
@@ -242,7 +243,9 @@ Phase 1 merges (Phases 1 and 2 both rework `idea-list.tsx`'s toolbar and count r
     four formats give one mark, max 4 then "+n"; `aria-label` on the group lists the channels in words via
     `CHANNEL_LABEL`);
   - the title, one line, truncated;
-  - the date (Q8; default the found age `foundAgo(evidenceAt)` as the card shows it);
+  - the date (Q8): the found age `foundAgo(evidenceAt)` as the card shows it ("found 3 d ago"); the window end
+    ("until 14 Dec") when the idea has one; the snooze date on the Snoozed tab. One pure helper `compactDate(o, tab,
+    now)` in `drawer-lists.ts`;
   - Shortlist and Dismiss as icon buttons with `aria-label="Shortlist <title>"`, 32 px, `pointer-coarse:size-11`,
     only when `ideaView` offers them (other actions stay reachable by expanding, or by Z on the row).
   - No `Thumb`: non-Shopify product images load at full size, so the compact line renders no product picture.
@@ -258,17 +261,18 @@ Phase 1 merges (Phases 1 and 2 both rework `idea-list.tsx`'s toolbar and count r
   - New `PlatformQuickChips({ options, selected, onChange })` in `platform-filter.tsx`, rendered right after
     `PlatformFilter` with the same `platformOptions(facets, filter.platforms)`.
   - One toggle button per option (`aria-pressed`, `aria-label="Instagram, 34 ideas"`, the option's `icon`, the count
-    in text when Q9 says so). `onChange(toggleValue(selected, value))`, the same setter the menu calls.
-  - Unassigned (no icon) per Q9. 32 px chips, `pointer-coarse:size-11`.
+    as small text beside the logo, Q9). `onChange(toggleValue(selected, value))`, the same setter the menu calls.
+  - Unassigned: a text chip, only when some ideas have no platform (Q9). 32 px chips, `pointer-coarse:size-11`.
   - On a narrow drawer the chip row scrolls sideways inside `overflow-x-auto` (like the tabs row), never wrapping the
     toolbar into a third line.
   - With quick chips showing the selection (pressed state), the existing "Active filters" `PlatformChips` row is
-    redundant for platforms. Recommended (Q10): hide `PlatformChips` in the drawer when quick chips render; the menu,
+    redundant for platforms. So (Q10): hide `PlatformChips` in the drawer when quick chips render; the menu,
     the chips and "Clear filters" remain. The Ideas panel keeps `PlatformChips` as is.
 - Failure modes: a platform with no ideas in this status set isn't offered (as the menu); a saved selection the counts
   lost stays at 0 so it can be turned off (`platformOptions` already does this). Storage blocked: cards, every time.
 - Tests:
   - Node: `parseIdeasView`; `compactMarks` (Instagram formats once, order, the +n cut, unknown channel → FileText);
+    `compactDate` (found age, window end, snooze date on Snoozed);
     `sameCard` with `compact` added.
   - SSR markup: a compact card renders one line with marks, title, date and two labelled buttons, no thumbnail, and
     still carries `data-idea-id`/`data-idea-actions`; quick chips render `aria-pressed` per the selection.
@@ -346,10 +350,14 @@ the server merge and `sync:shared`.
     filter's inline second branch; `FILTERS.history` and `kind=expired` both use it. A comment links it to `ideaView`'s
     `expired` in `idea-actions.ts`.
   - `kind=expired` = `{ OR: [{ status: "EXPIRED" }, expiredWhere(now)] }` AND `notHeld`: `ideaView` returns `held`
-    before `expired`, so a held NEW idea past its window shows "Waiting in a workflow", not "Window passed" (Q25).
+    before `expired`, so a held NEW idea past its window shows "Waiting in a workflow", not "Window passed" (Q25, still open: written at the recommendation).
+- Read limit (Q24): the paged GET `opportunities` gets a per-person limit, `hitRateLimit(limitKey("ideas-read",
+  userId), 120, 60_000)`, answered 429 like the other idea routes. Today it has none (not in the route, not in
+  `middleware.ts`). The drawer's 20 s poll, load on scroll and review's prefetch stay far under it; a 429 on page 1
+  shows `LoadFailed` with the server's detail, and the next poll retries.
 - `PAGED_PARAMS` gets `signal` and `kind` through `NARROW_HELP`'s keys (automatic).
 - Facets: unchanged (their URL carries no sort, so `fit` adds nothing there). No counts for product fit or expired in
-  the menu; the bulk preview (Phase 5) gives the count when it matters, and one-click presets with counts are Q12.
+  the menu; the bulk preview (Phase 5) gives the count when it matters, and there are no one-click presets with counts (Q12: later, if used often).
 - Measure, then decide on indexes (none added up front):
   - The route end to end (handler time, not only `EXPLAIN ANALYZE`) on 5,000 ideas a brand (DB test helper seeds
     them), on To review and History (multi-status tabs: each tier is a bitmap scan plus a top-N sort) as well as
@@ -361,8 +369,8 @@ the server merge and `sync:shared`.
     `[workspaceId, brandId, decision, score]` (additive; each tier walks in score order whatever the status).
 - Web (after the server merge and `sync:shared`; deploy only after EC2 has the server change, Q18):
   - `idea-list.tsx` Sort select: "Best first" → `fit` and becomes the drawer's default (Q2). The current `best` stays
-    as "Scout's ranking" (no number shown: the score stays an internal key, 2026-12-04 decision; Q2 also asks
-    whether to keep it in the menu). `DEFAULT_DRAWER_FILTER.sort = "fit"`.
+    as "Scout's ranking" in the menu (no number shown: the score stays an internal key, 2026-12-04 decision).
+    `DEFAULT_DRAWER_FILTER.sort = "fit"`.
     `ideasPageUrl` already puts any non-`best` sort in the URL.
   - Fallback (Q18): a 400 on page 1 whose detail starts `sort:` or `cursor:` rewrites the stored drawer filter once to
     `sort: "best"` and reloads; a second 400 shows `LoadFailed` as today (no loop).
@@ -397,7 +405,7 @@ Files: new `web/components/agents/drawer/idea-review.tsx`, `idea-list.tsx`, `ide
 Branch `scout-ux-4-review`.
 
 - Entry: a "Review ideas (151)" button in the toolbar, shown on a tab with ideas when the person has `content.create`.
-  It opens the current tab, filters and sort, starting at Q5 (default: the focused card, else the first).
+  It opens the current tab, filters and sort, starting at the focused card, else the first (Q5).
 - Layout: inside the drawer body, in place of the list. The list stays mounted but `hidden` (the `hidden` attribute),
   so `useIdeasPages`, its loaded pages and the scroll offset survive. The sticky bottom bar stays mounted:
   `PlanWithAgents` must not unmount (its open workflow dialog would close). The hidden list keeps its 20 s poll
@@ -431,8 +439,9 @@ Branch `scout-ux-4-review`.
 - Actions in review:
   - Shortlist, Dismiss, Snooze (menu: Tomorrow / Next week / Pick a date) call `act(id, body, { row, expect:
     row.status, quiet: true })`.
-  - Refresh (Q20): one `refresh()` when review closes (Escape, "Back to the list", end screen) and after a review Undo.
-    The list's 20 s poll keeps page 1 current meanwhile; other panels (the Overview's shortlisted count, the workflow
+  - Refresh (Q4, Q20): one `refresh()` when review closes (Escape, "Back to the list", end screen), never per
+    decision. A review Undo keeps `runUndo`'s existing single refresh at its end (idea-list.tsx:217) and adds none of
+    its own. The list's 20 s poll keeps page 1 current meanwhile; other panels (the Overview's shortlisted count, the workflow
     strip, Plan's lists) lag by up to one poll during review.
   - Review owns its own status and error line (the list's is hidden). It reads the result:
     - success: the idea counts as decided, review moves to the next idea, focus goes to its `<h3>` (the clicked button
@@ -445,23 +454,34 @@ Branch `scout-ux-4-review`.
   - Planned and held ideas met in the queue show their status and "Next".
   - Dismiss reason: none in review (one key, one decision); the reason stays in the list's Dismiss and bulk (Q7).
 - Undo the last decision:
-  - An "Undo" button in review's header, enabled after a decision, and the key U (Q6). It runs the existing
+  - An "Undo" button in review's header, enabled after a decision, and the key Ctrl/Cmd+Z (Q6; see Keys for where it
+    is handled and where it is left to the browser). It runs the existing
     `undo(did, changed, before)` (`undoSteps` + `runUndo`) for the last decision only, then puts that idea back as the
-    current one, focuses it, and runs one `refresh()`.
+    current one and focuses it (`runUndo` refreshes once, as today).
   - Only one level (the last); earlier decisions keep their own toasts' Undo for the toast's life.
   - Undo of a decision someone else changed afterwards: `runUndo` reports it (existing `undoMissText`) and review
     stays on the current idea.
 - Keys, on review's container only (never `document`): `reviewKey(e, onTarget)` in `idea-actions.ts`, the same guards
-  as `listKey` (fields, buttons, menus, IME, modifiers), active when focus is on the container or the title. Map:
+  as `listKey` (fields, buttons, menus, IME, modifiers; Ctrl/Cmd+Z is the one modifier key it accepts), active when
+  focus is on the container or the title. Map:
   - Right: next, without deciding (skip);
   - Left: previous;
   - S: shortlist;
   - D: dismiss;
   - Z: open the Snooze menu (`keyDecision`, as the list);
-  - U: undo;
+  - Ctrl+Z, or Cmd+Z on a Mac (`ctrlKey` or `metaKey`, without Shift or Alt: Shift is the browser's redo): undo the
+    last review decision (Q6). Rules, so it never clashes with the browser's own undo:
+    - handled only while focus is on review's container or the idea's title (`onTarget`), i.e. review mode has focus;
+    - never when the event's target is a text field (`input`, `textarea`, `select`, `[contenteditable]`, e.g. the
+      Snooze menu's date field or a Translate field), when a menu or dialog is open, or while composing (IME): the
+      event is left alone, not `preventDefault`ed, so the field's own undo works;
+    - `preventDefault()` only when review actually runs an Undo (there is a last decision to undo); with nothing to
+      undo, the event is left alone;
+    - the list (outside review) gets no Ctrl/Cmd+Z;
   - Escape: leave review. It calls `preventDefault()` so the peek doesn't close; an open Snooze menu takes Escape
     first, as now.
-  - The hint line: "Keys: ← → move · S shortlist · Z snooze · D dismiss · U undo · Esc back to list".
+  - The hint line: "Keys: ← → move · S shortlist · Z snooze · D dismiss · Ctrl+Z undo · Esc back to list" ("⌘Z" in
+    place of "Ctrl+Z" on a Mac).
 - Progress (Q3):
   - "40 of 151" above the card: the place in the tab, `position = startOffset + index + 1`; the denominator is the
     tab's `total` at entry, fixed. Starting at the 40th card shows "40 of 151", not "1 of 151".
@@ -478,8 +498,7 @@ Branch `scout-ux-4-review`.
     `refresh()` runs.
   - Focus goes to the card of the idea review was on, if it is still in the list. Else to the next card after it in
     the list's order, else the Review button. The card is `scrollIntoView({ block: "nearest" })` (`auto` under reduced
-    motion). Q4 asks whether "same spot" means the entry position or the last reviewed idea; the default is the last
-    reviewed idea.
+    motion). "Same spot" is the last idea reviewed (Q4).
   - Decided ideas are already hidden from the list by `act`'s `hide`.
 - Narrow drawer (390 px, and a narrow drawer at 1440): the card scrolls inside the drawer and the decision buttons sit
   in a sticky bottom row, each `min-h-11`, full-width thirds. The list's bottom bar is not hidden by review: `wantBar`
@@ -501,14 +520,19 @@ Branch `scout-ux-4-review`.
   card. Page fetches are 20 at a time; at 5,000 ideas that is 250 requests over a whole session, one per 20 decisions.
   With `quiet`, decisions add only their PATCH.
 - Tests:
-  - Node: `reviewKey` (each key, ignored in a field, with a modifier, while composing; Z → snooze menu; U → undo);
+  - Node: `reviewKey` (each key, ignored in a field, with a modifier, while composing; Z → snooze menu; Ctrl+Z and
+    Cmd+Z → undo; Ctrl+Shift+Z, Ctrl+Alt+Z and plain U → nothing; Ctrl+Z with the target an `input`, `textarea` or
+    `[contenteditable]` → nothing and not prevented);
     `reviewQueue` dedupe and append; `reviewNext` after decide, skip and undo; `reviewProgress` text with a
     `startOffset`, the end text for a mid-list start, and the "new ideas arrived" note.
   - jsdom: Escape leaves review and the peek's `onClose` is not called; focus lands on the next idea's heading after a
     decision; on leaving, focus is on the reviewed idea's card and the scroll offset is restored; the two 409 details
     give the two messages and move on; another failure keeps the idea; N decisions make 0 `refresh` calls and leaving
-    makes 1; `sameCard` with `mode` and `onAction`.
-  - Playwright on the guarded e2e stack (Q28): a full review by keys only, then Escape back to the same card.
+    makes 1; `sameCard` with `mode` and `onAction`; Ctrl+Z on the title undoes the last decision and is prevented,
+    Ctrl+Z in the Snooze date field is not prevented and undoes nothing, Ctrl+Z with nothing to undo is not
+    prevented.
+  - Playwright on the guarded e2e stack (Q28): a full review by keys only (Ctrl+Z included), then Escape back to the
+    same card. Review mode is the only phase with Playwright specs; the other phases' browser checks stay manual.
 - Last task: `DESIGN_SYSTEM.md` gets review mode (layout, key map, focus rules, `act`'s `quiet` option); HANDOVER
   entry.
 
@@ -597,9 +621,10 @@ then web.
     - the write also keeps a request limit, `ideas-bulk-filter`, 10 a minute;
     - previews get their own looser key, `ideas-bulk-filter-preview`, 30 a minute, so a busy group's 409 re-previews
       don't use up the write's limit;
-    - Undo needs headroom in the row budget (a 500-row run's Undo spends up to 500). An exemption keyed on a request
-      carrying `expect` would be open to any client, so the recommended form is headroom, sized with the owner's
-      number.
+    - Undo is exempt from the row budget (owner's answer): a bulk request carrying `expect` (the form `runUndo`
+      sends) is not charged to `ideas-rows`. Any client can send `expect`, so the exemption is bounded by what still
+      applies to it: `ideas-bulk`'s own 30 a minute × 100 ids, today's ceiling for that route, and `expect` must match
+      each row's status or nothing changes. Named in a comment at the check.
 - Racing the sweep: the sweep's batches lock with `FOR UPDATE SKIP LOCKED`, so rows this request holds are left for
   the next day's sweep. A row the sweep moved before this request locked it is refused (status changed) → 409 → the web
   re-previews with the new count. That covers both the status check (`expectStatus`) and, for a revive, the window
@@ -613,14 +638,16 @@ then web.
     pattern), focus on its primary button. The confirm names the action, the count and the group in words from
     the filter: "Dismiss all 12 ideas in History · Window passed?".
   - Undo wording in the confirm, known before the write:
-    - an action on History · Window passed, or any action on History whose undo would be a revive: "Can't be undone:
-      these ideas' windows have passed" (Q11d);
-    - otherwise "This can be undone for a few seconds".
+    - History · Window passed (`kind=expired`): Archive and Dismiss are both offered, Archive first (Q11b), and both
+      are final: the confirm says "Can't be undone: these ideas' windows have passed", and no Undo toast follows
+      (Q11d), whatever `changed` holds;
+    - any other group: "This can be undone for a few seconds" (Q11d: Undo as for the bulk bar, chunked, not atomic).
   - Dismiss shows the optional reason field, as the bulk bar does.
   - Apply sends `expectCount` and `digest`. A 409 with `count` and `digest` updates the confirm in place: "The group
     changed: now 13. Dismiss all 13?" (count 0: "Nothing left to change"). The over-cap problem type says "More than 500
     match: narrow the filters". A 429 says which limit and when to try again.
-  - After success: `hide(changed ids)` for the loaded ones, `refresh()`, the toast with Undo when any step is undoable.
+  - After success: `hide(changed ids)` for the loaded ones, `refresh()`, and the toast: with Undo when any step is
+    undoable and the group isn't `kind=expired`; without Undo on `kind=expired`.
   - Undo:
     - `undoSteps` reads `snoozedUntil`/`dismissReason`/`validUntil` from `changed[]` when `before` lacks the row (a new
       optional parameter: rows not loaded);
@@ -629,15 +656,16 @@ then web.
     - `offerUndo` stays silent when every row is skipped (no toast whose Undo can only fail);
     - each step is chunked to `IDEA_BULK_MAX` ids, as `chunkSteps(steps, max)` in `idea-actions.ts`;
     - 500 rows is at most 5 requests per step group and at most ~12 in all;
-    - a 429 between chunks stops Undo with "Undo stopped after n of 500: try again in a minute", keeping the remaining
+    - a 429 between chunks (the `ideas-bulk` request limit, which still applies to Undo) stops Undo with "Undo stopped after n of 500: try again in a minute", keeping the remaining
       steps so a second click retries them;
     - not atomic across chunks, which is said exactly as Undo says today.
     - The `skipped` change also fixes the same latent gap in the single-card list today (one past-window idea).
   - The shortcuts the owner named come from Phase 3's filters plus this menu:
-    - "Dismiss all 12 expired" = History tab · Window passed · All 12 matching → Dismiss (or Archive, Q11b);
+    - "Archive (or Dismiss) all 12 expired" = History tab · Window passed · All 12 matching → Archive or Dismiss
+      (Archive first, Q11b), final;
     - "Shortlist all with strong product fit" = To review · Strong product fit only · All n matching → Shortlist.
     
-    Q12 asks whether to add one-click presets for these two.
+    No one-click presets for these two now: the generic "All n matching" menu only, presets later if used often (Q12).
 - Failure modes:
   - A count of 0: the menu items are disabled with "No ideas here can take this".
   - Two people at once on the same group: one wins. The other either selected after the first committed (its rows are
@@ -712,7 +740,7 @@ then web.
     ranking once.
   - Phase 4: a full review by keys only; Escape back to the same card; undo; a start mid-list shows "40 of 151"
     (Playwright spec for the key loop and Escape, Q28).
-  - Phase 5: "Dismiss all expired" with a second tab deciding one in between (the 409 re-count); the confirm says
+  - Phase 5: "Archive all expired" with a second tab deciding one in between (the 409 re-count); the confirm says
     "Can't be undone" there and no Undo toast appears.
 
 ## Phases and suggested order
@@ -735,9 +763,9 @@ would conflict in the same JSX). 3 is the first server change and can run beside
 biggest web change. 5 is last: it is the only one that writes many rows. `idea-list.tsx` is already 540 lines; the
 planned extractions (`jump-to-top.tsx`, `idea-review.tsx`, `ideas-filter-bulk.tsx`) keep it from passing ~900.
 
-## Questions for the owner (each with a recommendation; nothing below is decided)
+## Questions for the owner (as asked, each with its recommendation)
 
-Answers pending; the owner is answering 2026-12-07 evening; answers will be appended in an 'Owner answers' section.
+The owner's answers are in "Owner answers" below and are binding. Q25 is still open.
 
 1. Best first: which comes first, Scout's advice or product fit? Recommended: advice first (Recommended → hold → skip),
    product fit first within each. That way a "skip" idea with a product never outranks a recommended one. Cost note:
@@ -825,3 +853,45 @@ Answers pending; the owner is answering 2026-12-07 evening; answers will be appe
 28. Automated browser checks: add Playwright specs on the throwaway e2e stack for load on scroll and review mode, or
     keep manual browser checks only? Recommended: add them for Phase 4 (review mode), whose focus and Escape behaviour
     is easy to break later; keep the rest manual.
+
+## Owner answers (2026-12-07 evening, binding)
+
+Source: `backups/reviews-1207/owner-answers.md`, section "Scout ideas UX plan". The plan body above follows them.
+
+- Q1: advice first (Recommended → hold → skip), product fit first within each. Six tiers.
+- Q2: Best first is the drawer's default; "Scout's ranking" stays in the menu.
+- Q3: progress shows the card's place in the tab ("40 of 151"); the total is fixed at entry, with a note when new
+  ideas arrive; the end screen counts the ideas actually reviewed.
+- Q4: leaving review goes to the last idea reviewed (or the next one still in the list).
+- Q5: review uses the list's current sort and filters, from the focused card (else the top).
+- Q6: the Undo key is Ctrl/Cmd+Z, not U, plus the visible Undo button. Handled only while review mode has focus and no
+  text field is focused; the browser's own undo in fields is never overridden (Phase 4, Keys).
+- Q7: no dismiss reason in review; the reason stays in the list and bulk.
+- Q8: the compact line shows "found 3 d ago"; the window end when the idea has one; the snooze date on Snoozed.
+- Q9: the chip count as small text and in the screen-reader label; Unassigned as a text chip only when needed.
+- Q10: hide the platform "Active filters" row in the drawer; keep it in the Ideas panel.
+- Q11a: all or none.
+- Q11b: for expired ideas offer both Archive (named first) and Dismiss.
+- Q11c: 500 per request.
+- Q11d: expired bulk actions are final: the confirm says "Can't be undone", and there is no Undo toast. Other bulk on a
+  filter keeps Undo as the bulk bar (chunked, not atomic).
+- Q12: every page (by filter), "all 12 matching"; the generic menu only, presets later.
+- Q13: auto-load cap of 200.
+- Q14: drawer only; the Ideas panel later.
+- Q15: inside the `scout-ideas` flag.
+- Q16: Cards/Lines remembered per browser.
+- Q17: moot (the deps are on main).
+- Q18: the EC2 server deploys first, and the web falls back to Scout's ranking once if the server refuses `sort` or
+  `cursor`.
+- Q19: apply changes exactly the previewed ideas (id digest); if the group changed, a 409 and a re-confirm.
+- Q20: the page refreshes once on leaving review, not after every decision (`act`'s `quiet`).
+- Q21a: one shared per-person row budget across both bulk routes, 2,000 rows per 10 minutes, Undo exempt.
+- Q21b: the preview gets its own limit, 30 a minute.
+- Q22: a batch id on each audit row, plus the filter stored once in the audit.
+- Q23: keep `content.create`.
+- Q24: 120 a minute per person on the paged ideas GET.
+- Q25: not answered; still open. The plan excludes held ideas from "Window passed" (the recommendation) until the owner
+  says otherwise.
+- Q26: `SegmentedRadios size="sm"` for Cards/Lines.
+- Q27: one branch per phase, 1 → 2 → 3 (server, then web) → 4 → 5, with 1 and 2 in series.
+- Q28: Playwright specs for review mode only.
