@@ -247,17 +247,24 @@ const SUMMARY_REASONS = 20;
 
 /**
  * People's decisions on the brand's ideas since a date, for Scout's prompt (scout-smart): from the AuditEvents the
- * lifecycle writes (person actors only; the sweep's are left out). ARCHIVED is counted apart from DISMISSED: it is a
- * neutral "put away", not negative feedback. A dismissal counts against the idea's products, never blacklists them.
- * Bounded: the latest SUMMARY_ROWS decisions and SUMMARY_REASONS reasons. No theme yet (no theme column).
+ * lifecycle writes (person actors only; the sweep's and Scout's are left out). Each idea counts once, by its latest
+ * person event: a decision undone (restore, audited as opportunity.new) or replaced (dismissed, then shortlisted) no
+ * longer counts as what it was. The system moving an idea on (a snooze waking, an expiry, Planner) keeps the person's
+ * decision. ARCHIVED is counted apart from DISMISSED: it is a neutral "put away", not negative feedback. A dismissal
+ * counts against the idea's products, never blacklists them. Bounded: the latest SUMMARY_ROWS events and
+ * SUMMARY_REASONS reasons. No theme yet (no theme column).
  */
 export async function ideaDecisionSummary(scope: Scope, since: Date): Promise<IdeaDecisionSummary> {
-  const events = await prisma.auditEvent.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "Opportunity", actorUserId: { not: null }, createdAt: { gte: since }, action: { in: ["opportunity.shortlisted", "opportunity.dismissed", "opportunity.snoozed", "opportunity.archived"] } },
+  const all = await prisma.auditEvent.findMany({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "Opportunity", actorUserId: { not: null }, createdAt: { gte: since }, action: { in: ["opportunity.new", "opportunity.shortlisted", "opportunity.dismissed", "opportunity.snoozed", "opportunity.archived"] } },
     select: { entityId: true, action: true, metadata: true, createdAt: true },
-    orderBy: { createdAt: "desc" },
+    // Two events in one millisecond: the later cuid (time then counter) is taken as the later event.
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: SUMMARY_ROWS,
   });
+  // Newest first: the first event read per idea is its latest; a restore (NEW) leaves the idea undecided.
+  const seen = new Set<string>();
+  const events = all.filter((e) => !seen.has(e.entityId) && seen.add(e.entityId) && e.action !== "opportunity.new");
   const ideas = await prisma.opportunity.findMany({
     where: { id: { in: [...new Set(events.map((e) => e.entityId))] }, workspaceId: scope.workspaceId, brandId: scope.brandId },
     select: { id: true, title: true, productIds: true, channels: true },

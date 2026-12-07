@@ -394,4 +394,19 @@ describe("ideaDecisionSummary", () => {
     expect(s.snoozeDays).toBeGreaterThan(6);
     expect((await ideaDecisionSummary({ workspaceId: ws, brandId: other }, since)).total.DISMISSED).toBe(0);
   });
+
+  it("counts each idea by its latest decision: an undone dismissal counts for nothing, a changed one as the new one", async () => {
+    const since = new Date();
+    const undone = await idea("NEW", { productIds: ["p1"], channels: ["INSTAGRAM_POST"] });
+    const changed = await idea("NEW", { productIds: ["p1"], channels: ["INSTAGRAM_POST"] });
+    await patch(undone, { action: "dismiss", reason: "too pricey" });
+    await patch(undone, { action: "restore" });
+    await patch(changed, { action: "dismiss", reason: "off brand" });
+    await patch(changed, { action: "restore" });
+    await patch(changed, { action: "shortlist" });
+    const s = await ideaDecisionSummary({ workspaceId: ws, brandId: brand }, since);
+    expect(s.total).toEqual({ SHORTLISTED: 1, DISMISSED: 0, SNOOZED: 0, ARCHIVED: 0 });
+    expect(s.byProduct.p1).toEqual({ SHORTLISTED: 1, DISMISSED: 0, SNOOZED: 0, ARCHIVED: 0 });
+    expect(s.dismissReasons).toEqual([]);
+  });
 });
