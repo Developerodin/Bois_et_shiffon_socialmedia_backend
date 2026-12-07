@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { IdeaAction, snoozeEnd, validUntilFor } from "@/server/content/idea-lifecycle";
-import { IDEA_ACTION_FROM, IDEA_ACTIONS, IDEA_REASON_MAX, ideaActionAllowed } from "@/shared";
+import { IDEA_ACTION_FROM, IDEA_ACTIONS, IDEA_REASON_MAX, ideaActionAllowed, ideaPlannable } from "@/shared";
 
 /** Snooze ends and validUntil follow the brand's day, not UTC's. */
 describe("idea lifecycle times in the brand zone", () => {
@@ -43,6 +43,14 @@ describe("idea action rules (shared with the web)", () => {
       expect(ideaActionAllowed({ status: "SNOOZED", validUntil }, "archive", now)).toBe(true);
     }
     expect(ideaActionAllowed({ status: "NEW", validUntil: "2026-12-05T00:00:00.000Z" }, "shortlist", now)).toBe(true);
+  });
+
+  it("plans only a new or shortlisted idea no workflow holds, while its window is open", () => {
+    expect(ideaPlannable({ status: "NEW", validUntil: null }, now)).toBe(true);
+    expect(ideaPlannable({ status: "SHORTLISTED", validUntil: "2026-12-04T12:00:01.000Z" }, now)).toBe(true);
+    expect(ideaPlannable({ status: "SHORTLISTED", validUntil: new Date("2026-12-04T12:00:00Z") }, now)).toBe(false); // closes at validUntil
+    expect(ideaPlannable({ status: "NEW", validUntil: null, inWorkflow: true }, now)).toBe(false);
+    for (const status of ["SNOOZED", "NEEDS_REFRESH", "PLANNED", "DISMISSED", "EXPIRED", "ARCHIVED"] as const) expect(ideaPlannable({ status, validUntil: null }, now), status).toBe(false);
   });
 
   it("puts a reason on one line: control, format and separator characters become a space", () => {

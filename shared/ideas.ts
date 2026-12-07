@@ -107,6 +107,16 @@ export function ideaActionAllowed(row: { status: IdeaStatus; validUntil: Date | 
   return new Date(row.validUntil).getTime() > now.getTime();
 }
 
+/**
+ * Whether an idea may be planned or chosen for a workflow now: NEW or SHORTLISTED (IDEA_PLANNABLE), no running
+ * workflow holds it, and its window is still open (validUntil none or still to come). The server's queries say the same
+ * in Prisma (IDEA_PLANNABLE AND workflow-ideas.ts liveIdea); tests/db/idea-lifecycle.db.test.ts pins the two together.
+ */
+export function ideaPlannable(row: { status: IdeaStatus; validUntil: Date | string | null; inWorkflow?: boolean }, now: Date): boolean {
+  if (row.inWorkflow || !(IDEA_PLANNABLE as readonly IdeaStatus[]).includes(row.status)) return false;
+  return row.validUntil === null || new Date(row.validUntil).getTime() > now.getTime();
+}
+
 /** The bulk route's answer: each idea it moved, with its status before (the web's Undo sends it back as `expect`). */
 export type IdeaBulkResult = { ok: true; changed: { id: string; from: IdeaStatus }[] };
 
