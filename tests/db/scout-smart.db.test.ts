@@ -2,17 +2,23 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { prisma } from "@/server/db/prisma";
 import { scoutAgent } from "@/server/agents/definitions/scout";
+import { validUntilFor } from "@/server/content/idea-lifecycle";
+import { dayStart, wallTime } from "@/server/content/offer-checks";
 
 /**
  * Scout's Phase 3 save path on a real database: the saved titles read once (M9) with a title saved twice in one run
- * or by another run meanwhile.
+ * or by another run meanwhile; timing from Scout in the brand's days, and an expired idea found again.
  */
+const ZONE = "Asia/Kolkata";
+const today = wallTime(new Date(), ZONE).slice(0, 10);
+const day = (n: number) => new Date(Date.parse(today) + n * 86_400_000).toISOString().slice(0, 10);
 let ws: string;
 let brand: string;
 
 beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-smart3" } })).id;
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "Oak & Co" } })).id;
+  await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: brand, timeZone: ZONE } });
 });
 
 const idea = (title: string, over: object = {}) => ({
@@ -53,5 +59,54 @@ describe("Scout reads the saved titles once (M9)", () => {
     const cork = await prisma.opportunity.findMany({ where: { brandId: brand, dedupeKey: "cork-coasters" } });
     expect(cork).toHaveLength(1);
     expect(cork[0]).toMatchObject({ status: "NEW", summary: "ours" });
+  });
+});
+
+describe("Timing from Scout", () => {
+  const timely = (from: string | null, to: string) => ({ timing: "soon", timingKind: "TIMELY", windowStart: from, windowEnd: to, timingWhy: "Gift season" });
+  const evergreen = { timing: "evergreen", timingKind: "EVERGREEN", windowStart: null, windowEnd: null, timingWhy: null };
+  const old = new Date("2026-01-01T00:00:00Z");
+  const saved = (title: string, over: object) =>
+    prisma.opportunity.create({
+      data: { workspaceId: ws, brandId: brand, dedupeKey: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"), title, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, evidenceAt: old, ...over },
+    });
+
+  it("a new idea's window is stored in the brand's days; a bad date costs only that idea its dates", async () => {
+    const seen: Ctx = {};
+    await run([idea("Gift wrapping workshop", timely(today, day(10))), idea("Advent calendar", timely(null, "2026-13-01"))], seen);
+    expect(seen.prompt).toContain(`Today: ${today} (${ZONE})`);
+    const gift = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Gift wrapping workshop" } });
+    expect(gift).toMatchObject({ timingKind: "TIMELY", windowStartsAt: dayStart(today, ZONE), windowEndsAt: validUntilFor(day(10), ZONE), validUntil: validUntilFor(day(10), ZONE), timingWhy: "Gift season" });
+    const advent = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Advent calendar" } });
+    expect(advent).toMatchObject({ timingKind: "UNKNOWN", windowStartsAt: null, validUntil: null, timingWhy: null });
+  });
+
+  it("an expired idea found again with an open window goes back to NEW (audited); with no window it stays expired", async () => {
+    const passed = { status: "EXPIRED" as const, timingKind: "TIMELY" as const, validUntil: validUntilFor(day(-3), ZONE), windowEndsAt: validUntilFor(day(-3), ZONE) };
+    const back = await saved("Winter candles", passed);
+    const stays = await saved("Hot chocolate bar", passed);
+    const out = await run([idea("Winter candles", { summary: "fresh", ...timely(null, day(20)) }), idea("Hot chocolate bar", evergreen)]);
+    expect(out).toMatchObject({ created: 0, refreshed: 1, suppressed: 1 });
+
+    const a = await prisma.opportunity.findUniqueOrThrow({ where: { id: back.id } });
+    expect(a).toMatchObject({ status: "NEW", summary: "fresh", statusByUserId: null, validUntil: validUntilFor(day(20), ZONE) });
+    expect(a.evidenceAt.getTime()).toBeGreaterThan(old.getTime());
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { entityId: back.id, action: "opportunity.new" } });
+    expect(audit.metadata).toMatchObject({ from: "EXPIRED", to: "NEW", reason: "found again by Scout with an open window" });
+
+    const b = await prisma.opportunity.findUniqueOrThrow({ where: { id: stays.id } });
+    expect(b).toMatchObject({ status: "EXPIRED", summary: "s", timingKind: "TIMELY", validUntil: passed.validUntil });
+    expect(b.evidenceAt.getTime()).toBeGreaterThan(old.getTime());
+    expect(await prisma.auditEvent.count({ where: { entityId: stays.id } })).toBe(0);
+  });
+
+  it("an open idea past its window but not yet swept keeps its window on a vaguer answer", async () => {
+    const passed = { timingKind: "TIMELY" as const, validUntil: validUntilFor(day(-2), ZONE) };
+    const vague = await saved("Diwali table settings", passed);
+    const ever = await saved("New year resolutions for your home", passed);
+    await run([idea("Diwali table settings", { summary: "again", timingKind: "UNKNOWN", windowStart: null, windowEnd: null, timingWhy: null }), idea("New year resolutions for your home", evergreen)]);
+    for (const id of [vague.id, ever.id]) {
+      expect(await prisma.opportunity.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "NEW", timingKind: "TIMELY", validUntil: passed.validUntil });
+    }
   });
 });
