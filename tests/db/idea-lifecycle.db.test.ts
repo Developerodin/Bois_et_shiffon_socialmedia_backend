@@ -3,12 +3,13 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 const who = vi.hoisted(() => ({ userId: "" }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
 
-import type { OpportunityStatus, Prisma } from "@prisma/client";
+import type { OpportunityStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { GET as LIST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { GET as ONE, PATCH } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/route";
 import { POST as BULK } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/bulk/route";
 import { ideaDecisionSummary, settleIdeas } from "@/server/content/idea-lifecycle";
+import { IDEA_TABS } from "@/shared";
 
 /** The idea lifecycle through the real routes and brand guard: actions, bulk, tabs, the sweep, isolation. */
 let ws: string;
@@ -20,10 +21,12 @@ const DAY = 86_400_000;
 const idea = async (status: OpportunityStatus, extra: Record<string, unknown> = {}, b = brand) =>
   (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: b, dedupeKey: `k${Math.random()}`, title: "T", summary: "s", angle: "a", reason: "r", decision: "RECOMMEND", channels: [], score: 50, status, ...extra } })).id;
 const statusOf = async (id: string) => (await prisma.opportunity.findUniqueOrThrow({ where: { id } })).status;
-const params = (opportunityId?: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, ...(opportunityId ? { opportunityId } : {}) }) });
+const params = (opportunityId?: string, b = brand) => ({ params: Promise.resolve({ workspaceId: ws, brandId: b, ...(opportunityId ? { opportunityId } : {}) }) });
 const patch = (id: string, body: unknown) => PATCH(new Request("http://x", { method: "PATCH", body: JSON.stringify(body) }), params(id) as never);
 const bulk = (body: unknown) => BULK(new Request("http://x", { method: "POST", body: JSON.stringify(body) }), params());
-const list = async (q: string) => (await (await LIST(new Request(`http://x/api?${q}`), params())).json()) as { opportunities: { id: string; dismissReason?: string; score?: number; postIds?: string[] }[]; facets?: { tabs: Record<string, number> } };
+type Facets = { tabs: Record<string, number>; stale: number; shortlisted: number; shortlistedFree: number; ideas: number };
+const list = async (q: string, b = brand) =>
+  (await (await LIST(new Request(`http://x/api?${q}`), params(undefined, b))).json()) as { opportunities: { id: string; dismissReason?: string; score?: number; postIds?: string[] }[]; total?: number; facets?: Facets };
 
 beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-idea-life" } })).id;
@@ -76,47 +79,58 @@ describe("idea lifecycle", () => {
     expect((await patch(timely, { action: "archive" })).status).toBe(200);
   });
 
-  it("leaves alone an idea planned between the sweep's read and its write, and rolls that batch back", async () => {
+  it("skips an idea a person is changing while the sweep runs, moves the rest, and audits only what it moved", async () => {
     const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-sweep-race", displayName: "R" } })).id;
     const past = new Date(Date.now() - DAY);
-    const planned = await idea("SHORTLISTED", { timingKind: "TIMELY", validUntil: past }, b);
+    const busy = await idea("SHORTLISTED", { timingKind: "TIMELY", validUntil: past }, b);
     const bystander = await idea("NEW", { timingKind: "TIMELY", validUntil: past }, b);
-    // The sweep's first batch (expiry): once it has read its rows, the Planner marks one PLANNED on another connection.
-    const real = prisma.$transaction.bind(prisma) as (fn: (tx: Prisma.TransactionClient) => Promise<unknown>) => Promise<unknown>;
-    let read = 0;
-    const spy = vi.spyOn(prisma, "$transaction").mockImplementationOnce(((fn: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
-      real((tx) => {
-        const opportunity = new Proxy(tx.opportunity, {
-          get: (t, k) => {
-            const v = Reflect.get(t, k) as unknown;
-            if (k !== "findMany") return typeof v === "function" ? v.bind(t) : v;
-            return async (args: Prisma.OpportunityFindManyArgs) => {
-              const rows = await t.findMany(args);
-              read++;
-              await prisma.opportunity.update({ where: { id: planned }, data: { status: "PLANNED" } });
-              return rows;
-            };
-          },
-        });
-        return fn(new Proxy(tx, { get: (t, k) => (k === "opportunity" ? opportunity : Reflect.get(t, k)) }));
-      })) as never);
+    // A person's change holds the row locked (as applyIdeaAction does) while the sweep runs, then plans it.
+    let locked!: () => void;
+    let release!: () => void;
+    const isLocked = new Promise<void>((r) => (locked = r));
+    const released = new Promise<void>((r) => (release = r));
+    const person = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Opportunity" WHERE id = ${busy} FOR UPDATE`;
+        locked();
+        await released;
+        await tx.opportunity.update({ where: { id: busy }, data: { status: "PLANNED" } });
+      },
+      { timeout: 20_000 },
+    );
+    await isLocked;
+    let first: Awaited<ReturnType<typeof settleIdeas>>;
     try {
-      await expect(settleIdeas({ workspaceId: ws, brandId: b })).rejects.toThrow(/changed meanwhile/);
+      first = await settleIdeas({ workspaceId: ws, brandId: b });
+    } finally {
+      release();
+      await person;
+    }
+    expect(first.expired).toBe(1);
+    expect([await statusOf(busy), await statusOf(bystander)]).toEqual(["PLANNED", "EXPIRED"]);
+    expect(await prisma.auditEvent.count({ where: { entityId: busy } })).toBe(0);
+    expect(await prisma.auditEvent.count({ where: { entityId: bystander, actorUserId: null } })).toBe(1);
+    // The next sweep leaves the planned idea alone.
+    expect((await settleIdeas({ workspaceId: ws, brandId: b })).expired).toBe(0);
+    expect(await statusOf(busy)).toBe("PLANNED");
+  });
+
+  it("runs every pass when one fails, then reports the failure", async () => {
+    const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-sweep-fail", displayName: "F" } })).id;
+    const due = await idea("SNOOZED", { snoozedUntil: new Date(Date.now() - 1000) }, b);
+    // The first pass (expiry) fails; the wake pass still runs.
+    const spy = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("expiry pass down"));
+    try {
+      await expect(settleIdeas({ workspaceId: ws, brandId: b })).rejects.toThrow(/1 of 3 passes failed.*expiry pass down/);
     } finally {
       spy.mockRestore();
     }
-    expect(read).toBe(1);
-    // Planned stays planned; the batch's other idea wasn't expired either, and nothing was audited.
-    expect([await statusOf(planned), await statusOf(bystander)]).toEqual(["PLANNED", "NEW"]);
-    expect(await prisma.auditEvent.count({ where: { entityId: { in: [planned, bystander] } } })).toBe(0);
-    // The next sweep expires the other one and still leaves the planned idea alone.
-    expect((await settleIdeas({ workspaceId: ws, brandId: b })).expired).toBe(1);
-    expect([await statusOf(planned), await statusOf(bystander)]).toEqual(["PLANNED", "EXPIRED"]);
+    expect(await statusOf(due)).toBe("NEW");
   });
 
   it("asks evergreen ideas with old evidence for a re-check; keep as is vouches for them", async () => {
     const id = await idea("NEW", { timingKind: "EVERGREEN", evidenceAt: new Date(Date.now() - 100 * DAY) });
-    await settleIdeas({ workspaceId: ws, brandId: brand });
+    expect((await settleIdeas({ workspaceId: ws, brandId: brand })).needsRefresh).toBeGreaterThanOrEqual(1);
     expect(await statusOf(id)).toBe("NEEDS_REFRESH");
     expect((await list("status=review")).opportunities.map((o) => o.id)).toContain(id);
     expect((await patch(id, { action: "restore" })).status).toBe(200);
@@ -166,17 +180,31 @@ describe("idea lifecycle", () => {
     expect(await (await bulk({ action: "shortlist", ids: [a, b] })).json()).toEqual({ ok: true, changed: [] });
   });
 
-  it("names each changed idea's previous status, so Undo can put a mixed selection back", async () => {
+  it("names each changed idea's previous status; Undo with expect puts the new and shortlisted ones back (a snoozed one needs a new date)", async () => {
     const fresh = await idea("NEW");
     const kept = await idea("SHORTLISTED");
     const snoozed = await idea("SNOOZED", { snoozedUntil: new Date(Date.now() + DAY) });
     const res = (await (await bulk({ action: "dismiss", ids: [fresh, kept, snoozed] })).json()) as { changed: { id: string; from: string }[] };
     expect(res.changed).toEqual(expect.arrayContaining([{ id: fresh, from: "NEW" }, { id: kept, from: "SHORTLISTED" }, { id: snoozed, from: "SNOOZED" }]));
     expect(res.changed).toHaveLength(3);
-    // Undo: each back to what it was.
-    expect((await (await bulk({ action: "restore", ids: [fresh] })).json()) as object).toMatchObject({ changed: [{ id: fresh, from: "DISMISSED" }] });
-    expect((await bulk({ action: "shortlist", ids: [kept] })).status).toBe(200);
+    // Undo: each back to what it was, expecting the status the bulk answer left it in.
+    expect((await (await bulk({ action: "restore", ids: [fresh], expect: "DISMISSED" })).json()) as object).toMatchObject({ changed: [{ id: fresh, from: "DISMISSED" }] });
+    expect((await bulk({ action: "shortlist", ids: [kept], expect: "DISMISSED" })).status).toBe(200);
     expect([await statusOf(fresh), await statusOf(kept)]).toEqual(["NEW", "SHORTLISTED"]);
+    // A retried Undo: already back, so nothing to do, whatever it expected.
+    expect(await (await bulk({ action: "restore", ids: [fresh], expect: "DISMISSED" })).json()).toEqual({ ok: true, changed: [] });
+  });
+
+  it("refuses a change from a status other than the expected one, naming the ids, nothing changed", async () => {
+    const a = await idea("NEW");
+    const b = await idea("DISMISSED");
+    const res = await bulk({ action: "shortlist", ids: [a, b], expect: "DISMISSED" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { ids: string[] }).ids).toEqual([a]);
+    expect([await statusOf(a), await statusOf(b)]).toEqual(["NEW", "DISMISSED"]);
+    expect((await patch(a, { action: "archive", expect: "SHORTLISTED" })).status).toBe(409);
+    expect((await patch(a, { action: "archive", expect: "NEW" })).status).toBe(200);
+    expect(await statusOf(a)).toBe("ARCHIVED");
   });
 
   it("refuses ideas a workflow holds, for every action", async () => {
@@ -184,6 +212,17 @@ describe("idea lifecycle", () => {
     const id = await idea("NEW", { workflowId: wf.id });
     for (const action of ["shortlist", "dismiss", "archive"]) expect((await patch(id, { action })).status).toBe(409);
     expect(await statusOf(id)).toBe("NEW");
+    // Only a NEW or SHORTLISTED idea is held: a snoozed one naming the same workflow takes actions.
+    const snoozed = await idea("SNOOZED", { workflowId: wf.id, snoozedUntil: new Date(Date.now() + DAY) });
+    expect((await patch(snoozed, { action: "restore" })).status).toBe(200);
+    expect(await statusOf(snoozed)).toBe("NEW");
+  });
+
+  it("refuses snoozing again an idea past its window as past its window, not as changed meanwhile", async () => {
+    const id = await idea("SNOOZED", { timingKind: "TIMELY", validUntil: new Date(Date.now() - 1000), snoozedUntil: new Date(Date.now() + DAY) });
+    const res = await patch(id, { action: "snooze", until: "next_week" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { detail: string }).detail).toMatch(/past its window/);
   });
 
   it("isolates brands: another brand's id reads as missing, with no change and no audit", async () => {
@@ -229,11 +268,63 @@ describe("idea lifecycle", () => {
   });
 
   it("counts each tab with its own predicate, and the legacy list never returns a lifecycle status", async () => {
-    const page = await list("status=review");
+    const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-tab-count", displayName: "C" } })).id;
+    for (const status of ["NEW", "SNOOZED", "EXPIRED", "SHORTLISTED"] as const) await idea(status, status === "SNOOZED" ? { snoozedUntil: new Date(Date.now() + DAY) } : {}, b);
+    const page = await list("status=review", b);
     const tabs = page.facets!.tabs;
-    expect(tabs.review).toBe((await list("status=review&limit=100")).opportunities.length);
-    const legacy = (await (await LIST(new Request("http://x/api"), params())).json()) as { opportunities: { status: string }[] };
+    expect(tabs).toEqual({ review: 1, shortlisted: 1, snoozed: 1, planned: 0, history: 1 });
+    expect(tabs.review).toBe((await list("status=review&limit=100", b)).opportunities.length);
+    const legacy = (await (await LIST(new Request("http://x/api"), params(undefined, b))).json()) as { opportunities: { status: string }[] };
     expect(legacy.opportunities.every((o) => ["NEW", "SHORTLISTED", "DISMISSED", "PLANNED"].includes(o.status))).toBe(true);
+    expect(legacy.opportunities.map((o) => o.status).sort()).toEqual(["NEW", "SHORTLISTED"]);
+  });
+
+  it("gives every tab the count its own list totals, at each boundary; every idea in one tab but a held NEW one", async () => {
+    const b = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b-tab-bounds", displayName: "T" } })).id;
+    const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: b, requestId: "tab-bounds", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } });
+    const past = new Date(Date.now() - 1000);
+    const future = new Date(Date.now() + DAY);
+    const old = new Date(Date.now() - 40 * DAY);
+    const heldNew = await idea("NEW", { workflowId: wf.id }, b);
+    const all = [
+      heldNew,
+      await idea("NEW", {}, b),
+      await idea("NEW", { evidenceAt: old }, b),
+      await idea("NEW", { validUntil: future }, b),
+      await idea("SHORTLISTED", {}, b),
+      await idea("SHORTLISTED", { workflowId: wf.id }, b), // held, but the shortlisted tab lists it
+      await idea("SNOOZED", { snoozedUntil: past, evidenceAt: old }, b), // due: To review
+      await idea("SNOOZED", { snoozedUntil: future }, b), // not due: Snoozed
+      await idea("SNOOZED", { snoozedUntil: future, workflowId: wf.id }, b), // a snoozed idea is never held
+      await idea("NEEDS_REFRESH", { evidenceAt: old }, b),
+      // Past their window in each open status: History, before any sweep.
+      await idea("NEW", { validUntil: past }, b),
+      await idea("SHORTLISTED", { validUntil: past }, b),
+      await idea("SNOOZED", { validUntil: past, snoozedUntil: past }, b),
+      await idea("SNOOZED", { validUntil: past, snoozedUntil: future }, b),
+      await idea("NEEDS_REFRESH", { validUntil: past }, b),
+      await idea("PLANNED", { validUntil: past }, b),
+      await idea("DISMISSED", {}, b),
+      await idea("EXPIRED", {}, b),
+      await idea("ARCHIVED", {}, b),
+    ];
+    const { facets } = await list("status=review", b);
+    const seen: string[] = [];
+    for (const t of IDEA_TABS) {
+      const page = await list(`status=${t}&limit=100`, b);
+      expect(page.total, t).toBe(facets!.tabs[t]);
+      expect(page.opportunities.length, t).toBe(page.total);
+      seen.push(...page.opportunities.map((o) => o.id));
+    }
+    expect(facets!.tabs).toEqual({ review: 5, shortlisted: 2, snoozed: 2, planned: 1, history: 8 });
+    expect(seen.sort()).toEqual(all.filter((id) => id !== heldNew).sort());
+    expect([facets!.shortlisted, facets!.shortlistedFree, facets!.ideas]).toEqual([2, 1, all.length]);
+    expect((await list("status=review&fresh=stale&limit=100", b)).total).toBe(facets!.stale);
+    expect(facets!.stale).toBe(3);
+    // The sweep then stores what the tabs read; NEEDS_REFRESH past its window expires too.
+    expect(await settleIdeas({ workspaceId: ws, brandId: b })).toMatchObject({ expired: 5, woke: 1 });
+    const after = (await list("status=review", b)).facets!.tabs;
+    expect(after).toEqual(facets!.tabs);
   });
 });
 

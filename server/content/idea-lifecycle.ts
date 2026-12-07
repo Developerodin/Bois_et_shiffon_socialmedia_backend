@@ -5,7 +5,7 @@ import { DAY_MS, dayStart, wallTime, WallTimeError, zonedInstant } from "@/serve
 import { heldWorkflowIds, liveIdea } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import {
-  IDEA_ACTION_TARGET, IDEA_BULK_MAX, IDEA_PLANNABLE, IDEA_REASON_MAX, IDEA_REVIVES, IDEA_SNOOZE_MAX_DAYS, IDEA_SNOOZE_PRESET_DAYS,
+  IDEA_ACTION_TARGET, IDEA_BULK_MAX, IDEA_EXPIRABLE, IDEA_PLANNABLE, IDEA_REASON_MAX, IDEA_REVIVES, IDEA_SNOOZE_MAX_DAYS, IDEA_SNOOZE_PRESET_DAYS,
   IDEA_SNOOZE_PRESETS, IDEA_STATUSES, ideaActionAllowed, type IdeaActionKey, type IdeaBulkResult, type IdeaRowView, type IdeaStatus,
 } from "@/shared";
 
@@ -22,7 +22,7 @@ import {
  *   person   any but PLANNED → DISMISSED (reason?) | ARCHIVED              (EXPIRED only goes these two ways)
  *   person   PLANNED, or NEW|SHORTLISTED a running workflow holds: refused for every action
  *   person   shortlist|restore|snooze once validUntil has passed: refused
- *   sweep    NEW|SHORTLISTED|SNOOZED with validUntil passed → EXPIRED   (only ideas with a validUntil; PLANNED never)
+ *   sweep    NEW|SHORTLISTED|SNOOZED|NEEDS_REFRESH with validUntil passed → EXPIRED (IDEA_EXPIRABLE; PLANNED never)
  *   sweep    SNOOZED with snoozedUntil passed → NEW                     (the lists read it as To review before that)
  *   sweep    NEW, EVERGREEN, evidenceAt older than REFRESH_AFTER_DAYS → NEEDS_REFRESH (UNKNOWN timing never)
  *   Planner  NEW|SHORTLISTED in their window → PLANNED (planner.ts)
@@ -170,22 +170,26 @@ export const actionProblem = (r: Extract<ActionResult, { ok: false }>) => ({
 const SWEEP_BATCH = 1000;
 
 /**
- * Moves every idea matching `where` to `to` as the system, in batches: guarded on the same predicate and audited
- * (actorUserId null, metadata { from, to, sweep: true }) in one transaction. statusAt/statusByUserId stay the last
- * person's decision.
+ * Moves the ideas matching `match` (SQL on alias o) to `to` as the system, in batches. Each batch locks its rows with
+ * SKIP LOCKED, so an idea a person is changing right now is left for the next sweep instead of stopping this one, and
+ * a row changed since the batch's snapshot is re-checked against `match` on its new version (Postgres re-reads a row it
+ * locks) and skipped if it no longer matches. Only the rows actually moved are audited (actorUserId null, metadata
+ * { from, to, why, sweep: true }), in the same transaction. statusAt/statusByUserId stay the last person's decision.
  */
-async function moveAll(where: Prisma.OpportunityWhereInput, to: OpportunityStatus, now: Date, why: string): Promise<number> {
+async function moveAll(match: Prisma.Sql, to: OpportunityStatus, now: Date, why: string): Promise<number> {
   let moved = 0;
   for (;;) {
     const n = await prisma.$transaction(async (tx) => {
-      const rows = await tx.opportunity.findMany({ where, select: { id: true, workspaceId: true, brandId: true, status: true }, take: SWEEP_BATCH });
-      if (!rows.length) return 0;
-      const { count } = await tx.opportunity.updateMany({ where: { AND: [where, { id: { in: rows.map((r) => r.id) } }] }, data: { status: to } });
-      // A person changed one meanwhile: roll the batch back (no audit for a move that didn't happen); the next sweep retries.
-      if (count !== rows.length) throw new Error("idea sweep: an idea changed meanwhile");
-      await tx.auditEvent.createMany({
-        data: rows.map((r) => ({ workspaceId: r.workspaceId, brandId: r.brandId, actorUserId: null, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: r.id, metadata: { from: r.status, to, why, sweep: true, at: now.toISOString() } })),
-      });
+      const rows = await tx.$queryRaw<{ id: string; workspaceId: string; brandId: string; from: OpportunityStatus }[]>`
+        UPDATE "Opportunity" AS u SET status = ${to}::"OpportunityStatus", "updatedAt" = CURRENT_TIMESTAMP
+        FROM (SELECT o.id, o.status FROM "Opportunity" o WHERE ${match} ORDER BY o.id LIMIT ${SWEEP_BATCH} FOR UPDATE SKIP LOCKED) AS s
+        WHERE u.id = s.id
+        RETURNING u.id, u."workspaceId", u."brandId", s.status AS "from"`;
+      if (rows.length) {
+        await tx.auditEvent.createMany({
+          data: rows.map((r) => ({ workspaceId: r.workspaceId, brandId: r.brandId, actorUserId: null, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: r.id, metadata: { from: r.from, to, why, sweep: true, at: now.toISOString() } })),
+        });
+      }
       return rows.length;
     });
     moved += n;
@@ -196,16 +200,29 @@ async function moveAll(where: Prisma.OpportunityWhereInput, to: OpportunityStatu
 /**
  * The idea sweep: a step of the daily sweep (server/jobs/runner.ts, once a UTC day; off where WORKER_DAILY_SWEEP is).
  * The lists read snooze dates and windows in their queries (opportunity-list.ts), so the sweep only catches the stored
- * status up; it is idempotent. Ideas a workflow holds are left alone. `scope` limits it to one brand (tests).
- * ponytail: one global pass; past ~1M ideas make the status indexes partial.
+ * status up; it is idempotent. A NEW or SHORTLISTED idea a workflow holds is left alone (ideasInWorkflow's sense).
+ * Each pass runs whatever the others did; a failed one is rethrown at the end, after the rest ran. `scope` limits it
+ * to one brand (tests). ponytail: one global pass; past ~1M ideas make the status indexes partial.
  */
 export async function settleIdeas(scope: Scope | null = null, now = new Date()) {
   const holding = await heldWorkflowIds(scope);
-  const base: Prisma.OpportunityWhereInput = { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), OR: [{ workflowId: null }, { workflowId: { notIn: holding } }] };
-  const expired = await moveAll({ ...base, status: { in: ["NEW", "SHORTLISTED", "SNOOZED"] }, validUntil: { lte: now } }, "EXPIRED", now, "past validUntil");
-  const woke = await moveAll({ ...base, status: "SNOOZED", snoozedUntil: { lte: now } }, "NEW", now, "snooze ended");
-  const stale = await moveAll({ ...base, status: "NEW", timingKind: "EVERGREEN", evidenceAt: { lt: new Date(now.getTime() - REFRESH_AFTER_DAYS * DAY_MS) } }, "NEEDS_REFRESH", now, `evidence older than ${REFRESH_AFTER_DAYS} days`);
-  return { expired, woke, stale };
+  const base = Prisma.sql`${scope ? Prisma.sql`o."workspaceId" = ${scope.workspaceId} AND o."brandId" = ${scope.brandId} AND ` : Prisma.empty}(o.status NOT IN ('NEW', 'SHORTLISTED') OR o."workflowId" IS NULL OR NOT (o."workflowId" = ANY(${holding}::text[])))`;
+  const passes = [
+    ["expired", Prisma.sql`o.status = ANY(${[...IDEA_EXPIRABLE]}::"OpportunityStatus"[]) AND o."validUntil" <= ${now}`, "EXPIRED", "past validUntil"],
+    ["woke", Prisma.sql`o.status = 'SNOOZED' AND o."snoozedUntil" <= ${now}`, "NEW", "snooze ended"],
+    ["needsRefresh", Prisma.sql`o.status = 'NEW' AND o."timingKind" = 'EVERGREEN' AND o."evidenceAt" < ${new Date(now.getTime() - REFRESH_AFTER_DAYS * DAY_MS)}`, "NEEDS_REFRESH", `evidence older than ${REFRESH_AFTER_DAYS} days`],
+  ] as const;
+  const out = { expired: 0, woke: 0, needsRefresh: 0 };
+  const failed: unknown[] = [];
+  for (const [key, match, to, why] of passes) {
+    try {
+      out[key] = await moveAll(Prisma.sql`${base} AND ${match}`, to, now, why);
+    } catch (e) {
+      failed.push(e);
+    }
+  }
+  if (failed.length) throw new AggregateError(failed, `idea sweep: ${failed.length} of ${passes.length} passes failed (the others ran): ${failed.map(String).join("; ")}`);
+  return out;
 }
 
 type Decided = "SHORTLISTED" | "DISMISSED" | "SNOOZED" | "ARCHIVED";

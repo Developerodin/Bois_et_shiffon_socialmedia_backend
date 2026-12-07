@@ -26,6 +26,7 @@ import { prisma } from "@/server/db/prisma";
 import { EMAIL_SEND_JOB, sendOutboxEmail } from "@/server/email/outbox";
 import { notifyOverdueTasks, notifyRechecks, pruneNotifications } from "@/server/notifications/daily-tasks";
 import { notifyDisconnected } from "@/server/content/disconnected";
+import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { purgeStaleTaskFiles } from "@/server/tasks/files";
 import type { Job } from "@prisma/client";
 import { claimNextJob, completeJob, deadLetterJob, enqueueJob, failJob, holdLease, type Lease, releaseJob } from "@/server/jobs/queue";
@@ -48,7 +49,6 @@ import { runMonthlyPlans } from "@/server/services/automations";
 import { AUDIT_ALL_JOB, runAuditAllJob } from "@/server/services/competitor-audits";
 import { renewDuePlans } from "@/server/services/subscriptions";
 import { expireStaleWrites } from "@/server/shopify/writes";
-import { settleIdeas } from "@/server/content/idea-lifecycle";
 
 type Handler = {
   run: (payload: unknown, lease: Lease) => Promise<void>;
