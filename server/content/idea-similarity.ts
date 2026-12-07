@@ -10,19 +10,7 @@
  * report's field requests) in place of `textScore`, keeping the theme/product/channel rules on top.
  */
 
-export const THEMES = [
-  "education",
-  "buying guidance",
-  "styling",
-  "comparison",
-  "care",
-  "seasonal",
-  "room planning",
-  "storytelling",
-  "customer questions",
-  "demo",
-] as const;
-export type Theme = (typeof THEMES)[number];
+import { THEMES, type Theme } from "@/shared";
 
 const STOP = new Set(
   (

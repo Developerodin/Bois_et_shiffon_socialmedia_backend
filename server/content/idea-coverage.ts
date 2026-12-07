@@ -1,4 +1,5 @@
-import { THEMES, themesOf, type Theme } from "@/server/content/idea-similarity";
+import { themesOf } from "@/server/content/idea-similarity";
+import { THEMES, type Theme } from "@/shared";
 
 /**
  * What the brand's real content already covers (planned and published posts), by product, theme, channel and format,
