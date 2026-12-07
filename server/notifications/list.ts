@@ -70,10 +70,11 @@ const ALERT = Prisma.sql`LEFT JOIN "AdAlert" al ON al.id = n."adAlertId" AND al.
  * The person's unread notices in the workspace as `n`, with the columns the visibility rule and the group pick read.
  * Fenced (OFFSET 0) so the planner reads them through the (userId, workspaceId, readAt) index before any join or
  * LIMIT: without it, the LIMIT over the join made countUnread seq-scan Notification on every bell poll (38 ms at 1M
- * rows, 0 unread). `withData`: the bell groups also read each notice's data, for what they count (GROUP_KEY); the badge count doesn't.
+ * rows, 0 unread). Both reads (the bell groups and the badge count) take each notice's data, for what a group counts
+ * (GROUP_KEY).
  */
-const unreadRows = (userId: string, workspaceId: string, withData = false) => Prisma.sql`(
-        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt"${withData ? Prisma.sql`, data` : Prisma.empty} FROM "Notification"
+const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
+        SELECT id, "taskId", "userId", "workspaceId", kind, "brandId", "adAlertId", "seoAlertId", "workflowId", "createdAt", data FROM "Notification"
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
 
@@ -109,7 +110,7 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id,
         (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY})
           + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
-      FROM ${unreadRows(userId, workspaceId, true)} LEFT JOIN "Task" t ON t.id = n."taskId"
+      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
       ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC
     ) g JOIN "Notification" n ON n.id = g.id LEFT JOIN "Task" t ON t.id = n."taskId" LEFT JOIN "User" a ON a.id = n."actorId" ${ALERT}
@@ -187,17 +188,23 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
 }
 
 /**
- * Unread notifications, counted up to 100. One workflow's unread notices (its "started" and later "ready for review")
- * are one line in the bell, so they count once: only the newest is counted. Every other kind counts one per notice,
- * also CHANNEL_DISCONNECTED and PUBLISH_PROBLEM, whose bell rows count distinct networks and posts instead.
- * Per row (no DISTINCT), so LIMIT 100 still stops the scan. The newer notice needs no visibility check of its own:
- * a workflow's notices share its brand, so they are visible or hidden together. The same grouping lives in
- * listNotifications (the groups) and the web bell's header count (noticesIn): change the three together.
+ * The bell's red number: what the bell's unread lines count, one per member of a bell group (listNotifications). A
+ * network once for CHANNEL_DISCONNECTED (noticed weekly per network), a post once for PUBLISH_PROBLEM (noticed per
+ * version), a workflow's newest notice only (its "started" and later "ready for review" are one line), and each other
+ * notice once. Counted as distinct keys: the group's partition (kind, brand, workflow) plus GROUP_KEY. The newer
+ * workflow notice needs no visibility check of its own: a workflow's notices share its brand, so they are visible or
+ * hidden together.
+ * Ceiling: the 100-row LIMIT applies before the DISTINCT, so it still stops the scan; with many grouped rows the badge
+ * can show fewer than 100 when more than 100 unread rows exist, and the bell shows 99+ only past 100 groups. Upgrade if
+ * that matters: a grouped subquery with its own LIMIT.
+ * The same grouping lives in countUnread, listNotifications (the groups) and the web bell's header count (noticesIn):
+ * change the three together. The badge equals the sum of noticesIn over the unread rows.
  */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
-    SELECT count(*)::int AS count FROM (
-      SELECT 1 FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
+    SELECT count(DISTINCT k)::int AS count FROM (
+      SELECT n.kind::text || ':' || coalesce(n."brandId", '') || ':' || coalesce(n."workflowId", '') || ':' || ${GROUP_KEY} AS k
+      FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${await notificationWhereSql(userId, workspaceId)}
         AND NOT (n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND EXISTS (
           SELECT 1 FROM "Notification" m
