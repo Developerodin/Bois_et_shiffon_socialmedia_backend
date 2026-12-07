@@ -3,7 +3,35 @@
 Date: 2026-12-07. Branch `time-layout` in both worktrees (`backups/sma-time2/web`, `backups/sma-time2/server`), from web
 main `31cf74f` and server main `b51ff80`.
 Scope: web only, layout only. No server change, no migration, no new dependency, no business rule. Mobile is out of scope.
-Status: plan only, for the four-lens review. Nothing is built yet.
+Status: revision 2, after the owner's decisions (§11) and the four-lens self-review (§0). Building.
+
+## 0. Revision 2 (2026-12-07): owner decisions and self-review
+
+Owner decisions, overriding the defaults below where they differ:
+- Q1: D1, `max-w-7xl` on the settings board.
+- Q2 **changed**: 1024×768 stacks. Two columns need both the tab container at `@4xl/time` (896 px) **and** a viewport where
+  the assistant docks, `xl` (1280 px). That is the same breakpoint the shell docks at: `useXl()` / `XL` in
+  `lib/media-query.ts`, read by `assistant-panel.tsx` and `sidebar.tsx`. The grid class becomes
+  `xl:@4xl/time:grid-cols-2 xl:@4xl/time:items-start`, with a comment naming the rule and `lib/media-query.ts`.
+  This supersedes the "1024: 2 columns" row in §4.2, R2 and the 1024 entries in §8 and §9.
+- Q3: 1920×1080 joins the checks.
+- Q4–Q7: the defaults (no tab-strip change, assistant width unchanged, chip width unchanged, card padding unchanged).
+
+Self-review (correctness, security, performance, maintainability):
+- Correctness:
+  - With the `xl` gate the table reads: 2 columns at 1640, 1920 and 2560; stacked at 1536, 1440, 1280, 1024, 768, 390.
+    From 1280 to 1536 the container is under 896 px anyway, so the gate changes only the undocked widths (<1280 px).
+  - Stacked at 1024, the cards are 976 px wide (936 inside): the zone card splits search | preview at `@3xl`, and the
+    schedule row holds the days and the time side by side. Nothing else changes.
+  - Settings always docks (`assistantDocks` is true for it), so "viewport ≥ xl" equals "assistant docked" on this tab.
+    If settings were ever marked `undocksAssistant`, the gate would still hold; the container query alone decides above xl.
+  - §8's assertions move 1024 from "2 columns" to "stacked", and add 1920 to "use of width".
+- Security: CSS classes and one e2e spec only; no data, no request, no permission changes.
+- Performance: no new JS; one extra media-gated container rule. Nothing measurable.
+- Maintainability:
+  - The `xl:` variant repeats the docking breakpoint in CSS. A comment at the grid names `XL` in `lib/media-query.ts`, so
+    a change there is found by search.
+  - The e2e layout spec reads only (one `reset()` before), and uses the same 3900 skip guard as `time-scheduling.spec.ts`.
 
 ## 1. Goal
 
@@ -143,7 +171,7 @@ Chips in a two-column card, stated plainly:
 | 1536 | 872 | stacked |
 | **1440** | 840 | **stacked**, card content split inside (§4.3) |
 | **1280** | 680 | **stacked**, single inner column |
-| **1024** | 976 | **2 columns**: no sidebar and no docked assistant below 1280 px, so the workspace equals 1640's (§11 Q2) |
+| **1024** | 976 | **stacked** (revision 2: two columns need a docked-assistant viewport, `xl`, §0) |
 | **768** | 720 | stacked |
 | **390** | 358 | stacked, full-width cards |
 
@@ -260,7 +288,7 @@ the pattern DESIGN_SYSTEM §4 allows. There are no gradients, no fixed heights a
    - Nothing else changes, apart from O1 if accepted.
 2. **`components/settings/time-zone-tab.tsx`**
    - Root `div` (`:48`): `flex flex-col gap-5` → `@container/time flex flex-col gap-5`.
-   - Wrap the two sections in `<div className={cn("grid gap-5", bz.known && "@4xl/time:grid-cols-2 @4xl/time:items-start")}>`.
+   - Wrap the two sections in `<div className={cn("grid gap-5", bz.known && "xl:@4xl/time:grid-cols-2 xl:@4xl/time:items-start")}>` (revision 2, §0).
      Two columns apply only when both cards are mounted (§4.2).
      `TimeZoneSection` and `PostingSlotsSection` keep their own load, error and skeleton states. A skeleton or error sits in the cell its section would take.
    - The intro `<p>` and the `ASK` note stay outside the grid. Add `max-w-prose` to both.
@@ -339,8 +367,9 @@ within the board's edges. That is the case today on every `max-w-6xl` and `max-w
   - it asserts the layout facts below and takes `after-<w>x<h>.png`;
   - it uses the same port-3900 skip guard as `time-scheduling.spec.ts`.
 - **Assertions, by size**:
-  - **2 columns**: at 1640, 1920 and 1024, the two regions' `top` values are equal and their `left` values differ.
-  - **Stacked**: at 1440, 1280, 768 and 390, the schedule card's `top` is greater than the zone card's `bottom`.
+  - **2 columns**: at 1640 and 1920, the two regions' `top` values are equal and their `left` values differ.
+  - **Stacked**: at 1440, 1280, 1024, 768 and 390, the schedule card's `top` is greater than the zone card's `bottom`
+    (revision 2, §0).
   - **Use of width**: the board's right edge is within 24 px of the docked assistant's left edge at 1280, 1440, 1640 and 1920.
     Without a docked assistant, it is within 24 px of the viewport.
   - **Nothing under the assistant**: every card's `right` is at or before the assistant's `left`.
@@ -363,8 +392,8 @@ each BEFORE, saved as `screens/after-*.png`. Each size answers the brief's nine 
 
 1. **No excess gap**: the board-to-assistant gap is 24 px on docked sizes.
 2. **The content uses the width**: the board equals the main area's inner width (up to the D1 cap).
-3. **Two columns when wide**: 1640, 1920 and 1024.
-4. **Stacked when narrow**: 1440, 1280, 768 and 390.
+3. **Two columns when wide**: 1640 and 1920.
+4. **Stacked when narrow**: 1440, 1280, 1024, 768 and 390 (revision 2, §0).
 5. **Nothing overlaps the assistant**: docked, and with the drawer open at 1024, 768 and 390 the drawer overlays with its
    scrim, as today.
 6. **No overflow**: no sideways scroll, with long values (New_Salem, seven days ticked, the notice, both ghost buttons).
@@ -396,7 +425,7 @@ Also:
     only go away.
   - Named here, not engineered around. The upgrade path is `scrollbar-gutter: stable` on `MainArea`, which is shared, so
     it is a separate decision.
-- **R2, 1024×768 is two columns.**
+- **R2, 1024×768 is two columns.** Superseded by revision 2 (§0): the owner chose to stack it, with an `xl` viewport gate.
   - The brief calls it "tablet: stacked", but its workspace (976) equals 1640's. A container query cannot tell them apart,
     and the brief asks for the workspace, not the device, to decide.
   - Each card is then 478 px, the same as at 1640.
