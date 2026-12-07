@@ -8,7 +8,7 @@ import { dayStart, wallTime } from "@/server/content/offer-checks";
 /**
  * Scout's Phase 3 save path on a real database: the saved titles read once (M9) with a title saved twice in one run
  * or by another run meanwhile; timing from Scout in the brand's days, and an expired idea found again; the catalogue
- * in the daily run; and the team's preferences.
+ * in the daily run; the team's preferences; and nothing of a sibling brand (posts, products, decisions) in the run.
  */
 const ZONE = "Asia/Kolkata";
 const today = wallTime(new Date(), ZONE).slice(0, 10);
@@ -164,5 +164,33 @@ describe("The team's preferences", () => {
     expect(seen.prompt).not.toContain("THREADS_POST (");
     const centre = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Oak table centrepieces" } });
     expect(out.preferenceMatches).toEqual([{ id: centre.id, title: "Oak table centrepieces", channels: ["PINTEREST_PIN"], productIds: [oak] }]);
+  });
+});
+
+describe("Another brand's content never reaches this brand's Scout run", () => {
+  it("a sibling brand's posts, products and decisions stay out of the prompt, the coverage and the repeats", async () => {
+    const sib = (await prisma.brand.create({ data: { workspaceId: ws, slug: "sib", displayName: "Sibling" } })).id;
+    await prisma.contentItem.create({ data: { workspaceId: ws, brandId: sib, title: "Velvet armchair care", channel: "INSTAGRAM_POST", status: "PUBLISHED", pillar: "care" } });
+    await prisma.contentItem.create({ data: { workspaceId: ws, brandId: sib, title: "Sibling planned post", channel: "FACEBOOK_POST", status: "PLANNED" } });
+    const sofa = (await prisma.product.create({ data: { workspaceId: ws, brandId: sib, source: "MANUAL", title: "Sibling velvet sofa", inStock: true } })).id;
+    const user = (await prisma.user.create({ data: { email: "sib@smart.test", name: "S" } })).id;
+    const theirs = await Promise.all(
+      [1, 2, 3].map((i) =>
+        prisma.opportunity.create({ data: { workspaceId: ws, brandId: sib, dedupeKey: `sib-${i}`, title: `Sibling idea ${i}`, summary: "s", angle: "a", channels: ["FACEBOOK_POST"], productIds: [sofa], decision: "RECOMMEND", reason: "r", score: 50 } }),
+      ),
+    );
+    expect(await applyIdeaAction({ workspaceId: ws, brandId: sib, userId: user }, theirs.map((t) => t.id), { action: "shortlist" })).toMatchObject({ ok: true });
+
+    const seen: Ctx = {};
+    const out = await run([idea("Velvet armchair care", { products: [{ id: sofa, reason: "theirs" }] })], seen);
+    expect(seen.prompt).not.toContain("Velvet armchair care");
+    expect(seen.prompt).not.toContain("Sibling");
+    expect(seen.prompt).not.toContain("FACEBOOK_POST (");
+    expect(seen.prompt).toContain("Content coverage: no planned or published posts yet");
+    expect(out).toMatchObject({ created: 1, possibleRepeats: [], duplicates: [] });
+    const row = await prisma.opportunity.findFirstOrThrow({ where: { brandId: brand, title: "Velvet armchair care" } });
+    expect(row).toMatchObject({ productIds: [], reason: "r" });
+    // Their idea of the same title is untouched.
+    expect(await prisma.opportunity.count({ where: { brandId: sib } })).toBe(3);
   });
 });
