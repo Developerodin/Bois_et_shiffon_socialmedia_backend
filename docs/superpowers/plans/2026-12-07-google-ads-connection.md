@@ -429,6 +429,16 @@ Pure: no prisma import.
 - **Done-check:** tsc and unit tests green. No prisma import. Every log line holds only reason, status and code
   name.
 
+- **Done (2026-12-07), notes:**
+  - The purchases query selects `segments.conversion_action_category` (U2).
+  - `fetchGoogleAdWindow` refuses a window over 30 days (`MAX_WINDOW_DAYS`) as a bug, and returns no days on any
+    stop (one window, read whole or not at all).
+  - Number fields are taken as a JSON string or a number (U4 not stated).
+  - A sub-manager's clients are read with the top manager (the seed) as `login-customer-id`, and that seed is their
+    `viaManager`: it reaches the whole tree.
+  - Too many accounts is its own error, `TooManyGoogleAdAccounts` (the client stays free of the picker module).
+  - `readCustomer` is exported for the picker's PUT check.
+
 ### Task 4: Choosing the account (picker module + routes)
 
 - **Files:**

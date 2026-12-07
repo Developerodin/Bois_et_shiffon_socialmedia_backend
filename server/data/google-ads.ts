@@ -1,9 +1,11 @@
-import type { SyncStop } from "@/server/data/sync-stop";
+import { Prisma } from "@prisma/client";
+import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 
 /**
- * Google Ads API client (REST, v26). Pure: it takes an access pair and returns rows; it never touches the database.
+ * Google Ads API client (REST, v26). Pure: it takes an access pair and returns rows; it never touches the database
+ * (no prisma client import).
  *
  * Rules:
  * - Read-only. Only two URL shapes are ever built: `…/customers/<id>/googleAds:searchStream` and
@@ -25,7 +27,6 @@ import { ReconnectNeeded } from "@/server/services/reconnect-needed";
  */
 
 export type GoogleAccess = { current(): Promise<string>; renew(): Promise<string> };
-type StopReason = Exclude<SyncStop, "missing_scope">;
 
 export class GoogleAdsStop extends Error {
   constructor(
@@ -174,4 +175,201 @@ export async function listAccessibleCustomers(access: GoogleAccess, signal?: Abo
   const body = (await googleAdsCall(access, { list: true }, signal)) as { resourceNames?: unknown } | null;
   const names = Array.isArray(body?.resourceNames) ? body.resourceNames : [];
   return names.map((n) => (typeof n === "string" ? n.replace(/^customers\//, "") : "")).filter((id) => CUSTOMER_ID.test(id));
+}
+
+// ---- reads ---------------------------------------------------------------------------------------------------------
+
+type Target = { customerId: string; loginCustomerId?: string | null };
+type Row = Record<string, Record<string, unknown> | undefined>;
+
+/** One GAQL query's rows. A stream element carrying `error`, or a body that isn't the stream's array, is "failed". */
+async function search(access: GoogleAccess, target: Target, query: string, signal?: AbortSignal): Promise<Row[]> {
+  const body = await googleAdsCall(access, { ...target, query }, signal);
+  if (!Array.isArray(body)) return fail("failed", 200, "not_a_stream");
+  const rows: Row[] = [];
+  for (const el of body as { results?: unknown; error?: unknown }[]) {
+    if (el?.error) {
+      const code = errorCode(el);
+      return fail("failed", 200, code ? `${code.group}.${code.name}` : "stream_error");
+    }
+    if (Array.isArray(el?.results)) rows.push(...(el.results as Row[]));
+  }
+  return rows;
+}
+
+/** A field Google sends as an int64 string or a number; anything else stops the read as "failed". */
+function decimal(v: unknown): Prisma.Decimal {
+  if (v === undefined || v === null) return new Prisma.Decimal(0);
+  if (typeof v !== "string" && typeof v !== "number") return fail("failed", 200, "bad_number");
+  let d: Prisma.Decimal;
+  try {
+    d = new Prisma.Decimal(String(v));
+  } catch {
+    return fail("failed", 200, "bad_number");
+  }
+  if (!d.isFinite()) return fail("failed", 200, "bad_number");
+  return d;
+}
+const twoPlaces = (d: Prisma.Decimal) => d.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_EVEN).toFixed(2);
+const whole = (v: unknown) => decimal(v).toDecimalPlaces(0).toNumber();
+
+export type GoogleCustomer = { currency: string; timeZone: string; enabled: boolean; testAccount: boolean };
+
+/** The account's currency, zone, status and test flag (one call). */
+export async function readCustomer(access: GoogleAccess, target: Target, signal?: AbortSignal): Promise<GoogleCustomer> {
+  const [row] = await search(access, target, "SELECT customer.currency_code, customer.time_zone, customer.status, customer.test_account FROM customer LIMIT 1", signal);
+  const c = row?.customer;
+  if (typeof c?.currencyCode !== "string" || typeof c?.timeZone !== "string") return fail("failed", 200, "no_customer");
+  return { currency: c.currencyCode, timeZone: c.timeZone, enabled: c.status === "ENABLED", testAccount: c.testAccount === true };
+}
+
+/** The longest window one call reads (Decision 6): a searchStream returns whole or fails, so no inner chunks. */
+export const MAX_WINDOW_DAYS = 30;
+
+function daysBetween(from: string, to: string): string[] {
+  if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Error("from/to must be YYYY-MM-DD with from <= to");
+  const out: string[] = [];
+  for (let d = new Date(`${from}T00:00:00Z`); d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10));
+  if (out.length > MAX_WINDOW_DAYS) throw new Error(`a Google Ads window is at most ${MAX_WINDOW_DAYS} days`);
+  return out;
+}
+
+/**
+ * Spend, impressions, clicks, purchases and purchase value per campaign for each account day in [from, to] (at most
+ * MAX_WINDOW_DAYS), in exactly three calls: the customer (currency, zone, status), spend, and purchases.
+ * - Purchases are Purchase-category conversions only (owner question 1): `conversion_action_category` can't be
+ *   selected with cost, so spend and purchases are two queries, merged on (campaign, day). A purchases-only row
+ *   gets spend 0.
+ * - Money: cost_micros ÷ 1e6, 2 places half-even. Conversions and value: 2 places half-even, fractional, and stored
+ *   as Google reports them even when negative (adjustments), so sums match Google's. Impressions, clicks: integers.
+ * - `days` lists every day of the window (a day without rows has no campaigns); nothing is returned on a stop.
+ * - An account not ENABLED → "permission" + disabled.
+ */
+export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, from: string, to: string, signal?: AbortSignal): Promise<AdWindow> {
+  const all = daysBetween(from, to);
+  const out: AdWindow = { days: [], currency: null, timeZone: null };
+  try {
+    const customer = await readCustomer(access, target, signal);
+    out.currency = customer.currency;
+    out.timeZone = customer.timeZone;
+    if (!customer.enabled) return { ...out, stoppedReason: "permission", disabled: true };
+    const between = `segments.date BETWEEN '${from}' AND '${to}'`;
+    const spend = await search(access, target, `SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks FROM campaign WHERE ${between}`, signal);
+    const bought = await search(
+      access, target,
+      `SELECT campaign.id, campaign.name, segments.date, segments.conversion_action_category, metrics.conversions, metrics.conversions_value FROM campaign WHERE ${between} AND segments.conversion_action_category = 'PURCHASE'`,
+      signal,
+    );
+    const byDay = new Map(all.map((day) => [day, new Map<string, CampaignDay>()]));
+    const entry = (r: Row) => {
+      const id = r.campaign?.id;
+      const list = byDay.get(String(r.segments?.date ?? ""));
+      if ((typeof id !== "string" && typeof id !== "number") || !list) return fail("failed", 200, "bad_row");
+      const key = String(id);
+      const name = typeof r.campaign?.name === "string" ? r.campaign.name : "";
+      const c = list.get(key) ?? { campaignId: key, name, spend: "0.00", impressions: 0, clicks: 0, purchases: "0.00", purchaseValue: "0.00" };
+      if (name) c.name = name;
+      list.set(key, c);
+      return c;
+    };
+    for (const r of spend) {
+      const c = entry(r);
+      c.spend = twoPlaces(decimal(r.metrics?.costMicros).div(1_000_000));
+      c.impressions = whole(r.metrics?.impressions);
+      c.clicks = whole(r.metrics?.clicks);
+    }
+    for (const r of bought) {
+      const c = entry(r);
+      // One row per (campaign, day, category); the filter leaves Purchase only, but sum in case Google splits it.
+      c.purchases = twoPlaces(decimal(c.purchases).plus(decimal(r.metrics?.conversions)));
+      c.purchaseValue = twoPlaces(decimal(c.purchaseValue).plus(decimal(r.metrics?.conversionsValue)));
+    }
+    out.days = [...byDay].map(([day, campaigns]) => ({ day, campaigns: [...campaigns.values()] }));
+    return out;
+  } catch (e) {
+    if (!(e instanceof GoogleAdsStop)) throw e;
+    if (e.flags.projectNotApproved) console.error("[google-ads] project_not_approved");
+    return { ...out, days: [], stoppedReason: e.reason, ...(e.flags.disabled ? { disabled: true as const } : {}) };
+  }
+}
+
+/** A Google Ads account the picker can offer. `viaManager`: the manager to send as login-customer-id, or null. */
+export type GoogleAdAccount = { id: string; name: string; currency: string; timeZone: string; viaManager: string | null; testAccount: boolean };
+
+/** Picker ceilings: seeds listed, sub-managers followed, accounts offered, and the whole list's time. */
+export const MAX_SEEDS = 20;
+export const MAX_SUB_MANAGERS = 10;
+export const MAX_GOOGLE_AD_ACCOUNTS = 50;
+const LIST_DEADLINE_MS = 30_000;
+
+/** More accounts than MAX_GOOGLE_AD_ACCOUNTS: refused like Meta's (owner question 3). */
+export class TooManyGoogleAdAccounts extends Error {
+  constructor(readonly count: number) {
+    super(`This Google login can reach ${count} ad accounts; at most ${MAX_GOOGLE_AD_ACCOUNTS} can be listed. Use a login with only this business's accounts.`);
+  }
+}
+
+const CLIENTS_QUERY =
+  "SELECT customer_client.id, customer_client.descriptive_name, customer_client.currency_code, customer_client.time_zone, customer_client.manager, customer_client.status, customer_client.level, customer_client.test_account FROM customer_client WHERE customer_client.level <= 1";
+
+/**
+ * The enabled, non-manager accounts this login can read: the ones it reaches directly (listAccessibleCustomers, at
+ * most MAX_SEEDS) and, under each manager, its clients one level down, then one level further under at most
+ * MAX_SUB_MANAGERS sub-managers. An account reached directly wins over the same one via a manager (no header needed).
+ * Calls: 1 + one per seed + one per sub-manager, within LIST_DEADLINE_MS.
+ * A seed Google refuses (account not enabled, no permission) is skipped; not-approved, reconnect, quota, failures and
+ * the deadline stop the whole list (GoogleAdsStop). More than MAX_GOOGLE_AD_ACCOUNTS → TooManyGoogleAdAccounts.
+ */
+export async function listGoogleAdAccounts(access: GoogleAccess, signal?: AbortSignal): Promise<GoogleAdAccount[]> {
+  const deadline = AbortSignal.timeout(LIST_DEADLINE_MS);
+  const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const seeds = (await listAccessibleCustomers(access, sig)).slice(0, MAX_SEEDS);
+  const found = new Map<string, GoogleAdAccount>();
+  const add = (a: GoogleAdAccount) => {
+    const held = found.get(a.id);
+    if (!held || (held.viaManager !== null && a.viaManager === null)) found.set(a.id, a);
+  };
+  const clients = async (customerId: string, login: string) => {
+    try {
+      return (await search(access, { customerId, loginCustomerId: login }, CLIENTS_QUERY, sig)).map((r) => r.customerClient ?? {});
+    } catch (e) {
+      if (e instanceof GoogleAdsStop && e.reason === "permission" && !e.flags.projectNotApproved) return null; // this seed only
+      throw e;
+    }
+  };
+  const account = (c: Record<string, unknown>, viaManager: string | null): GoogleAdAccount | null => {
+    const id = String(c.id ?? "");
+    if (!CUSTOMER_ID.test(id) || c.manager === true || c.status !== "ENABLED" || typeof c.currencyCode !== "string" || typeof c.timeZone !== "string") return null;
+    return { id, name: typeof c.descriptiveName === "string" && c.descriptiveName ? c.descriptiveName : id, currency: c.currencyCode, timeZone: c.timeZone, viaManager, testAccount: c.testAccount === true };
+  };
+  const subs: { id: string; root: string }[] = [];
+  for (const seed of seeds) {
+    const rows = await clients(seed, seed);
+    if (!rows) continue;
+    for (const c of rows) {
+      const level = String(c.level ?? "");
+      if (level === "0") {
+        const a = account(c, null);
+        if (a) add(a);
+      } else if (level === "1") {
+        const id = String(c.id ?? "");
+        if (c.manager === true) {
+          if (CUSTOMER_ID.test(id) && !seeds.includes(id) && !subs.some((s) => s.id === id)) subs.push({ id, root: seed });
+        } else {
+          const a = account(c, seed);
+          if (a) add(a);
+        }
+      }
+    }
+  }
+  for (const sub of subs.slice(0, MAX_SUB_MANAGERS)) {
+    const rows = await clients(sub.id, sub.root);
+    for (const c of rows ?? []) {
+      if (String(c.level ?? "") !== "1") continue;
+      const a = account(c, sub.root);
+      if (a) add(a);
+    }
+  }
+  if (found.size > MAX_GOOGLE_AD_ACCOUNTS) throw new TooManyGoogleAdAccounts(found.size);
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }

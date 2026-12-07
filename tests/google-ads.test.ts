@@ -1,0 +1,263 @@
+// Shapes from Google's v26 docs (tests/fixtures/google-ads, built from the docs, not recorded).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import accessible from "./fixtures/google-ads/accessible-customers.json";
+import direct from "./fixtures/google-ads/customer-client-direct.json";
+import manager from "./fixtures/google-ads/customer-client-manager.json";
+import subManager from "./fixtures/google-ads/customer-client-sub-manager.json";
+import customer from "./fixtures/google-ads/customer.json";
+import spend from "./fixtures/google-ads/spend.json";
+import purchases from "./fixtures/google-ads/purchases.json";
+import streamError from "./fixtures/google-ads/stream-error.json";
+import errors from "./fixtures/google-ads/errors.json";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import {
+  fetchGoogleAdWindow, googleAdsCall, GoogleAdsStop, listGoogleAdAccounts, RETRY_WAITS_MS, TooManyGoogleAdAccounts, type GoogleAccess,
+} from "@/server/data/google-ads";
+
+type Reply = [number, unknown];
+type Call = { url: string; method: string; headers: Headers; query: string | null };
+let calls: Call[];
+
+/** Answers each request with `answer(call)`; records every call. */
+function stub(answer: (c: Call) => Reply) {
+  calls = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    const c: Call = { url, method: init.method ?? "GET", headers: new Headers(init.headers), query: init.body ? JSON.parse(String(init.body)).query : null };
+    calls.push(c);
+    const [status, body] = answer(c);
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+  }));
+}
+/** Replies in order. */
+const seq = (...replies: Reply[]) => stub(() => replies.shift() ?? [500, {}]);
+const err = (k: keyof typeof errors): Reply => [errors[k].status, errors[k].body];
+
+const access = (): GoogleAccess & { renew: ReturnType<typeof vi.fn> } => ({ current: vi.fn(async () => "ya29.current"), renew: vi.fn(async () => "ya29.renewed") });
+const TARGET = { customerId: "1234567890", loginCustomerId: null };
+const VIA = { customerId: "2223334444", loginCustomerId: "9876543210" };
+
+let logs: ReturnType<typeof vi.spyOn>[];
+beforeEach(() => {
+  RETRY_WAITS_MS.splice(0, 2, 0, 0);
+  logs = [vi.spyOn(console, "error").mockImplementation(() => {}), vi.spyOn(console, "warn").mockImplementation(() => {})];
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const l of logs) l.mockRestore();
+});
+const logged = () => JSON.stringify(logs.flatMap((l) => l.mock.calls));
+
+describe("googleAdsCall", () => {
+  it("POSTs the query to searchStream with the token, the manager header only when set, and no developer-token", async () => {
+    seq([200, customer], [200, customer]);
+    await googleAdsCall(access(), { ...TARGET, query: "SELECT customer.id FROM customer" });
+    await googleAdsCall(access(), { ...VIA, query: "SELECT customer.id FROM customer" });
+    expect(calls.map((c) => [c.method, c.url])).toEqual([
+      ["POST", "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:searchStream"],
+      ["POST", "https://googleads.googleapis.com/v26/customers/2223334444/googleAds:searchStream"],
+    ]);
+    expect(calls[0].headers.get("authorization")).toBe("Bearer ya29.current");
+    expect(calls[0].headers.get("login-customer-id")).toBeNull();
+    expect(calls[1].headers.get("login-customer-id")).toBe("9876543210");
+    for (const c of calls) expect(c.headers.get("developer-token")).toBeNull();
+  });
+
+  it("refuses a bad customer id, manager id or day before any fetch", async () => {
+    seq();
+    for (const bad of ["123", "12345678901", "123-456-7890", "1234567890/../x", "1234567890:mutate"]) {
+      await expect(googleAdsCall(access(), { customerId: bad, query: "x" }), bad).rejects.toThrow(/10 digits/);
+      await expect(googleAdsCall(access(), { customerId: "1234567890", loginCustomerId: bad, query: "x" }), bad).rejects.toThrow(/10 digits/);
+    }
+    for (const [f, t] of [["2026-11-01' OR 1=1 --", "2026-11-02"], ["2026-11-02", "2026-11-01"], ["2026-10-01", "2026-11-30"]]) {
+      await expect(fetchGoogleAdWindow(access(), TARGET, f, t), f).rejects.toThrow();
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("401 → one renew → success; 401 twice → failed; a refused renew → reconnect", async () => {
+    let a = access();
+    seq(err("auth"), [200, customer]);
+    await expect(googleAdsCall(a, { ...TARGET, query: "q" })).resolves.toEqual(customer);
+    expect(a.renew).toHaveBeenCalledTimes(1);
+    expect(calls.map((c) => c.headers.get("authorization"))).toEqual(["Bearer ya29.current", "Bearer ya29.renewed"]);
+
+    a = access();
+    seq(err("auth"), err("auth"));
+    await expect(googleAdsCall(a, { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "failed" });
+    expect(a.renew).toHaveBeenCalledTimes(1);
+
+    a = access();
+    a.renew.mockRejectedValueOnce(new ReconnectNeeded("gone"));
+    seq(err("auth"));
+    await expect(googleAdsCall(a, { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "reconnect" });
+  });
+
+  it("classifies each error kind; retries 5xx and transient errors twice", async () => {
+    const cases: [keyof typeof errors, string, Record<string, true>][] = [
+      ["permission", "permission", {}],
+      ["not_enabled", "permission", { disabled: true }],
+      ["not_approved", "permission", { projectNotApproved: true }],
+      ["quota", "rate_limited", {}],
+      ["query", "failed", {}],
+    ];
+    for (const [kind, reason, flags] of cases) {
+      seq(err(kind));
+      const e = (await googleAdsCall(access(), { ...TARGET, query: "q" }).catch((x) => x)) as GoogleAdsStop;
+      expect(e, kind).toBeInstanceOf(GoogleAdsStop);
+      expect([e.reason, e.flags], kind).toEqual([reason, flags]);
+      expect(calls, kind).toHaveLength(1);
+    }
+    seq(err("internal"), err("transient"), [200, customer]);
+    await expect(googleAdsCall(access(), { ...TARGET, query: "q" })).resolves.toEqual(customer);
+    seq(err("internal"), err("internal"), err("transient"));
+    await expect(googleAdsCall(access(), { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "failed" });
+    expect(calls).toHaveLength(3);
+    // Only our reason, the status and the code name: never Google's text, a URL or a token.
+    expect(logged()).toContain("quotaError.RESOURCE_EXHAUSTED");
+    expect(logged()).not.toMatch(/ya29|googleads\.googleapis|provider text|Too many requests/);
+  });
+
+  it("a network error is retried, then failed; bad JSON is failed", async () => {
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async () => { calls.push({} as Call); throw new TypeError("fetch failed"); }));
+    await expect(googleAdsCall(access(), { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "failed" });
+    expect(calls).toHaveLength(3);
+    seq([200, "<html>oops"]);
+    await expect(googleAdsCall(access(), { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "failed" });
+  });
+});
+
+/** Answers by the query's FROM, like the mock server: customer, spend, purchases. */
+const windowAnswer = (overrides: Partial<Record<"customer" | "spend" | "purchases", Reply>> = {}) => (c: Call): Reply => {
+  if (/FROM customer\b/.test(c.query ?? "")) return overrides.customer ?? [200, customer];
+  if (/conversion_action_category/.test(c.query ?? "")) return overrides.purchases ?? [200, purchases];
+  return overrides.spend ?? [200, spend];
+};
+
+describe("fetchGoogleAdWindow", () => {
+  it("reads one window in exactly 3 calls and merges spend and Purchase conversions per campaign day", async () => {
+    stub(windowAnswer());
+    const w = await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03");
+    expect(calls).toHaveLength(3);
+    expect(calls[2].query).toContain("segments.conversion_action_category = 'PURCHASE'");
+    expect(calls[2].query).toMatch(/SELECT .*segments\.conversion_action_category.* FROM campaign/);
+    expect(calls[1].query).toContain("segments.date BETWEEN '2026-11-01' AND '2026-11-03'");
+    expect(w).toEqual({
+      currency: "EUR",
+      timeZone: "Europe/Paris",
+      days: [
+        {
+          day: "2026-11-01",
+          campaigns: [
+            // 12,345,000 micros = 12.345 → 12.34 (half-even); 149.905 → 149.90 (half-even).
+            { campaignId: "111", name: "Search Brand", spend: "12.34", impressions: 1000, clicks: 25, purchases: "2.50", purchaseValue: "149.90" },
+            { campaignId: "222", name: "Shopping All", spend: "5.00", impressions: 400, clicks: 9, purchases: "0.00", purchaseValue: "0.00" },
+          ],
+        },
+        {
+          day: "2026-11-02",
+          campaigns: [
+            { campaignId: "111", name: "Search Brand", spend: "0.02", impressions: 3, clicks: 0, purchases: "0.00", purchaseValue: "0.00" },
+            // A purchases-only row (a retraction): spend 0, negative as Google reports it.
+            { campaignId: "333", name: "Old Display", spend: "0.00", impressions: 0, clicks: 0, purchases: "-1.00", purchaseValue: "-20.00" },
+          ],
+        },
+        { day: "2026-11-03", campaigns: [] },
+      ],
+    });
+  });
+
+  it("a 30-day window is still 3 calls; numbers sent as JSON numbers are read too", async () => {
+    const numeric = JSON.parse(JSON.stringify(spend).replace(/"(\d+)"/g, "$1"));
+    stub(windowAnswer({ spend: [200, numeric] }));
+    const w = await fetchGoogleAdWindow(access(), TARGET, "2026-10-08", "2026-11-06");
+    expect(calls).toHaveLength(3);
+    expect(w.days).toHaveLength(30);
+    expect(w.days.find((d) => d.day === "2026-11-01")!.campaigns[0]).toMatchObject({ spend: "12.34", impressions: 1000 });
+  });
+
+  it("an account not enabled is permission + disabled after one call; each stop returns no days", async () => {
+    const closed = JSON.parse(JSON.stringify(customer));
+    closed[0].results[0].customer.status = "CANCELED";
+    stub(windowAnswer({ customer: [200, closed] }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toEqual({ days: [], currency: "EUR", timeZone: "Europe/Paris", stoppedReason: "permission", disabled: true });
+    expect(calls).toHaveLength(1);
+
+    stub(windowAnswer({ purchases: err("quota") }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ days: [], stoppedReason: "rate_limited" });
+    stub(windowAnswer({ spend: [200, streamError] }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ days: [], stoppedReason: "failed" });
+    stub(windowAnswer({ customer: err("not_enabled") }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ days: [], stoppedReason: "permission", disabled: true });
+    stub(windowAnswer({ customer: err("not_approved") }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ stoppedReason: "permission" });
+    expect(logged()).toContain("project_not_approved");
+  });
+
+  it("a malformed number or a row outside the window is failed", async () => {
+    const bad = JSON.parse(JSON.stringify(spend));
+    bad[0].results[0].metrics.costMicros = "12abc";
+    stub(windowAnswer({ spend: [200, bad] }));
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ stoppedReason: "failed" });
+    stub(windowAnswer());
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-02", "2026-11-03")).toMatchObject({ stoppedReason: "failed" });
+  });
+});
+
+describe("listGoogleAdAccounts", () => {
+  const seeds: Record<string, unknown> = { "1234567890": direct, "9876543210": manager, "5550001111": subManager };
+  const pickerAnswer = (override: Record<string, Reply> = {}) => (c: Call): Reply => {
+    if (c.url.endsWith(":listAccessibleCustomers")) return [200, accessible];
+    const id = /customers\/(\d{10})\//.exec(c.url)![1];
+    return override[id] ?? [200, seeds[id]];
+  };
+
+  it("direct + manager + sub-manager in 1 + 2 + 1 calls; enabled non-managers only; direct wins over via-manager", async () => {
+    stub(pickerAnswer());
+    const list = await listGoogleAdAccounts(access());
+    expect(calls).toHaveLength(4);
+    expect(calls.map((c) => [c.url.replace(/^.*\/customers/, ""), c.headers.get("login-customer-id")])).toEqual([
+      [":listAccessibleCustomers", null],
+      ["/1234567890/googleAds:searchStream", "1234567890"],
+      ["/9876543210/googleAds:searchStream", "9876543210"],
+      ["/5550001111/googleAds:searchStream", "9876543210"],
+    ]);
+    expect(list).toEqual([
+      { id: "2223334444", name: "Client Shop UK", currency: "GBP", timeZone: "Europe/London", viaManager: "9876543210", testAccount: false },
+      { id: "1234567890", name: "Direct Shop", currency: "EUR", timeZone: "Europe/Paris", viaManager: null, testAccount: false },
+      { id: "6667778888", name: "Test Client", currency: "USD", timeZone: "America/New_York", viaManager: "9876543210", testAccount: true },
+    ]);
+  });
+
+  it("a seed Google refuses is skipped; not-approved and quota stop the whole list", async () => {
+    stub(pickerAnswer({ "9876543210": err("not_enabled") }));
+    expect((await listGoogleAdAccounts(access())).map((a) => a.id)).toEqual(["1234567890"]);
+    stub(pickerAnswer({ "9876543210": err("permission") }));
+    expect((await listGoogleAdAccounts(access())).map((a) => a.id)).toEqual(["1234567890"]);
+    stub(pickerAnswer({ "9876543210": err("not_approved") }));
+    await expect(listGoogleAdAccounts(access())).rejects.toMatchObject({ reason: "permission", flags: { projectNotApproved: true } });
+    stub(pickerAnswer({ "1234567890": err("quota") }));
+    await expect(listGoogleAdAccounts(access())).rejects.toMatchObject({ reason: "rate_limited" });
+  });
+
+  it("more than 50 accounts is refused with the count", async () => {
+    const many = JSON.parse(JSON.stringify(manager));
+    many[0].results = Array.from({ length: 51 }, (_, i) => ({ customerClient: { ...manager[0].results[1].customerClient, id: String(3000000000 + i), level: "1" } }));
+    stub(pickerAnswer({ "9876543210": [200, many] }));
+    const e = await listGoogleAdAccounts(access()).catch((x) => x);
+    expect(e).toBeInstanceOf(TooManyGoogleAdAccounts);
+    expect(e.message).toBe("This Google login can reach 52 ad accounts; at most 50 can be listed. Use a login with only this business's accounts.");
+  });
+
+  it("stops at the caller's deadline", async () => {
+    const ctl = new AbortController();
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith(":listAccessibleCustomers")) return new Response(JSON.stringify(accessible));
+      ctl.abort();
+      init.signal?.throwIfAborted();
+      return new Response("[]");
+    }));
+    await expect(listGoogleAdAccounts(access(), ctl.signal)).rejects.toMatchObject({ reason: "failed", code: "deadline" });
+  });
+});
