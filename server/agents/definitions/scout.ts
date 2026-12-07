@@ -8,7 +8,7 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { coverage, coverageBlock } from "@/server/content/idea-coverage";
 import { ideaDecisionSummary, systemMoveAudit } from "@/server/content/idea-lifecycle";
 import { PREFERENCE_DAYS, preferenceMatch, preferences, preferencesBlock } from "@/server/content/idea-preferences";
-import { decide, repeatNote, variationNote, type Existing } from "@/server/content/idea-similarity";
+import { decide, keepNote, repeatNote, variationNote, type Existing } from "@/server/content/idea-similarity";
 import { ideaTiming, opensAgain, timingUpdate, type IdeaTiming } from "@/server/content/idea-timing";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
 import { offerState, wallTime } from "@/server/content/offer-checks";
@@ -171,23 +171,27 @@ export const scoutAgent: AgentDefinition = {
     /**
      * Found again under the same title, guarded by the status read (a person may change it meanwhile):
      * - NEW: refreshed, when this run may rewrite it (a workflow takes a NEW idea only when no other workflow has it;
-     *   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing);
-     * - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (reviveIdea: a system move, audited);
+     *   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing); otherwise
+     *   untouched, its evidenceAt included;
+     * - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (reviveIdea: a system move, audited; a reworded match
+     *   below does the same);
      * - EXPIRED with a window that is open again: back to NEW with it (owner decision; reviveIdea, as NEEDS_REFRESH);
-     * - SHORTLISTED, SNOOZED, PLANNED, EXPIRED otherwise: evidenceAt only;
+     * - SHORTLISTED, SNOOZED, PLANNED, ARCHIVED, EXPIRED otherwise: evidenceAt only;
      * - DISMISSED: untouched.
-     * The timing is Scout's new one (timingUpdate: an UNKNOWN answer, or a vaguer one for an idea past its window, keeps it).
+     * The timing is Scout's new one (timingUpdate: an UNKNOWN answer, a closed window, or a vaguer one for an idea past
+     * its window keeps the stored one, free text included). A refresh keeps the reason's repeat or variation note.
      */
     const foundAgain = async (o: FoundIdea, data: IdeaData, timing: IdeaTiming, existing: SavedIdea) => {
       const claimable = !existing.workflowId || existing.workflowId === wf?.id;
       const guard = { id: existing.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: existing.status };
       const when = timingUpdate(existing, timing, now);
       const revives = existing.status === "NEEDS_REFRESH" || (existing.status === "EXPIRED" && opensAgain(when, now));
-      if (existing.status === "NEW" && claimable && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, ...when, evidenceAt: now } })).count) {
+      const rewrite = { ...withTiming(data, when), reason: keepNote(existing.reason, data.reason) };
+      if (existing.status === "NEW" && claimable && (await prisma.opportunity.updateMany({ where: guard, data: { ...rewrite, evidenceAt: now } })).count) {
         refreshed++;
         noteMatch(existing.id, existing.title, data);
         if (o.decision === "HOLD") summary.needsVerification++;
-      } else if (revives && (await reviveIdea(guard, claimable ? { ...data, ...when } : { sources: mergeSources(existing.sources, data.sources), ...when }, now))) {
+      } else if (revives && (await reviveIdea(guard, claimable ? rewrite : { sources: mergeSources(existing.sources, data.sources), ...when }, now))) {
         byKey.set(existing.dedupeKey, { ...existing, status: "NEW" });
         // Another workflow's idea is revived but not taken: updated, so this workflow doesn't count it as its own.
         if (claimable) {
@@ -234,22 +238,38 @@ export const scoutAgent: AgentDefinition = {
       const action = decide({ title: o.title, angle: o.angle, summary: o.summary, channels: data.channels, productIds: data.productIds }, pool);
       if (action.do === "refresh" || action.do === "merge") {
         // The same idea under another title: keep its title (and key); refresh it when it is NEW and this run's to
-        // take, else only add the new sources (a person may have shortlisted or snoozed it).
+        // take, bring it back to NEW when it asks for a re-check (as found again by title), else only add the new
+        // sources (a person may have shortlisted or snoozed it; a NEW one another workflow has keeps its evidenceAt).
         // Guarded by the status read: a person may have shortlisted, snoozed or dismissed it since; then it is skipped.
-        const sources = mergeSources(sourcesOf.get(action.of.ref.id) ?? [], data.sources);
-        const guard = { id: action.of.ref.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status: (action.of.ref.kind === "idea" ? action.of.ref.status : "NEW") as OpportunityStatus };
-        const when = timingUpdate({ validUntil: validUntilOf.get(action.of.ref.id) ?? null }, timing, now);
-        if (action.do === "refresh" && (await prisma.opportunity.updateMany({ where: guard, data: { ...data, ...when, title: undefined, sources, evidenceAt: now } })).count) {
-          refreshed++;
-          noteMatch(action.of.ref.id, action.of.title, data);
+        const ref = action.of.ref;
+        const sources = mergeSources(sourcesOf.get(ref.id) ?? [], data.sources);
+        const status = (ref.kind === "idea" ? ref.status : "NEW") as OpportunityStatus;
+        const guard = { id: ref.id, workspaceId: brand.workspaceId, brandId: brand.brandId, status };
+        const when = timingUpdate({ validUntil: validUntilOf.get(ref.id) ?? null }, timing, now);
+        const ours = ref.kind === "idea" && ref.claimable;
+        if (status === "NEEDS_REFRESH") {
+          if (!(await reviveIdea(guard, ours ? { ...withTiming(data, when), title: undefined, sources } : { sources, ...when }, now))) {
+            skip(o.title, action.of);
+            continue;
+          }
+          if (ref.kind === "idea") ref.status = "NEW"; // a later match in this run reads it as NEW
+          if (ours) {
+            refreshed++;
+            noteMatch(ref.id, action.of.title, data);
+          } else summary.updated++;
           if (o.decision === "HOLD") summary.needsVerification++;
-        } else if (action.do === "merge" && sources.length > (sourcesOf.get(action.of.ref.id) ?? []).length && (await prisma.opportunity.updateMany({ where: guard, data: { sources, evidenceAt: now } })).count) {
+        } else if (action.do === "refresh" && (await prisma.opportunity.updateMany({ where: guard, data: { ...withTiming(data, when), title: undefined, sources, evidenceAt: now } })).count) {
+          refreshed++;
+          noteMatch(ref.id, action.of.title, data);
+          if (o.decision === "HOLD") summary.needsVerification++;
+        } else if (action.do === "merge" && sources.length > (sourcesOf.get(ref.id) ?? []).length && (await prisma.opportunity.updateMany({ where: guard, data: { sources, ...(status === "NEW" ? {} : { evidenceAt: now }) } })).count) {
           summary.updated++;
         } else {
           skip(o.title, action.of);
           continue;
         }
-        sourcesOf.set(action.of.ref.id, sources);
+        sourcesOf.set(ref.id, sources);
+        if (when.validUntil !== undefined) validUntilOf.set(ref.id, when.validUntil);
         continue;
       }
       // The variation link and the difference have no column yet: the difference leads the reason. A likely repeat of a
@@ -323,15 +343,22 @@ export type RunSummary = {
 type Source = { url: string; title: string };
 type HistoryIdea = { id: string; title: string; angle: string; summary: string; status: string; channels: string[]; productIds: string[]; workflowId: string | null; sources: unknown; dismissReason: string | null; validUntil: Date | null };
 /** What the save path reads of an idea saved under a title. */
-const SAVED_SELECT = { id: true, dedupeKey: true, title: true, angle: true, summary: true, status: true, channels: true, productIds: true, workflowId: true, sources: true, validUntil: true } as const satisfies Prisma.OpportunitySelect;
+const SAVED_SELECT = { id: true, dedupeKey: true, title: true, angle: true, summary: true, reason: true, status: true, channels: true, productIds: true, workflowId: true, sources: true, validUntil: true } as const satisfies Prisma.OpportunitySelect;
 type SavedIdea = Prisma.OpportunityGetPayload<{ select: typeof SAVED_SELECT }>;
 type IdeaData = Omit<Prisma.OpportunityUncheckedCreateInput, "workspaceId" | "brandId" | "dedupeKey"> & { title: string; summary: string; angle: string; channels: string[]; sources: Source[]; reason: string; productIds?: string[] };
 
 /**
- * Scout's revival (idea-lifecycle.ts header, "Scout" rows): NEEDS_REFRESH, or EXPIRED with the open window written in the
- * same update, found again: back to NEW with fresh evidence. A system move, as the sweep's: guarded by the status read,
- * no actor, statusAt/statusByUserId left as the last person's decision, one AuditEvent (actorUserId null, metadata
- * { from, to, why, scout: true, at }) in the same transaction. Not a person's action, so IDEA_ACTION_FROM doesn't list it.
+ * A found-again idea's rewrite: Scout's fields with the timing timingUpdate gave, and the free-text timing only beside a
+ * window written now (when it kept the stored one, the stored phrase stays with it).
+ */
+const withTiming = (data: IdeaData, when: Partial<IdeaTiming>) => ({ ...data, ...when, ...(Object.keys(when).length ? {} : { timing: undefined }) });
+
+/**
+ * Scout's revival (idea-lifecycle.ts header, "Scout" rows): NEEDS_REFRESH found again (same title or reworded), or
+ * EXPIRED found again under the same title with the open window written in the same update: back to NEW with fresh
+ * evidence. A system move, as the sweep's: guarded by the status read, no actor, statusAt/statusByUserId left as the
+ * last person's decision, one AuditEvent (idea-lifecycle.ts systemMoveAudit) in the same transaction. Not a person's
+ * action, so IDEA_ACTION_FROM doesn't list it.
  */
 async function reviveIdea(guard: { id: string; workspaceId: string; brandId: string; status: OpportunityStatus }, data: Prisma.OpportunityUpdateManyMutationInput, now: Date) {
   return prisma.$transaction(async (tx) => {

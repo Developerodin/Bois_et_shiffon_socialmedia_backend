@@ -193,3 +193,13 @@ const what = (of: Existing) =>
 export function variationNote(of: Existing, why: string): string {
   return `Variation of ${what(of)} "${of.title}": ${why}.`;
 }
+
+/**
+ * A refreshed idea's new reason, keeping the repeatNote or variationNote its stored reason starts with (they have no
+ * column of their own). ponytail: the note is found by its words; a matched title holding `".` (a repeat) or `": ` (a
+ * variation) cuts it short there. Upgrade: store the note, or the matched idea, in its own column.
+ */
+export function keepNote(stored: string, reason: string): string {
+  const note = /^(?:Possible repeat of [^"]*"[\s\S]*?"\.|Variation of [^"]*"[\s\S]*?": [^"]*?\.)(?= )/.exec(stored)?.[0];
+  return note && !reason.startsWith(note) ? `${note} ${reason}`.slice(0, 2000) : reason;
+}

@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { compare, decide, repeatNote, themesOf, tokens, variationNote, type Existing } from "@/server/content/idea-similarity";
+import { compare, decide, keepNote, repeatNote, themesOf, tokens, variationNote, type Existing } from "@/server/content/idea-similarity";
 import { coverage, coverageBlock } from "@/server/content/idea-coverage";
 
 const idea = (title: string, status: string, over: Partial<Existing> = {}, claimable = true): Existing => ({
   title, ref: { kind: "idea", id: title, status, claimable }, ...over,
+});
+
+describe("keepNote", () => {
+  it("keeps a repeat or variation note on a refreshed reason, once, and adds none to a plain one", () => {
+    const repeat = repeatNote(idea('Oak "care" guide', "DISMISSED"));
+    const variation = variationNote(idea("Table care", "NEW"), "adds a seasonal angle; is for INSTAGRAM_REEL rather than INSTAGRAM_POST");
+    expect(keepNote(`${repeat} old`, "new")).toBe(`${repeat} new`);
+    expect(keepNote(`${variation} old`, "new")).toBe(`${variation} new`);
+    expect(keepNote(`${repeat} old`, `${repeat} new`)).toBe(`${repeat} new`);
+    expect(keepNote("Plain reason. Possible repeat of nothing.", "new")).toBe("new");
+    expect(keepNote(`${repeat} old`, "y".repeat(2000)).length).toBe(2000);
+  });
 });
 
 describe("compare", () => {

@@ -27,9 +27,12 @@ import {
  *   sweep    NEW, EVERGREEN, evidenceAt older than REFRESH_AFTER_DAYS → NEEDS_REFRESH (UNKNOWN timing never)
  *   Planner  NEW|SHORTLISTED in their window → PLANNED (planner.ts)
  *   workflow PLANNED → SHORTLISTED when a cancelled workflow leaves it no live post (workflow-ideas.ts reopenIdeas)
- *   Scout    found again: a NEW idea is refreshed, any other but DISMISSED gets evidenceAt = now (scout.ts)
- *   Scout    NEEDS_REFRESH → NEW, found again                                 (scout.ts reviveIdea)
- *   Scout    EXPIRED → NEW, found again with a window still open, written in the same update (scout.ts reviveIdea)
+ *   Scout    found again: a NEW idea this run may rewrite is refreshed; a NEW one another workflow has gets at most the
+ *            new sources, its evidenceAt kept; SHORTLISTED|SNOOZED get evidenceAt = now (reworded: with new sources),
+ *            PLANNED|ARCHIVED|EXPIRED too under the same title (scout.ts)
+ *   Scout    NEEDS_REFRESH → NEW, found again under the same title or reworded (scout.ts reviveIdea)
+ *   Scout    EXPIRED → NEW, found again under the same title with a window still open, written in the same update
+ *            (scout.ts reviveIdea; a reworded match of an expired idea is saved as a possible repeat)
  *   Scout    a DISMISSED idea is never rewritten or resurfaced
  * The sweep's and Scout's moves are the system's: guarded by the status read, no actor (statusAt/statusByUserId stay the
  * last person's decision), one AuditEvent each (actorUserId null) in the same transaction.
@@ -256,7 +259,7 @@ const SUMMARY_ROWS = 2000;
 const SUMMARY_REASONS = 20;
 
 /**
- * People's decisions on the brand's ideas since a date, for Scout's prompt (scout-smart): from the AuditEvents the
+ * People's decisions on the brand's ideas since a date, for Scout's prompt: from the AuditEvents the
  * lifecycle writes (person actors only; the sweep's and Scout's are left out). Each idea counts once, by its latest
  * person event: a decision undone (restore, audited as opportunity.new) or replaced (dismissed, then shortlisted) no
  * longer counts as what it was. The system moving an idea on (a snooze waking, an expiry, Planner) keeps the person's
