@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // Scout's step events (the workflow dialog's feed shows them; web lib/workflow-events.ts whitelists each string).
 const db = vi.hoisted(() => ({
-  opportunity: { findMany: vi.fn(async (_a?: unknown) => [] as unknown[]), findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "o1" })), update: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
+  opportunity: { findMany: vi.fn<(a?: unknown) => Promise<unknown[]>>(async () => []), findUnique: vi.fn(async () => null), create: vi.fn(async () => ({ id: "o1" })), update: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
   contentWorkflow: { findFirst: vi.fn(), updateMany: vi.fn() },
   product: { findMany: vi.fn(async () => [] as unknown[]) },
   contentItem: { findMany: vi.fn(async () => []) },
