@@ -55,7 +55,7 @@ export class WallTimeError extends Error {
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DAY_MS = 86_400_000;
+export const DAY_MS = 86_400_000;
 
 /**
  * zonedInstant("2026-11-30T20:00", "Europe/Paris") → the instant that wall-clock time is in the zone. Takes the wall

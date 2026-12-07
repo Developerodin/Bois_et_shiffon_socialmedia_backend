@@ -7,7 +7,7 @@ import type { OpportunityStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { matchesPlatforms, type PlatformSelection } from "@/server/content/platform-filter";
-import { PLATFORM_KEYS, type PlatformKey } from "@/shared";
+import { IDEAS_PAGE_SIZE, PLATFORM_KEYS, type PlatformKey } from "@/shared";
 
 /** GET opportunities with filters and paging, through the real brand guard, against 130 ideas with many sort ties. */
 let ws: string;
@@ -17,7 +17,7 @@ let empty: string;
 let crowded: string;
 const users: Record<string, string> = {};
 type Idea = { id: string; status: OpportunityStatus; channels: string[]; score: number; createdAt: string; inWorkflow: boolean };
-type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; shortlistedFree: number; ideas: number } };
+type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; shortlistedFree: number; ideas: number; tabs: Record<string, number>; stale: number } };
 const seeded: { id: string; status: OpportunityStatus; channels: string[] }[] = [];
 
 const COMBOS = [["INSTAGRAM_POST"], ["INSTAGRAM_CAROUSEL", "PINTEREST_PIN"], ["FACEBOOK_POST"], ["PINTEREST_PIN"], [], ["INSTAGRAM_POST", "INSTAGRAM_STORY"], ["THREADS_POST", "FACEBOOK_POST"], ["OLD_UNKNOWN_CHANNEL"]];
@@ -124,7 +124,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect([...ids].sort()).toEqual(seeded.map((o) => o.id).sort());
     for (let i = 1; i < rows.length; i++) expect(rows[i - 1].score).toBeGreaterThanOrEqual(rows[i].score);
     // Default page size.
-    expect((await get("?status=all")).body.opportunities).toHaveLength(30);
+    expect((await get("?status=all")).body.opportunities).toHaveLength(IDEAS_PAGE_SIZE);
   });
 
   it("combines status AND (platform OR platform), each idea matching when any chosen platform is on it", async () => {
@@ -174,7 +174,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect(none.status).toBe(200);
     expect(none.body).toMatchObject({ opportunities: [], nextCursor: null, total: 0 });
     const bare = await get("?status=open", empty);
-    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, shortlistedFree: 0, ideas: 0 } });
+    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, shortlistedFree: 0, ideas: 0, tabs: { review: 0, shortlisted: 0, snoozed: 0, planned: 0, history: 0 }, stale: 0 } });
   });
 
   it("lists and counts only this brand's ideas", async () => {
@@ -201,5 +201,23 @@ describe("GET opportunities, filtered and paged", () => {
     expect((await get("?status=open")).status).toBe(403);
     who.userId = users.reader;
     expect((await get("?status=open")).status).toBe(200);
+  });
+
+  it("shows an idea's catalogue products (this brand's, not archived, with Scout's reason) and its signals", async () => {
+    const mine = await prisma.product.create({ data: { workspaceId: ws, brandId: empty, source: "MANUAL", title: "Oak bed", sku: "OB-1" } });
+    const gone = await prisma.product.create({ data: { workspaceId: ws, brandId: empty, source: "MANUAL", title: "Old", archivedAt: new Date() } });
+    const theirs = await prisma.product.create({ data: { workspaceId: ws, brandId: other, source: "MANUAL", title: "Theirs" } });
+    await prisma.opportunity.create({
+      data: { workspaceId: ws, brandId: empty, dedupeKey: "p1", title: "Bed care", summary: "s", angle: "a", reason: "r", decision: "HOLD", score: 50, timing: "Evergreen", channels: [],
+        productIds: [theirs.id, gone.id, mine.id, "missing"], productReasons: { [mine.id]: "Solid oak needs oil" } },
+    });
+    type Row = { products: { id: string; title: string; sku: string | null; reason: string | null }[]; signals: { key: string }[] };
+    for (const q of ["", "?status=all"]) {
+      const [row] = (await get(q, empty)).body.opportunities as unknown as Row[];
+      expect(row.products, q).toEqual([{ id: mine.id, title: "Oak bed", sku: "OB-1", imageUrl: null, reason: "Solid oak needs oil" }]);
+      expect(row.signals.map((s) => s.key), q).toEqual(["product_fit", "evergreen", "needs_verification"]);
+    }
+    await prisma.opportunity.deleteMany({ where: { brandId: empty } });
+    await prisma.product.deleteMany({ where: { id: { in: [mine.id, gone.id, theirs.id] } } });
   });
 });

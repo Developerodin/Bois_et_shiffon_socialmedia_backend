@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 
 /**
@@ -7,6 +8,18 @@ import { prisma } from "@/server/db/prisma";
  */
 
 type Scope = { workspaceId: string; brandId: string };
+
+/**
+ * Ideas still in their window at `now` (no validUntil, or one still to come). Planning and choosing ideas AND this onto
+ * IDEA_PLANNABLE, as the lists do: an idea past its window is History even before the sweep marks it EXPIRED.
+ */
+export const liveIdea = (now: Date): Prisma.OpportunityWhereInput => ({ OR: [{ validUntil: null }, { validUntil: { gt: now } }] });
+
+/** The workflows (of one brand, or all: the idea sweep) that hold their ideas now. */
+export async function heldWorkflowIds(scope: Scope | null): Promise<string[]> {
+  const rows = await prisma.contentWorkflow.findMany({ where: { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), status: { in: [...HOLDS_IDEAS] } }, select: { id: true } });
+  return rows.map((w) => w.id);
+}
 
 /** The stored statuses in which a workflow still holds its ideas: Scout's to review, or the kept ones being planned. */
 const HOLDS_IDEAS = ["SCOUTING", "REVIEW_IDEAS", "PLANNING"] as const;

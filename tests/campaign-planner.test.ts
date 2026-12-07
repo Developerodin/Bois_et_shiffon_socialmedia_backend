@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({
   opportunity: { findMany: vi.fn(), updateMany: vi.fn() },
   contentWorkflow: { findMany: vi.fn(async () => []), findFirst: vi.fn(), updateMany: vi.fn() },
-  contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1) },
+  contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1), updateMany: vi.fn(async () => ({ count: 0 })) },
   brandProfile: { findFirst: vi.fn(async () => null) },
   // A planned slot starts the post's date history (recordDateChange).
   auditEvent: { create: vi.fn(async () => ({ id: "audit" })) },
@@ -199,7 +199,7 @@ describe("Planner channel scope and ideas", () => {
     db.opportunity.findMany.mockResolvedValue([idea("o1"), idea("o2")]);
     ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", channel: "PINTEREST_PIN" }), post({ opportunityId: "o2", campaignId: "", channel: "FACEBOOK_POST" })] }));
     await plannerAgent.run(ctx(), { channels: ["PINTEREST_PIN"] });
-    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1"] } }, data: { status: "PLANNED" } });
+    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
   });
 });
 
@@ -219,7 +219,7 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     await plannerAgent.run(ctx(), { chain: true, channels: all });
     expect(String((ai.mock.calls[0] as unknown as [{ prompt: string }])[0].prompt)).not.toContain("Use only these channels");
     // Both ideas marked, as an unscoped run does; the chain is unscoped too.
-    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1", "o2"] } }, data: { status: "PLANNED" } });
+    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1", "o2"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
     expect(vi.mocked(startAgentRun).mock.calls[0]![0].input).toEqual({ chain: true });
   });
 
@@ -234,7 +234,7 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", channel: "FACEBOOK_POST" })] }));
     await expect(plannerAgent.run(ctx(), { chain: true, channels: ["PINTEREST_PIN"] })).rejects.toThrow("Nothing to plan on pinterest pin");
     expect(db.contentItem.create).not.toHaveBeenCalled();
-    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o2"] } }, data: { status: "PLANNED" } });
+    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o2"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
     expect(startAgentRun).not.toHaveBeenCalled();
   });
 
@@ -242,7 +242,7 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     done = [{ opportunityId: "o2" }];
     ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", channel: "PINTEREST_PIN" })] }));
     await plannerAgent.run(ctx(), { chain: true, channels: ["PINTEREST_PIN"] });
-    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1", "o2"] } }, data: { status: "PLANNED" } });
+    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1", "o2"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
     expect(vi.mocked(startAgentRun).mock.calls[0]![0]).toMatchObject({ agentKey: "brief", input: { chain: true, channels: ["PINTEREST_PIN"] } });
   });
 

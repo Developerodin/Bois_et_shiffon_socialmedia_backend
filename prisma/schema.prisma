@@ -865,8 +865,18 @@ enum OpportunityDecision {
 enum OpportunityStatus {
   NEW
   SHORTLISTED
-  DISMISSED
-  PLANNED // turned into calendar slots
+  DISMISSED // kept as history and as negative feedback; who, when and why in statusByUserId/statusAt/dismissReason
+  PLANNED // turned into calendar slots (ContentItem.opportunityId names the posts)
+  SNOOZED // out of To review until snoozedUntil (09:00 brand time on the chosen day), then NEW again
+  EXPIRED // time-sensitive and past validUntil: out of recommendations, kept in History
+  NEEDS_REFRESH // evergreen whose evidence must be re-checked before it is recommended again
+  ARCHIVED // put away by a person without a judgement on it; History
+}
+
+enum OpportunityTimingKind {
+  TIMELY
+  EVERGREEN
+  UNKNOWN
 }
 
 /**
@@ -888,11 +898,29 @@ model Opportunity {
   sources        Json                @default("[]") // [{ url, title }]
   status         OpportunityStatus   @default(NEW)
   agentRunId     String?
-  // Catalogue products the idea is about (Scout in a workflow, Phase 3), with Scout's reason per product
-  // ({ [productId]: reason }); the same id array convention as ContentItem.productIds.
+  // Catalogue products the idea is about, with Scout's reason per product ({ [productId]: reason }): set by Scout in a
+  // workflow (Phase 3) and by the daily run, which sees a sample of the catalogue (so a found-again idea the daily run
+  // links none for keeps its links). The same id array convention as ContentItem.productIds.
   productIds     String[]            @default([])
   productReasons Json?
   workflowId     String? // the content workflow that found it
+  // Lifecycle (server/content/idea-lifecycle.ts): the last person's decision and when (the sweep and Scout's revivals
+  // never write these). Every change, the sweep's and Scout's too, is an AuditEvent (entityType "Opportunity", metadata { from, to, ... }).
+  statusAt       DateTime?
+  statusByUserId String?
+  snoozedUntil   DateTime? // SNOOZED: when it returns to To review (09:00 brand time on the chosen day, that day's start where 09:00 doesn't exist); kept after it returns
+  dismissReason  String? // DISMISSED only, optional, one line, at most 300 characters
+  // Timing. UNKNOWN: neither expires nor asks for a re-check. TIMELY: window, validUntil (the start of the brand-local
+  // day after the last good day, validUntilFor) and why timing matters. EVERGREEN: re-checked after 90 days.
+  timingKind     OpportunityTimingKind @default(UNKNOWN)
+  windowStartsAt DateTime?
+  windowEndsAt   DateTime?
+  validUntil     DateTime?
+  timingWhy      String?
+  // When Scout last found the idea: created, or found again (scout.ts; not a DISMISSED idea, nor a NEW one another
+  // workflow has); a person's "keep as is" on a NEEDS_REFRESH idea sets it too (idea-lifecycle.ts). Freshness, the
+  // recent/overlooked sorts and NEEDS_REFRESH read it.
+  evidenceAt     DateTime              @default(now())
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
 
@@ -901,6 +929,9 @@ model Opportunity {
 
   @@unique([brandId, dedupeKey])
   @@index([workspaceId, brandId, status, score])
+  @@index([workspaceId, brandId, status, evidenceAt])
+  @@index([status, snoozedUntil])
+  @@index([status, validUntil])
 }
 
 enum ContentChannel {
@@ -1027,6 +1058,7 @@ model ContentItem {
   @@index([brandId, scheduledFor])
   @@index([brandId, updatedAt])
   @@index([campaignId])
+  @@index([opportunityId])
   @@index([workflowId])
   // ponytail: Phase 0's indexes were added with a plain CREATE INDEX, which blocks writes to the table while it builds;
   // fine at today's size. Past ~1M rows, add such an index with CREATE INDEX CONCURRENTLY in a migration of its own.

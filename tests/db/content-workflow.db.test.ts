@@ -17,6 +17,7 @@ import { creditBalance } from "@/server/services/credits";
 import { linkedIds } from "@/server/content/product-checks";
 import { workflowStatus } from "@/server/content/workflow";
 import { ideasInWorkflow } from "@/server/content/workflow-ideas";
+import { applyIdeaAction } from "@/server/content/idea-lifecycle";
 
 /**
  * Content workflows on a real database: the API's checks, idempotency and charge, then the Planner → Brief writer →
@@ -81,6 +82,15 @@ const ctx = (ai: (input: { mock: unknown; prompt: string }) => Promise<unknown>)
   ({ runId: "test-run", userId: owner.id, brand: { workspaceId: ws, brandId: brand, displayName: "Oak & Co" }, log: vi.fn(async () => {}), ai: { generateObject: ai } }) as never;
 
 describe("starting a workflow", () => {
+  it("refuses an idea that isn't new or shortlisted (snoozed, expired, archived, planned), or is past its window", async () => {
+    for (const status of ["SNOOZED", "EXPIRED", "ARCHIVED", "NEEDS_REFRESH", "PLANNED"] as const) {
+      const id = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `not-open-${status}`, title: status, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status } })).id;
+      expect((await post(request({ ideaIds: [id] }))).status, status).toBe(422);
+    }
+    const pastWindow = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "not-open-past-window", title: "past", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status: "SHORTLISTED", validUntil: new Date(Date.now() - 1000) } })).id;
+    expect((await post(request({ ideaIds: [pastWindow] }))).status).toBe(422);
+  });
+
   it("refuses another brand's product, account or idea, and a channel's wrong network", async () => {
     for (const over of [
       { productIds: [other.product] },
@@ -275,6 +285,45 @@ describe("review findings", () => {
     expect((await act(second, { action: "cancel" })).status).toBe(200);
     expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: drafted.id } })).status).toBe("PLANNED");
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: post1.id } })).status).toBe("DRAFT_REVIEW");
+  });
+
+  it("an idea snoozed while its workflow's Planner runs keeps the snooze: the PLANNED write doesn't plan over it, and its new posts are cancelled", async () => {
+    const idea = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "snoozed-midway", title: "Snoozed midway", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED" } });
+    const { workflow } = (await (await post(request({ ideaIds: [idea.id], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
+    // A chosen idea isn't held (only Scout's ideas for a workflow are), so its person may snooze it while the Planner
+    // waits for the model: after the Planner read it as SHORTLISTED, before it writes PLANNED.
+    let asked = 0;
+    // Its only idea put aside, the run has nothing left to plan.
+    await expect(
+      plannerAgent.run(
+        ctx(async ({ mock }) => {
+          asked++;
+          expect(await applyIdeaAction({ workspaceId: ws, brandId: brand, userId: owner.id }, [idea.id], { action: "snooze", until: "tomorrow" })).toMatchObject({ ok: true });
+          return mock;
+        }),
+        { chain: true, workflowId: workflow.id },
+      ),
+    ).rejects.toThrow(/snoozed, dismissed or archived while planning/);
+    await finish(workflow.id);
+    expect(asked).toBe(1);
+    // The posts the run wrote for it before the PLANNED write are cancelled, as a cancelled workflow's are.
+    const posts = await prisma.contentItem.findMany({ where: { opportunityId: idea.id } });
+    expect(posts.length).toBeGreaterThan(0);
+    expect(posts.filter((p) => p.status !== "CANCELLED")).toEqual([]);
+    const after = await prisma.opportunity.findUniqueOrThrow({ where: { id: idea.id } });
+    expect(after.status).toBe("SNOOZED");
+    expect(after.snoozedUntil).not.toBeNull();
+    expect(await prisma.auditEvent.count({ where: { entityId: idea.id } })).toBe(1); // the snooze only
+  });
+
+  it("an idea whose window passes after its workflow started gets no post from the Planner", async () => {
+    const idea = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: "window-passes", title: "Window passes", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED", validUntil: new Date(Date.now() + 86_400_000) } });
+    const { workflow } = (await (await post(request({ ideaIds: [idea.id], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
+    await prisma.opportunity.update({ where: { id: idea.id }, data: { validUntil: new Date(Date.now() - 1000) } });
+    await plannerAgent.run(ctx(async ({ mock }) => mock), { chain: true, workflowId: workflow.id }).catch(() => undefined);
+    await finish(workflow.id);
+    expect(await prisma.contentItem.count({ where: { opportunityId: idea.id } })).toBe(0);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: idea.id } })).status).toBe("SHORTLISTED");
   });
 
   it("two Planner retries at once: one starts and is paid, the other is refused and refunds nothing", async () => {
