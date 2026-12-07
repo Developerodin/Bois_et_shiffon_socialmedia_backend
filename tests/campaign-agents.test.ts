@@ -244,8 +244,8 @@ describe("A scoped Plan's chain stays on its channels", () => {
     db.contentItem.findMany.mockResolvedValue([item()]);
     db.contentItem.count.mockResolvedValue(3);
     await briefAgent.run(ctx, { chain: true, channels: ["PINTEREST_PIN"] });
-    expect(db.contentItem.findMany.mock.calls[0]![0].where).toMatchObject({ status: "PLANNED", channel: { in: ["PINTEREST_PIN"] } });
-    expect((db.contentItem.count.mock.calls[0] as unknown as [{ where: object }])[0].where).toMatchObject({ status: "PLANNED", channel: { in: ["PINTEREST_PIN"] } });
+    expect(db.contentItem.findMany.mock.calls[0]![0].where).toMatchObject({ status: { in: ["PLANNED"] }, channel: { in: ["PINTEREST_PIN"] } });
+    expect((db.contentItem.count.mock.calls[0] as unknown as [{ where: object }])[0].where).toMatchObject({ status: { in: ["PLANNED"] }, channel: { in: ["PINTEREST_PIN"] } });
     expect(started()).toEqual([
       ["creator", { chain: true, round: 0, channels: ["PINTEREST_PIN"] }],
       ["brief", { chain: true, round: 1, channels: ["PINTEREST_PIN"] }],
@@ -303,7 +303,7 @@ describe("A content workflow's stages", () => {
     db.contentItem.findMany.mockResolvedValue([item()]);
     db.contentItem.count.mockResolvedValue(3);
     await briefAgent.run(ctx, { chain: true, workflowId: "wf1" });
-    expect(db.contentItem.findMany.mock.calls[0]![0].where).toMatchObject({ status: "PLANNED", workflowId: "wf1" });
+    expect(db.contentItem.findMany.mock.calls[0]![0].where).toMatchObject({ status: { in: ["PLANNED"] }, workflowId: "wf1" });
     expect((db.contentItem.count.mock.calls[0] as unknown as [{ where: object }])[0].where).toMatchObject({ workflowId: "wf1" });
     expect(started()).toEqual([["brief", { chain: true, round: 1, workflowId: "wf1" }]]);
   });

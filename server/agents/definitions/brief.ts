@@ -13,6 +13,7 @@ import { brandTimeZone } from "@/server/data/sources";
 import { RANK_SELECT, rankCandidates } from "@/server/content/product-checks";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductModes } from "@/server/content/workflow-context";
 import { prisma } from "@/server/db/prisma";
+import { STAGE_WAITING_STATUSES } from "@/shared";
 
 export const Brief = z.object({
   goal: z.enum(["awareness", "saves", "traffic", "community", "sales"]),
@@ -34,7 +35,7 @@ const PER_RUN = 8;
  * workflow's posts (they wait for its approval gates).
  */
 const WAITING = (brandId: string, channels?: ContentChannel[], workflowId?: string) => ({
-  brandId, status: "PLANNED" as const, studio: false, versions: { none: {} }, ...(channels ? { channel: { in: channels } } : {}), workflowId: workflowId ?? null,
+  brandId, status: { in: [...STAGE_WAITING_STATUSES.brief] }, studio: false, versions: { none: {} }, ...(channels ? { channel: { in: channels } } : {}), workflowId: workflowId ?? null,
 });
 
 /** Brief writer: each PLANNED post gets a production brief → BRIEF_READY. */

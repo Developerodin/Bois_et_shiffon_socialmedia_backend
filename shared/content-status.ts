@@ -19,8 +19,9 @@ export const STATUS_GROUPS = {
 export const EDITABLE_STATUSES: readonly string[] = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
 
 /**
- * The posts each free stage works on: retryStage's WAITING_FOR (a retry needs one waiting), the Creator's pick and the
- * web's Try again (retryTarget). Not the timeline's unfinished posts per stage (one status each, after UNFINISHED in
+ * The posts each free stage works on: the Brief, Creator and Quality agents' picks, retryStage's WAITING_FOR (a retry
+ * needs one waiting) and the web's Try again (retryTarget). Not to be confused with the web's UNFINISHED_BY_STAGE
+ * (lib/workflow-progress.ts): the timeline's unfinished posts per stage (one status each, after UNFINISHED in
  * server/content/workflow.ts).
  */
 export const STAGE_WAITING_STATUSES = {

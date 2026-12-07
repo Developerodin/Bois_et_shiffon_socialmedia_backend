@@ -15,6 +15,7 @@ import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
 import { lock, TX } from "@/server/services/publishing";
+import { STAGE_WAITING_STATUSES } from "@/shared";
 
 export const Review = z.object({
   // fix: what to change ("" for a pass), shown under the note and given to the Creator with the report.
@@ -70,7 +71,7 @@ export const qualityAgent: AgentDefinition = {
     const { brand } = ctx;
     const { itemId, workflowId } = input as { itemId?: string; workflowId?: string }; // parsed by the engine against inputSchema
     const items = await prisma.contentItem.findMany({
-      where: { brandId: brand.brandId, status: "DRAFT_REVIEW", ...(itemId ? { id: itemId } : {}), ...(workflowId ? { workflowId } : {}) },
+      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.quality] }, ...(itemId ? { id: itemId } : {}), ...(workflowId ? { workflowId } : {}) },
       include: { versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { select: { id: true } } } } },
       take: 50,
     });
