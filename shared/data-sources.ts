@@ -298,7 +298,16 @@ export type ShopRevenueOverSpend = {
  * GET ads/summary. `shopRevenueOverSpend` only for people who may see sales too (crm.read and ads.read); budgets and
  * pacing come from GET ads/budgets only.
  */
-export type AdsSummaryDto = { totals: AdsTotals[]; previous: AdsTotals[]; previousRange: DateRange; shopRevenueOverSpend?: ShopRevenueOverSpend };
+export type AdsSummaryDto = {
+  /** Every platform's spend added, still one entry per currency (never summed across currencies). */
+  totals: AdsTotals[];
+  previous: AdsTotals[];
+  previousRange: DateRange;
+  /** The same totals split per platform (Meta first), for each platform with rows in either period. */
+  byPlatform: AdsPlatformTotals[];
+  shopRevenueOverSpend?: ShopRevenueOverSpend;
+};
+export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[] };
 
 /**
  * Meta Ads problems found after an account's daily sync (prisma AdAlertKind): a spend jump, a ROAS drop, a campaign
@@ -333,7 +342,7 @@ export type SeoAlertView = {
 /** GET search/declines: the open decline alerts, newest first, at most 50. analytics.read. */
 export type SeoDeclinesDto = { alerts: SeoAlertView[] };
 
-/** Platforms a monthly budget can be set for (prisma AdPlatform). Google spend arrives in Phase 3. */
+/** The ad platforms (prisma AdPlatform): what AdDay rows, budgets and alerts are kept per. */
 export const AD_BUDGET_PLATFORMS = ["META", "GOOGLE"] as const;
 export type AdBudgetPlatform = (typeof AD_BUDGET_PLATFORMS)[number];
 /** One platform's budget for a month ("YYYY-MM"), in the currency it was entered in. */
@@ -341,8 +350,9 @@ export type AdBudgetDto = { platform: AdBudgetPlatform; month: string; amount: s
 /**
  * Pacing of a month's budget so far. ok: spend from the 1st to `through` (the least advanced ad account's last full
  * day), converted to the budget's currency, against budget × days elapsed ÷ days in the month: under < 90 %,
- * on 90–110 %, over > 110 %. no_data: no ad account synced into the month yet; no_rate: an exchange rate is missing;
- * google_later: Google Ads spend arrives in Phase 3.
+ * on 90–110 %, over > 110 %, each platform against its own accounts' days. no_data: none of the platform's ad
+ * accounts synced into the month yet; no_rate: an exchange rate is missing. google_later is no longer produced (its
+ * last reader, the web's budgets panel, drops it next).
  */
 export type PacingDto =
   | { platform: AdBudgetPlatform; state: "ok"; through: string; spent: string; expected: string; ratio: number; status: "under" | "on" | "over"; currency: string; staleRateFrom: string | null }
@@ -352,7 +362,7 @@ export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: Paci
 /** PUT ads/budgets. `amount` a decimal string; "0" removes the month's budget. */
 export type SetAdBudgetBody = { platform: AdBudgetPlatform; month: string; amount: string; currency: string };
 
-export type AdsCampaignDto = AdsTotals & { accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number };
+export type AdsCampaignDto = AdsTotals & { platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number };
 /** GET ads/campaigns, highest spend first. */
 export type AdsCampaignsDto = { campaigns: AdsCampaignDto[] };
 

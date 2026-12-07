@@ -558,6 +558,20 @@ Pure: no prisma import.
   - Another brand's rows never appear.
 - **Done-check:** tsc, unit and DB tests green. Meta-only fixtures give the same numbers as before.
 
+- **Done (2026-12-07), notes:**
+  - `liveAds(scope)` (sources.ts) reads both ad kinds in one query, keyed by platform; `liveAdBranches(live, clip)`
+    builds the per-platform OR branches that `adsDays` (clipped) and `convertedSpend` (not clipped) share. Every
+    AdDay read also says `platform IN (…)`; EXPLAIN of the OR-shaped `adsDays` uses `AdDay_brandId_platform_day_idx`
+    with the platform list and day range as the index condition.
+  - `convertedSpend(scope, from, to, currency, live)` sums the platforms in `live` (no per-platform total in its
+    answer): pacing passes its own platform only, so a Google currency without a rate never stops Meta's pacing;
+    shop revenue ÷ spend passes both.
+  - Summary, campaigns and export stay without a live-account filter or a synced-day clip, as before.
+  - Export: the Platform column says "Meta Ads" / "Google Ads"; rows keep their old order.
+  - Callers kept Meta-only until Task 8: the chat passes `{ META: live }`; the Meta alert job asks
+    `listBudgets(…, { platforms: ["META"] })` already (Task 7 generalises it).
+  - Web: `tests/performance-summary.test.ts` fixture gained `byPlatform: []`.
+
 ### Task 7: Alerts
 
 - **Files:** `server/ads/alerts.ts`, `server/notifications/ads.ts` (wording), migration `…_ad_alert_platform`

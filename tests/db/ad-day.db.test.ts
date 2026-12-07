@@ -38,6 +38,8 @@ let ws: string;
 let conn: IntegrationConnection;
 const params = Promise.resolve({ workspaceId: "w", brandId: "b" });
 const req = (path: string) => new Request(`http://x/api/${path}`);
+/** Live sources synced well past every test day, so adsDays' clip leaves the seeded days alone. */
+const synced = (externalIds: string[]) => ({ externalIds, syncedThrough: "2026-12-31", offCount: 0 });
 
 const camp = (campaignId: string, spend: string, purchases = 0, purchaseValue = "0", name = `Campaign ${campaignId}`): CampaignDay => ({
   campaignId, name, spend, impressions: 100, clicks: 10, purchases: String(purchases), purchaseValue,
@@ -182,18 +184,28 @@ describe("ads routes", () => {
       ],
       previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null }],
       previousRange: { from: "2026-10-30", to: "2026-10-31" },
+      byPlatform: [
+        {
+          platform: "META",
+          totals: [
+            { currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17" },
+            { currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null },
+          ],
+          previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null }],
+        },
+      ],
     });
   });
 
   it("adsDays: sums per currency and day, only the given accounts, other brands' rows never", async () => {
     await seedDays();
-    const out = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-10-30", to: "2026-11-02" }, ["act_1"]);
+    const out = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-10-30", to: "2026-11-02" }, { META: synced(["act_1"]) });
     expect(out.map((r) => ({ ...r, spend: r.spend.toFixed(2), purchases: r.purchases.toNumber(), purchaseValue: r.purchaseValue.toFixed(2) }))).toEqual([
-      { currency: "EUR", day: "2026-10-30", spend: "4.00", impressions: 100, clicks: 5, purchases: 0, purchaseValue: "8.00" },
-      { currency: "EUR", day: "2026-11-01", spend: "10.00", impressions: 100, clicks: 5, purchases: 2, purchaseValue: "50.00" },
-      { currency: "EUR", day: "2026-11-02", spend: "5.50", impressions: 100, clicks: 5, purchases: 1, purchaseValue: "0.00" },
+      { platform: "META", currency: "EUR", day: "2026-10-30", spend: "4.00", impressions: 100, clicks: 5, purchases: 0, purchaseValue: "8.00" },
+      { platform: "META", currency: "EUR", day: "2026-11-01", spend: "10.00", impressions: 100, clicks: 5, purchases: 2, purchaseValue: "50.00" },
+      { platform: "META", currency: "EUR", day: "2026-11-02", spend: "5.50", impressions: 100, clicks: 5, purchases: 1, purchaseValue: "0.00" },
     ]);
-    const both = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-11-01", to: "2026-11-01" }, ["act_1", "act_9", "act_5"]);
+    const both = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-11-01", to: "2026-11-01" }, { META: synced(["act_1", "act_9", "act_5"]) });
     expect(both.map((r) => [r.currency, r.spend.toFixed(2)])).toEqual([["EUR", "10.00"], ["INR", "0.00"]]);
   });
 
@@ -227,7 +239,7 @@ describe("ads routes", () => {
     expect(body.totals).toEqual([{ currency: "EUR", spend: "16.00", purchases: 5.75, purchaseValue: "30.00", roas: 1.88, costPerPurchase: "2.78" }]);
     const list = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json()).campaigns;
     expect(list.map((c: { campaignId: string; purchases: number }) => [c.campaignId, c.purchases])).toEqual([["c7", 2.75], ["c8", 3]]);
-    const days = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-11-01", to: "2026-11-02" }, ["act_7"]);
+    const days = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-11-01", to: "2026-11-02" }, { META: synced(["act_7"]) });
     expect(days.map((r) => r.purchases.toString())).toEqual(["2.5", "3.25"]);
     const csv = await (await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params })).text();
     expect(csv).toContain(",2.5,");
@@ -237,8 +249,8 @@ describe("ads routes", () => {
     await seedDays();
     const body = await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json();
     expect(body.campaigns).toEqual([
-      { accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10 },
-      { accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5 },
+      { platform: "META", accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10 },
+      { platform: "META", accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5 },
     ]);
   });
 
@@ -292,7 +304,7 @@ describe("ads routes", () => {
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-2026-11-01-2026-11-02.csv"');
     const csv = await res.text();
     expect(csv).toContain(`"'=HYPERLINK(""http://evil"",""x"")"`);
-    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,10,100,5,2,50,5,5");
+    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,10,100,5,2,50,5,5,Meta Ads");
     for (let i = 1; i < 20; i++) await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params });
     expect((await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params })).status).toBe(429);
   });

@@ -586,8 +586,8 @@ export function chatTools(scope: ChatScope) {
         const prev = previousRange(range);
         // adsDays, not the Ads tab's adsSummary reader: that one adds shop revenue ÷ spend, a sales figure.
         const [now, before, recent] = await Promise.all([
-          adsDays(scope, range, live.externalIds),
-          adsDays(scope, prev, live.externalIds),
+          adsDays(scope, range, { META: live }),
+          adsDays(scope, prev, { META: live }),
           listAlerts(scope, { recentFrom: addDays(utcToday(), -ALERT_DAYS) }, CHAT_ALERTS),
         ]);
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
@@ -657,7 +657,7 @@ export function chatTools(scope: ChatScope) {
         const refused = await gate("adBudgets");
         if (refused) return refused;
         if (!MonthSchema.safeParse(month).success) return { error: "month must be YYYY-MM, from 24 months back to 12 ahead." };
-        const { budgets, pacing } = await listBudgets(scope, month, await adSources());
+        const { budgets, pacing } = await listBudgets(scope, month, { META: await adSources() });
         const notes = pacing.map((p) =>
           p.state === "ok"
             ? p.staleRateFrom ? `Spend converted at ECB rates; uses a rate from ${p.staleRateFrom}.` : null
@@ -682,7 +682,7 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await adsRange(input);
         if (!("from" in range)) return range;
-        const { ratio, currency, why, staleRateFrom } = await shopRevenueOverSpend(scope, range, (await adSources()).externalIds);
+        const { ratio, currency, why, staleRateFrom } = await shopRevenueOverSpend(scope, range, { META: await adSources() });
         const notes = [
           ...(currency ? [`Shop net sales without VAT ÷ Meta spend converted to ${currency} at the ECB daily rates.`] : []),
           "Shopify days and ad account days may differ by a few hours.",

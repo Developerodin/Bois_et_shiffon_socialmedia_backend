@@ -1,0 +1,161 @@
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { prisma } from "@/server/db/prisma";
+import { adsCampaigns, adsDays, adsExportRows, adsSummary, EXPORT_COLUMNS, shopRevenueOverSpend } from "@/server/data/ads-read";
+import { listBudgets } from "@/server/data/budgets";
+import { saveRates } from "@/server/data/fx";
+import { liveAds } from "@/server/data/sources";
+
+/** Meta and Google Ads side by side in AdDay: per-platform reads, export, budgets and pacing (Google Ads plan, Task 6). */
+let ws: string;
+const scope = () => ({ workspaceId: ws, brandId: "pl-a" });
+const GOOGLE_ID = "1234567890";
+const MONTH = "2026-10";
+
+async function source(kind: "META_ADS" | "GOOGLE_ADS", externalId: string, syncedThrough: string | null, currency = "EUR", brandId = "pl-a") {
+  return prisma.dataSource.create({
+    data: { workspaceId: ws, brandId, kind, externalId, settings: { currency }, syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null },
+  });
+}
+async function day(platform: "META" | "GOOGLE", d: string, spend: string, extra: { currency?: string; campaignId?: string; purchases?: string; value?: string; brandId?: string } = {}) {
+  const { currency = "EUR", campaignId = "c1", purchases = "0", value = "0", brandId = "pl-a" } = extra;
+  await prisma.adDay.create({
+    data: {
+      workspaceId: ws, brandId, platform, accountId: platform === "META" ? "act_1" : GOOGLE_ID, campaignId: `${platform}-${campaignId}`, campaignName: `${platform} ${campaignId}`,
+      day: new Date(`${d}T00:00:00Z`), currency, spend, impressions: 10, clicks: 2, purchases, purchaseValue: value,
+    },
+  });
+}
+const budget = (platform: "META" | "GOOGLE", amount: string, currency = "EUR") =>
+  prisma.adBudget.create({ data: { workspaceId: ws, brandId: "pl-a", platform, month: new Date(`${MONTH}-01T00:00:00Z`), amount, currency, updatedByUserId: "u1" } });
+
+beforeAll(async () => {
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-ads-platforms" } })).id;
+  for (const id of ["pl-a", "pl-b"]) {
+    await prisma.brand.create({ data: { id, workspaceId: ws, slug: id, displayName: id } });
+    await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: id, websiteUrl: `https://${id}.test`, timeZone: "UTC" } });
+  }
+});
+beforeEach(async () => {
+  await prisma.adBudget.deleteMany({});
+  await prisma.adDay.deleteMany({});
+  await prisma.dataSource.deleteMany({});
+  await prisma.shopOrder.deleteMany({});
+  await prisma.fxRate.deleteMany({});
+});
+
+describe("ads reads over both platforms", () => {
+  it("summary: totals add the platforms within a currency, byPlatform splits them, two currencies never added, other brands never", async () => {
+    await day("META", "2026-11-01", "10.00", { purchases: "2", value: "40" });
+    await day("GOOGLE", "2026-11-01", "5.50", { purchases: "1.50", value: "20" });
+    await day("GOOGLE", "2026-11-02", "3.00", { currency: "USD", campaignId: "c2" });
+    await day("GOOGLE", "2026-10-31", "7.00"); // the previous period
+    await day("GOOGLE", "2026-11-01", "999.00", { brandId: "pl-b" });
+    const out = await adsSummary(scope(), { from: "2026-11-01", to: "2026-11-02" });
+    expect(out.totals).toEqual([
+      { currency: "EUR", spend: "15.50", purchases: 3.5, purchaseValue: "60.00", roas: 3.87, costPerPurchase: "4.43" },
+      { currency: "USD", spend: "3.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null },
+    ]);
+    expect(out.previous).toEqual([{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }]);
+    expect(out.byPlatform).toEqual([
+      { platform: "META", totals: [{ currency: "EUR", spend: "10.00", purchases: 2, purchaseValue: "40.00", roas: 4, costPerPurchase: "5.00" }], previous: [] },
+      {
+        platform: "GOOGLE",
+        totals: [
+          { currency: "EUR", spend: "5.50", purchases: 1.5, purchaseValue: "20.00", roas: 3.64, costPerPurchase: "3.67" },
+          { currency: "USD", spend: "3.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null },
+        ],
+        previous: [{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }],
+      },
+    ]);
+  });
+
+  it("campaigns carry their platform; export keeps Meta's columns in place and adds Platform last", async () => {
+    await day("META", "2026-11-01", "10.00");
+    await day("GOOGLE", "2026-11-01", "20.00");
+    expect((await adsCampaigns(scope(), { from: "2026-11-01", to: "2026-11-01" })).map((c) => [c.platform, c.accountId, c.spend])).toEqual([
+      ["GOOGLE", GOOGLE_ID, "20.00"],
+      ["META", "act_1", "10.00"],
+    ]);
+    expect(EXPORT_COLUMNS.map((c) => c.key)).toEqual(["day", "account", "campaign", "currency", "spend", "impressions", "clicks", "purchases", "purchaseValue", "roas", "costPerPurchase", "platform"]);
+    const rows = await adsExportRows(scope(), { from: "2026-11-01", to: "2026-11-01" });
+    expect(rows.map((r) => [r.account, r.platform])).toEqual([[GOOGLE_ID, "Google Ads"], ["act_1", "Meta Ads"]]);
+  });
+
+  it("adsDays: each platform clipped to its own synced day, so a stalled Google source doesn't cut Meta's days", async () => {
+    for (const d of ["2026-11-01", "2026-11-02", "2026-11-03"]) {
+      await day("META", d, "1.00");
+      await day("GOOGLE", d, "2.00");
+    }
+    await source("META_ADS", "act_1", "2026-11-03");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-01");
+    const range = { from: "2026-11-01", to: "2026-11-03" };
+    const rows = await adsDays(scope(), range, await liveAds(scope()));
+    expect(rows.map((r) => [r.day, r.platform])).toEqual([
+      ["2026-11-01", "META"], ["2026-11-01", "GOOGLE"], ["2026-11-02", "META"], ["2026-11-03", "META"],
+    ]);
+    // Google not synced yet: no Google days, Meta's all there; nothing live at all: no rows, no query.
+    await prisma.dataSource.updateMany({ where: { kind: "GOOGLE_ADS" }, data: { syncedThrough: null } });
+    expect((await adsDays(scope(), range, await liveAds(scope()))).map((r) => r.platform)).toEqual(["META", "META", "META"]);
+    expect(await adsDays(scope(), range, {})).toEqual([]);
+  });
+
+  it("shop revenue ÷ spend counts both platforms' live spend", async () => {
+    await source("META_ADS", "act_1", "2026-10-10");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-10");
+    await day("META", "2026-10-03", "100");
+    await day("GOOGLE", "2026-10-03", "100");
+    await prisma.shopOrder.create({
+      data: { workspaceId: ws, brandId: "pl-a", connectionId: "c", shopifyId: "o-1", name: "#1", processedAt: new Date("2026-10-03T10:00:00Z"), test: false,
+        currency: "EUR", netSales: "600", discounts: "0", shipping: "0", taxes: "0", taxesIncluded: false, total: "600", refunded: "0", shopifyUpdatedAt: new Date("2026-10-03T10:00:00Z") },
+    });
+    expect(await shopRevenueOverSpend(scope(), { from: "2026-10-01", to: "2026-10-10" })).toMatchObject({ ratio: 3, currency: "EUR" });
+  });
+});
+
+describe("budgets per platform", () => {
+  // October: 31 days. 3,100 a month = 100 a day.
+  it("Google pacing from Google's own spend and synced day; Meta's numbers unchanged beside it", async () => {
+    await source("META_ADS", "act_1", "2026-10-10");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-05");
+    await day("META", "2026-10-04", "1000");
+    await day("GOOGLE", "2026-10-04", "250");
+    await day("GOOGLE", "2026-10-08", "999"); // after Google's synced day: not counted
+    await budget("META", "3100");
+    await budget("GOOGLE", "3100");
+    const { pacing } = await listBudgets(scope(), MONTH);
+    expect(pacing).toEqual([
+      { platform: "META", state: "ok", through: "2026-10-10", spent: "1000.00", expected: "1000.00", ratio: 1, status: "on", currency: "EUR", staleRateFrom: null },
+      { platform: "GOOGLE", state: "ok", through: "2026-10-05", spent: "250.00", expected: "500.00", ratio: 0.5, status: "under", currency: "EUR", staleRateFrom: null },
+    ]);
+  });
+
+  it("a Google currency with no rate → Google no_rate, Meta still ok; Google unsynced → no_data", async () => {
+    await source("META_ADS", "act_1", "2026-10-10");
+    const g = await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-10", "GBP");
+    await day("META", "2026-10-04", "1000");
+    await day("GOOGLE", "2026-10-04", "100", { currency: "GBP" });
+    await budget("META", "3100");
+    await budget("GOOGLE", "3100");
+    expect((await listBudgets(scope(), MONTH)).pacing.map((p) => [p.platform, p.state])).toEqual([["META", "ok"], ["GOOGLE", "no_rate"]]);
+    await saveRates("GBP", [{ day: "2026-10-01", perEur: "0.5" }]);
+    expect((await listBudgets(scope(), MONTH)).pacing[1]).toMatchObject({ platform: "GOOGLE", state: "ok", spent: "200.00" });
+    await prisma.dataSource.update({ where: { id: g.id }, data: { syncedThrough: null } });
+    expect((await listBudgets(scope(), MONTH)).pacing[1]).toEqual({ platform: "GOOGLE", state: "no_data" });
+  });
+
+  it("platforms: only the asked platform's pacing is computed (the alert job's own)", async () => {
+    await source("META_ADS", "act_1", "2026-10-10");
+    await budget("META", "3100");
+    await budget("GOOGLE", "3100");
+    const out = await listBudgets(scope(), MONTH, undefined, { platforms: ["META"] });
+    expect(out.budgets.map((b) => b.platform)).toEqual(["META", "GOOGLE"]);
+    expect(out.pacing.map((p) => p.platform)).toEqual(["META"]);
+  });
+
+  it("default currency: the Meta account's, else the Google one's", async () => {
+    await source("GOOGLE_ADS", GOOGLE_ID, null, "GBP");
+    expect((await listBudgets(scope(), MONTH)).defaultCurrency).toBe("GBP");
+    await source("META_ADS", "act_1", null, "INR");
+    expect((await listBudgets(scope(), MONTH)).defaultCurrency).toBe("INR");
+  });
+});

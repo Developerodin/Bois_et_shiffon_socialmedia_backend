@@ -1,13 +1,13 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AD_BUDGET_PLATFORMS, isEcbCurrency, type AdBudgetDto, type AdBudgetsDto, type PacingDto } from "@/shared";
+import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, AD_SOURCE_KINDS, isEcbCurrency, type AdBudgetDto, type AdBudgetPlatform, type AdBudgetsDto, type PacingDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { minorDigits, tooPrecise } from "@/server/quotes/quotes";
 import { rateTable } from "./fx";
-import { dayDate, dayOf, liveSources, type LiveSources } from "./sources";
+import { dayDate, dayOf, liveAdBranches, liveAds, type LiveAds, type LiveSources } from "./sources";
 
 /**
- * Monthly ad budgets per platform (plan 2026-11-26-phase-2-followup, Task 3) and Meta's pacing against them. Read
+ * Monthly ad budgets per platform (plan 2026-11-26-phase-2-followup, Task 3) and each platform's pacing against them. Read
  * only through GET ads/budgets (ads.read); written through PUT (commercial.manage and ads.read). Every query is scoped
  * by workspace and brand. Spend in another currency than the budget is converted through the ECB rates (fx.ts).
  */
@@ -42,18 +42,24 @@ const lastDay = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), 
 const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
 
 /**
- * The brand's Meta spend per currency and day over from..to, converted into `currency`; null when a rate is missing.
- * Also the oldest stale rate used. Only ad accounts whose source is on (an account switched off keeps its old rows,
- * which mustn't count against this month's budget). `accountIds`: those accounts, already read by the caller.
- * Not ads-read's adsDays, the same groupBy with every figure: ads-read imports this module, and this needs spend only.
+ * The brand's spend per currency and day over from..to on the platforms in `live`, converted into `currency`; null
+ * when a rate is missing. Also the oldest stale rate used. Only ad accounts whose source is on (an account switched
+ * off keeps its old rows, which mustn't count against this month's budget). Pacing passes one platform, so another
+ * platform's missing rate never stops its figure; shop revenue ÷ spend passes every platform. Not ads-read's adsDays,
+ * the same groupBy with every figure: ads-read imports this module, and this needs spend only.
  */
-export async function convertedSpend(scope: Scope, from: string, to: string, currency: string, accountIds?: string[]) {
-  const externalIds = accountIds ?? (await liveSources(scope, "META_ADS")).externalIds;
-  const rows = await prisma.adDay.groupBy({
-    by: ["currency", "day"],
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", accountId: { in: externalIds }, day: { gte: dayDate(from), lte: dayDate(to) } },
-    _sum: { spend: true },
-  });
+export async function convertedSpend(scope: Scope, from: string, to: string, currency: string, live: Partial<LiveAds>) {
+  const branches = liveAdBranches(live);
+  const rows = branches.length
+    ? await prisma.adDay.groupBy({
+        by: ["currency", "day"],
+        where: {
+          workspaceId: scope.workspaceId, brandId: scope.brandId, platform: { in: branches.map((b) => b.platform) },
+          day: { gte: dayDate(from), lte: dayDate(to) }, OR: branches,
+        },
+        _sum: { spend: true },
+      })
+    : [];
   const table = await rateTable([currency, ...rows.map((r) => r.currency)], from, to);
   let total = new Prisma.Decimal(0);
   let stale: string | null = null;
@@ -66,22 +72,21 @@ export async function convertedSpend(scope: Scope, from: string, to: string, cur
   return { total, stale };
 }
 
-/** Meta pacing for a month's budget (see PacingDto). `live`: the brand's live Meta Ads sources, if already read. */
-async function metaPacing(scope: Scope, budget: { amount: Prisma.Decimal; currency: string }, month: string, live?: LiveSources): Promise<PacingDto> {
-  const sources = live ?? (await liveSources(scope, "META_ADS"));
-  // The least advanced account decides: a lagging one's missing days would read as under-spending.
+/** One platform's pacing for a month's budget (see PacingDto), from that platform's live sources only. */
+async function platformPacing(scope: Scope, platform: AdBudgetPlatform, budget: { amount: Prisma.Decimal; currency: string }, month: string, sources: LiveSources): Promise<PacingDto> {
+  // The platform's least advanced account decides: a lagging one's missing days would read as under-spending.
   const held = sources.syncedThrough;
-  if (!held) return { platform: "META", state: "no_data" };
+  if (!held) return { platform, state: "no_data" };
   const first = firstDay(month);
   const end = lastDay(month);
   const through = held < end ? held : end;
-  if (through < first) return { platform: "META", state: "no_data" };
-  const spend = await convertedSpend(scope, first, through, budget.currency, sources.externalIds);
-  if (!spend) return { platform: "META", state: "no_rate" };
+  if (through < first) return { platform, state: "no_data" };
+  const spend = await convertedSpend(scope, first, through, budget.currency, { [platform]: sources });
+  if (!spend) return { platform, state: "no_rate" };
   const expected = budget.amount.mul(daysBetween(first, through)).div(daysBetween(first, end));
   const ratio = expected.isZero() ? 0 : spend.total.div(expected).toDecimalPlaces(2).toNumber();
   return {
-    platform: "META",
+    platform,
     state: "ok",
     through,
     spent: spend.total.toFixed(2),
@@ -95,24 +100,30 @@ async function metaPacing(scope: Scope, budget: { amount: Prisma.Decimal; curren
 
 /**
  * GET ads/budgets: the month's budgets, their pacing, and the currency a new budget starts in. `live`: the brand's
- * live Meta Ads sources, when the caller has read them already (the chat, once per message).
+ * live ad sources per platform, when the caller has read them already (the chat, once per message); a platform
+ * missing from it is read here. `platforms`: compute pacing for these only (an alert job asks for its own platform).
  */
-export async function listBudgets(scope: Scope, month: string, live?: LiveSources): Promise<AdBudgetsDto> {
+export async function listBudgets(scope: Scope, month: string, live?: Partial<LiveAds>, opts: { platforms?: readonly AdBudgetPlatform[] } = {}): Promise<AdBudgetsDto> {
   const rows = await prisma.adBudget.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, month: dayDate(firstDay(month)) },
     orderBy: { platform: "asc" },
   });
   const budgets: AdBudgetDto[] = rows.map((r) => ({ platform: r.platform, month, amount: r.amount.toFixed(2), currency: r.currency, updatedAt: r.updatedAt.toISOString() }));
+  const paced = rows.filter((r) => !opts.platforms || opts.platforms.includes(r.platform));
+  const sources = paced.some((r) => !live?.[r.platform]) ? { ...(await liveAds(scope)), ...live } : (live as LiveAds);
   const pacing: PacingDto[] = [];
-  for (const r of rows) pacing.push(r.platform === "META" ? await metaPacing(scope, r, month, live) : { platform: r.platform, state: "google_later" });
+  for (const r of paced) pacing.push(await platformPacing(scope, r.platform, r, month, sources[r.platform]));
   return { month, budgets, pacing, defaultCurrency: await defaultCurrency(scope) };
 }
 
-/** The ad account's currency, else the shop's latest order's, else EUR (B&C has no Meta account yet). */
+/** The Meta ad account's currency, else the Google one's, else the shop's latest order's, else EUR. */
 async function defaultCurrency(scope: Scope) {
-  const ads = await prisma.dataSource.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS" }, select: { settings: true } });
-  const account = (ads?.settings as { currency?: unknown } | null)?.currency;
-  if (account === "EUR" || isEcbCurrency(account)) return account;
+  const ads = await prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...AD_SOURCE_KINDS] } }, select: { kind: true, settings: true } });
+  for (const platform of AD_BUDGET_PLATFORMS) {
+    const source = ads.find((a) => AD_PLATFORM_OF[a.kind as keyof typeof AD_PLATFORM_OF] === platform);
+    const account = (source?.settings as { currency?: unknown } | null)?.currency;
+    if (account === "EUR" || isEcbCurrency(account)) return account;
+  }
   const order = await prisma.shopOrder.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, orderBy: { processedAt: "desc" }, select: { currency: true } });
   return order && (order.currency === "EUR" || isEcbCurrency(order.currency)) ? order.currency : "EUR";
 }

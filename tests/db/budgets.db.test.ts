@@ -150,11 +150,11 @@ describe("pacing", () => {
     expect((await get()).pacing[0]).toMatchObject({ state: "ok", spent: "100.00", ratio: 0.1, status: "under", staleRateFrom: null });
   });
 
-  it("GOOGLE budget: shown, no pacing (spend arrives in Phase 3)", async () => {
+  it("GOOGLE budget with no Google Ads account: shown, no data yet", async () => {
     await put({ platform: "GOOGLE", month: MONTH, amount: "800", currency: "EUR" });
     const r = await get();
     expect(r.budgets.map((b) => b.platform)).toEqual(["GOOGLE"]);
-    expect(r.pacing).toEqual([{ platform: "GOOGLE", state: "google_later" }]);
+    expect(r.pacing).toEqual([{ platform: "GOOGLE", state: "no_data" }]);
   });
 
   it("the default currency is the ad account's, else the shop's", async () => {

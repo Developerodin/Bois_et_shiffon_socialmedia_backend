@@ -1,7 +1,7 @@
 import type { SyncStop } from "./sync-stop";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import { AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
@@ -583,6 +583,28 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
     out[kind] = { externalIds: on.map((s) => s.externalId), syncedThrough, offCount: mine.length - on.length };
   }
   return out;
+}
+
+/** The brand's live ad sources per platform (META, GOOGLE), read in one query: what ads reads and pacing clip by. */
+export type LiveAds = Record<AdBudgetPlatform, LiveSources>;
+export async function liveAds(scope: { workspaceId: string; brandId: string }): Promise<LiveAds> {
+  const byKind = await liveAdSources(scope, AD_SOURCE_KINDS);
+  return Object.fromEntries(AD_SOURCE_KINDS.map((k) => [AD_PLATFORM_OF[k], byKind[k]])) as LiveAds;
+}
+
+/**
+ * AdDay filters for live ad accounts: one OR branch per platform with accounts on, its accounts only, and with `clip`
+ * no day past that platform's own syncedThrough (a platform with none yet gets no branch then), so a stalled platform
+ * never cuts another's days. Empty when no branch is left: callers return nothing rather than query. Callers also put
+ * `platform: { in: platformsOf(branches) }` at the top, so Postgres uses the (brandId, platform, day) index.
+ */
+export function liveAdBranches(live: Partial<LiveAds>, clip = false) {
+  const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { lte: Date } }[] = [];
+  for (const [platform, l] of Object.entries(live) as [AdBudgetPlatform, LiveSources | undefined][]) {
+    if (!l?.externalIds.length || (clip && !l.syncedThrough)) continue;
+    branches.push({ platform, accountId: { in: l.externalIds }, ...(clip ? { day: { lte: dayDate(l.syncedThrough!) } } : {}) });
+  }
+  return branches;
 }
 
 /** The brand's own zone (BrandProfile.timeZone, else the default: brandZone), for days we bucket ourselves. */

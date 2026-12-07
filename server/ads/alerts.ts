@@ -351,7 +351,7 @@ export async function runAdAlerts(payload: unknown) {
   if (noRate) console.warn("[ads] no exchange rate: money-floored alerts skipped", source.brandId, source.id, settings.currency);
   // A month's last day is evaluated on the 1st of the next: an OVER_PACE raised then would already be closed (isOpen).
   if (p.day.slice(0, 7) === currentMonth()) {
-    const pace = evaluatePacing((await listBudgets(scope, p.day.slice(0, 7))).pacing.find((x) => x.platform === "META"), source.brandId);
+    const pace = evaluatePacing((await listBudgets(scope, p.day.slice(0, 7), undefined, { platforms: ["META"] })).pacing.find((x) => x.platform === "META"), source.brandId);
     if (pace) candidates.push(pace);
   }
   if (!candidates.length) return;
