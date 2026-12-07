@@ -51,8 +51,9 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       const k = kept.length ? `; ${kept.length} kept the system user token` : "";
       return back({ connected: `${PROVIDERS.META_ADS.label} (${n} account${n === 1 ? "" : "s"}${k})` });
     }
-    const names = connections.map((c) => c.displayName).join(", ");
-    return back({ connected: provider === "GOOGLE_ADS" ? `${PROVIDERS.GOOGLE_ADS.label} (${names})` : names });
+    // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
+    if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label });
+    return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     if (error instanceof ConnectionError) return back({ connectError: error.message });
     if (error instanceof ProviderError) {

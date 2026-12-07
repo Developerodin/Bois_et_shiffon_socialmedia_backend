@@ -125,7 +125,8 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
         init = { method: "POST", headers, body: JSON.stringify({ query: req.query }) };
       }
       const timeout = AbortSignal.timeout(TIMEOUT_MS);
-      const res = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      // redirect "error": an answer that redirects elsewhere never gets the token sent on.
+      const res = await fetch(url, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       status = res.status;
       const text = await res.text();
       try {

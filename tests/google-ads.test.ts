@@ -15,14 +15,14 @@ import {
 } from "@/server/data/google-ads";
 
 type Reply = [number, unknown];
-type Call = { url: string; method: string; headers: Headers; query: string | null };
+type Call = { url: string; method: string; redirect?: RequestRedirect; headers: Headers; query: string | null };
 let calls: Call[];
 
 /** Answers each request with `answer(call)`; records every call. */
 function stub(answer: (c: Call) => Reply) {
   calls = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
-    const c: Call = { url, method: init.method ?? "GET", headers: new Headers(init.headers), query: init.body ? JSON.parse(String(init.body)).query : null };
+    const c: Call = { url, method: init.method ?? "GET", redirect: init.redirect, headers: new Headers(init.headers), query: init.body ? JSON.parse(String(init.body)).query : null };
     calls.push(c);
     const [status, body] = answer(c);
     return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
@@ -60,6 +60,7 @@ describe("googleAdsCall", () => {
     expect(calls[0].headers.get("login-customer-id")).toBeNull();
     expect(calls[1].headers.get("login-customer-id")).toBe("9876543210");
     for (const c of calls) expect(c.headers.get("developer-token")).toBeNull();
+    for (const c of calls) expect(c.redirect).toBe("error"); // a redirect never carries the token elsewhere
   });
 
   it("refuses a bad customer id, manager id or day before any fetch", async () => {
