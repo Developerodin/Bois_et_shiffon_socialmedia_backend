@@ -17,7 +17,7 @@ let empty: string;
 let crowded: string;
 const users: Record<string, string> = {};
 type Idea = { id: string; status: OpportunityStatus; channels: string[]; score: number; createdAt: string; inWorkflow: boolean };
-type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; shortlistedFree: number; ideas: number; tabs: Record<string, number> } };
+type Page = { opportunities: Idea[]; nextCursor?: string | null; total?: number; facets?: { platforms: { key: PlatformKey; count: number }[]; unassigned: number; shortlisted: number; shortlistedFree: number; ideas: number; tabs: Record<string, number>; stale: number } };
 const seeded: { id: string; status: OpportunityStatus; channels: string[] }[] = [];
 
 const COMBOS = [["INSTAGRAM_POST"], ["INSTAGRAM_CAROUSEL", "PINTEREST_PIN"], ["FACEBOOK_POST"], ["PINTEREST_PIN"], [], ["INSTAGRAM_POST", "INSTAGRAM_STORY"], ["THREADS_POST", "FACEBOOK_POST"], ["OLD_UNKNOWN_CHANNEL"]];
@@ -174,7 +174,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect(none.status).toBe(200);
     expect(none.body).toMatchObject({ opportunities: [], nextCursor: null, total: 0 });
     const bare = await get("?status=open", empty);
-    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, shortlistedFree: 0, ideas: 0, tabs: { review: 0, shortlisted: 0, snoozed: 0, planned: 0, history: 0 } } });
+    expect(bare.body).toEqual({ opportunities: [], nextCursor: null, total: 0, facets: { platforms: [], unassigned: 0, shortlisted: 0, shortlistedFree: 0, ideas: 0, tabs: { review: 0, shortlisted: 0, snoozed: 0, planned: 0, history: 0 }, stale: 0 } });
   });
 
   it("lists and counts only this brand's ideas", async () => {

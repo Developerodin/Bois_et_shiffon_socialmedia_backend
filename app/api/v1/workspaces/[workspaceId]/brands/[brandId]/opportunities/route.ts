@@ -9,9 +9,13 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  * Without paging parameters: the best 100 of every status, `{ opportunities }`, as every caller before paging reads it.
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
  *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
- *   cursor=<nextCursor> · limit=1..100 (default 30)
+ *   q=<title text, case-insensitive> · product=<this brand's product id> · format=post,carousel,reel,story,pin,video (OR) ·
+ *   fresh=new|recent|stale (evidenceAt: up to 7 days, 8-30, older) · timing=evergreen (all ANDed) ·
+ *   sort=best|recent|overlooked (default best; overlooked: NEW ideas only, oldest evidence first) ·
+ *   cursor=<nextCursor> (only with the sort it came from: another is a 400) · limit=1..100 (default 30)
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
- *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only.
+ *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only. total counts
+ *   every filter; facets (platforms, tabs, stale, ...) count none but the status set.
  * Indexes: none added. Every query starts from the brand (the [workspaceId, brandId, status, score] index) and tests
  * `channels &&` on that brand's rows; a GIN index on channels alone spans every brand and the planner wouldn't pick it.
  * Measured (EXPLAIN ANALYZE, 100,000 ideas over 20 brands, 5,000 in the brand): a page under 1 ms, the facets 5 ms,
