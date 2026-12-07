@@ -3319,3 +3319,72 @@ Google Ads is not part of this deploy. It stays on its own `google-ads` branch u
 - **Neon:** its 4 additive migrations are applied (`20261207100000_ad_day_purchases_decimal`, `20261207110000_google_ads_provider`, `20261207110100_google_ads_source_kind`, `20261207120000_ad_alert_platform`). EC2's current code was tested against the decimal column.
 - **`GOOGLE_ADS_ENABLED` is off everywhere.** Turn it on, on EC2 only, after the deploy and after adding the OAuth redirect URI `<server>/api/v1/integrations/google_ads/callback`.
 - **Owner on the picker's daily Google-call cap per brand:** "keep it loose" (one brand, not live yet). The owner then chose 2,000 a day.
+
+## Settings redesign Phase 1a, branch `settings-redesign` (written 2026-12-07, not merged, not pushed)
+
+Plan: `docs/superpowers/plans/2026-12-07-settings-redesign.md` §3 Phase 1a (owner answers: `backups/sma-settings/review-and-answers.md`).
+Web only, plus this repo's guarded fixture and docs. No server code, no schema change. Mobile untouched.
+
+**Web** (on web main `08d396b`, branch `settings-redesign`; the plan said `settings-1a`):
+- `components/ui/pill-tabs.tsx` `PillTabs`: the one pill-tab strip, now on Settings, Performance and CRM (ids unchanged).
+  It scrolls the chosen tab in by setting the strip's own `scrollLeft`, and fades an edge only where more tabs lie past it.
+  Settings keeps its deferred focus: an arrow key focuses the new tab only once the unsaved guard lets it show.
+- `components/settings/settings-frame.tsx` `SettingsTab` (the `@container/settings` root, optional `intro`).
+- `components/settings/shared.tsx`, all additive: `LoadedSection`, `LoadCacheContext` and `useLoad(fetcher, { cacheKey })`,
+  `settleLoad`, `ListSkeleton` `rowClass`, `ConfirmDialog` `confirmVariant`. Callers without the new options are unchanged.
+- Roles, Invitations, Languages and Time & scheduling are on the frame:
+  - Invitations keeps Invite on the title line, shows its description in every state, and its rows switch at `@2xl/settings`.
+  - Languages uses a `PageSection` heading. A 403 shows an `EmptyState` ("You can't see this business's languages").
+  - Time keeps `@container/time` on a child of `SettingsTab`.
+    Its loading and couldn't-read states stay as they were, with no intro line.
+  - After a schedule save, the schedule is read again quietly, so the cache never holds the pre-save schedule.
+    Checked on the stack: without the reread, switching away and back showed "Channel defaults" first; with it, "Custom days".
+  - Cache keys: `invitations`, `languages`, `roles-catalog`, `timezone-slots`, each `:<workspace>:<brand or ->`.
+- e2e: `e2e/support/port-guard.ts` (used by both time specs). `global-setup.ts` has a `readonly` role, signed in only when
+  `E2E_ROLES` names it. New spec `e2e/settings-layout.spec.ts`.
+- `tests/status.test.ts`: the old-Pill check reads `<Pill\b`, so `PillTabs` doesn't trip it.
+
+**Server:** `scripts/settings-fixture.ts` sets up the throwaway stack.
+- It refuses any database except a `settings_*` or `sma_settings_*` name on `localhost:55432`.
+- It builds the §1.1 fixture, plus the "Read only" workspace role and its user from `E2E_READONLY_*`.
+- When `E2E_VIEWER_*` are set, it also adds the viewer (Member, Viewer on the project) that `time-scheduling.spec.ts` needs.
+- The database name follows this run's rule (`settings_1a_<mmdd>`), so the plan's `sma_settings_\d{4}` pattern was widened to accept it.
+- Also in this branch: DESIGN_SYSTEM §7 (`PillTabs`, `SettingsTab`, `LoadedSection`, the cache, `ConfirmDialog`, `ListSkeleton` and `Table` in
+  place of the stale `DataTable` and `LoadingSkeleton` rows) and the §10 "Container queries" block.
+
+**Checks** (throwaway stack: web 3900 / server 3901, DB `settings_1a_1207` on `sma-testdb:55432`, mock AI, egress guard):
+- web typecheck clean, eslint clean on the changed files, vitest 1596 / 1596 (164 files; main 1563 / 160).
+- e2e: `settings-layout`, `time-layout` and `time-scheduling` together, 27 / 27, none skipped, on the final tree.
+  - One earlier run lost the 1440 case to a Chromium crash ("GPU process launch failed"); the rerun passed.
+  - In Git Bash, set `MSYS2_ENV_CONV_EXCL=E2E_TIME_BASE`. Otherwise `/api/...` turns into a Windows path.
+  - The cache check fails as it should when the Invitations cache key is removed.
+- Screenshots in `backups/sma-settings/screens/`: BEFORE `before-<tab>-<w>x<h>.png` (44, retaken on today's main) and AFTER
+  `after-1a-<tab>-<w>x<h>.png` (44: seven tabs at six sizes plus `/performance` and `/crm` at 390).
+  - The Next dev badge shows in both. The fonts carry the plan's §1.1 caveat.
+- Keyboard pass at 1440:
+  - Arrows, Home and End move along the strip and focus follows. Tab goes to the panel.
+  - The invite dialog closes on Escape or Cancel, and focus returns to Invite.
+- Row heights for `rowClass`:
+  - Invitations: 75 px from `@2xl/settings`, 124–135 px below it (now `h-32 @2xl/settings:h-[75px]`).
+  - Languages: its skeleton already matches the body (140 px).
+  - Roles: rows run 112–261 px because of the permission chips, so it keeps the default until Phase 3 replaces the chips.
+
+**Fix pass after the four-lens review (2026-12-07, 17:00):**
+- `useLoad` returns `set(data)`: the save's answer is shown and cached at once, and a read started before it is dropped.
+  Time's schedule and Languages call it with their PUT answer; the extra post-save GET is gone.
+- The quiet refresh after a cache hit is decided by a ref set when the state comes from the cache (so React's dev
+  double effect doesn't turn a failed refresh into an error). `tests/use-load-effect.test.ts` runs the effect in jsdom
+  (dev deps `jsdom`, `@testing-library/react`, `@testing-library/dom`).
+- Skeletons: Roles has a `rowClass` near its rows; `LoadedSection` keeps its `className` while loading; `inset` lists get a
+  gapless skeleton. `PillTabs` drops a pending arrow-key pick when the tab changes another way; its unused `className` is gone.
+- The fixture refuses a URL with any query parameter but `schema` (libpq's `?host=` could point elsewhere).
+- The read-only e2e excludes disclosure buttons only by name (none in the 1a tabs).
+
+**Accepted trade-offs (four-lens review):**
+- A cached tab can show its last data for one round-trip after access is revoked; the refresh's 403 then replaces it.
+- The Invitations row layout switches at `@2xl/settings` (672 px); at 1280 the tab is 680 px, an 8 px margin.
+- The strip scrolls the chosen tab into view only when the tab changes, not on a resize.
+
+**Open points:**
+- Merging needs the owner's OK. Phase 1b is cut as `settings-1b` from main after this merge.
+- Plan 1a e2e covers 1722, 1440, 1280, 1024, 768 and 390. The 838×900 probe starts in 1b.
