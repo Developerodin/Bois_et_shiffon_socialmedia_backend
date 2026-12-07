@@ -220,6 +220,14 @@ describe("runAdAlerts on Google Ads", () => {
     expect(listed[0].text).toMatch(/^Google Ads spend up 188% on 123-456-7890: 300\.00 EUR on 2026-11-25 vs 104\.29 a day/);
   });
 
+  it("switched off: a Google job queued before the switch raises nothing", async () => {
+    const s = await adSource(A, G, S, "GOOGLE_ADS");
+    await spend(A, G, { ...flat("2026-11-18", "2026-11-24", 40), [S]: 900 }, "GOOGLE");
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+    await run(s);
+    expect(await alerts()).toEqual([]);
+  });
+
   it("Meta and Google over pace in one month → two alerts and two notices; a rerun → none; each job paces its own platform only", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-26T06:00:00Z"));

@@ -354,6 +354,8 @@ export async function runAdAlerts(payload: unknown) {
   const settings = (source.settings ?? {}) as AdSettings;
   if (!settings.currency) return;
   const platform = AD_PLATFORM_OF[source.kind as (typeof AD_SOURCE_KINDS)[number]];
+  // A platform switched off (Google Ads while GOOGLE_ADS_ENABLED is off) raises nothing: a job queued before the switch.
+  if (!shownAdPlatforms().includes(platform)) return;
   const lag = LAG_DAYS[platform];
   const scope = { workspaceId: source.workspaceId, brandId: source.brandId };
   const dConv = addDays(p.day, -lag);

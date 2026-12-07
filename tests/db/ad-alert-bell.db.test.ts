@@ -101,6 +101,23 @@ describe("who is notified", () => {
     expect((await listNotifications(user.manager, ws)).notifications).toEqual([]);
   });
 
+  it("a Google Ads alert's notice is hidden and uncounted while GOOGLE_ADS_ENABLED is off; Meta's stays", async () => {
+    const meta = await alert();
+    const google = await prisma.adAlert.update({ where: { id: (await alert()).id }, data: { platform: "GOOGLE", accountId: "1234567890" } });
+    await prisma.$transaction((tx) => notifyAdAlert(tx, { id: meta.id, ...scope() }, [user.manager]));
+    await prisma.$transaction((tx) => notifyAdAlert(tx, { id: google.id, ...scope() }, [user.manager]));
+    try {
+      vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+      expect(await countUnread(user.manager, ws)).toBe(2);
+      vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+      expect(await countUnread(user.manager, ws)).toBe(1);
+      const [n] = (await listNotifications(user.manager, ws)).notifications;
+      expect(n).toMatchObject({ kind: "AD_ALERT", count: 1 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("an archived brand notifies nobody and hides its notices, also from a reader through a grant", async () => {
     const a = await alert();
     await prisma.$transaction((tx) => notifyAdAlert(tx, { id: a.id, ...scope() }, [user.owner, user.manager]));

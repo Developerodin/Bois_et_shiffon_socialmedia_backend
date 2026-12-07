@@ -8,6 +8,8 @@ import { TEAM_MEMBER, personName } from "@/server/content/person-name";
 import { prisma } from "@/server/db/prisma";
 import { clientMemberSql, visibleNotificationsSql } from "@/server/tasks/access";
 import { adAlertText } from "@/server/ads/alerts";
+import { shownAdPlatforms } from "@/server/data/sources";
+import { AD_BUDGET_PLATFORMS } from "@/shared";
 import { seoAlertGroupText, seoAlertUrl } from "@/server/seo/declines";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { taskProblem } from "@/server/tasks/errors";
@@ -27,10 +29,14 @@ const FROM = Prisma.sql`FROM "Notification" n LEFT JOIN "Task" t ON t.id = n."ta
 /**
  * The person's notifications in one workspace that they may still see: task notices about tasks they can still see
  * (tasksAcrossSql's multi-brand rule, through visibleNotificationsSql), ads alerts on brands where they still hold brand.read and ads.read. List
- * and count use it, so they always agree, also after someone loses access.
+ * and count use it, so they always agree, also after someone loses access. An ads alert of a platform switched off
+ * (Google Ads while GOOGLE_ADS_ENABLED is off) is left out; the clause is only added then.
  */
 export async function notificationWhereSql(userId: string, workspaceId: string): Promise<Prisma.Sql> {
-  return Prisma.sql`n."userId" = ${userId} AND n."workspaceId" = ${workspaceId} AND ${await visibleNotificationsSql(userId, workspaceId)}`;
+  const shown = shownAdPlatforms();
+  const hidden = AD_BUDGET_PLATFORMS.length === shown.length ? Prisma.empty : Prisma.sql` AND NOT (n.kind = 'AD_ALERT' AND EXISTS (
+    SELECT 1 FROM "AdAlert" x WHERE x.id = n."adAlertId" AND x.platform::text NOT IN (${Prisma.join(shown)})))`;
+  return Prisma.sql`n."userId" = ${userId} AND n."workspaceId" = ${workspaceId} AND ${await visibleNotificationsSql(userId, workspaceId)}${hidden}`;
 }
 
 const Cursor = z.object({ createdAt: z.iso.datetime(), id: z.string().min(1).max(100) });
