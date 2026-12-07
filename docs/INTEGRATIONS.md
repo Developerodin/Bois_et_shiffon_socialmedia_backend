@@ -285,6 +285,8 @@ Reference files inspected:
 - **API:** v26 (`GOOGLE_ADS_VERSION`, sunset November 2027). Only two URL shapes are ever built:
   `customers:listAccessibleCustomers` and `customers/<id>/googleAds:searchStream`. Nothing can mutate.
 - **Quota per account:** 3 calls a day (customer, spend, Purchase conversions over the last 30 days), 18 once for
-  the 180-day backfill, 1–30 per picker open (cached 10 minutes). Roughly 900 accounts fit under Explorer.
+  the 180-day backfill, up to 31 per picker read (cached 10 minutes; refused past 500 a day per brand). Roughly 900
+  accounts fit under Explorer. Worst case with every call retried (3 attempts): 9 a day, up to 216 for a backfill
+  whose windows hit Google's rate limit (hourly retries, 3 times), and up to 9 per Sync now press.
 - **Purchases** are conversions in the Purchase category only, so they compare with Meta's; they can be fractional.
 - **Disconnect** doesn't revoke at Google: the grant is shared with the login's other Google connections.

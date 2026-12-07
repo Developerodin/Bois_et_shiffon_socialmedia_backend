@@ -3306,7 +3306,8 @@ Google Ads is not part of this deploy. It stays on its own `google-ads` branch u
 - Plan: `docs/superpowers/plans/2026-12-07-google-ads-connection.md` (each task's Done notes).
 - **Version:** Google Ads API v26 sunsets in November 2027. Moving is the `GOOGLE_ADS_VERSION` constant plus a check
   against the fixtures in `tests/fixtures/google-ads/`.
-- **Quota:** Explorer, 2,880 operations a day. 3 calls a day per account, 18 per backfill, 1–30 per picker open.
+- **Quota:** Explorer, 2,880 operations a day. 3 calls a day per account, 18 per backfill, up to 31 per picker
+  read (500 a day per brand at most). Worst cases are in `server/data/google-ads-sync.ts`.
 - **Deploy order:** (1) apply the migrations to Neon (enum values and the decimal change are safe for the old code;
   `AdAlert.platform` has a default); (2) deploy the new server and worker on EC2; (3) only then set
   `GOOGLE_ADS_ENABLED=true` there; (4) add `/api/v1/integrations/google_ads/callback` to the OAuth client.
