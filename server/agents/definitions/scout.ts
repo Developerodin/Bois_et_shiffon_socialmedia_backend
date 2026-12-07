@@ -207,17 +207,18 @@ export const scoutAgent: AgentDefinition = {
       // Only offered ids (others are invented or another brand's), each once, at most MAX_IDEA_PRODUCTS.
       const linked = [...new Map((o.products ?? []).filter((p) => scope.offered.includes(p.id)).map((p) => [p.id, p.reason.trim().slice(0, 300)])).entries()].slice(0, MAX_IDEA_PRODUCTS);
       const onTargets = wf ? channels.filter((c) => scope.channels.includes(c)) : channels;
+      // Model output, capped field by field (the columns are unbounded text).
       const data: IdeaData = {
-        title: o.title,
-        summary: o.summary,
-        angle: o.angle,
+        title: o.title.slice(0, 200),
+        summary: o.summary.slice(0, 2000),
+        angle: o.angle.slice(0, 2000),
         // A workflow's idea suggests only its channels (all of them when the model named none of them).
         channels: wf && !onTargets.length ? scope.channels : onTargets,
         decision: o.decision,
-        reason: o.reason,
+        reason: o.reason.slice(0, 2000),
         score: Math.max(0, Math.min(100, Math.round(o.score))),
-        timing: o.timing || null,
-        sources: o.sources.filter((s) => safeHttpUrl(s.url)).slice(0, 6), // model/web output is untrusted
+        timing: o.timing.slice(0, 120) || null,
+        sources: o.sources.filter((s) => safeHttpUrl(s.url)).slice(0, 6).map((s) => ({ url: s.url, title: s.title.slice(0, 200) })), // model/web output is untrusted
         agentRunId: ctx.runId,
         // A workflow's ideas take exactly the products it linked; the daily run, offered only a sample of the catalogue,
         // leaves a found-again idea's links as they are when it links none (a person may have chosen them).
@@ -277,7 +278,7 @@ export const scoutAgent: AgentDefinition = {
       if (action.do === "flag" && summary.possibleRepeats.length < 20) summary.possibleRepeats.push({ title: o.title, matched: { kind: action.of.ref.kind, id: action.of.ref.id, title: action.of.title } });
       if (o.decision === "HOLD") summary.needsVerification++;
       // Later ideas of this run are compared with this one too (the same idea twice adds its sources to the first).
-      pool.push({ title: o.title, angle: o.angle, summary: o.summary, channels: data.channels, productIds: data.productIds, ref: { kind: "idea", id: row.id, status: "NEW", claimable: false } });
+      pool.push({ title: data.title, angle: data.angle, summary: data.summary, channels: data.channels, productIds: data.productIds, ref: { kind: "idea", id: row.id, status: "NEW", claimable: false } });
       sourcesOf.set(row.id, data.sources);
       await ctx.log(o.decision === "REJECT" ? "INFO" : "SUCCESS", `${o.decision === "RECOMMEND" ? "Recommend" : o.decision === "HOLD" ? "Hold" : "Reject"}: ${o.title}`, { type: "Opportunity", id: row.id });
     }
@@ -324,7 +325,7 @@ type HistoryIdea = { id: string; title: string; angle: string; summary: string; 
 /** What the save path reads of an idea saved under a title. */
 const SAVED_SELECT = { id: true, dedupeKey: true, title: true, angle: true, summary: true, status: true, channels: true, productIds: true, workflowId: true, sources: true, validUntil: true } as const satisfies Prisma.OpportunitySelect;
 type SavedIdea = Prisma.OpportunityGetPayload<{ select: typeof SAVED_SELECT }>;
-type IdeaData = Omit<Prisma.OpportunityUncheckedCreateInput, "workspaceId" | "brandId" | "dedupeKey"> & { channels: string[]; sources: Source[]; reason: string; productIds?: string[] };
+type IdeaData = Omit<Prisma.OpportunityUncheckedCreateInput, "workspaceId" | "brandId" | "dedupeKey"> & { title: string; summary: string; angle: string; channels: string[]; sources: Source[]; reason: string; productIds?: string[] };
 
 /**
  * Scout's revival (idea-lifecycle.ts header, "Scout" rows): NEEDS_REFRESH, or EXPIRED with the open window written in the
