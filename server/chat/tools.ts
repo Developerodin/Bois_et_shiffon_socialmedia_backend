@@ -10,7 +10,7 @@ import {
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveSources, previousRange, rangeDays, utcToday, zoneToday } from "@/server/data/sources";
-import { ADS_MAX_DAYS, adsCampaigns, adsDays, D, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
+import { ADS_MAX_DAYS, adsCampaigns, adsDays, D, purchaseCount, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
 import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
@@ -105,10 +105,10 @@ const PACING_NOTE: Record<string, string> = {
  * cost per click, each null when its divisor is 0. Never adds across currencies.
  */
 function foldAds(rows: AdsDayRow[]) {
-  const by = new Map<string, { spend: ReturnType<typeof D>; value: ReturnType<typeof D>; purchases: number; impressions: number; clicks: number }>();
+  const by = new Map<string, { spend: ReturnType<typeof D>; value: ReturnType<typeof D>; purchases: ReturnType<typeof D>; impressions: number; clicks: number }>();
   for (const r of rows) {
-    const t = by.get(r.currency) ?? { spend: D(0), value: D(0), purchases: 0, impressions: 0, clicks: 0 };
-    by.set(r.currency, { spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases + r.purchases, impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks });
+    const t = by.get(r.currency) ?? { spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0 };
+    by.set(r.currency, { spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases.plus(r.purchases), impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks });
   }
   return [...by].sort(([a], [b]) => a.localeCompare(b)).map(([currency, t]) => ({
     ...totalsOf(currency, t.spend, t.purchases, t.value),
@@ -600,7 +600,7 @@ export function chatTools(scope: ChatScope) {
           ...(rangeDays(range) <= 31 && {
             days: {
               columns: ["day", "currency", "spend", "impressions", "clicks", "purchases", "roas"],
-              rows: now.map((r) => [r.day, r.currency, r.spend.toFixed(2), r.impressions, r.clicks, r.purchases, roas(r)]),
+              rows: now.map((r) => [r.day, r.currency, r.spend.toFixed(2), r.impressions, r.clicks, purchaseCount(r.purchases), roas(r)]),
             },
           }),
           // The alert text is adAlertText's: campaign names cleaned there. The prompt asks to mention the open ones.

@@ -2207,13 +2207,15 @@ model AdDay {
   spend         Decimal    @db.Decimal(14, 2)
   impressions   Int
   clicks        Int
-  purchases     Int
+  /// fractional for Google (its conversions are a double), whole for Meta
+  purchases     Decimal    @db.Decimal(12, 2)
   purchaseValue Decimal    @db.Decimal(14, 2)
 
   brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
 
   @@unique([brandId, platform, accountId, campaignId, day])
   @@index([brandId, platform, accountId, day])
+  @@index([brandId, platform, day])
 }
 
 enum AdAlertKind {

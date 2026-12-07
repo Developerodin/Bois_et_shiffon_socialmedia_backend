@@ -66,7 +66,7 @@ describe("fetchAdWindow", () => {
     expect(w.stoppedReason).toBeUndefined();
     expect(w).toMatchObject({ currency: "EUR", timeZone: "Europe/Paris" });
     expect(w.days.map((d) => d.day)).toEqual(["2026-11-01", "2026-11-02", "2026-11-03"]);
-    expect(w.days[0].campaigns).toEqual([{ campaignId: "c1", name: "Campaign c1", spend: "12.30", impressions: 1000, clicks: 25, purchases: 3, purchaseValue: "149.90" }]);
+    expect(w.days[0].campaigns).toEqual([{ campaignId: "c1", name: "Campaign c1", spend: "12.30", impressions: 1000, clicks: 25, purchases: "3", purchaseValue: "149.90" }]);
     expect(w.days[1].campaigns[0].spend).toBe("0.5");
     expect(w.days[2].campaigns).toEqual([]);
 
@@ -86,7 +86,7 @@ describe("fetchAdWindow", () => {
   it("falls back to the pixel purchase when omni_purchase is missing", async () => {
     stub([ACCOUNT, page([row("2026-11-01", "c1", { actions: [{ action_type: "offsite_conversion.fb_pixel_purchase", value: "2" }], action_values: [] })])]);
     const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-01");
-    expect(w.days[0].campaigns[0]).toMatchObject({ purchases: 2, purchaseValue: "0" });
+    expect(w.days[0].campaigns[0]).toMatchObject({ purchases: "2", purchaseValue: "0" });
   });
 
   it("splits a long window into 7-day chunks", async () => {

@@ -40,7 +40,7 @@ const params = Promise.resolve({ workspaceId: "w", brandId: "b" });
 const req = (path: string) => new Request(`http://x/api/${path}`);
 
 const camp = (campaignId: string, spend: string, purchases = 0, purchaseValue = "0", name = `Campaign ${campaignId}`): CampaignDay => ({
-  campaignId, name, spend, impressions: 100, clicks: 10, purchases, purchaseValue,
+  campaignId, name, spend, impressions: 100, clicks: 10, purchases: String(purchases), purchaseValue,
 });
 const window = (days: AdWindow["days"], extra: Partial<AdWindow> = {}): AdWindow => ({ days, currency: "EUR", timeZone: "Europe/Paris", ...extra });
 
@@ -188,7 +188,7 @@ describe("ads routes", () => {
   it("adsDays: sums per currency and day, only the given accounts, other brands' rows never", async () => {
     await seedDays();
     const out = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-10-30", to: "2026-11-02" }, ["act_1"]);
-    expect(out.map((r) => ({ ...r, spend: r.spend.toFixed(2), purchaseValue: r.purchaseValue.toFixed(2) }))).toEqual([
+    expect(out.map((r) => ({ ...r, spend: r.spend.toFixed(2), purchases: r.purchases.toNumber(), purchaseValue: r.purchaseValue.toFixed(2) }))).toEqual([
       { currency: "EUR", day: "2026-10-30", spend: "4.00", impressions: 100, clicks: 5, purchases: 0, purchaseValue: "8.00" },
       { currency: "EUR", day: "2026-11-01", spend: "10.00", impressions: 100, clicks: 5, purchases: 2, purchaseValue: "50.00" },
       { currency: "EUR", day: "2026-11-02", spend: "5.50", impressions: 100, clicks: 5, purchases: 1, purchaseValue: "0.00" },
@@ -211,6 +211,26 @@ describe("ads routes", () => {
     expect(live).toMatchObject({ syncedThrough: "2026-11-20", offCount: 1 });
     expect(live.externalIds.sort()).toEqual(["act_1", "act_2"]);
     expect(await liveSources({ workspaceId: ws, brandId: "ad-b" }, "META_ADS")).toEqual({ externalIds: [], syncedThrough: null, offCount: 0 });
+  });
+
+  it("fractional purchases (Google's conversions) sum exactly; a whole count reads back whole", async () => {
+    const base = { workspaceId: ws, brandId: "ad-a", platform: "META" as const, accountId: "act_7", campaignId: "c7", campaignName: "Frac", currency: "EUR", impressions: 1, clicks: 1, purchaseValue: "10.00" };
+    await prisma.adDay.createMany({
+      data: [
+        { ...base, day: new Date("2026-11-01"), spend: "10.00", purchases: "2.50" },
+        { ...base, day: new Date("2026-11-02"), spend: "5.00", purchases: "0.25" },
+        { ...base, campaignId: "c8", day: new Date("2026-11-02"), spend: "1.00", purchases: 3 },
+      ],
+    });
+    expect((await prisma.adDay.findFirstOrThrow({ where: { campaignId: "c8" } })).purchases.toFixed(2)).toBe("3.00");
+    const body = await (await summary(req("ads/summary?from=2026-11-01&to=2026-11-02"), { params })).json();
+    expect(body.totals).toEqual([{ currency: "EUR", spend: "16.00", purchases: 5.75, purchaseValue: "30.00", roas: 1.88, costPerPurchase: "2.78" }]);
+    const list = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json()).campaigns;
+    expect(list.map((c: { campaignId: string; purchases: number }) => [c.campaignId, c.purchases])).toEqual([["c7", 2.75], ["c8", 3]]);
+    const days = await adsDays({ workspaceId: ws, brandId: "ad-a" }, { from: "2026-11-01", to: "2026-11-02" }, ["act_7"]);
+    expect(days.map((r) => r.purchases.toString())).toEqual(["2.5", "3.25"]);
+    const csv = await (await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params })).text();
+    expect(csv).toContain(",2.5,");
   });
 
   it("campaigns: per campaign and currency with the latest name, highest spend first", async () => {

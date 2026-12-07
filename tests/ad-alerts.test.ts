@@ -14,7 +14,7 @@ const ctx = (extra: Partial<AccountContext> = {}): AccountContext => ({
   brandId: "b1", accountId: "act_1", currency: "EUR", day: S, backfillStart: "2026-06-01", rates: null, ...extra,
 });
 const row = (day: string, spend: number, purchases = 0, value = 0, campaignId = "c1", campaignName = `Campaign ${campaignId}`): AlertDayRow => ({
-  campaignId, campaignName, day, spend: d(spend), purchases, purchaseValue: d(value),
+  campaignId, campaignName, day, spend: d(spend), purchases: d(purchases), purchaseValue: d(value),
 });
 /** One row per day from `from` to `to`, all alike. */
 const days = (from: string, to: string, spend: number, purchases = 0, value = 0, campaignId = "c1") => {

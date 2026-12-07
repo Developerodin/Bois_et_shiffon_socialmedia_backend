@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { describe, expect, it } from "vitest";
 import { totalsOf } from "@/server/data/ads-read";
 import { previousRange } from "@/server/data/sources";
-import { parseRange } from "@/shared";
+import { parseRange, purchasesShown } from "@/shared";
 
 describe("parseRange", () => {
   it("takes real YYYY-MM-DD days, from ≤ to, within the cap (both ends counted)", () => {
@@ -21,9 +21,16 @@ describe("parseRange", () => {
 describe("totalsOf", () => {
   const D = (v: string) => new Prisma.Decimal(v);
   it("ROAS to 2 places and cost per purchase; null when spend or purchases are zero", () => {
-    expect(totalsOf("EUR", D("15.5"), 3, D("50"))).toEqual({ currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17" });
-    expect(totalsOf("EUR", D("0"), 2, D("10"))).toMatchObject({ roas: null, costPerPurchase: "0.00" });
-    expect(totalsOf("INR", D("12.30"), 0, D("0"))).toMatchObject({ spend: "12.30", roas: 0, costPerPurchase: null });
+    expect(totalsOf("EUR", D("15.5"), D("3"), D("50"))).toEqual({ currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17" });
+    expect(totalsOf("EUR", D("0"), D("2"), D("10"))).toMatchObject({ roas: null, costPerPurchase: "0.00" });
+    expect(totalsOf("INR", D("12.30"), D("0"), D("0"))).toMatchObject({ spend: "12.30", roas: 0, costPerPurchase: null });
+  });
+  it("fractional purchases (Google) stay a number at 2 places and divide the cost", () => {
+    expect(totalsOf("EUR", D("10"), D("2.50"), D("30"))).toMatchObject({ purchases: 2.5, costPerPurchase: "4.00" });
+    expect(totalsOf("EUR", D("10"), D("0.333"), D("0"))).toMatchObject({ purchases: 0.33 });
+  });
+  it("purchasesShown: whole stays whole, otherwise 1 decimal", () => {
+    expect([3, 2.5, 2.47, 0.04, 0].map(purchasesShown)).toEqual([3, 2.5, 2.5, 0, 0]);
   });
 });
 

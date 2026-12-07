@@ -43,7 +43,7 @@ const d = (v: string) => new Prisma.Decimal(v);
 const range = { from: "2026-11-01", to: "2026-11-30" };
 const ADS = ["adsSummary", "adCampaigns", "adBudgets"] as const;
 const day = (day: string, currency: string, spend: string, extra: Partial<{ impressions: number; clicks: number; purchases: number; purchaseValue: string }> = {}) => ({
-  day, currency, spend: d(spend), impressions: extra.impressions ?? 100, clicks: extra.clicks ?? 10, purchases: extra.purchases ?? 1, purchaseValue: d(extra.purchaseValue ?? "50"),
+  day, currency, spend: d(spend), impressions: extra.impressions ?? 100, clicks: extra.clicks ?? 10, purchases: d(String(extra.purchases ?? 1)), purchaseValue: d(extra.purchaseValue ?? "50"),
 });
 const campaign = (campaignId: string, accountId: string, spend: string, purchases: number, roas: number | null, name = `Campaign ${campaignId}`) => ({
   campaignId, accountId, campaignName: name, currency: "EUR", spend, purchases, purchaseValue: "0", roas, costPerPurchase: null, impressions: 10, clicks: 1,

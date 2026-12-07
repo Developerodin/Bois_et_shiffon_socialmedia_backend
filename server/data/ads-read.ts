@@ -22,15 +22,18 @@ export const ADS_MAX_DAYS = 366;
 
 export const D = (v: Prisma.Decimal | string | number | null | undefined) => new Prisma.Decimal(v ?? 0);
 
+/** A purchases sum as the DTOs carry it: a number, whole when whole, else 2 places (Google's are fractional). */
+export const purchaseCount = (v: Prisma.Decimal) => v.toDecimalPlaces(2).toNumber();
+
 /** ROAS and cost per purchase from sums; null where the divisor is zero. */
-export function totalsOf(currency: string, spend: Prisma.Decimal, purchases: number, purchaseValue: Prisma.Decimal): AdsTotals {
+export function totalsOf(currency: string, spend: Prisma.Decimal, purchases: Prisma.Decimal, purchaseValue: Prisma.Decimal): AdsTotals {
   return {
     currency,
     spend: spend.toFixed(2),
-    purchases,
+    purchases: purchaseCount(purchases),
     purchaseValue: purchaseValue.toFixed(2),
     roas: spend.isZero() ? null : purchaseValue.div(spend).toDecimalPlaces(2).toNumber(),
-    costPerPurchase: purchases === 0 ? null : spend.div(purchases).toFixed(2),
+    costPerPurchase: purchases.isZero() ? null : spend.div(purchases).toFixed(2),
   };
 }
 
@@ -41,7 +44,7 @@ async function totals(scope: Scope, range: DateRange): Promise<AdsTotals[]> {
     _sum: { spend: true, purchases: true, purchaseValue: true },
     orderBy: { currency: "asc" },
   });
-  return groups.map((g) => totalsOf(g.currency, D(g._sum.spend), g._sum.purchases ?? 0, D(g._sum.purchaseValue)));
+  return groups.map((g) => totalsOf(g.currency, D(g._sum.spend), D(g._sum.purchases), D(g._sum.purchaseValue)));
 }
 
 /**
@@ -76,7 +79,7 @@ export async function shopRevenueOverSpend(scope: Scope, range: DateRange, accou
 }
 
 /** One currency's ads sums for one day (adsDays). */
-export type AdsDayRow = { currency: string; day: string; spend: Prisma.Decimal; impressions: number; clicks: number; purchases: number; purchaseValue: Prisma.Decimal };
+export type AdsDayRow = { currency: string; day: string; spend: Prisma.Decimal; impressions: number; clicks: number; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal };
 
 /**
  * The brand's Meta sums per currency and day over the range, for the given ad accounts only (the chat passes the ones
@@ -96,14 +99,14 @@ export async function adsDays(scope: Scope, range: DateRange, accountIds: string
     spend: D(g._sum.spend),
     impressions: g._sum.impressions ?? 0,
     clicks: g._sum.clicks ?? 0,
-    purchases: g._sum.purchases ?? 0,
+    purchases: D(g._sum.purchases),
     purchaseValue: D(g._sum.purchaseValue),
   }));
 }
 
 type CampaignRow = {
   accountId: string; campaignId: string; currency: string; campaignName: string;
-  spend: Prisma.Decimal; purchaseValue: Prisma.Decimal; purchases: bigint; impressions: bigint; clicks: bigint;
+  spend: Prisma.Decimal; purchaseValue: Prisma.Decimal; purchases: Prisma.Decimal; impressions: bigint; clicks: bigint;
 };
 
 /** One row per campaign (and currency) over the range, highest spend first; the name is the latest day's. */
@@ -119,7 +122,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange): Promise<AdsC
     GROUP BY "accountId", "campaignId", "currency"
     ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
   return rows.map((r) => ({
-    ...totalsOf(r.currency, D(r.spend), Number(r.purchases), D(r.purchaseValue)),
+    ...totalsOf(r.currency, D(r.spend), D(r.purchases), D(r.purchaseValue)),
     accountId: r.accountId,
     campaignId: r.campaignId,
     campaignName: r.campaignName,
@@ -162,7 +165,7 @@ export async function adsExportRows(scope: Scope, range: DateRange): Promise<Rec
       spend: r.spend.toNumber(),
       impressions: r.impressions,
       clicks: r.clicks,
-      purchases: r.purchases,
+      purchases: purchaseCount(r.purchases),
       purchaseValue: r.purchaseValue.toNumber(),
       roas: t.roas,
       costPerPurchase: t.costPerPurchase === null ? null : Number(t.costPerPurchase),

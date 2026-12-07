@@ -251,6 +251,7 @@ export type ChooseMetaAdAccountBody = { connectionId: string };
 export type AdsTotals = {
   currency: string;
   spend: string;
+  /** Whole for Meta; Google's conversions are fractional (2 places here). Show it with purchasesShown. */
   purchases: number;
   purchaseValue: string;
   /** purchase value ÷ spend, 2 places; null when nothing was spent */
@@ -258,6 +259,9 @@ export type AdsTotals = {
   /** spend ÷ purchases, 2 places; null with no purchases */
   costPerPurchase: string | null;
 };
+
+/** A purchases figure as people see it: whole when whole, else 1 decimal (2.5, not 2.47). Format the result as usual. */
+export const purchasesShown = (n: number) => Math.round(n * 10) / 10;
 
 /**
  * Shop revenue (net, without VAT) ÷ ad spend over the same days, the spend converted to the shop's currency through

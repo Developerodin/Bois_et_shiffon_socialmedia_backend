@@ -53,7 +53,7 @@ const CONVERSION_KINDS: AdAlertKind[] = ["ROAS_DOWN", "NO_PURCHASES"];
 const READ_BACK_DAYS = CONV_LAG_DAYS + NO_PURCHASE_DAYS - 1 + NO_PURCHASE_LOOKBACK;
 
 /** One campaign's figures for one account day. */
-export type AlertDayRow = { campaignId: string; campaignName: string; day: string; spend: Prisma.Decimal; purchases: number; purchaseValue: Prisma.Decimal };
+export type AlertDayRow = { campaignId: string; campaignName: string; day: string; spend: Prisma.Decimal; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal };
 /** An alert a rule raised on its day, before it is stored. `values` are strings (Decimals as text). */
 export type Candidate = {
   kind: AdAlertKind;
@@ -84,19 +84,19 @@ export type AccountContext = {
 export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { candidates: Candidate[]; noRate: boolean } {
   const dSpend = ctx.day;
   const dConv = addDays(dSpend, -CONV_LAG_DAYS);
-  const byDay = new Map<string, { spend: Prisma.Decimal; purchases: number; value: Prisma.Decimal }>();
+  const byDay = new Map<string, { spend: Prisma.Decimal; purchases: Prisma.Decimal; value: Prisma.Decimal }>();
   for (const r of rows) {
-    const t = byDay.get(r.day) ?? { spend: D(0), purchases: 0, value: D(0) };
-    byDay.set(r.day, { spend: t.spend.plus(r.spend), purchases: t.purchases + r.purchases, value: t.value.plus(r.purchaseValue) });
+    const t = byDay.get(r.day) ?? { spend: D(0), purchases: D(0), value: D(0) };
+    byDay.set(r.day, { spend: t.spend.plus(r.spend), purchases: t.purchases.plus(r.purchases), value: t.value.plus(r.purchaseValue) });
   }
-  const total = (day: string) => byDay.get(day) ?? { spend: D(0), purchases: 0, value: D(0) };
+  const total = (day: string) => byDay.get(day) ?? { spend: D(0), purchases: D(0), value: D(0) };
   // The BASELINE_DAYS days before `day`; a day without rows counts as 0.
   const baseline = (day: string) => {
-    const sum = { spend: D(0), purchases: 0, value: D(0) };
+    const sum = { spend: D(0), purchases: D(0), value: D(0) };
     for (let i = 1; i <= BASELINE_DAYS; i++) {
       const t = total(addDays(day, -i));
       sum.spend = sum.spend.plus(t.spend);
-      sum.purchases += t.purchases;
+      sum.purchases = sum.purchases.plus(t.purchases);
       sum.value = sum.value.plus(t.value);
     }
     return sum;
@@ -139,7 +139,7 @@ export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { can
     if (readFrom(dConv)) {
       const d = total(dConv);
       const b = baseline(dConv);
-      if (d.purchases >= ROAS_MIN_PURCHASES_DAY && b.purchases >= ROAS_MIN_PURCHASES_BASE && d.spend.gte(convFloor.amount) && !b.spend.isZero()) {
+      if (d.purchases.gte(ROAS_MIN_PURCHASES_DAY) && b.purchases.gte(ROAS_MIN_PURCHASES_BASE) && d.spend.gte(convFloor.amount) && !b.spend.isZero()) {
         const roas = d.value.div(d.spend);
         const baseRoas = b.value.div(b.spend);
         // A zero baseline ROAS (purchases reported without values) can't drop: every day would raise one.
@@ -165,11 +165,11 @@ export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { can
     for (const r of rows) byCampaign.set(r.campaignId, [...(byCampaign.get(r.campaignId) ?? []), r]);
     for (const [campaignId, list] of byCampaign) {
       const days = window.map((day) => list.find((r) => r.day === day));
-      if (!days.every((r) => r && r.spend.gt(0) && r.purchases === 0)) continue;
+      if (!days.every((r) => r && r.spend.gt(0) && r.purchases.isZero())) continue;
       const spend = days.reduce((s, r) => s.plus(r!.spend), D(0));
       if (spend.lt(convFloor.amount)) continue;
       // An earlier purchase stands in for a sales objective: awareness and traffic campaigns never buy.
-      if (!list.some((r) => r.day >= lookFrom && r.day < window[0] && r.purchases > 0)) continue;
+      if (!list.some((r) => r.day >= lookFrom && r.day < window[0] && r.purchases.gt(0))) continue;
       out.push({
         ...base,
         kind: "NO_PURCHASES",

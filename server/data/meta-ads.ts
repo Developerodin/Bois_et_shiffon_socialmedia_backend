@@ -63,7 +63,8 @@ export type CampaignDay = {
   spend: string;
   impressions: number;
   clicks: number;
-  purchases: number;
+  /** A decimal string: whole for Meta, fractional for Google (AdDay.purchases is Decimal(12,2)). */
+  purchases: string;
   purchaseValue: string;
 };
 export type AdDayResult = { day: string; campaigns: CampaignDay[] };
@@ -241,7 +242,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
           spend: decimal(r.spend),
           impressions: count(r.impressions),
           clicks: count(r.clicks),
-          purchases: count(purchaseOf(r.actions)),
+          purchases: String(count(purchaseOf(r.actions))),
           purchaseValue: decimal(purchaseOf(r.action_values)),
         });
       }

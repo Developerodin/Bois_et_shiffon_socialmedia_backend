@@ -228,6 +228,18 @@ Owner question 2 answered: decimals kept, so this task goes ahead.
     2 platforms × 200 campaigns × 366 days (146,400 rows). It must use the new `(brandId, platform, day)` index and
     read only the brand's range. Record the timings in the task note.
 
+- **Done (2026-12-07), notes:**
+  - `CampaignDay.purchases` became a decimal string (Meta's client returns its integer as `"3"`), so one write
+    path serves both platforms. `purchaseCount` (ads-read) turns a sum into the DTO number; `purchasesShown`
+    (shared) rounds to 1 decimal for text people read (the digest email now uses it).
+  - main (`8003c27`) with its own client ran its whole DB suite (919 tests) on a database migrated with this task:
+    green. The old code reads the decimal column, so deploy step 1 can run before step 2.
+  - EXPLAIN (ANALYZE, BUFFERS) on 2 brands × 2 platforms × 200 campaigns × 366 days (292,800 rows; 146,400 for
+    the brand read): the Meta summary groupBy and `adsCampaigns` use `AdDay_brandId_platform_day_idx`, 18,200 rows,
+    1,240 buffers, 4 ms and 21 ms. A groupBy with **no** platform filter seq-scans the table (11 ms here, but it
+    grows with every brand): Task 6's both-platform reads must say `platform IN (…)` (then a bitmap scan on the
+    new index, 23 ms for 36,400 rows).
+
 ### Task 1b: Enums, shared kinds, provider adapter, switch
 
 Together, because tsc breaks otherwise: `PROVIDERS` is a `Record<OAuthProvider, …>`, and `DATA_SOURCE_SLUGS` /
@@ -617,8 +629,7 @@ doesn't know:
 
 So:
 1. Apply the migrations to Neon. Adding enum values is harmless while no row uses them.
-   - The Decimal change is safe for the old code only if Task 1a's done-check (main's DB tests on the migrated DB)
-     passed. If it didn't, steps 1 and 2 happen together, with the old server and worker stopped.
+   - The Decimal change is safe for the old code: Task 1a's done-check (main's DB tests on the migrated DB) passed.
 2. Deploy the new server **and** worker on EC2.
 3. Only then set `GOOGLE_ADS_ENABLED=true`, on EC2 first. It stays off on any dev machine pointing at Neon.
 4. Explorer access is granted (2026-12-07). Add the callback URL
