@@ -20,6 +20,7 @@ import { enqueueMissedStoryReads, runStoryRead, STORY_READ_JOB } from "@/server/
 import { ensurePostMetricSources } from "@/server/data/post-metric-sync"; // also registers the POST_METRICS runner
 import "@/server/data/shopify-orders-sync"; // registers the SHOPIFY_ORDERS runner
 import "@/server/data/meta-ads-sync"; // registers the META_ADS sync
+import "@/server/data/google-ads-sync"; // registers the GOOGLE_ADS sync
 import { crmDailySweep } from "@/server/crm/sweep";
 import "@/server/quotes/status-sync"; // registers the SHOPIFY_QUOTES runner (quote status, expiry, reminders)
 import { prisma } from "@/server/db/prisma";

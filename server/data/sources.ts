@@ -8,6 +8,10 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { enqueueJob, type Lease } from "@/server/jobs/queue";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { brandZone } from "@/server/brand-zone";
+import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
+
+/** Kinds behind their own switch: Google Ads only while GOOGLE_ADS_ENABLED is on. The sweep and Sync now skip them. */
+const switchedOffKinds = (): DataSourceKind[] => (googleAdsEnabled() ? [] : ["GOOGLE_ADS"]);
 
 /**
  * Data sources (docs/superpowers/plans/2026-11-23-phase-2-data.md, "Sync rules"). One job type, `data.sync`, fills a
@@ -264,7 +268,7 @@ export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null
  */
 export async function enqueueDailyDataSyncs(now = new Date()) {
   const sources = await prisma.dataSource.findMany({
-    where: { status: { not: "OFF" }, brand: { status: "ACTIVE" } },
+    where: { status: { not: "OFF" }, brand: { status: "ACTIVE" }, kind: { notIn: switchedOffKinds() } },
     select: { id: true, workspaceId: true, brandId: true, kind: true, updatedAt: true, syncedThrough: true, settings: true },
   });
   const day = now.toISOString().slice(0, 10);
@@ -440,6 +444,7 @@ export type SyncNow = { found: boolean; queued: boolean; limited: boolean };
  * delete-then-insert writes make that harmless.
  */
 export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Promise<SyncNow> {
+  if (switchedOffKinds().includes(kind)) return { found: false, queued: false, limited: false };
   const sources = await prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind, status: { not: "OFF" } } });
   let queued = false;
   let limited = false;

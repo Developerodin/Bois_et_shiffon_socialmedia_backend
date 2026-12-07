@@ -104,12 +104,12 @@ export async function currenciesInUse(now = new Date()) {
     use.get(currency)!.add(brandId);
   };
   const sources = await prisma.dataSource.findMany({
-    where: { kind: { in: ["META_ADS", "SHOPIFY_ORDERS"] }, status: { not: "OFF" } },
+    where: { kind: { in: ["META_ADS", "GOOGLE_ADS", "SHOPIFY_ORDERS"] }, status: { not: "OFF" } },
     select: { kind: true, brandId: true, settings: true },
   });
   const since = new Date(now.getTime() - 60 * 86_400_000);
   for (const s of sources) {
-    if (s.kind === "META_ADS") add((s.settings as { currency?: unknown } | null)?.currency, s.brandId);
+    if (s.kind === "META_ADS" || s.kind === "GOOGLE_ADS") add((s.settings as { currency?: unknown } | null)?.currency, s.brandId);
   }
   // Budgets carry their own currency (a budget-only one still needs rates for pacing). A small table: read whole.
   for (const b of await prisma.adBudget.findMany({ distinct: ["brandId", "currency"], select: { brandId: true, currency: true } })) add(b.currency, b.brandId);

@@ -517,6 +517,15 @@ Pure: no prisma import.
   and Sync now re-reads 30. The connection is seeded with a far-future `tokenExpiresAt`, so nothing tries a real
   refresh.
 
+- **Done (2026-12-07), notes:**
+  - `server/data/google-ads-sync.ts` registers GOOGLE_ADS through `adSyncRunner` (30-day re-read, 30-day chunks) and
+    reads with `googleAccess` from Task 4. Switched off, a queued job ends with `stopChain` and no Google call;
+    `enqueueDailyDataSyncs` and `requestSourceSync` skip GOOGLE_ADS (one helper, `switchedOffKinds`, in sources.ts).
+  - `currenciesInUse` (fx.ts) reads GOOGLE_ADS currencies too.
+  - Local stack check (fresh DB on 55432, mock on 4519, worker, GOOGLE_ADS_ENABLED only in a scratch env file):
+    list + choose + 6 backfill windows = 23 mock calls, 180 days / 360 rows; Sync now = 3 calls, no duplicate rows;
+    a quota error = 1 call, rows kept, `rate_limited` shown, no token in the log.
+
 ### Task 6: Reads, export, budgets
 
 - **Files:** `server/data/ads-read.ts`, `server/data/budgets.ts`, the four `ads/*` routes (DTO only),

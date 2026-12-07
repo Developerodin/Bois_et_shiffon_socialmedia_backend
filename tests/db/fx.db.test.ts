@@ -75,6 +75,12 @@ describe("fx.sync", () => {
     expect(await prisma.fxRate.count({ where: { currency: "INR" } })).toBeGreaterThan(5);
   });
 
+  it("a Google Ads account's currency is in use too", async () => {
+    await prisma.dataSource.create({ data: { workspaceId: ws, brandId: "fx-a", kind: "GOOGLE_ADS", externalId: "1234567890", settings: { currency: "GBP", reportsIn: "Europe/London" } } });
+    await run();
+    expect([...new Set(calls.map((c) => c.currency))]).toEqual(["GBP"]);
+  });
+
   it("one currency failing still saves the others", async () => {
     await adSource("fx-a", "act_1", "INR");
     await adSource("fx-b", "act_2", "USD");
