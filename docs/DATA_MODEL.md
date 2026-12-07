@@ -433,6 +433,13 @@ Two migrations, both additive: `20261126140000_notification_ad_alert_kind`, `202
   (nullable, cascades with the alert, indexed) points at its alert, and its dedupeKey is `AD_ALERT:<userId>:<alertId>`.
   Who gets one: active people holding brand.read and ads.read on the brand (role ∪ grant); who still sees it: the same
   keys at read time, brand not archived (visibleNotificationsSql).
+- `AdDay.purchases` is `Decimal(12,2)` (Google's conversions are fractional), and `AdDay` has an index
+  `(brandId, platform, day)`: every ads read names its platforms. Google rows have `platform` GOOGLE and the 10-digit
+  customer id as `accountId`.
+- `GOOGLE_ADS` is both an `IntegrationProvider` and a `DataSourceKind`; the source's `settings.loginCustomerId` is
+  the manager the account is reached through (absent when the login reaches it directly).
+- `AdAlert.platform` (`AdPlatform`, default META): the platform that raised it. Google's OVER_PACE key is
+  `OVER_PACE:<brandId>:GOOGLE:<YYYY-MM>`.
 - `AdAlert`: one row per alert episode on a brand. `kind` (`AdAlertKind`: SPEND_UP, ROAS_DOWN, NO_PURCHASES,
   OVER_PACE), `accountId` ("act_…", null for the brand-wide OVER_PACE), `campaignId` and `campaignName` (NO_PURCHASES),
   `currency`, `firstDay`/`lastDay` (`@db.Date`, the rule's own day), `values Json` (the figures as strings),

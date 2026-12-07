@@ -144,3 +144,17 @@ Names only; never put values in docs or images. Full list of Server groups: `app
 | **migrate** | target `migrate` | `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (migrations use the direct URL). |
 
 `SEED_*`, `SMOKE_BASE_URL`, `*_TEST_TOKEN` are for scripts and tests, not for any deployed role.
+
+## Google Ads (`GOOGLE_ADS_ENABLED`)
+
+- `GOOGLE_ADS_ENABLED=true` turns Google Ads on: the Connections card, the picker routes, the daily sync and Sync
+  now. Off (unset): none of those, no Google call, and stored Google rows and alerts are hidden from every read.
+  Tokens keep refreshing either way.
+- It uses `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`. There is no developer token and no login-customer-id
+  setting: the picker records each account's manager.
+- `GOOGLE_ADS_API_BASE` (optional): `https://googleads.googleapis.com` by default; outside production it may be
+  `http://localhost:<port>` or `http://127.0.0.1:<port>` (`scripts/mock-google-ads.mjs`). Checked at startup.
+- `GOOGLE_ADS_REDIRECT_URI` (optional): default `/api/v1/integrations/google_ads/callback`. Add it to the OAuth
+  client's redirect URIs.
+- **Where it may be on:** only once the new server and worker run against that database (the old code can't read
+  `GOOGLE_ADS` rows). Never on a dev machine pointing at the shared Neon database before EC2 runs the new code.

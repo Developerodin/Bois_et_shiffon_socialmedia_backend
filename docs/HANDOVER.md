@@ -3300,3 +3300,16 @@ Owner's call on 2026-12-07: work locally only, no push or deploy yet. Tell the o
 4. Check Settings → Time & scheduling and the Scout drawer on EC2.
 
 Google Ads is not part of this deploy. It stays on its own `google-ads` branch until reviewed and merged. Its own deploy order: migrate, deploy, then `GOOGLE_ADS_ENABLED=true` on EC2 only.
+
+## Google Ads connection (branch `google-ads`, written 2026-12-07, not merged)
+
+- Plan: `docs/superpowers/plans/2026-12-07-google-ads-connection.md` (each task's Done notes).
+- **Version:** Google Ads API v26 sunsets in November 2027. Moving is the `GOOGLE_ADS_VERSION` constant plus a check
+  against the fixtures in `tests/fixtures/google-ads/`.
+- **Quota:** Explorer, 2,880 operations a day. 3 calls a day per account, 18 per backfill, 1–30 per picker open.
+- **Deploy order:** (1) apply the migrations to Neon (enum values and the decimal change are safe for the old code;
+  `AdAlert.platform` has a default); (2) deploy the new server and worker on EC2; (3) only then set
+  `GOOGLE_ADS_ENABLED=true` there; (4) add `/api/v1/integrations/google_ads/callback` to the OAuth client.
+- **Rollback:** switch off (rows and alerts hide, tokens keep refreshing). Before old code runs against Neon again:
+  set `GOOGLE_ADS` sources OFF, delete pending `data.sync` jobs for them, delete `GOOGLE_ADS` connections, optionally
+  delete `AdAlert` rows with platform GOOGLE. Enum values can't be dropped.

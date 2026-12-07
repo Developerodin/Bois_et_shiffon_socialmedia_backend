@@ -275,3 +275,16 @@ Reference files inspected:
 
 - `_vendor/instagram-agent-skill/skills/ig-viral/SKILL.md` — manual browser research rules
 - `_vendor/instagram-agent-skill/README.md` — Content Publishing API vs ToS
+
+## Google Ads (read-only)
+
+- **Provider** `GOOGLE_ADS`, one connection per Google login (`externalAccountId` = Google `sub`). Scopes `openid`,
+  `email`, `https://www.googleapis.com/auth/adwords`; no `include_granted_scopes`.
+- **Access level** belongs to the Cloud project behind `GOOGLE_CLIENT_ID`: Explorer since 2026-12-07 (2,880
+  operations a day on production accounts). No developer token is sent (ignored since 2026-09-09).
+- **API:** v26 (`GOOGLE_ADS_VERSION`, sunset November 2027). Only two URL shapes are ever built:
+  `customers:listAccessibleCustomers` and `customers/<id>/googleAds:searchStream`. Nothing can mutate.
+- **Quota per account:** 3 calls a day (customer, spend, Purchase conversions over the last 30 days), 18 once for
+  the 180-day backfill, 1–30 per picker open (cached 10 minutes). Roughly 900 accounts fit under Explorer.
+- **Purchases** are conversions in the Purchase category only, so they compare with Meta's; they can be fractional.
+- **Disconnect** doesn't revoke at Google: the grant is shared with the login's other Google connections.

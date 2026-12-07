@@ -462,3 +462,14 @@ custom roles with `publish.execute`) and `content.download` (CSV exports). New s
 Name rule (`server/content/person-name.ts`): the person's trimmed name; else the email's local part only for callers with
 `project.members.manage`; else "A team member". The whole email is never returned. It applies to post owners, the CSV
 Owner column, `content/owners`, decision and attempt `by`, `members` for non-managers and story rights.
+
+## Google Ads (behind `GOOGLE_ADS_ENABLED`; 404 when off; `integrations.manage`)
+
+- `GET /api/v1/workspaces/:w/brands/:b/google-ads/accounts?connectionId=…[&refresh=1]` → `GoogleAdAccountsDto`
+  `{ accounts: { id, name, currency, timeZone, viaManager, testAccount }[] }`. 3 a minute per brand and person.
+  409 reconnect / too many accounts (over 50), 503 not set up, 502 other Google errors.
+- `PUT /api/v1/workspaces/:w/brands/:b/data-sources/google-ads` body `ChooseGoogleAdAccountBody`
+  `{ connectionId, customerId }` (10 digits, from the list) → the source; queues a 180-day backfill.
+- Ads DTO fields added: `AdsSummaryDto.byPlatform` (`{ platform, totals, previous }[]`), `AdsCampaignDto.platform`,
+  the export's last column `Platform` ("Meta Ads" / "Google Ads"; Google ids hyphenated), pacing per platform
+  (`google_later` removed), the digest ads section's `google` block and `hasMeta: false`.
