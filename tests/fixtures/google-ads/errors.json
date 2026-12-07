@@ -1,0 +1,201 @@
+{
+  "auth": {
+    "status": 401,
+    "body": {
+      "error": {
+        "code": 401,
+        "message": "Request had invalid authentication credentials.",
+        "status": "UNAUTHENTICATED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "authenticationError": "OAUTH_TOKEN_INVALID"
+                },
+                "message": "Request had invalid authentication credentials. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-oauth_token_invalid"
+          }
+        ]
+      }
+    }
+  },
+  "permission": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "User does not have permission to access customer.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "authorizationError": "USER_PERMISSION_DENIED"
+                },
+                "message": "User does not have permission to access customer. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-user_permission_denied"
+          }
+        ]
+      }
+    }
+  },
+  "not_enabled": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "The customer account cannot be accessed because it is not yet enabled or has been deactivated.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "authorizationError": "CUSTOMER_NOT_ENABLED"
+                },
+                "message": "The customer account cannot be accessed because it is not yet enabled or has been deactivated. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-customer_not_enabled"
+          }
+        ]
+      }
+    }
+  },
+  "not_approved": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "The Google Cloud project is not approved to access production accounts.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "authorizationError": "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION"
+                },
+                "message": "The Google Cloud project is not approved to access production accounts. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-cloud_project_not_approved_for_production"
+          }
+        ]
+      }
+    }
+  },
+  "quota": {
+    "status": 429,
+    "body": {
+      "error": {
+        "code": 429,
+        "message": "Too many requests. Retry in 600 seconds.",
+        "status": "RESOURCE_EXHAUSTED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "quotaError": "RESOURCE_EXHAUSTED"
+                },
+                "message": "Too many requests. Retry in 600 seconds. (provider text, never shown)",
+                "details": {
+                  "quotaErrorDetails": {
+                    "rateScope": "DEVELOPER",
+                    "rateName": "Number of operations for basic access",
+                    "retryDelay": "86400s"
+                  }
+                }
+              }
+            ],
+            "requestId": "req-resource_exhausted"
+          }
+        ]
+      }
+    }
+  },
+  "query": {
+    "status": 400,
+    "body": {
+      "error": {
+        "code": 400,
+        "message": "Unrecognized field in the query.",
+        "status": "INVALID_ARGUMENT",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "queryError": "UNRECOGNIZED_FIELD"
+                },
+                "message": "Unrecognized field in the query. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-unrecognized_field"
+          }
+        ]
+      }
+    }
+  },
+  "internal": {
+    "status": 500,
+    "body": {
+      "error": {
+        "code": 500,
+        "message": "An internal error has occurred.",
+        "status": "INTERNAL",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "internalError": "INTERNAL_ERROR"
+                },
+                "message": "An internal error has occurred. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-internal_error"
+          }
+        ]
+      }
+    }
+  },
+  "transient": {
+    "status": 503,
+    "body": {
+      "error": {
+        "code": 503,
+        "message": "The request failed due to a transient error.",
+        "status": "UNAVAILABLE",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+            "errors": [
+              {
+                "errorCode": {
+                  "internalError": "TRANSIENT_ERROR"
+                },
+                "message": "The request failed due to a transient error. (provider text, never shown)"
+              }
+            ],
+            "requestId": "req-transient_error"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+[
+  {
+    "results": [
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "name": "Search Brand" },
+        "segments": { "date": "2026-11-01", "conversionActionCategory": "PURCHASE" },
+        "metrics": { "conversions": 2.5, "conversionsValue": 149.905 }
+      },
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333", "name": "Old Display" },
+        "segments": { "date": "2026-11-02", "conversionActionCategory": "PURCHASE" },
+        "metrics": { "conversions": -1, "conversionsValue": -20 }
+      }
+    ],
+    "fieldMask": "campaign.id,campaign.name,segments.date,segments.conversionActionCategory,metrics.conversions,metrics.conversionsValue",
+    "requestId": "req-purchases"
+  }
+]

@@ -1,0 +1,73 @@
+[
+  {
+    "results": [
+      {
+        "customerClient": {
+          "resourceName": "customers/9876543210/customerClients/9876543210",
+          "id": "9876543210",
+          "descriptiveName": "Agency Manager",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": true,
+          "status": "ENABLED",
+          "level": "0",
+          "testAccount": false
+        }
+      },
+      {
+        "customerClient": {
+          "resourceName": "customers/9876543210/customerClients/2223334444",
+          "id": "2223334444",
+          "descriptiveName": "Client Shop UK",
+          "currencyCode": "GBP",
+          "timeZone": "Europe/London",
+          "manager": false,
+          "status": "ENABLED",
+          "level": "1",
+          "testAccount": false
+        }
+      },
+      {
+        "customerClient": {
+          "resourceName": "customers/9876543210/customerClients/3334445555",
+          "id": "3334445555",
+          "descriptiveName": "Closed Client",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": false,
+          "status": "CANCELED",
+          "level": "1",
+          "testAccount": false
+        }
+      },
+      {
+        "customerClient": {
+          "resourceName": "customers/9876543210/customerClients/1234567890",
+          "id": "1234567890",
+          "descriptiveName": "Direct Shop",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": false,
+          "status": "ENABLED",
+          "level": "1",
+          "testAccount": false
+        }
+      },
+      {
+        "customerClient": {
+          "resourceName": "customers/9876543210/customerClients/5550001111",
+          "id": "5550001111",
+          "descriptiveName": "Sub Manager",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": true,
+          "status": "ENABLED",
+          "level": "1",
+          "testAccount": false
+        }
+      }
+    ],
+    "fieldMask": "customerClient.id,customerClient.descriptiveName,customerClient.currencyCode,customerClient.timeZone,customerClient.manager,customerClient.status,customerClient.level,customerClient.testAccount",
+    "requestId": "req-manager"
+  }
+]

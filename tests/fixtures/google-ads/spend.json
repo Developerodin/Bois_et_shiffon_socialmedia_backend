@@ -1,0 +1,23 @@
+[
+  {
+    "results": [
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "name": "Search Brand" },
+        "segments": { "date": "2026-11-01" },
+        "metrics": { "costMicros": "12345000", "impressions": "1000", "clicks": "25" }
+      },
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/222", "id": "222", "name": "Shopping All" },
+        "segments": { "date": "2026-11-01" },
+        "metrics": { "costMicros": "5005000", "impressions": "400", "clicks": "9" }
+      },
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "name": "Search Brand" },
+        "segments": { "date": "2026-11-02" },
+        "metrics": { "costMicros": "15000", "impressions": "3", "clicks": "0" }
+      }
+    ],
+    "fieldMask": "campaign.id,campaign.name,segments.date,metrics.costMicros,metrics.impressions,metrics.clicks",
+    "requestId": "req-spend"
+  }
+]

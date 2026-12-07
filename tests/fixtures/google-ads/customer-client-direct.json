@@ -1,0 +1,21 @@
+[
+  {
+    "results": [
+      {
+        "customerClient": {
+          "resourceName": "customers/1234567890/customerClients/1234567890",
+          "id": "1234567890",
+          "descriptiveName": "Direct Shop",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": false,
+          "status": "ENABLED",
+          "level": "0",
+          "testAccount": false
+        }
+      }
+    ],
+    "fieldMask": "customerClient.id,customerClient.descriptiveName,customerClient.currencyCode,customerClient.timeZone,customerClient.manager,customerClient.status,customerClient.level,customerClient.testAccount",
+    "requestId": "req-direct"
+  }
+]

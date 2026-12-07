@@ -1,0 +1,27 @@
+[
+  {
+    "results": [
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "name": "Search Brand" },
+        "segments": { "date": "2026-11-01" },
+        "metrics": { "costMicros": "12345000", "impressions": "1000", "clicks": "25" }
+      }
+    ],
+    "fieldMask": "campaign.id,campaign.name,segments.date,metrics.costMicros,metrics.impressions,metrics.clicks",
+    "requestId": "req-stream"
+  },
+  {
+    "error": {
+      "code": 500,
+      "message": "Internal error encountered.",
+      "status": "INTERNAL",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
+          "errors": [{ "errorCode": { "internalError": "TRANSIENT_ERROR" }, "message": "The request failed due to a transient error." }],
+          "requestId": "req-stream"
+        }
+      ]
+    }
+  }
+]

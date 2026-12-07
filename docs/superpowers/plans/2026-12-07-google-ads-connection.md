@@ -76,23 +76,37 @@ Verified:
   - `QuotaError.RESOURCE_EXHAUSTED`.
   - `InternalError`: `INTERNAL_ERROR`, `TRANSIENT_ERROR`.
 
-**Unverified.** Task 0 settles each item before code depends on it:
-- U1. `metrics.conversions` is a double, and counts only actions in the "Conversions" column.
-- U2. `segments.conversion_action_category` can be selected with `metrics.conversions` and `conversions_value`
-  FROM `campaign`, but not with `metrics.cost_micros`. So spend and purchases need two queries.
-- U3. `customer.currency_code`, `customer.time_zone`, `customer.status` and `customer.test_account` exist on
-  `customer`. Optional: whether `customer.currency_code` and `customer.time_zone` can ride on the spend query.
-- U4. The searchStream array element is `{ results, fieldMask, requestId }`, int64 values come as JSON strings,
-  and keys are camelCase. An element can carry `error` mid-stream.
-- U5. HTTP status per error class (401 / 403 / 429 / 400 / 5xx). The error detail sits at
-  `error.details[].errors[].errorCode.<group>`.
-- U6. Whether one searchStream counts as **one operation** against the daily cap.
-- U7. A conversion is booked on the click's date, up to the action's conversion window later (default 30 days, up
-  to 90).
-- U8. What the quota error tells us: a retry delay in its details? When the daily cap resets (Pacific midnight?).
-- U9. Whether a Test-level project may call `listAccessibleCustomers` for a login that has only production accounts.
-- U10. Whether a campaign day with zero metrics returns a row or nothing. Meta returns nothing.
-- U11. Whether conversions can come back negative for a day (retractions, adjustments).
+**Settled in Task 0** (2026-12-07, from Google's v26 docs; no live account was available, so nothing here is
+recorded from a real answer, and the fixtures in `tests/fixtures/google-ads/` are built from the docs):
+- U1. **Verified.** `metrics.conversions` and `conversions_value` are DOUBLE and count only actions with
+  `include_in_conversions_metric` true (fields/v26/metrics).
+- U2. **Verified, with a correction.** `segments.conversion_action_category` is selectable with `campaign`,
+  `metrics.conversions`, `conversions_value`, `all_conversions`, and **not** with `cost_micros`, `impressions` or
+  `clicks`: two queries. A segment in WHERE **must also be in SELECT** (only date segments are exempt), so the
+  purchases query selects `segments.conversion_action_category` too (fields/v26/segments, reporting/segmentation).
+- U3. **Verified.** The fields exist on `customer`, and `customer` is an attributed resource of `campaign`, so its
+  fields could ride on the spend query. Kept as its own call anyway: a window with no campaign rows would then carry
+  no currency, zone or status, and an account must be checked even when it spent nothing. 3 calls a run stays.
+- U4. **Partly verified.** A JSON array, camelCase keys (rest/common/search). int64 as JSON strings is **not stated**
+  (examples show `"impressions":"0"`); the client accepts a string or a number. An `error` element mid-stream over
+  REST is **not stated**; the client treats one as `failed`.
+- U5. **Verified.** 401 / 403 / 429 / 400 / 500 / 503 per the canonical code table; the detail is
+  `details[@type=…v26.errors.GoogleAdsFailure].errors[].errorCode.<group>` (best-practices/understand-api-errors).
+  The outer `{ error: { code, message, status, details } }` wrapper is the standard Google REST shape, not shown on
+  that page.
+- U6. **Verified for searchStream:** one request is one operation whatever its batches; rejected requests count too.
+  `listAccessibleCustomers` isn't named; the general rule makes any other request one operation
+  (best-practices/quotas). Explorer: 2,880 a day on production accounts, 15,000 on test accounts.
+- U7. **Unverified** (not stated in the docs). Kept as the working assumption; the 30-day re-read is the owner's
+  choice either way.
+- U8. **Retry delay verified:** `errors[].details.quotaErrorDetails.retryDelay` (QuotaErrorDetails). Daily caps are
+  `RESOURCE_EXHAUSTED`, per-second ones `RESOURCE_TEMPORARILY_EXHAUSTED`; both are `rate_limited`. **When the daily
+  cap resets is not stated.**
+- U9. **Unverified.** `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` = "Test access only" (get-started/common-errors);
+  whether listing fails too isn't stated. The project now has Explorer, so this only matters if access drops.
+- U10. **Verified:** with a segment selected, all-zero rows are left out (reporting/zero-metrics). The client takes a
+  zero row too.
+- U11. **Unverified** (not stated). Negative values are stored as given.
 
 ## Decisions
 
@@ -118,8 +132,7 @@ Verified:
    - A searchStream returns whole or fails, so "write only a window read in full" holds without paging.
 7. **Calls per run: 3** (customer info, spend, purchases).
    - Daily: 3. Backfill: 6 × 3 = 18.
-   - If U3 allows the customer fields on the spend query, it drops to 2 per run (12 per backfill). The status check
-     then reads `customer_client` once a day from the picker cache instead.
+   - U3 would allow the customer fields on the spend query, but they are kept as their own call (see U3).
 8. **One Google account per brand,** like Meta. Choosing another switches the old source `OFF`; its rows stay.
 9. **The version is pinned in one constant** (`GOOGLE_ADS_VERSION = "v26"`).
 10. **Read-only API.** `googleAdsCall` builds only two URL shapes: `…/customers/<id>/googleAds:searchStream` and
@@ -352,8 +365,8 @@ Pure: no prisma import.
     2. **Spend:** `SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
        metrics.clicks FROM campaign WHERE segments.date BETWEEN '<from>' AND '<to>'`.
     3. **Purchases:** `SELECT campaign.id, campaign.name, segments.date, metrics.conversions,
-       metrics.conversions_value FROM campaign WHERE segments.date BETWEEN … AND
-       segments.conversion_action_category = 'PURCHASE'` (U2).
+       metrics.conversions_value, segments.conversion_action_category FROM campaign WHERE segments.date BETWEEN …
+       AND segments.conversion_action_category = 'PURCHASE'` (U2: a WHERE segment must be selected too).
   - Merge on (campaign, date). A purchases-only row gets spend 0. The name comes from either query.
   - `days` lists every day of the window. A day with no rows has no campaigns (U10).
   - **Numbers:**
@@ -656,7 +669,7 @@ So:
 
 - **Quota:**
   - Explorer allows 2,880 operations a day across every brand.
-  - A connected account costs 3 a day (2 if U3 allows folding), 18 once for its backfill, and 1–30 per picker
+  - A connected account costs 3 a day, 18 once for its backfill, and 1–30 per picker
     open (cached 10 min).
   - That holds roughly **900 accounts**, if one searchStream is one operation (U6).
   - Basic (15,000) needs brand verification of the Cloud project, which isn't done yet.

@@ -1,0 +1,20 @@
+[
+  {
+    "results": [
+      {
+        "customer": {
+          "resourceName": "customers/1234567890",
+          "id": "1234567890",
+          "descriptiveName": "Direct Shop",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "status": "ENABLED",
+          "testAccount": false,
+          "manager": false
+        }
+      }
+    ],
+    "fieldMask": "customer.id,customer.descriptiveName,customer.currencyCode,customer.timeZone,customer.status,customer.testAccount,customer.manager",
+    "requestId": "req-customer"
+  }
+]

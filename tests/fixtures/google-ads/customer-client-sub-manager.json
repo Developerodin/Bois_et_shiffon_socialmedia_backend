@@ -1,0 +1,34 @@
+[
+  {
+    "results": [
+      {
+        "customerClient": {
+          "resourceName": "customers/5550001111/customerClients/5550001111",
+          "id": "5550001111",
+          "descriptiveName": "Sub Manager",
+          "currencyCode": "EUR",
+          "timeZone": "Europe/Paris",
+          "manager": true,
+          "status": "ENABLED",
+          "level": "0",
+          "testAccount": false
+        }
+      },
+      {
+        "customerClient": {
+          "resourceName": "customers/5550001111/customerClients/6667778888",
+          "id": "6667778888",
+          "descriptiveName": "Test Client",
+          "currencyCode": "USD",
+          "timeZone": "America/New_York",
+          "manager": false,
+          "status": "ENABLED",
+          "level": "1",
+          "testAccount": true
+        }
+      }
+    ],
+    "fieldMask": "customerClient.id,customerClient.descriptiveName,customerClient.currencyCode,customerClient.timeZone,customerClient.manager,customerClient.status,customerClient.level,customerClient.testAccount",
+    "requestId": "req-sub"
+  }
+]
