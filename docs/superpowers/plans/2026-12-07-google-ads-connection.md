@@ -637,6 +637,30 @@ Pure: no prisma import.
   per-platform rows and never a cross-currency sum; with Google stalled, Meta's last synced day is in the range;
   `adBudgets` returns Google pacing `ok`.
 
+- **Done (2026-12-07), notes:**
+  - Digest: `adsSynced` reads both ad kinds in one query; the ads section keeps `data` as Meta's block and adds
+    `google` (absent with no Google source, null until it synced), each from `adsSummary().byPlatform`. The email says
+    "Ads:" as before when there is no Google block, else "Meta Ads:" and "Google Ads:" lines. Known gap: a brand with
+    Google only shows "Meta Ads: no data yet".
+  - Chat: `liveAds` once per message. `LiveSources.errorOkAt` (set only while a live source is in ERROR) lets the chat
+    leave a platform out after 3 days with a `leftOut` note. The default range ends at the latest per-platform synced
+    day; `adsDays` and `adsCampaigns(scope, range, live)` clip each platform to its own. `adsSummary` keeps the
+    per-currency `totals` (platforms added within a currency) and adds `byPlatform` when two platforms are live;
+    `syncedThrough` is now per platform. Days and campaign rows gain `platform`. `adBudgets` passes every platform's
+    live sources; `revenuePerAdSpend` uses the non-stalled platforms.
+  - The web digest view does not render `google` yet: Task 9a/9b.
+
+## Resume here (2026-12-07, builder stopped on the coordinator's usage limit)
+
+- Tasks 0–8 are done and committed (server `google-ads`, web `google-ads`). Nothing is half-finished.
+- **Next: Task 9a** (web Connections card, Google picker, per-platform `SyncedAt`, footnote, Platform column), then
+  9b (per-platform totals and budgets, drop `google_later` from `PacingDto` and the web, `git grep google_later`
+  empty in both repos; chat test fixtures still mention it nowhere), then 10 (docs).
+- Also for 9a/9b: `components/digest/digest-view.tsx` should render the ads section's `google` block (Meta Ads /
+  Google Ads), and the Ads tab can use `AdsSummaryDto.byPlatform` and `AdsCampaignDto.platform`.
+- The final local stack check (mock Google, fresh DB on 55432, web on a non-3100 port) has not been run yet.
+- Test DB used: `gads_t6` on 55432 (drop it when done).
+
 ### Task 9a: Web: connect, choose, show Google (worktree `backups/sma-google-ads/web`)
 
 - **Files:**
