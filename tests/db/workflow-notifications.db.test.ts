@@ -209,7 +209,9 @@ describe("two Creator rounds ending apart (R10: a failed notice only from the Cr
       await prisma.agentRun.update({ where: { id: b.id }, data: { status: "SUCCEEDED" } });
       await prisma.contentItem.updateMany({ where: { workflowId: wf.id, status: "BRIEF_READY" }, data: { status: "DRAFT_REVIEW" } });
       await notifyWorkflowSettled(scope(), wf.id);
-      // No Quality run yet: the drafts wait for it (needs attention). Failed only when the newest Creator run failed.
+      // An artificial middle state: a real chained Creator queues Quality first, so "attention" here comes only from edge
+      // paths (nothing saved, or the Quality start failed). It isolates the classification: failed only when the newest
+      // Creator run failed.
       expect(await events()).toEqual(aFirst ? ["attention"] : ["failed"]);
 
       await run(wf.id, "quality");
