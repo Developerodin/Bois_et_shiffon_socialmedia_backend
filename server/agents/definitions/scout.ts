@@ -172,8 +172,8 @@ export const scoutAgent: AgentDefinition = {
      * Found again under the same title, guarded by the status read (a person may change it meanwhile):
      * - NEW: refreshed, when this run may rewrite it (a workflow takes a NEW idea only when no other workflow has it;
      *   a plain run, the daily one, never rewrites a workflow's idea, which a person may be reviewing);
-     * - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (audited as the lifecycle's moves are);
-     * - EXPIRED with a window that is open again: back to NEW with it (owner decision; audited, as NEEDS_REFRESH);
+     * - NEEDS_REFRESH: the evidence is re-checked, so back to NEW (reviveIdea: a system move, audited);
+     * - EXPIRED with a window that is open again: back to NEW with it (owner decision; reviveIdea, as NEEDS_REFRESH);
      * - SHORTLISTED, SNOOZED, PLANNED, EXPIRED otherwise: evidenceAt only;
      * - DISMISSED: untouched.
      * The timing is Scout's new one (timingUpdate: an UNKNOWN answer, or a vaguer one for an idea past its window, keeps it).
@@ -326,13 +326,18 @@ const SAVED_SELECT = { id: true, dedupeKey: true, title: true, angle: true, summ
 type SavedIdea = Prisma.OpportunityGetPayload<{ select: typeof SAVED_SELECT }>;
 type IdeaData = Omit<Prisma.OpportunityUncheckedCreateInput, "workspaceId" | "brandId" | "dedupeKey"> & { channels: string[]; sources: Source[]; reason: string; productIds?: string[] };
 
-/** NEEDS_REFRESH, or EXPIRED with an open window, found again: back to NEW with fresh evidence, guarded and audited in one transaction (as idea-lifecycle.ts moves). */
+/**
+ * Scout's revival (idea-lifecycle.ts header, "Scout" rows): NEEDS_REFRESH, or EXPIRED with the open window written in the
+ * same update, found again: back to NEW with fresh evidence. A system move, as the sweep's: guarded by the status read,
+ * no actor, statusAt/statusByUserId left as the last person's decision, one AuditEvent (actorUserId null, metadata
+ * { from, to, why, scout: true, at }) in the same transaction. Not a person's action, so IDEA_ACTION_FROM doesn't list it.
+ */
 async function reviveIdea(guard: { id: string; workspaceId: string; brandId: string; status: OpportunityStatus }, data: Prisma.OpportunityUpdateManyMutationInput, now: Date) {
   return prisma.$transaction(async (tx) => {
-    const { count } = await tx.opportunity.updateMany({ where: guard, data: { ...data, status: "NEW", statusAt: now, statusByUserId: null, evidenceAt: now } });
+    const { count } = await tx.opportunity.updateMany({ where: guard, data: { ...data, status: "NEW", evidenceAt: now } });
     if (count) {
       await tx.auditEvent.create({
-        data: { workspaceId: guard.workspaceId, brandId: guard.brandId, actorUserId: null, action: "opportunity.new", entityType: "Opportunity", entityId: guard.id, metadata: { from: guard.status, to: "NEW", reason: guard.status === "EXPIRED" ? "found again by Scout with an open window" : "found again by Scout" } },
+        data: { workspaceId: guard.workspaceId, brandId: guard.brandId, actorUserId: null, action: "opportunity.new", entityType: "Opportunity", entityId: guard.id, metadata: { from: guard.status, to: "NEW", why: guard.status === "EXPIRED" ? "found again by Scout with an open window" : "found again by Scout", scout: true, at: now.toISOString() } },
       });
     }
     return count > 0;
