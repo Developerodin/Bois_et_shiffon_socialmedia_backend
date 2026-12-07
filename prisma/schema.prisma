@@ -752,6 +752,7 @@ enum IntegrationProvider {
   SHOPIFY // Admin API custom-app token, not OAuth: connected from its own form (server/catalog/shopify.ts)
   META_ADS // Meta ad accounts (ads_read only), its own login apart from META: one connection per ad account
   YOUTUBE // a YouTube channel (Google login, upload + read scopes only): one connection per channel
+  GOOGLE_ADS // a Google login with the adwords scope: one connection per login; the ad account is chosen on the DataSource
 }
 
 enum ConnectionStatus {
@@ -1822,6 +1823,8 @@ enum DataSourceKind {
   META_ADS
   /// quote status, expiry and payment reminders (server/quotes/status-sync.ts); no connection, externalId ""
   SHOPIFY_QUOTES
+  /// a Google Ads account: externalId the 10-digit customer id, settings.loginCustomerId its manager's
+  GOOGLE_ADS
 }
 
 enum DataSourceStatus {

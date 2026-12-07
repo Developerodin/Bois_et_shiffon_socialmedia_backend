@@ -2,7 +2,7 @@ import type { PermissionKey } from "./permissions";
 import type { BrandZoneDto } from "./brand-zone";
 
 /** Outside sources of daily numbers (prisma DataSourceKind). */
-export const DATA_SOURCE_KINDS = ["SEARCH_CONSOLE", "POST_METRICS", "SHOPIFY_ORDERS", "META_ADS", "SHOPIFY_QUOTES"] as const;
+export const DATA_SOURCE_KINDS = ["SEARCH_CONSOLE", "POST_METRICS", "SHOPIFY_ORDERS", "META_ADS", "SHOPIFY_QUOTES", "GOOGLE_ADS"] as const;
 export type DataSourceKind = (typeof DATA_SOURCE_KINDS)[number];
 export type DataSourceStatus = "ACTIVE" | "ERROR" | "OFF";
 
@@ -13,6 +13,7 @@ export const DATA_SOURCE_SLUGS = {
   SHOPIFY_ORDERS: "shopify-orders",
   META_ADS: "meta-ads",
   SHOPIFY_QUOTES: "shopify-quotes",
+  GOOGLE_ADS: "google-ads",
 } as const satisfies Record<DataSourceKind, string>;
 export type DataSourceSlug = (typeof DATA_SOURCE_SLUGS)[DataSourceKind];
 
@@ -24,7 +25,13 @@ export const READ_KEY = {
   META_ADS: "ads.read",
   /** Quote status, expiry and payment reminders: the quotes carry customer contact details */
   SHOPIFY_QUOTES: "crm.manage",
+  GOOGLE_ADS: "ads.read",
 } as const satisfies Record<DataSourceKind, PermissionKey>;
+
+/** The kinds that fill AdDay, and the platform each writes as (AdDay.platform). */
+export const AD_SOURCE_KINDS = ["META_ADS", "GOOGLE_ADS"] as const;
+export type AdSourceKind = (typeof AD_SOURCE_KINDS)[number];
+export const AD_PLATFORM_OF = { META_ADS: "META", GOOGLE_ADS: "GOOGLE" } as const satisfies Record<AdSourceKind, AdBudgetPlatform>;
 
 /** Why the last sync didn't fully succeed, as a kind the apps word themselves. */
 export type DataSyncReason = "reconnect" | "permission" | "partial" | "failed" | "rate_limited";

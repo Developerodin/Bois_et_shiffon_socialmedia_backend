@@ -9,6 +9,7 @@
  */
 import { enqueueDailySweep, runDueJobs } from "@/server/jobs/runner";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
+import { googleAdsApi } from "@/server/integrations/google-ads-api";
 import { assertProductionEnv } from "@/server/production-env";
 
 const SWEEP_HOUR_UTC = 5; // the old cron's 05:00
@@ -84,6 +85,7 @@ export async function runWorker({ intervalMs, signal, concurrency = 4, dailySwee
 if (process.env.VITEST === undefined) {
   assertProductionEnv(); // the same checks the api runs at startup: email links from jobs need an https AUTH_URL
   pinterestApi(); // a bad PINTEREST_API_BASE stops the worker here, before any Pin goes out
+  googleAdsApi(); // likewise GOOGLE_ADS_API_BASE, before any ad sync
   const ac = new AbortController();
   const stop = (name: string) => () => {
     console.log(`[worker] ${name}: finishing the jobs in flight, then exiting`);

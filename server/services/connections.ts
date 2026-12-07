@@ -7,6 +7,7 @@ import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { PROVIDERS, ProviderError, providerConfig, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { postedCount, storyTargetOf } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
@@ -44,7 +45,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
   const expiresAt = conn.tokenExpiresAt?.getTime();
   // Google access tokens live an hour: refresh just before, not 3 days ahead (that would refresh on every call). A
   // YouTube token is only read to upload, which can take minutes: 30 minutes ahead, so an upload never outlives it.
-  const ahead = conn.provider === "YOUTUBE" ? 30 * 60_000 : conn.provider === "GOOGLE" || conn.provider === "GOOGLE_BUSINESS" ? 5 * 60_000 : REFRESH_AHEAD_MS;
+  const ahead = conn.provider === "YOUTUBE" ? 30 * 60_000 : conn.provider === "GOOGLE" || conn.provider === "GOOGLE_BUSINESS" || conn.provider === "GOOGLE_ADS" ? 5 * 60_000 : REFRESH_AHEAD_MS;
   // Shopify Admin tokens don't expire and have no refresh.
   if (conn.provider === "SHOPIFY" || (!opts.force && (!expiresAt || expiresAt - Date.now() > ahead))) return creds.accessToken;
   const adapter = PROVIDERS[conn.provider];
@@ -105,10 +106,14 @@ export async function refreshExpiringTokens() {
   }
 }
 
+/** A provider behind its own switch: Google Ads only while GOOGLE_ADS_ENABLED is on (keys alone aren't enough). */
+const switchedOff = (p: OAuthProvider) => p === "GOOGLE_ADS" && !googleAdsEnabled();
+const OFF_MESSAGE = "Google Ads isn't switched on on this server.";
+
 /** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token"). */
 export function listProviders() {
   return [
-    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null, kind: "oauth" as const })),
+    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p), kind: "oauth" as const })),
     // askCart: how this deployment can read a store through AskCart: "per-brand" (each brand connects its own store),
     // "single-store" (INTERIM: one store, one brand per deployment) or null (not set up). mcp: Shopify MCP can connect
     // (a public https agent profile URL is set; server/shopify/catalog-mcp.ts).
@@ -144,6 +149,7 @@ export async function startConnect(input: {
   /** "mobile": the callback sends the code back to the app instead of connecting (see the callback route). */
   client?: "web" | "mobile";
 }) {
+  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE);
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`);
   return PROVIDERS[input.provider].authorizeUrl({
@@ -215,6 +221,8 @@ export async function completeConnect(input: {
   if (claimed.replay) return claimed.replay;
   const { st } = claimed;
 
+  // Switched off since the connect started: save nothing (the state is used up either way).
+  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE);
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
   const accounts = await PROVIDERS[input.provider].exchange({ code: input.code, ...cfg });

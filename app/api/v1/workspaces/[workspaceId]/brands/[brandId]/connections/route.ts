@@ -9,7 +9,7 @@ import { listConnections, listProviders, toConnectionDto } from "@/server/servic
  * customers (inbox.read), publish (they pick the account) or manage the accounts; not a client reviewer.
  * Meta Ads and Shopify rows (ad account names, shop domains) only for integrations.manage: nobody else acts on them.
  */
-const MANAGE_ONLY = new Set<string>(["META_ADS", "SHOPIFY"]);
+const MANAGE_ONLY = new Set<string>(["META_ADS", "GOOGLE_ADS", "SHOPIFY"]);
 
 export async function GET(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {

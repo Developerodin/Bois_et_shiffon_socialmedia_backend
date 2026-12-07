@@ -1,5 +1,6 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
+import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
@@ -119,6 +120,48 @@ const youtube: Adapter = {
     // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
     if (!channels.length) throw new ProviderError("This Google account has no YouTube channel. Create one on youtube.com, then connect again.");
     return channels.map((c) => ({ ...tok, externalAccountId: c.id, displayName: c.snippet?.title || c.id }));
+  },
+  refresh: googleRefresh,
+};
+
+const ADWORDS = "https://www.googleapis.com/auth/adwords";
+/** Shown when the Cloud project can't read production accounts (Test access only). Fixed text, never Google's. */
+export const GOOGLE_ADS_NOT_SET_UP = "Google Ads isn't fully set up on this server yet. Ask your administrator.";
+
+/**
+ * Google Ads: one connection per Google login (`sub`, shown by its email); the brand's ad account is chosen
+ * afterwards in the picker (server/integrations/google-ads.ts) and lives on the DataSource, with its manager id.
+ * Google's client and refresh, like YouTube: no include_granted_scopes, so this token never carries the Analytics or
+ * Business Profile scopes. The login must reach at least one Google Ads account, checked through the read-only client
+ * (server/data/google-ads.ts) so Google's text never reaches a person. GOOGLE_ADS_ENABLED gates connect in
+ * services/connections.ts, never here: refresh must keep working while the feature is off.
+ */
+const googleAds: Adapter = {
+  label: "Google Ads",
+  envId: "GOOGLE_CLIENT_ID",
+  envSecret: "GOOGLE_CLIENT_SECRET",
+  scopes: ["openid", "email", ADWORDS],
+  authorizeUrl: (p) => youtube.authorizeUrl(p),
+  async exchange(p) {
+    const tok = await googleToken(p);
+    if (!tok.scopes.includes(ADWORDS)) {
+      throw new ProviderError("Google didn't grant Google Ads access. Connect again and allow access to your Google Ads accounts.");
+    }
+    const me = await call<{ sub: string; email: string }>("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { authorization: `Bearer ${tok.credentials.accessToken}` },
+    });
+    // A fresh token: nothing to renew (a second 401 is "failed").
+    const token = async () => tok.credentials.accessToken;
+    let accounts: string[];
+    try {
+      accounts = await listAccessibleCustomers({ current: token, renew: token });
+    } catch (e) {
+      if (!(e instanceof GoogleAdsStop)) throw e;
+      // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
+      throw new ProviderError(e.flags.projectNotApproved ? GOOGLE_ADS_NOT_SET_UP : "Google didn't answer. Try again in a minute.");
+    }
+    if (!accounts.length) throw new ProviderError("This Google login has no Google Ads accounts.");
+    return [{ ...tok, externalAccountId: me.sub, displayName: me.email }];
   },
   refresh: googleRefresh,
 };
@@ -441,6 +484,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
   },
   META_ADS: metaAds,
   YOUTUBE: youtube,
+  GOOGLE_ADS: googleAds,
 };
 
 /** URL slug ↔ enum. Callback paths match the *_REDIRECT_URI values in .env. */
@@ -454,6 +498,7 @@ export const PROVIDER_SLUGS: Record<string, OAuthProvider> = {
   pinterest: "PINTEREST",
   meta_ads: "META_ADS",
   youtube: "YOUTUBE",
+  google_ads: "GOOGLE_ADS",
 };
 export const providerSlug = (p: IntegrationProvider) => p.toLowerCase();
 

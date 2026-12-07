@@ -51,7 +51,8 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       const k = kept.length ? `; ${kept.length} kept the system user token` : "";
       return back({ connected: `${PROVIDERS.META_ADS.label} (${n} account${n === 1 ? "" : "s"}${k})` });
     }
-    return back({ connected: connections.map((c) => c.displayName).join(", ") });
+    const names = connections.map((c) => c.displayName).join(", ");
+    return back({ connected: provider === "GOOGLE_ADS" ? `${PROVIDERS.GOOGLE_ADS.label} (${names})` : names });
   } catch (error) {
     if (error instanceof ConnectionError) return back({ connectError: error.message });
     if (error instanceof ProviderError) {

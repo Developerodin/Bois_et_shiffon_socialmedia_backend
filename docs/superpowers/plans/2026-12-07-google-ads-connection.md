@@ -306,6 +306,14 @@ Together, because tsc breaks otherwise: `PROVIDERS` is a `Record<OAuthProvider, 
 - **Done-check:** tsc, unit and DB tests green. With the switch unset, `listProviders()` equals today's output plus
   one `configured: false` row.
 
+- **Done (2026-12-07), notes:**
+  - `server/data/google-ads.ts` ships with this task holding the whole call layer of Task 3: `googleAdsCall`
+    (id checks, the two URL shapes, headers, renew on 401, retries, `classify`), `GoogleAdsStop` and
+    `listAccessibleCustomers`. Task 3 adds the window, the account list and their tests.
+  - At connect the token is fresh, so the exchange's `renew` hands back the same token: a second 401 is "Google
+    didn't answer", not a reconnect.
+  - `listProviders()` with the switch unset: today's rows plus `{ GOOGLE_ADS, "Google Ads", configured: false }`.
+
 ### Task 2: Shared ad-sync plumbing (Meta only, no behaviour change)
 
 - **Files:**
