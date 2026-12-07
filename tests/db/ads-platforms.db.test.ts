@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { adsCampaigns, adsDays, adsExportRows, adsSummary, EXPORT_COLUMNS, shopRevenueOverSpend } from "@/server/data/ads-read";
 import { listBudgets } from "@/server/data/budgets";
@@ -35,7 +35,11 @@ beforeAll(async () => {
     await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: id, websiteUrl: `https://${id}.test`, timeZone: "UTC" } });
   }
 });
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 beforeEach(async () => {
+  vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
   await prisma.adBudget.deleteMany({});
   await prisma.adDay.deleteMany({});
   await prisma.dataSource.deleteMany({});
@@ -78,7 +82,7 @@ describe("ads reads over both platforms", () => {
     ]);
     expect(EXPORT_COLUMNS.map((c) => c.key)).toEqual(["day", "account", "campaign", "currency", "spend", "impressions", "clicks", "purchases", "purchaseValue", "roas", "costPerPurchase", "platform"]);
     const rows = await adsExportRows(scope(), { from: "2026-11-01", to: "2026-11-01" });
-    expect(rows.map((r) => [r.account, r.platform])).toEqual([[GOOGLE_ID, "Google Ads"], ["act_1", "Meta Ads"]]);
+    expect(rows.map((r) => [r.account, r.platform])).toEqual([["123-456-7890", "Google Ads"], ["act_1", "Meta Ads"]]);
   });
 
   it("adsDays: each platform clipped to its own synced day, so a stalled Google source doesn't cut Meta's days", async () => {
@@ -141,6 +145,27 @@ describe("ads reads over both platforms", () => {
         currency: "EUR", netSales: "600", discounts: "0", shipping: "0", taxes: "0", taxesIncluded: false, total: "600", refunded: "0", shopifyUpdatedAt: new Date("2026-10-03T10:00:00Z") },
     });
     expect(await shopRevenueOverSpend(scope(), { from: "2026-10-01", to: "2026-10-10" })).toMatchObject({ ratio: 3, currency: "EUR" });
+  });
+});
+
+describe("Google Ads switched off", () => {
+  it("hides the stored Google rows everywhere people read them; Meta's stay", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+    await source("META_ADS", "act_1", "2026-11-02");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-02", "GBP");
+    await day("META", "2026-11-01", "10.00");
+    await day("GOOGLE", "2026-11-01", "20.00");
+    const range = { from: "2026-11-01", to: "2026-11-02" };
+    const sum = await adsSummary(scope(), range);
+    expect(sum.totals.map((t) => t.spend)).toEqual(["10.00"]);
+    expect(sum.byPlatform.map((b) => b.platform)).toEqual(["META"]);
+    expect((await adsCampaigns(scope(), range)).map((c) => c.platform)).toEqual(["META"]);
+    expect((await adsExportRows(scope(), range)).map((r) => r.platform)).toEqual(["Meta Ads"]);
+    const live = await liveAds(scope());
+    expect(live.GOOGLE).toEqual({ externalIds: [], syncedThrough: null, offCount: 0 });
+    expect((await adsDays(scope(), range, live)).map((r) => r.platform)).toEqual(["META"]);
+    await prisma.dataSource.deleteMany({ where: { kind: "META_ADS" } });
+    expect((await listBudgets(scope(), MONTH)).defaultCurrency).toBe("EUR"); // not the hidden Google account's GBP
   });
 });
 

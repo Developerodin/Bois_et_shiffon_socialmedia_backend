@@ -42,7 +42,7 @@ function sectionLines(s: DigestSection): string[] {
     case "ads":
       return [
         // Without a Google Ads account (and on digests built before it) the one block reads "Ads" as before.
-        ...(s.google === undefined ? [adsLine("Ads", s.data)] : [adsLine("Meta Ads", s.data), adsLine("Google Ads", s.google)]),
+        ...(s.google === undefined ? [adsLine("Ads", s.data)] : [...(s.hasMeta === false ? [] : [adsLine("Meta Ads", s.data)]), adsLine("Google Ads", s.google)]),
         // One line each: adAlertText cleaned the text (no line breaks, control or bidi characters) when it was built.
         ...(s.alerts ?? []).map((a) => `  - alert: ${a.text}`),
         ...(s.moreAlerts ? [`  - ${n(s.moreAlerts)} more alerts in the app`] : []),

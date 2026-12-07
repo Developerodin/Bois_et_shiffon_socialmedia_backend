@@ -342,6 +342,10 @@ export type SeoAlertView = {
 /** GET search/declines: the open decline alerts, newest first, at most 50. analytics.read. */
 export type SeoDeclinesDto = { alerts: SeoAlertView[] };
 
+/** An ad account id as its platform shows it: Google's customer id hyphenated (123-456-7890), Meta's as it is. */
+export const adAccountShown = (platform: AdBudgetPlatform, id: string) =>
+  platform === "GOOGLE" && /^\d{10}$/.test(id) ? `${id.slice(0, 3)}-${id.slice(3, 6)}-${id.slice(6)}` : id;
+
 /** The ad platforms (prisma AdPlatform): what AdDay rows, budgets and alerts are kept per. */
 export const AD_BUDGET_PLATFORMS = ["META", "GOOGLE"] as const;
 export type AdBudgetPlatform = (typeof AD_BUDGET_PLATFORMS)[number];

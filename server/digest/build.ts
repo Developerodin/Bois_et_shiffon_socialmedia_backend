@@ -11,7 +11,7 @@ import { adsSummary } from "@/server/data/ads-read";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { salesSummary } from "@/server/data/sales-read";
 import { searchSummary } from "@/server/data/search-read";
-import { addDays, brandTimeZone, zoneToday } from "@/server/data/sources";
+import { addDays, brandTimeZone, shownAdKinds, zoneToday } from "@/server/data/sources";
 import { handlesCustomers, memberAccess, taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { openTaskSql } from "@/server/tasks/sql";
 
@@ -124,7 +124,7 @@ async function salesSection(scope: Scope, week: DateRange): Promise<DigestSectio
  */
 async function adsSynced(scope: Scope) {
   const sources = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...AD_SOURCE_KINDS] }, status: { not: "OFF" } },
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: shownAdKinds() }, status: { not: "OFF" } },
     select: { kind: true, syncedThrough: true, lastResult: true },
   });
   const platformOf = (kind: string) => AD_PLATFORM_OF[kind as (typeof AD_SOURCE_KINDS)[number]];
@@ -160,7 +160,7 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
     kind: "ads",
     key: "ads.read",
     data: block("META"),
-    ...(sources.has.has("GOOGLE") ? { google: block("GOOGLE") } : {}),
+    ...(sources.has.has("GOOGLE") ? { google: block("GOOGLE"), ...(!sources.has.has("META") && { hasMeta: false as const }) } : {}),
     ...extra,
   };
 }

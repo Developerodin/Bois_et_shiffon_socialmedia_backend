@@ -1,13 +1,13 @@
 import { Prisma, type AdPlatform, type DataSource } from "@prisma/client";
 import { z } from "zod";
-import { AD_PLATFORM_OF, AD_SOURCE_KINDS, type AdAlertKind, type PacingDto } from "@/shared";
+import { AD_PLATFORM_OF, AD_SOURCE_KINDS, adAccountShown, type AdAlertKind, type PacingDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { D } from "@/server/data/ads-read";
 import { currentMonth, listBudgets } from "@/server/data/budgets";
 import { rateTable, type Converted } from "@/server/data/fx";
 import type { AdSettings } from "@/server/data/ad-sync";
-import { addDays, dayDate, dayOf, utcToday, type SyncOutcome } from "@/server/data/sources";
+import { addDays, dayDate, dayOf, shownAdPlatforms, utcToday, type SyncOutcome } from "@/server/data/sources";
 import { adAlertRecipients, notifyAdAlert } from "@/server/notifications/ads";
 import { recordEpisode } from "@/server/alerts/episode";
 import { cleanTitle } from "@/server/text";
@@ -214,8 +214,6 @@ export function evaluatePacing(pacing: PacingDto | undefined, brandId: string): 
 
 /** `platform`: META when left out (every alert from before Google Ads is Meta's). */
 type AlertFields = { kind: AdAlertKind; platform?: AdPlatform; accountId: string | null; campaignName: string | null; currency: string; values: unknown };
-/** A Google customer id as Google Ads shows it: 123-456-7890. Meta's ids as they are. */
-const accountShown = (platform: AdPlatform, id: string) => (platform === "GOOGLE" && /^\d{10}$/.test(id) ? `${id.slice(0, 3)}-${id.slice(3, 6)}-${id.slice(6)}` : id);
 const monthName = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleString("en", { month: "long", timeZone: "UTC" });
 const percent = (v: number) => Math.round(v * 100);
 
@@ -228,7 +226,7 @@ export function adAlertText(a: AlertFields): string {
   const v = (a.values ?? {}) as Record<string, string>;
   const platform = a.platform ?? "META";
   const google = platform === "GOOGLE";
-  const account = cleanTitle(accountShown(platform, a.accountId ?? ""));
+  const account = cleanTitle(adAccountShown(platform, a.accountId ?? ""));
   const currency = cleanTitle(a.currency);
   switch (a.kind) {
     case "SPEND_UP":
@@ -280,7 +278,7 @@ export function alertView(a: AlertRow, today = utcToday()): AdAlertView {
 }
 
 /**
- * The brand's alerts, newest episode first, at most `limit`, and how many more. `createdFrom/createdBefore`: raised in
+ * The brand's alerts of the shown platforms, newest episode first, at most `limit`, and how many more. `createdFrom/createdBefore`: raised in
  * that window (the digest's week; index (brandId, createdAt)). `recentFrom` ("YYYY-MM-DD"): seen on or after that day
  * (the chat; index (brandId, lastDay)), the conversion kinds compared their platform's LAG_DAYS earlier, as their day
  * is already that far back when raised.
@@ -293,6 +291,8 @@ export async function listAlerts(
   const where: Prisma.AdAlertWhereInput = {
     workspaceId: scope.workspaceId,
     brandId: scope.brandId,
+    // Google's alerts hide with its rows while GOOGLE_ADS_ENABLED is off.
+    platform: { in: [...shownAdPlatforms()] },
     ...("createdFrom" in by
       ? { createdAt: { gte: by.createdFrom, lt: by.createdBefore } }
       : {

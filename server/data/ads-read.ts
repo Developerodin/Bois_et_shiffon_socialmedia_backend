@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
-import { dayDate, dayOf, liveAdBranches, liveAds, previousRange, type LiveAds } from "./sources";
-import { AD_BUDGET_PLATFORMS, type AdBudgetPlatform, type AdsCampaignDto, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend } from "@/shared";
+import { dayDate, dayOf, liveAdBranches, liveAds, previousRange, shownAdPlatforms, type LiveAds } from "./sources";
+import { adAccountShown, type AdBudgetPlatform, type AdsCampaignDto, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
@@ -35,8 +35,8 @@ export function totalsOf(currency: string, spend: Prisma.Decimal, purchases: Pri
   };
 }
 
-/** Every ad platform, as AdDay reads filter by it (see the header). */
-const ALL_PLATFORMS = { in: [...AD_BUDGET_PLATFORMS] };
+/** The shown ad platforms, as AdDay reads filter by it (see the header; Google only while its switch is on). */
+const shownIn = () => ({ in: [...shownAdPlatforms()] });
 type Sums = { spend: Prisma.Decimal; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal };
 const sumsToTotals = (by: Map<string, Sums>) =>
   [...by].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([currency, t]) => totalsOf(currency, t.spend, t.purchases, t.purchaseValue));
@@ -48,7 +48,7 @@ const sumsToTotals = (by: Map<string, Sums>) =>
 async function totals(scope: Scope, range: DateRange) {
   const groups = await prisma.adDay.groupBy({
     by: ["platform", "currency"],
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: ALL_PLATFORMS, day: { gte: dayDate(range.from), lte: dayDate(range.to) } },
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: shownIn(), day: { gte: dayDate(range.from), lte: dayDate(range.to) } },
     _sum: { spend: true, purchases: true, purchaseValue: true },
   });
   const all = new Map<string, Sums>();
@@ -70,7 +70,7 @@ async function totals(scope: Scope, range: DateRange) {
 export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean } = {}): Promise<AdsSummaryDto> {
   const prev = previousRange(range);
   const [now, before, ratio] = await Promise.all([totals(scope, range), totals(scope, prev), opts.crmRead ? shopRevenueOverSpend(scope, range) : null]);
-  const byPlatform = AD_BUDGET_PLATFORMS.filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
+  const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
     platform,
     totals: now.per.get(platform) ?? [],
     previous: before.per.get(platform) ?? [],
@@ -158,7 +158,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live?: Partia
            SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
            SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
     FROM "AdDay"
-    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN ('META', 'GOOGLE')
+    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(shownAdPlatforms().map((p) => Prisma.sql`${p}::"AdPlatform"`))})
       AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
     GROUP BY "platform", "accountId", "campaignId", "currency"
     ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
@@ -196,7 +196,7 @@ const PLATFORM_LABEL: Record<AdBudgetPlatform, string> = { META: "Meta Ads", GOO
  */
 export async function adsExportRows(scope: Scope, range: DateRange): Promise<Record<string, string | number | null>[]> {
   const rows = await prisma.adDay.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: ALL_PLATFORMS, day: { gte: dayDate(range.from), lte: dayDate(range.to) } },
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: shownIn(), day: { gte: dayDate(range.from), lte: dayDate(range.to) } },
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { campaignId: "asc" }],
     select: { platform: true, day: true, accountId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
   });
@@ -204,7 +204,7 @@ export async function adsExportRows(scope: Scope, range: DateRange): Promise<Rec
     const t = totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue);
     return {
       day: r.day.toISOString().slice(0, 10),
-      account: r.accountId,
+      account: adAccountShown(r.platform, r.accountId),
       campaign: r.campaignName,
       currency: r.currency,
       spend: r.spend.toNumber(),

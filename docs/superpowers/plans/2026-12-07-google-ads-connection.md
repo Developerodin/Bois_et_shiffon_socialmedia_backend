@@ -661,6 +661,14 @@ Pure: no prisma import.
 - The final local stack check (mock Google, fresh DB on 55432, web on a non-3100 port) has not been run yet.
 - Test DB used: `gads_t6` on 55432, dropped at the stop; create a fresh one.
 
+### Task 8b: Owner answers on the open questions (2026-12-07)
+
+- **Done, notes:** `shownAdPlatforms()` / `shownAdKinds()` (sources.ts) hide Google's stored rows while
+  `GOOGLE_ADS_ENABLED` is off: summary, campaigns, export, `liveAds` (so the chat and pacing), `listAlerts`, the
+  digest and the budgets' default currency. The digest's ads section gains `hasMeta: false` (only beside `google`)
+  for a brand with no Meta account: no "Meta Ads" line then. The export shows Google ids hyphenated
+  (`adAccountShown`, shared; alerts use it too).
+
 ### Task 9a: Web: connect, choose, show Google (worktree `backups/sma-google-ads/web`)
 
 - **Files:**

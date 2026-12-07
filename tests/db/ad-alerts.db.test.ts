@@ -51,6 +51,7 @@ beforeAll(async () => {
   await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: owner, roleId: role.id } });
 });
 beforeEach(async () => {
+  vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
   await prisma.notification.deleteMany({});
   await prisma.adAlert.deleteMany({});
   await prisma.adDay.deleteMany({});
@@ -59,6 +60,7 @@ beforeEach(async () => {
   await prisma.job.deleteMany({});
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -286,6 +288,8 @@ describe("listAlerts", () => {
     await alert(A, "NO_PURCHASES", "m1", "2026-11-13", "2026-11-20T06:00:00Z");
     const recent = await listAlerts({ workspaceId: ws, brandId: A }, { recentFrom: "2026-11-19" }, 10);
     expect(recent.alerts.map((a) => [a.platform, a.lastDay])).toEqual([["GOOGLE", "2026-11-13"]]);
+    vi.stubEnv("GOOGLE_ADS_ENABLED", ""); // switched off: Google's alerts hide with its rows
+    expect((await listAlerts({ workspaceId: ws, brandId: A }, { recentFrom: "2026-11-01" }, 10)).alerts.map((a) => a.platform)).toEqual(["META"]);
   });
 
   it("the chat's window: 7 days back, conversion kinds counted from 3 days before; open by kind", async () => {

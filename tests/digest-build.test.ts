@@ -134,6 +134,10 @@ describe("brandSections", () => {
     clearSectionMemo();
     db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
     expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).not.toHaveProperty("google");
+    // Google only: the section says there is no Meta account, so no Meta line is shown.
+    clearSectionMemo();
+    db.dataSource.findMany.mockResolvedValue([{ kind: "GOOGLE_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toMatchObject({ data: null, google: [row("20.00")], hasMeta: false });
   });
 
   it("a failing section drops only itself", async () => {

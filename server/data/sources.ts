@@ -600,11 +600,22 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
   return out;
 }
 
-/** The brand's live ad sources per platform (META, GOOGLE), read in one query: what ads reads and pacing clip by. */
+/**
+ * The ad platforms people are shown: Google's stored rows stay hidden while GOOGLE_ADS_ENABLED is off (owner,
+ * 2026-12-07), in the Ads tab, export, digest, chat and pacing alike. The rows are kept for when it is back on.
+ */
+export const shownAdPlatforms = (): readonly AdBudgetPlatform[] => (googleAdsEnabled() ? ["META", "GOOGLE"] : ["META"]);
+export const shownAdKinds = () => AD_SOURCE_KINDS.filter((k) => shownAdPlatforms().includes(AD_PLATFORM_OF[k]));
+
+/**
+ * The brand's live ad sources per platform (META, GOOGLE), read in one query: what ads reads and pacing clip by. A
+ * platform not shown (shownAdPlatforms) reads as having no account.
+ */
 export type LiveAds = Record<AdBudgetPlatform, LiveSources>;
 export async function liveAds(scope: { workspaceId: string; brandId: string }): Promise<LiveAds> {
-  const byKind = await liveAdSources(scope, AD_SOURCE_KINDS);
-  return Object.fromEntries(AD_SOURCE_KINDS.map((k) => [AD_PLATFORM_OF[k], byKind[k]])) as LiveAds;
+  const byKind = await liveAdSources(scope, shownAdKinds());
+  const none: LiveSources = { externalIds: [], syncedThrough: null, offCount: 0 };
+  return Object.fromEntries(AD_SOURCE_KINDS.map((k) => [AD_PLATFORM_OF[k], (byKind as Partial<Record<string, LiveSources>>)[k] ?? none])) as LiveAds;
 }
 
 /**

@@ -36,6 +36,9 @@ describe("digest email: ads alerts", () => {
     const google = [{ currency: "EUR", spend: "30.00", purchases: 2.5, purchaseValue: "90.00", roas: 3 }];
     expect(digestText(body({ kind: "ads", key: "ads.read", data, google }), "https://u")).toContain("Meta Ads: 120.00 EUR spent, 4 purchases\nGoogle Ads: 30.00 EUR spent, 2.5 purchases\n\n");
     expect(digestText(body({ kind: "ads", key: "ads.read", data, google: null }), "https://u")).toContain("Google Ads: no data yet");
+    const googleOnly = digestText(body({ kind: "ads", key: "ads.read", data: null, google, hasMeta: false }), "https://u");
+    expect(googleOnly).toContain("B (2026-11-16 to 2026-11-22)\nGoogle Ads: 30.00 EUR spent");
+    expect(googleOnly).not.toContain("Meta Ads");
   });
 });
 

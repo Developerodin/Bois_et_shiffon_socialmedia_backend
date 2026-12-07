@@ -26,7 +26,7 @@ export type DigestSection =
   | { kind: "sales"; key: "crm.read"; data: DigestSales[] | null }
   /**
    * Two separate blocks, never added together: `data` is Meta Ads' week, `google` Google Ads' (absent when the brand
-   * has no Google Ads account; null until it has synced). `alerts`: the ads alerts raised during the digest's week
+   * has no Google Ads account or Google Ads is switched off; null until it has synced). `alerts`: the ads alerts raised during the digest's week
    * (each in exactly one digest), text cleaned on the server; `moreAlerts` beyond those listed. Both absent on digests
    * built before alerts existed.
    */
@@ -35,6 +35,8 @@ export type DigestSection =
       key: "ads.read";
       data: DigestAds[] | null;
       google?: DigestAds[] | null;
+      /** false: the brand has no Meta Ads account, so only the Google block is shown (set only beside `google`). */
+      hasMeta?: false;
       alerts?: { kind: AdAlertKind; text: string; firstDay: string; lastDay: string }[];
       moreAlerts?: number;
     };

@@ -1,10 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, AD_SOURCE_KINDS, isEcbCurrency, type AdBudgetDto, type AdBudgetPlatform, type AdBudgetsDto, type PacingDto } from "@/shared";
+import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, isEcbCurrency, type AdBudgetDto, type AdBudgetPlatform, type AdBudgetsDto, type PacingDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { minorDigits, tooPrecise } from "@/server/quotes/quotes";
 import { rateTable } from "./fx";
-import { dayDate, dayOf, liveAdBranches, liveAds, type LiveAds, type LiveSources } from "./sources";
+import { dayDate, dayOf, liveAdBranches, liveAds, shownAdKinds, type LiveAds, type LiveSources } from "./sources";
 
 /**
  * Monthly ad budgets per platform (plan 2026-11-26-phase-2-followup, Task 3) and each platform's pacing against them. Read
@@ -118,7 +118,7 @@ export async function listBudgets(scope: Scope, month: string, live?: Partial<Li
 
 /** The Meta ad account's currency, else the Google one's, else the shop's latest order's, else EUR. */
 async function defaultCurrency(scope: Scope) {
-  const ads = await prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...AD_SOURCE_KINDS] } }, select: { kind: true, settings: true } });
+  const ads = await prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: shownAdKinds() } }, select: { kind: true, settings: true } });
   for (const platform of AD_BUDGET_PLATFORMS) {
     const source = ads.find((a) => AD_PLATFORM_OF[a.kind as keyof typeof AD_PLATFORM_OF] === platform);
     const account = (source?.settings as { currency?: unknown } | null)?.currency;
