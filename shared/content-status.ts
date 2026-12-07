@@ -12,6 +12,23 @@ export const STATUS_GROUPS = {
   published: ["PUBLISHED", "REVIEWED"],
 } as const;
 
+/**
+ * The statuses a person can still edit a post at: until it is handed to a platform (a scheduled post is cancelled
+ * first). The server's EDITABLE (server/services/publishing.ts) and the web's (components/workspace/release.ts).
+ */
+export const EDITABLE_STATUSES: readonly string[] = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
+
+/**
+ * The posts each free stage works on: retryStage's WAITING_FOR (a retry needs one waiting), the Creator's pick and the
+ * web's Try again (retryTarget). Not the timeline's unfinished posts per stage (one status each, after UNFINISHED in
+ * server/content/workflow.ts).
+ */
+export const STAGE_WAITING_STATUSES = {
+  brief: ["PLANNED"],
+  creator: ["BRIEF_READY", "DRAFT_REVIEW"],
+  quality: ["DRAFT_REVIEW"],
+} as const satisfies Record<"brief" | "creator" | "quality", readonly string[]>;
+
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** True when the date falls from now up to, but not including, seven days ahead. */

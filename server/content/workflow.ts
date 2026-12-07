@@ -16,6 +16,7 @@ import {
   IDEA_PLANNABLE, MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type PlanPostEdit, type WorkflowGate, type WorkflowIdeaView,
   type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
+  STAGE_WAITING_STATUSES,
 } from "@/shared";
 
 /**
@@ -509,11 +510,11 @@ export async function cancelWorkflow(scope: Scope, workflowId: string, actorId?:
   return workflowStatus(scope, workflowId);
 }
 
-/** What each free stage needs waiting in the workflow before a retry can do anything. */
+/** What each free stage needs waiting in the workflow before a retry can do anything (STAGE_WAITING_STATUSES, shared with the web's Try again). */
 const WAITING_FOR: Record<"brief" | "creator" | "quality", Prisma.ContentItemWhereInput> = {
-  brief: { status: "PLANNED", versions: { none: {} } },
-  creator: { status: { in: ["BRIEF_READY", "DRAFT_REVIEW"] } },
-  quality: { status: "DRAFT_REVIEW" },
+  brief: { status: { in: [...STAGE_WAITING_STATUSES.brief] }, versions: { none: {} } },
+  creator: { status: { in: [...STAGE_WAITING_STATUSES.creator] } },
+  quality: { status: { in: [...STAGE_WAITING_STATUSES.quality] } },
 };
 
 /**

@@ -68,7 +68,8 @@ export type StartWorkflowRequest = {
   campaignId?: string;
   /** Ideas to plan; absent = the shortlisted ideas, as the Planner always did. */
   ideaIds?: string[];
-  /** from: YYYY-MM-DD (UTC day), from today to MAX_WORKFLOW_START_DAYS ahead; posts are never dated before tomorrow.
+  /** from: YYYY-MM-DD, the brand's day (its zone, else UTC), from its today to MAX_WORKFLOW_START_DAYS ahead; posts are
+   * never dated before tomorrow.
    * Absent: from tomorrow, no per-destination limit (as before). */
   schedule?: WorkflowSchedule;
 };

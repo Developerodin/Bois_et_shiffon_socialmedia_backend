@@ -9,7 +9,7 @@ import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -502,8 +502,8 @@ export async function verifiedClip(db: Prisma.TransactionClient, scope: { worksp
   const row = await db.mediaUpload.findFirst({ where: { key, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: "reel" }, select: { id: true } });
   return row !== null;
 }
-// A person can edit until the post is handed to a platform; a scheduled post must be cancelled first.
-export const EDITABLE = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "AWAITING_APPROVAL", "APPROVED", "REJECTED", "BLOCKED"];
+// A person can edit until the post is handed to a platform; a scheduled post must be cancelled first (shared with the web).
+export const EDITABLE = EDITABLE_STATUSES;
 
 // cleanPinLink lives in shared/ (New post checks a pin link with it too).
 export { cleanPinLink };

@@ -20,7 +20,7 @@ import { storeImage } from "@/server/research/brand-assets";
 import { lock, postAiAllowed, TX } from "@/server/services/publishing";
 import { isStoryBody } from "@/server/stories/body";
 import { changeRequest, onlyMediaBlockers, writeStory } from "@/server/stories/writer";
-import { CHANNEL_IMAGES, paidStoryUnwritten } from "@/shared";
+import { CHANNEL_IMAGES, paidStoryUnwritten, STAGE_WAITING_STATUSES } from "@/shared";
 
 export const Draft = z.object({
   hook: z.string(),
@@ -66,7 +66,7 @@ export const creatorAgent: AgentDefinition = {
     const onChannels = { ...(channels ? { channel: { in: channels } } : {}), ...(workflowId ? { workflowId } : itemId ? {} : { workflowId: null }) };
     const items = await prisma.contentItem.findMany({
       // studio reels are written in the app; a YouTube post is its person's (its video and settings aren't the writer's)
-      where: { brandId: brand.brandId, status: { in: ["BRIEF_READY", "DRAFT_REVIEW"] }, studio: false, NOT: { channel: "YOUTUBE_VIDEO" }, ...onChannels, ...(itemId ? { id: itemId } : {}) },
+      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.creator] }, studio: false, NOT: { channel: "YOUTUBE_VIDEO" }, ...onChannels, ...(itemId ? { id: itemId } : {}) },
       orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
       include: {
         versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } },
