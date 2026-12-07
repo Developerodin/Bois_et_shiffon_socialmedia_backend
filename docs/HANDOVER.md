@@ -3541,7 +3541,7 @@ Until EC2 is deployed:
   - Load on scroll stops at 200; drawer only; inside the `scout-ideas` flag; Cards/Lines per browser with SegmentedRadios.
   - A 120-a-minute read limit on the ideas GET.
   - Branch per phase (1 → 2 → 3 → 4 → 5, with 1 and 2 in series); Playwright for review mode only. Q17 is moot.
-- [~] Plan revision (findings + answers) running on `scout-ideas-ux` (rebased onto main). Check that it committed.
+- [x] Plan revised with all findings + answers on `scout-ideas-ux` (13e4db6, rebased onto main; Q18–Q28 added). Follow-ups: History 'Window passed' excludes held ideas; Undo after bulk-by-filter is offered (expired stays final) with budget headroom (2,000 + 500 per 10 min), not a flat exemption. Merge the plan doc into main with Phase 1.
 - [ ] Phase 0: the IntersectionObserver stub only (the test tools are already on main).
 - [ ] Phase 1: load on scroll and Jump to top.
 - [ ] Phase 2: compact view and logo filter chips.
@@ -3598,7 +3598,15 @@ Until EC2 is deployed:
   - B: spend + ROAS chart in plain SVG; the drill-down is a side panel reusing the Overview peek.
   - The Ads tab counts only the accounts connected now, everywhere.
   - Google Ads: one shared daily counter, about 1,500 reserved for the nightly syncs, the picker cut to about 300 per brand.
-- [~] Plan revision (findings + answers) running on branch `ads-plan-rev` (`backups/sma-adsplan/server`). Check that it committed, then merge it into main (docs only).
+- [x] Plan revised with all findings + answers and merged into local main (branch `ads-plan-rev` at 45a281b). It has an 11-branch order with one migration branch open at a time.
+  - Follow-up answers:
+    - auto drafts 20/hour per location, all ratings;
+    - anyone with `publish.execute` approves, edits or discards replies;
+    - show campaign budgets in A;
+    - one Business Profile location per brand;
+    - last click, labelled "unverified";
+    - F also matches non-Shopping/PMax Google campaigns BY LINKS (owner's choice, against the recommendation).
+  - Note: counting only connected accounts changes today's totals and export for brands with a disconnected account.
 - [ ] A: list ongoing campaigns per platform.
 - [ ] B: daily spend and detailed analytics views.
 - [ ] C: sync the Google Business Profile.
