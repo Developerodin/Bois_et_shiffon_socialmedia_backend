@@ -10,7 +10,7 @@
  * report's field requests) in place of `textScore`, keeping the theme/product/channel rules on top.
  */
 
-import { THEMES, type Theme } from "@/shared";
+import { IDEA_EXPIRABLE, THEMES, type Theme } from "@/shared";
 
 const STOP = new Set(
   (
@@ -150,7 +150,8 @@ export type Action =
   | { do: "merge"; of: Existing } // the same idea, open but not this run's to rewrite: add the new sources only
   | { do: "flag"; of: Existing }; // reads like a planned or dismissed idea, a post or a campaign: saved, noted as a possible repeat
 
-const OPEN = new Set(["NEW", "SHORTLISTED", "SNOOZED", "NEEDS_REFRESH"]);
+/** An open idea: one in the lifecycle's open statuses (shared IDEA_EXPIRABLE). */
+const OPEN: ReadonlySet<string> = new Set(IDEA_EXPIRABLE);
 
 /**
  * decide(new idea, existing things) → what to do with it, by the best match: duplicates first, an open idea's before

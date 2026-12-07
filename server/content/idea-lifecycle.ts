@@ -175,11 +175,21 @@ export const actionProblem = (r: Extract<ActionResult, { ok: false }>) => ({
 const SWEEP_BATCH = 1000;
 
 /**
+ * The AuditEvent of a system move (the sweep's, or Scout's revival in scout.ts reviveIdea): no actor, and metadata
+ * { from, to, why, sweep | scout: true, at }. One builder, so both read alike in the activity feed and the decision
+ * summary (which counts person actors only).
+ */
+export const systemMoveAudit = (idea: { id: string; workspaceId: string; brandId: string }, from: OpportunityStatus, to: OpportunityStatus, why: string, by: "sweep" | "scout", now: Date) => ({
+  workspaceId: idea.workspaceId, brandId: idea.brandId, actorUserId: null, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: idea.id,
+  metadata: { from, to, why, [by]: true, at: now.toISOString() },
+});
+
+/**
  * Moves the ideas matching `match` (SQL on alias o) to `to` as the system, in batches. Each batch locks its rows with
  * SKIP LOCKED, so an idea a person is changing right now is left for the next sweep instead of stopping this one, and
  * a row changed since the batch's snapshot is re-checked against `match` on its new version (Postgres re-reads a row it
- * locks) and skipped if it no longer matches. Only the rows actually moved are audited (actorUserId null, metadata
- * { from, to, why, sweep: true }), in the same transaction. statusAt/statusByUserId stay the last person's decision.
+ * locks) and skipped if it no longer matches. Only the rows actually moved are audited (systemMoveAudit), in the same
+ * transaction. statusAt/statusByUserId stay the last person's decision.
  */
 async function moveAll(match: Prisma.Sql, to: OpportunityStatus, now: Date, why: string): Promise<number> {
   let moved = 0;
@@ -192,7 +202,7 @@ async function moveAll(match: Prisma.Sql, to: OpportunityStatus, now: Date, why:
         RETURNING u.id, u."workspaceId", u."brandId", s.status AS "from"`;
       if (rows.length) {
         await tx.auditEvent.createMany({
-          data: rows.map((r) => ({ workspaceId: r.workspaceId, brandId: r.brandId, actorUserId: null, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: r.id, metadata: { from: r.from, to, why, sweep: true, at: now.toISOString() } })),
+          data: rows.map((r) => systemMoveAudit(r, r.from, to, why, "sweep", now)),
         });
       }
       return rows.length;

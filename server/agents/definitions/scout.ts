@@ -6,7 +6,7 @@ import type { AgentDefinition } from "@/server/agents/types";
 import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { coverage, coverageBlock } from "@/server/content/idea-coverage";
-import { ideaDecisionSummary } from "@/server/content/idea-lifecycle";
+import { ideaDecisionSummary, systemMoveAudit } from "@/server/content/idea-lifecycle";
 import { PREFERENCE_DAYS, preferenceMatch, preferences, preferencesBlock } from "@/server/content/idea-preferences";
 import { decide, repeatNote, variationNote, type Existing } from "@/server/content/idea-similarity";
 import { ideaTiming, opensAgain, timingUpdate, type IdeaTiming } from "@/server/content/idea-timing";
@@ -336,9 +336,7 @@ async function reviveIdea(guard: { id: string; workspaceId: string; brandId: str
   return prisma.$transaction(async (tx) => {
     const { count } = await tx.opportunity.updateMany({ where: guard, data: { ...data, status: "NEW", evidenceAt: now } });
     if (count) {
-      await tx.auditEvent.create({
-        data: { workspaceId: guard.workspaceId, brandId: guard.brandId, actorUserId: null, action: "opportunity.new", entityType: "Opportunity", entityId: guard.id, metadata: { from: guard.status, to: "NEW", why: guard.status === "EXPIRED" ? "found again by Scout with an open window" : "found again by Scout", scout: true, at: now.toISOString() } },
-      });
+      await tx.auditEvent.create({ data: systemMoveAudit(guard, guard.status, "NEW", guard.status === "EXPIRED" ? "found again by Scout with an open window" : "found again by Scout", "scout", now) });
     }
     return count > 0;
   });
