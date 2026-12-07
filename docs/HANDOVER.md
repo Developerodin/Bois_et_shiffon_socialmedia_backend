@@ -3211,6 +3211,8 @@ Plan: `docs/superpowers/plans/2026-12-07-time-scheduling.md` (revision 2, after 
 Settings → Time zone is now "Time & scheduling" (URL still `?tab=timezone`). Web only; no server code change.
 
 **Web commits** (from main `f5b1860`): `bb9c4f1` `88ef808` `2b33e08` `c1d9a59` `82aafa8` `1d9e1b2` `25480ed` `44aac3f` `b297d26` `c206fc4`.
+Fixes after the pre-merge four-lens review: `830324b` `b653f67` `ec441a5` `2a3033a` `68414cd` `39bbc43` `9bae042` `d3022b7` `910ac3f` `d623841` `5bc9635` `1952e6e` `bfc8c8c` `31cf74f` (web head `31cf74f`).
+Server (docs only): `f493e01` (plan §5/§9: fill timing, index loads when the tab opens), `b8fe9f2` (DESIGN_SYSTEM day chips), and this handover.
 - A searchable time zone combobox (city, country, IANA id, abbreviation) with a preview: local date and 24-hour time, offset, next clock change.
 - Saved, unset, unsaved and couldn't-read states. The browser zone is only a suggestion; nothing saves without Save.
 - An inline notice before a zone change: posts keep their moment; future planning uses the new zone.
@@ -3219,12 +3221,24 @@ Settings → Time zone is now "Time & scheduling" (URL still `?tab=timezone`). W
 - Settings tab switches and sidebar links to another `?tab=` now ask before dropping unsaved work (the workspace.tsx pattern in `settings-board.tsx`).
 - `countryName` moved to `lib/country-name.ts`, `nextActive` to `lib/listbox.ts`, `offsetMinutes` added to `lib/zoned-time.ts`.
 - `ZonePicker` and `findZones` removed.
+- Review fixes:
+  - `nextOffsetChange` starts on a whole minute and caps the halving at 40 steps. Opening the tab 0–59 s past the minute exactly a day before a clock change used to freeze it.
+  - Zone names fill once per index from when the tab opens, using `timeRemaining()` with at least 10 zones a turn. A fill cut short resumes, and no offset fallback fills the formatter cache.
+  - `useSingleSave` and `SaveRow` (`components/settings/shared.tsx`) are shared by both sections. `ToggleChip` (`components/ui/toggle-chip.tsx`) is shared by the day chips and the Creative tone chips.
+  - The zone shows as "Asia/Kolkata time", with no stray dot. The summary is one sentence, with the rest under "How the Planner picks dates".
+  - The e2e spec skips unless it targets port 3900. The campaign time fields have no numeric keypad.
+  - The tab guard compares resolved tab keys.
+  - A saved zone this browser can't use is named in the schedule ("(this browser can't show the time there)"), never shown as UTC.
 
 **Checks:**
-- web vitest 1501 / 1501 (155 files; main had 1469 / 151); tsc clean; eslint clean on touched files; check-shared unchanged.
+- web vitest 1501 / 1501 (155 files; main had 1469 / 151); tsc clean; eslint clean on touched files; check-shared unchanged. After the review fixes: 1504 / 1504 (156 files).
 - Browser (`e2e/time-scheduling.spec.ts`, 5 / 5): Playwright with `playwright.t2.config.ts` against `next dev` on 3900/3901, local DB `sma_time_1207` on `sma-testdb:55432`, mock AI, egress guard, browser in New York.
   - Covered: unset, Kolkata by keyboard, save (one PUT on a double click), refresh, Paris by country plus Cancel, the guard on a tab click and a sidebar link, days plus "1830" giving 18:30, channel defaults, 1280 and 390 (no sideways scroll), DST in Paris (29 Mar, 25 Oct), Kiritimati at the year's end, and the viewer as read-only.
   - Screenshots: `backups/sma-time/screens/`.
+  - After the review fixes: 5 / 5 again on a fresh DB (`sma_timefix_1207`, dropped afterwards). With `PLAYWRIGHT_BASE_URL` unset, all 5 skip.
+  - Shots `06-*-v2` and `10-*-v2` were retaken.
+  - Unusable saved zone: checked once by making the browser's Intl refuse Asia/Kolkata and Asia/Calcutta. The schedule named Asia/Kolkata and showed no errors.
+  - The server itself can't produce this case: it reads a stored zone it refuses as unset UTC. The case comes from a browser ICU older than Node's.
 - Planner (scripted, mock AI, through the API):
 
   | Case | Setting | Result |
@@ -3241,4 +3255,6 @@ Settings → Time zone is now "Time & scheduling" (URL still `?tab=timezone`). W
 - The campaigns page still writes "timezone" as one word (out of this tab's scope).
 - `PageHeader` doesn't render its context line, so the owner's subtitle sits at the top of the tab panel instead of in the board description.
 - With both sections dirty, the unsaved bar shows Discard only.
+- Not done from the review: an allow-list for the "every zone has a country" test. No zone in this runtime lacks one, so the list would be empty; the test's comment says how to refresh the table.
+- The fill timing (140–410 ms in total) comes from the reviewer's measurement and wasn't re-measured.
 
