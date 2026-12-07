@@ -1,603 +1,687 @@
 # Google Ads connection: implementation plan
 
 Written 2026-12-07 on branch `google-ads` (fresh from main `8003c27`). Plan only: no code, no migrations run.
-Not yet reviewed. Every plan gets a four-lens review (correctness, security, performance, maintainability) by four
-separate agents before Task 1. That review has not been run.
+Revised the same day after the four-lens review (correctness + security, performance + maintainability). Web +
+server only.
 
 Goal: Google Ads to the same standard as Meta Ads. Connect, choose an ad account, sync campaign days into `AdDay`
 every day, and let the Ads tab, summary, campaigns, export, budgets, digest, chat tools and alerts show Google next
-to Meta. Web + server only.
+to Meta.
 
-## Read this first: the developer token changed
+## Facts from the owner (2026-12-07)
 
-The brief asks for `GOOGLE_ADS_DEVELOPER_TOKEN`. Google changed how access works:
+- **Cloud project behind `GOOGLE_CLIENT_ID`:**
+  - The Google Ads API is enabled at **Test** access. Explorer is applied for and under review.
+  - Until Explorer is granted, only Google Ads **test accounts** can be read. A real account answers
+    `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`.
+- **OAuth consent screen:**
+  - **In production**, External, **unverified**, at 3 of 100 users. Branding is not verified yet.
+  - The `adwords` scope is added under Data Access.
+  - Being "In production" means refresh tokens don't expire after 7 days. Being unverified means people see
+    Google's "unverified app" warning, and the 100-user cap applies.
+- **Switch:** `GOOGLE_ADS_ENABLED=true`. No developer token, no `GOOGLE_ADS_LOGIN_CUSTOMER_ID`: the picker records
+  each account's manager.
 
-- Since 2026-09-09 the `developer-token` header is "optional and ignored by the API servers". Google says a future
-  major version will reject it. Source: Google Ads developer blog, "A new onboarding experience for Google Ads API
-  developers" (2026-09).
-- The access level now belongs to the Google Cloud project that owns the OAuth client. For us that is the project
-  behind `GOOGLE_CLIENT_ID`, the client we already use for Search Console, Business Profile and YouTube.
-- A project at Test access gets `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` (v25 and later) or
-  `ACTION_NOT_PERMITTED` (v24 and earlier) when it calls a real account.
-- Levels: Test (test accounts only), Explorer (2,880 operations a day on production accounts), Basic (15,000 a
-  day, needs brand verification of the Cloud project), Standard (no daily cap, needs an audit).
+## The developer token is gone
 
-What this plan does:
+- Since 2026-09-09 the `developer-token` header is "optional and ignored by the API servers". A future major version
+  will reject it (Google Ads developer blog, 2026-09).
+- The access level belongs to the Cloud project that owns the OAuth client.
+- Levels:
+  - Test: test accounts only.
+  - Explorer: 2,880 operations a day on production accounts.
+  - Basic: 15,000 a day. Needs brand verification.
+  - Standard: no daily cap. Needs an audit.
+- We never send the header.
 
-- **Switch:** `GOOGLE_ADS_ENABLED=true` turns the feature on. When unset, the provider reports `configured: false`,
-  the connect button is hidden, the routes answer 404, and no sync runs.
-- **`GOOGLE_ADS_DEVELOPER_TOKEN`:** not read and not sent. The header is ignored today and will be refused later. If
-  the owner wants the old name kept as the switch, Task 3 reads it as "set = on". That is an owner question.
-- **`GOOGLE_ADS_LOGIN_CUSTOMER_ID`** (optional): a manager account id used as `login-customer-id` when the picker
-  can't tell which manager reaches an account. Normally the picker records the manager per account itself.
-- **`GOOGLE_ADS_API_BASE`** (optional, default `https://googleads.googleapis.com`): lets tests and local browser
-  checks point at a mock. Production refuses any other value (`assertProductionEnv`).
+## Env
+
+| Variable | Meaning |
+|---|---|
+| `GOOGLE_ADS_ENABLED` | `true` turns the feature on. Unset: no button, routes 404, no sync queued, no Google call. |
+| `GOOGLE_ADS_API_BASE` | Optional. Default `https://googleads.googleapis.com`. Outside production it may also be `http://localhost:<port>` or `http://127.0.0.1:<port>` (the mock). No credentials, query or fragment. Checked at startup in every environment (`instrumentation.ts`, `worker/main.ts`), like `pinterestApi()`. |
+| `GOOGLE_ADS_REDIRECT_URI` | Optional, as for the other providers (`envPrefix`). Default `/api/v1/integrations/google_ads/callback`. |
+
+**Where it may be on:**
+- Only after the new server **and** worker run against that database (see "Deploy order").
+- Local dev points at Neon today. So the switch stays off in local dev until EC2 runs the new code. Use a separate
+  Cloud project if dev must try it earlier.
 
 ## Facts checked against Google's docs (2026-12-07)
 
 Verified:
-- Latest version **v26** (released 2026-10-14, sunset November 2027). Minor versions share the major's sunset.
-- REST: `POST {base}/v26/customers/{customerId}/googleAds:searchStream`, body `{ "query": "<GAQL>" }`, header
-  `Authorization: Bearer <token>`. The response is a JSON array.
-- `login-customer-id` header: the manager's id, digits only, when a manager reaches a client account. Not needed
-  when the signed-in user is a user of the account itself. Customer ids go without hyphens.
-- `GET {base}/v26/customers:listAccessibleCustomers` lists the accounts the login can reach directly.
-- Client accounts under a manager come from
-  `SELECT customer_client.id, customer_client.descriptive_name, customer_client.currency_code,
-  customer_client.time_zone, customer_client.manager, customer_client.status, customer_client.level
-  FROM customer_client WHERE customer_client.level <= 1`, run against the manager.
-- Field names exist: `metrics.cost_micros`, `metrics.impressions`, `metrics.clicks`, `metrics.conversions`,
-  `metrics.conversions_value`, `metrics.all_conversions`, `segments.date`, `segments.conversion_action_category`,
-  `campaign.status`, `campaign.advertising_channel_type`.
-- `all_conversions` is a double and counts every conversion action, whatever `include_in_conversions_metric` says.
-  (That `conversions` then counts only the included actions is inferred, not read: see U1.)
-- Errors: `AuthenticationError.OAUTH_TOKEN_INVALID`, `GOOGLE_ACCOUNT_COOKIE_INVALID`;
-  `AuthorizationError.USER_PERMISSION_DENIED` (manager access without `login-customer-id`), `CUSTOMER_NOT_ENABLED`
-  (account cancelled or not set up), `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`; `QuotaError.RESOURCE_EXHAUSTED`;
-  `InternalError.INTERNAL_ERROR` and `TRANSIENT_ERROR` (retry with backoff).
+- **Version:** latest is **v26** (released 2026-10-14, sunset November 2027). Minor versions share the major's sunset.
+- **REST call:**
+  - `POST {base}/v26/customers/{customerId}/googleAds:searchStream` with body `{ "query": "<GAQL>" }` and
+    `Authorization: Bearer <token>`.
+  - The response is a JSON array.
+- **`login-customer-id` header:** the manager's id, digits only. Needed when a manager reaches a client account,
+  not when the login is a user of the account itself.
+- **Account listing:**
+  - `GET {base}/v26/customers:listAccessibleCustomers` lists the accounts the login reaches directly.
+  - Clients under a manager: `SELECT customer_client.id, customer_client.descriptive_name,
+    customer_client.currency_code, customer_client.time_zone, customer_client.manager, customer_client.status,
+    customer_client.level FROM customer_client WHERE customer_client.level <= 1`, run against the manager.
+- **Field names that exist:**
+  - `metrics.cost_micros`, `metrics.impressions`, `metrics.clicks`, `metrics.conversions`,
+    `metrics.conversions_value`, `metrics.all_conversions`;
+  - `segments.date`, `segments.conversion_action_category`;
+  - `campaign.status`, `campaign.advertising_channel_type`.
+- **`all_conversions`** is a double and counts every conversion action.
+- **Errors:**
+  - `AuthenticationError`: `OAUTH_TOKEN_INVALID`, `GOOGLE_ACCOUNT_COOKIE_INVALID`.
+  - `AuthorizationError`: `USER_PERMISSION_DENIED`, `CUSTOMER_NOT_ENABLED`,
+    `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` (v25+; `ACTION_NOT_PERMITTED` before).
+  - `QuotaError.RESOURCE_EXHAUSTED`.
+  - `InternalError`: `INTERNAL_ERROR`, `TRANSIENT_ERROR`.
 
-**Unverified** (Task 0 settles each before code depends on it):
-- U1. `metrics.conversions` is a double (fractional with data-driven attribution). Very likely; not read on the page.
-- U2. `segments.conversion_action_category` can be selected with `metrics.conversions` and
-  `metrics.conversions_value` FROM `campaign`, and not with `metrics.cost_micros`. So spend and purchases take two
-  queries.
-- U3. `customer.currency_code`, `customer.time_zone`, `customer.status`, `customer.test_account` are the field names
-  on `customer` (they exist on `customer_client`).
-- U4. The searchStream array's element shape: `{ results: [...], fieldMask, requestId }`, numbers as JSON strings
-  for int64 (`costMicros: "12300000"`), camelCase keys.
-- U5. HTTP status per error in REST: 401 for authentication, 403 for authorization, 429 for quota, 400 for query
-  errors, 5xx for internal. Error detail at `error.details[].errors[].errorCode.<group>: "<NAME>"`.
-- U6. Whether one searchStream counts as one "operation" for the Explorer daily cap.
-- U7. A conversion is reported on the day of the click (interaction date) and can arrive up to the action's
-  conversion window later (30 days by default, up to 90).
-- U9. Whether a Test-level project may call `listAccessibleCustomers` for a login that has only production
-  accounts.
-- U8. Whether `https://www.googleapis.com/auth/adwords` is a sensitive scope that needs OAuth app verification. And
-  whether our OAuth consent screen is in "Testing" (Google then expires refresh tokens after 7 days).
+**Unverified.** Task 0 settles each item before code depends on it:
+- U1. `metrics.conversions` is a double, and counts only actions in the "Conversions" column.
+- U2. `segments.conversion_action_category` can be selected with `metrics.conversions` and `conversions_value`
+  FROM `campaign`, but not with `metrics.cost_micros`. So spend and purchases need two queries.
+- U3. `customer.currency_code`, `customer.time_zone`, `customer.status` and `customer.test_account` exist on
+  `customer`. Optional: whether `customer.currency_code` and `customer.time_zone` can ride on the spend query.
+- U4. The searchStream array element is `{ results, fieldMask, requestId }`, int64 values come as JSON strings,
+  and keys are camelCase. An element can carry `error` mid-stream.
+- U5. HTTP status per error class (401 / 403 / 429 / 400 / 5xx). The error detail sits at
+  `error.details[].errors[].errorCode.<group>`.
+- U6. Whether one searchStream counts as **one operation** against the daily cap.
+- U7. A conversion is booked on the click's date, up to the action's conversion window later (default 30 days, up
+  to 90).
+- U8. What the quota error tells us: a retry delay in its details? When the daily cap resets (Pacific midnight?).
+- U9. Whether a Test-level project may call `listAccessibleCustomers` for a login that has only production accounts.
+- U10. Whether a campaign day with zero metrics returns a row or nothing. Meta returns nothing.
+- U11. Whether conversions can come back negative for a day (retractions, adjustments).
 
 ## Decisions
 
-1. **Connection = one Google login, not one per account.** Meta saves one connection per ad account because each
-   Meta account rides the same token with no extra header. Google needs a `login-customer-id` per account (the
-   manager it is reached through), and one login can reach hundreds of accounts under a manager.
-   - So: `IntegrationConnection` provider `GOOGLE_ADS`, `externalAccountId` = the Google `sub`, `displayName` = the
-     email (like the `GOOGLE` adapter).
-   - The chosen account lives on the `DataSource`: `externalId` = customer id (10 digits),
-     `settings.loginCustomerId` = the manager id or absent.
-2. **`AdDay` is reused** with `platform = "GOOGLE"`. The table already has the platform column and the `GOOGLE`
-   enum value (migration `20261126120000`). `accountId` = the 10-digit customer id. It can't collide with Meta's
-   `act_…`, and every read filters by platform anyway.
-3. **"Purchases" stays one meaning across platforms.** Google's `conversions` mixes leads, sign-ups and purchases.
-   - We read conversions and conversion value **only for conversion actions of category `PURCHASE`** (U2). The
-     `purchases` / `purchaseValue` columns then mean the same thing for Meta and Google, and ROAS stays comparable.
-   - The footnote says "Purchases and purchase value as Google Ads reports them for purchase conversion actions,
-     by click date."
-   - Owner question: or all primary conversions (what the Google Ads UI calls "Conv." and uses for its ROAS)?
-4. **`AdDay.purchases` becomes `Decimal(12,2)`.** Google's conversions are fractional (U1). Rounding each campaign
-   day would drift from Google's totals. A second column would be two near-identical columns.
-   - Meta's integers convert losslessly.
-   - Readers change from `number` sums to `Decimal`.
-   - DTO `purchases` stays a JSON number (it may now be 2.6).
-   - Owner question: is "2.6 purchases" acceptable on screen? If not, round per row in the client instead and drop
-     this migration.
-5. **Google re-reads 30 days every day** (`GOOGLE_ATTRIBUTION_DAYS = 30`). Meta re-reads 7. Google books a
-   conversion on the click's day up to the conversion window later (U7, default 30 days).
-   - The cost is low: two searchStream calls per account per day, whatever the window.
-   - Ceiling: accounts with a 60–90 day window still grow after 30 days.
-6. **Backfill is 180 days in 30-day windows**: 6 windows, 12 calls. Each searchStream either returns whole or
-   fails, so "keep only a window read in full" holds without paging logic.
-7. **One Google Ads account per brand**, like Meta. Choosing another switches the old source `OFF`; its rows stay.
-8. **The version is pinned in one constant** (`GOOGLE_ADS_API = \`${base}/v26\``), like `GRAPH`. Moving to the next
-   version is one line plus the fixture check (Ceiling).
+1. **One connection per Google login.**
+   - `IntegrationConnection` has provider `GOOGLE_ADS`, `externalAccountId` = Google `sub`, `displayName` = the
+     email.
+   - The chosen account lives on the `DataSource`: `externalId` = the 10-digit customer id,
+     `settings.loginCustomerId` = its manager id or absent.
+   - Why not one per account, like Meta: each Google account needs its own `login-customer-id`, and one login can
+     reach hundreds of accounts.
+2. **`AdDay` is reused** with `platform = "GOOGLE"`. The column and enum value exist (`20261126120000`).
+   `accountId` = the customer id. Every read filters by platform.
+3. **"Purchases" = Purchase-category conversions only** (U2). The columns then mean the same as Meta's, and ROAS
+   compares. The footnote says so. Owner question 1.
+4. **`AdDay.purchases` becomes `Decimal(12,2)`,** because Google's conversions are fractional (U1). Meta's integers
+   convert losslessly. This is gated on owner question 2: if the owner wants whole numbers, the Google client rounds
+   per row (half-even) and Task 1a is dropped.
+5. **Google re-reads 30 days every day** (`GOOGLE_ATTRIBUTION_DAYS = 30`, U7). Meta re-reads 7.
+6. **Exactly one window of at most 30 days per sync call.**
+   - Daily: the last 30 days.
+   - Backfill: 180 days in six 30-day windows, oldest first, chained by `sources.ts`.
+   - A searchStream returns whole or fails, so "write only a window read in full" holds without paging.
+7. **Calls per run: 3** (customer info, spend, purchases).
+   - Daily: 3. Backfill: 6 × 3 = 18.
+   - If U3 allows the customer fields on the spend query, it drops to 2 per run (12 per backfill). The status check
+     then reads `customer_client` once a day from the picker cache instead.
+8. **One Google account per brand,** like Meta. Choosing another switches the old source `OFF`; its rows stay.
+9. **The version is pinned in one constant** (`GOOGLE_ADS_VERSION = "v26"`).
+10. **Read-only API.** `googleAdsCall` builds only two URL shapes: `…/customers/<id>/googleAds:searchStream` and
+    `…/customers:listAccessibleCustomers`. Any other path is a thrown bug, so `:mutate` can't be called by mistake.
+11. **Disconnect doesn't revoke at Google.** One login's grant is shared with its other Google connections (same
+    OAuth client), and revoking would cut them too. This matches Meta and the `disconnect` ponytail.
 
 ## Existing code to reuse (no parallel copies)
 
 | Need | Reuse | Change |
 |---|---|---|
-| OAuth code exchange, refresh | `googleToken`, `googleRefresh` in `server/integrations/providers.ts` | none |
-| Adapter shape | the `youtube` adapter (no `include_granted_scopes`, check the scope was granted) | new `googleAds` adapter beside it |
-| Token use | `accessToken`, `markReconnect` in `server/services/connections.ts` | add `GOOGLE_ADS` to the 5-minute refresh-ahead list |
-| Sync job, windows, backfill, Sync now, status | `registerSync`, `dailyWindow`, `zoneToday`, `backfillPlan`, `enqueueBackfill`, `stopReason` in `server/data/sources.ts` | none |
-| Window result types | `CampaignDay`, `AdDayResult`, `AdWindow`, `StopReason` in `server/data/meta-ads.ts` | move to `server/data/ad-window.ts`, re-export from `meta-ads.ts` |
-| Writing days | `replaceAdDays` and `chunks` in `server/data/meta-ads-sync.ts` | add a `platform` parameter and a chunk size; move both to `server/data/ad-days-write.ts` |
-| Choosing the account | the transaction in `chooseMetaAdAccount` (`server/integrations/meta-ads.ts`) | extract `saveAdSource(tx, kind, …)`; Meta and Google both call it |
-| Picker errors, rate limit | `metaAdsProblem`, `limit` pattern in `server/integrations/meta-ads.ts` | generalise to `adsProblem(error, label)`; Meta keeps its text |
-| Reads | `adsSummary`, `adsDays`, `adsCampaigns`, `adsExportRows`, `shopRevenueOverSpend` in `server/data/ads-read.ts` | add platform; see Task 7 |
-| Budgets, FX | `listBudgets`, `convertedSpend`, `metaPacing` in `server/data/budgets.ts`; `rateTable`, `currenciesInUse` in `server/data/fx.ts` | per platform |
-| Alerts | `evaluateAccount`, `evaluatePacing`, `runAdAlerts`, `recordAlert`, `adAlertText` in `server/ads/alerts.ts` | per platform |
-| Sync status DTO | `listDataSources` (`reportsInZone` already covers an account zone) | none |
+| OAuth code exchange, refresh | `googleToken`, `googleRefresh` (`server/integrations/providers.ts`) | none |
+| Adapter shape | the `youtube` adapter (no `include_granted_scopes`, checks the granted scope) | new `googleAds` beside it |
+| Token, forced refresh on 401 | `accessToken(conn, { force })`, `markReconnect`; the `youtubeAccess` current/renew pattern (`server/services/publishing.ts:123-135`) | `GOOGLE_ADS` joins the 5-minute refresh-ahead list |
+| Env URL check | `pinterestApi()` (`server/integrations/pinterest-api.ts`), called in `instrumentation.ts` and `worker/main.ts` | same shape for `googleAdsApi()` |
+| Sync job, windows, backfill, Sync now, status | `registerSync`, `dailyWindow`, `zoneToday`, `backfillPlan`, `enqueueBackfill`, `stopReason`, `enqueueDailyDataSyncs`, `requestSourceSync` (`server/data/sources.ts`) | skip `GOOGLE_ADS` when the switch is off |
+| Window types | `CampaignDay`, `AdDayResult`, `AdWindow`, `StopReason` (`server/data/meta-ads.ts`) | move to `server/data/ad-window.ts` |
+| Sync runner, writes, settings, backfill plan | the META_ADS runner, `replaceAdDays`, `chunks`, `AdSettings`, `adsBackfillPlan`, `enqueueAdsBackfill` (`server/data/meta-ads-sync.ts`) | move to `server/data/ad-sync.ts` as one `adSyncRunner`; Meta registers through it |
+| Choosing the account | the transaction in `chooseMetaAdAccount` (`server/integrations/meta-ads.ts`) | `saveAdSource` in `server/data/ad-sources.ts` |
+| Picker errors and rate limit | `MetaAdsError`, `metaAdsProblem`, `limit` (`server/integrations/meta-ads.ts`) | one `AdsPickerError`, `adsProblem(error, label)`, `adsPickerLimit`; the Meta routes switch to them |
+| Live sources | `liveSources(scope, kind)` (`server/data/sources.ts`) | `liveAdSources(scope, kinds)`; `liveSources` becomes a wrapper |
+| Account list cache | `cachedRead`, `forgetRead`, `readKey` (`server/db/read-cache.ts`) | new `readKey.googleAdsAccounts(connectionId)` |
+| Reads, budgets, FX, alerts | `ads-read.ts`, `budgets.ts`, `fx.ts`, `server/ads/alerts.ts` | per platform (Tasks 6–8) |
+| Shared types to web | `npm run sync:shared` (`scripts/sync-shared.mjs`) | run with `WEB_DIR` = the web worktree, `MOBILE_DIR` = a scratch folder |
+
+## Ground rules for every task
+
+- Every task ends with server `npx tsc --noEmit` clean and `npm test` green. Tasks touching the DB also end with
+  `npm run test:db` green.
+- DB tests run on the local Docker `sma-testdb:55432` only, in a fresh database dropped afterwards. Never Neon,
+  never `apps/server/.env`.
+- Unit tests stub `fetch` like `tests/meta-ads.test.ts`. No test calls Google. The egress guard stays on
+  (`NODE_USE_ENV_PROXY=1 HTTP(S)_PROXY=http://127.0.0.1:9 NO_PROXY=localhost,127.0.0.1`).
+- A DTO field is added in the task that first produces it.
+- `google_later` stays in the shared type until its last reader (web `ad-budgets.tsx`) drops it in Task 9b.
 
 ## Tasks
 
-Each task lists files, what changes, tests and a done-check. Unit tests stub `fetch` like `tests/meta-ads.test.ts`
-(a reply queue of `[status, json, headers]`). DB tests run with `npm run test:db` on the local Docker
-`sma-testdb:55432` only, in a fresh database dropped afterwards. Never Neon, never `apps/server/.env`. No test
-calls Google. The egress guard (`NODE_USE_ENV_PROXY=1 HTTP(S)_PROXY=http://127.0.0.1:9`) stays on.
-
-### Task 0: Settle the unverified facts and write the fixtures
-
-- **Files:** `tests/fixtures/google-ads/*.json` (new); a short note at the top of `server/data/google-ads.ts` (Task 4)
-  recording the date and version.
-- **What:** Settle U1–U5 and U7 from Google's reference pages: the `campaign` and `customer` field pages, the
-  `segments.conversion_action_category` "selectable with" list, and the REST error format. If the owner can provide
-  a Google Ads **test account** (a test manager plus a client), run the four queries once against it with a Test
-  level project, and save the answers (ids and names replaced) as fixtures. Never a production account from a dev
-  machine.
-- **Done-check:** each U-item above is marked verified or replaced with what the docs say. Fixtures exist for: list
-  accessible customers, `customer_client`, `customer` info, the spend query, the purchase query, each error kind.
-- If U2 is false (category can't be segmented on `campaign`): the purchase query instead reads `FROM campaign`
-  with `segments.conversion_action`. A third small query reads `conversion_action.category` for those actions. The
-  client filters in memory.
-
-### Task 1: Schema migrations (three, in order)
-
-- **Files:** `prisma/schema.prisma`; three new folders under `prisma/migrations/`.
-- **What:**
-  1. `…_google_ads_provider`: `ALTER TYPE "IntegrationProvider" ADD VALUE 'GOOGLE_ADS'`. It needs its own
-     migration: Postgres can't use a value added by `ADD VALUE` in the same transaction.
-  2. `…_google_ads_source_kind`: `ALTER TYPE "DataSourceKind" ADD VALUE 'GOOGLE_ADS'`. Own migration, same reason.
-  3. `…_ads_google_columns`:
-     - `AdDay.purchases` → `DECIMAL(12,2)`, using `"purchases"::numeric`. Decision 4.
-     - `AdAlert.platform "AdPlatform" NOT NULL DEFAULT 'META'`. Existing rows are Meta's.
-     - New index `AdDay @@index([brandId, platform, day])`. `ads-read.ts` already names this as the upgrade, and
-       Google doubles the rows. Never edit `20261125123000_ad_day`.
-- Update the schema comments: `AdDay` says it is filled by the META_ADS and GOOGLE_ADS syncs. The `AdPlatform` note
-  "only budgets use GOOGLE" goes.
-- **Tests:** `npx prisma migrate deploy` on a fresh `sma-testdb` database, then the existing DB tests
-  (`budgets.db`, `ad-alerts.db`, `data-sources.db`, `crm-ads-read.db`).
-- **Done-check:** migrations apply cleanly on an empty DB and on a DB holding Meta `AdDay` and `AdAlert` rows. The
-  old rows read back unchanged (purchases 3 → 3.00, alerts platform META). Not run on Neon: that needs the owner's OK.
-
-### Task 2: Shared contract
-
-- **Files:** `shared/data-sources.ts`, `shared/digest.ts` (if its ads section types name Meta), then
-  `npm run sync-shared` into web and `check-shared`.
-- **What:**
-  - `DATA_SOURCE_KINDS` gets `"GOOGLE_ADS"`; `DATA_SOURCE_SLUGS.GOOGLE_ADS = "google-ads"`;
-    `READ_KEY.GOOGLE_ADS = "ads.read"`.
-  - New `AD_SOURCE_KINDS = ["META_ADS", "GOOGLE_ADS"]` and `AD_PLATFORM_OF = { META_ADS: "META", GOOGLE_ADS: "GOOGLE" }`.
-  - `GoogleAdAccountDto = { id, name, currency, timeZone, viaManager: string | null, testAccount: boolean }`;
-    `GoogleAdAccountsDto = { accounts, truncated: boolean }`;
-    `ChooseGoogleAdAccountBody = { connectionId, customerId }`.
-  - `AdsCampaignDto` gets `platform: AdBudgetPlatform`.
-  - `AdsSummaryDto` gets `byPlatform: { platform, totals: AdsTotals[], previous: AdsTotals[] }[]`. The existing
-    `totals` / `previous` become all platforms, per currency. Existing readers (digest, web summary) then include
-    Google, which is the goal.
-  - `AdsTotals.purchases` doc: may be fractional (Google).
-  - `PacingDto`: drop `"google_later"`. Google uses `ok | no_data | no_rate` like Meta.
-  - `AD_ALERT_KINDS` doc: Meta and Google.
-- **Tests:** web `check-shared`; server `tsc`; the existing shared-type tests.
-- **Done-check:** tsc clean in both repos once Tasks 7–10 land. In this task alone, the `google_later` removal breaks
-  `ad-budgets.tsx` and `chat/tools.ts`. Land Task 2 with Tasks 7 and 9, or keep the value until Task 10.
-
-### Task 3: The provider, the switch, the connect flow
+### Task 0: Settle the unverified facts, fixtures, mock
 
 - **Files:**
-  - `server/integrations/providers.ts`: a new `googleAds` adapter, `PROVIDERS.GOOGLE_ADS`,
-    `PROVIDER_SLUGS.google_ads`, `providerConfig` gate.
-  - `server/services/connections.ts`: `accessToken` refresh-ahead list.
-  - `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/start/route.ts`: the zod enum.
-  - `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route.ts`: `MANAGE_ONLY`.
-  - `app/api/v1/integrations/[provider]/callback/route.ts`: the success message.
-  - `server/production-env.ts`: refuse a non-default `GOOGLE_ADS_API_BASE` in production.
-  - `.env.example`.
+  - `tests/fixtures/google-ads/*.json` (new).
+  - `scripts/mock-google-ads.mjs` (new): a small local server that answers `listAccessibleCustomers` and
+    searchStream from the fixtures. It can return each error kind on demand (`?fail=` per customer id).
 - **What:**
-  - **Adapter:** label "Google Ads"; `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`; scopes `openid`, `email`,
-    `https://www.googleapis.com/auth/adwords`; the YouTube authorize URL (offline, `prompt=consent`, no
-    `include_granted_scopes`, so the token never carries Analytics or Business scopes).
+  - Settle U1–U11 from Google's reference pages: field pages, the "selectable with" list of
+    `segments.conversion_action_category`, the REST error format, the quota page.
+  - The project is at Test access, so a Google Ads **test manager account with one client** can be queried for
+    real. If the owner provides one, run each query once from a machine outside the dev servers, and save the
+    answers (ids and names replaced) as fixtures.
+  - If U2 is false, the purchase query reads `segments.conversion_action` instead. One more small query reads
+    `conversion_action.category`. The client filters in memory (4 calls a run; restate the ceiling).
+- **Done-check:**
+  - Each U-item is marked verified or rewritten in this plan.
+  - Fixtures exist for: accessible customers, `customer_client` (direct + manager + sub-manager), `customer`,
+    spend, purchases, a stream with an `error` element, and each error kind.
+  - The mock serves them.
+
+### Task 1a: Decimal purchases (Meta only, no Google yet)
+
+Gated on owner question 2. If the answer is "whole numbers", skip this task. The index and its EXPLAIN check then
+move to Task 6, in a migration of their own.
+
+- **Files:**
+  - `prisma/schema.prisma`; migration `…_ad_day_purchases_decimal`.
+  - `server/data/ads-read.ts`: lines 26, 44, 99, 122, 156, 165: `totalsOf`, `totals`, `adsDays`, `adsCampaigns`,
+    `adsExportRows`.
+  - `server/ads/alerts.ts`: lines 90, 142, 168, 172. `r.purchases === 0` and `> 0` are always false or true on a
+    Decimal. They become `.isZero()` and `.gt(0)`; sums use `.plus`.
+  - `server/chat/tools.ts`: `foldAds`.
+  - `server/digest/build.ts` (purchases figure).
+  - `shared/data-sources.ts` (docs only: purchases may be fractional).
+  - `tests/db/ad-day.db.test.ts` (new).
+- **What:**
+  - `ALTER TABLE "AdDay" ALTER COLUMN "purchases" TYPE DECIMAL(12,2) USING "purchases"::numeric`.
+  - Add `@@index([brandId, platform, day])` in the same migration. `ads-read.ts` names it as the upgrade. Never
+    edit `20261125123000_ad_day`.
+  - Every reader takes Decimal purchases. JSON output stays a number: whole numbers print whole, otherwise 2
+    places.
+  - `replaceAdDays` writes Meta's integer as a decimal string.
+- **Lock note:** `ALTER COLUMN TYPE` rewrites `AdDay` under an ACCESS EXCLUSIVE lock, and the index build blocks
+  writes. Prisma runs migrations in a transaction, so `CONCURRENTLY` isn't available. The table holds a few thousand
+  rows today: well under a second. Run it with the deploy, not during the sync sweep.
+- **Tests:**
+  - `ad-day.db.test.ts`: purchases 3 → 3.00; sums over fractional rows; the Meta fixtures give identical summary,
+    campaigns, days, export, alerts and chat numbers before and after.
+  - The alert rules on Decimal purchases, including a zero-purchase day still raising NO_PURCHASES.
+- **Done-checks:**
+  - tsc, unit tests, DB tests green.
+  - **main's DB tests run unchanged against a DB migrated with this task.** This shows the old code still reads
+    the new column, or exposes that it doesn't (then the deploy order below must replace the old server in the
+    same step).
+  - **EXPLAIN (ANALYZE, BUFFERS)** of the summary groupBy and `adsCampaigns` on a DB seeded with
+    2 platforms × 200 campaigns × 366 days (146,400 rows). It must use the new `(brandId, platform, day)` index and
+    read only the brand's range. Record the timings in the task note.
+
+### Task 1b: Enums, shared kinds, provider adapter, switch
+
+Together, because tsc breaks otherwise: `PROVIDERS` is a `Record<OAuthProvider, …>`, and `DATA_SOURCE_SLUGS` /
+`READ_KEY` are `Record<DataSourceKind, …>`.
+
+- **Files:**
+  - Prisma: `prisma/schema.prisma`; migrations `…_google_ads_provider`
+    (`ALTER TYPE "IntegrationProvider" ADD VALUE 'GOOGLE_ADS'`) and `…_google_ads_source_kind`
+    (`ALTER TYPE "DataSourceKind" ADD VALUE 'GOOGLE_ADS'`), each its own migration. Postgres can't use an added
+    value in the same transaction.
+  - Shared: `shared/data-sources.ts`: `DATA_SOURCE_KINDS`, `DATA_SOURCE_SLUGS.GOOGLE_ADS = "google-ads"`,
+    `READ_KEY.GOOGLE_ADS = "ads.read"`, `AD_SOURCE_KINDS`, `AD_PLATFORM_OF`.
+  - `server/integrations/google-ads-api.ts` (new): `googleAdsApi()`, `googleAdsEnabled()`, `GOOGLE_ADS_VERSION`.
+  - `server/integrations/providers.ts`: the `googleAds` adapter, `PROVIDERS.GOOGLE_ADS`,
+    `PROVIDER_SLUGS.google_ads`.
+  - `server/services/connections.ts`: refresh-ahead list, `listProviders`, `startConnect`, `completeConnect`.
+  - `instrumentation.ts`, `worker/main.ts`: call `googleAdsApi()` at startup.
+  - Connect routes:
+    - `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/start/route.ts` (zod enum);
+    - `…/connections/route.ts` (`MANAGE_ONLY`);
+    - `app/api/v1/integrations/[provider]/callback/route.ts` (message).
+  - Web worktree: create `backups/sma-google-ads/web` (branch `google-ads` from web main) **before** the first
+    `npm run sync:shared`. Run it with `WEB_DIR=../web` and `MOBILE_DIR` set to a scratch folder, then web
+    `check-shared`.
+- **What:**
+  - **`googleAdsApi()`:** returns the base, or throws at startup when `GOOGLE_ADS_API_BASE` isn't
+    `https://googleads.googleapis.com` (or localhost / 127.0.0.1 over http outside production), or carries
+    credentials, a query or a fragment.
+  - **`googleAdsEnabled()`:** `GOOGLE_ADS_ENABLED === "true"`. It is checked in:
+    - `listProviders()` (`configured: false`);
+    - `startConnect` (refuses);
+    - `completeConnect` (refuses with `ConnectionError`, so a connect started before the switch went off saves
+      nothing);
+    - and, in later tasks, the picker routes, the daily sweep, Sync now and the runner.
+    - **Not in `providerConfig`:** a null config makes `accessToken` treat every refresh as refused and mark the
+      connection for reconnect. `refreshExpiringTokens` would then break every Google Ads connection within a day
+      of switching off.
+  - **Adapter:**
+    - Label "Google Ads"; keys `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+    - Scopes `openid`, `email`, `https://www.googleapis.com/auth/adwords`.
+    - The YouTube authorize URL: offline, `prompt=consent`, no `include_granted_scopes`.
+    - `refresh: googleRefresh`.
   - **`exchange`:**
-    - `googleToken`.
-    - Refuse when `adwords` wasn't granted ("Google didn't grant Google Ads access. Connect again and allow it.",
-      no "400 " prefix, so the route shows it).
-    - Userinfo for `sub` and email.
-    - Call `listAccessibleCustomers` once. Zero accounts → "This Google login has no Google Ads accounts."
-      Unverified (U9): whether a Test-level project may call `listAccessibleCustomers` for a production login. If
-      it may not, the connect fails here with the not-approved code. Show "Google Ads isn't fully set up on this
-      server yet. Ask your administrator." rather than the provider text.
-    - Return one `ConnectedAccount`.
-  - **`refresh`:** `googleRefresh`.
-  - **Switch:** a `googleAdsEnabled()` helper (`GOOGLE_ADS_ENABLED === "true"`) checked in `listProviders()`
-    (`configured: false`), `startConnect` (refuses), the two picker routes (404) and the sync runner (Task 6). The web
-    then hides the button.
-    - **Not in `providerConfig`.** A null config there makes `accessToken` treat every refresh as refused and call
-      `markReconnect`. `refreshExpiringTokens` runs daily on every Google token (they expire hourly), so turning the
-      switch off would mark every Google Ads connection "needs reconnect" within a day. Token refresh keeps working
-      while the switch is off.
-  - **`accessToken`:** `GOOGLE_ADS` joins `GOOGLE` / `GOOGLE_BUSINESS` in the 5-minute refresh-ahead. Without it, a
-    1-hour Google token would be "expiring within 3 days" on every call and refresh every time.
-  - **`MANAGE_ONLY`** gets `GOOGLE_ADS`: only integrations.manage sees the login's email.
-  - **Callback:** "Google Ads (<email>)". One connection, so no count is needed.
-- **Tests (unit, stubbed fetch):** `tests/google-ads-connect.test.ts`:
-  - The authorize URL holds `adwords` and no `include_granted_scopes`.
-  - The scope is refused when not granted.
-  - Zero accounts refused.
-  - The switch off → `configured: false` and `startConnect` throws.
-  - The switch off → `accessToken` still refreshes a `GOOGLE_ADS` token and doesn't mark it for reconnect.
-  - `accessToken` doesn't refresh a `GOOGLE_ADS` token that expires in 50 minutes.
-  - No token or URL in logged lines.
-- **Done-check:** with `GOOGLE_ADS_ENABLED` unset, GET connections/providers shows Google Ads not configured, and
-  every other provider is unchanged (snapshot of `listProviders()`).
+    1. `googleToken`.
+    2. Refuse when `adwords` wasn't granted, with a fixed text.
+    3. Read userinfo for `sub` and email.
+    4. Call `listAccessibleCustomers` **through `googleAdsCall` and its `classify`** (Task 3 code, so this task
+       ships a minimal `googleAdsCall`), never `call()`.
+    5. Turn each outcome into fixed text, never Google's:
+       - zero accounts: "This Google login has no Google Ads accounts.";
+       - the not-approved code (U9): "Google Ads isn't fully set up on this server yet. Ask your administrator.";
+       - anything else: "Google didn't answer. Try again in a minute."
+    6. Return one `ConnectedAccount`.
+  - **`accessToken`:** `GOOGLE_ADS` joins the 5-minute refresh-ahead with `GOOGLE` and `GOOGLE_BUSINESS`.
+  - **`MANAGE_ONLY`** gets `GOOGLE_ADS`. **Callback:** "Google Ads (<email>)".
+- **Tests:** `tests/google-ads-connect.test.ts`:
+  - The authorize URL has `adwords` and no `include_granted_scopes`.
+  - A refused scope; zero accounts; the not-approved code.
+  - Each exchange error gives fixed text.
+  - Switch off: `configured: false`, `startConnect` and `completeConnect` refuse, and **`accessToken` still
+    refreshes** a `GOOGLE_ADS` token without marking reconnect.
+  - `googleAdsApi()` accepts and refuses the right values in production and outside it.
+  - No log line carries a token or URL.
+- **Done-check:** tsc, unit and DB tests green. With the switch unset, `listProviders()` equals today's output plus
+  one `configured: false` row.
 
-### Task 4: The Google Ads client (`server/data/google-ads.ts`, new)
+### Task 2: Shared ad-sync plumbing (Meta only, no behaviour change)
 
-Pure, like `meta-ads.ts`: it takes a token and an account and returns buffered campaign days. It never writes.
-
-- **Files:** `server/data/google-ads.ts` (new), `server/data/ad-window.ts` (new, the types moved from `meta-ads.ts`),
-  `server/data/meta-ads.ts` (re-export the types; no behaviour change).
+- **Files:**
+  - New: `server/data/ad-window.ts` (types), `server/data/ad-sync.ts`, `server/data/ad-sources.ts`,
+    `server/integrations/ads-picker.ts`.
+  - Changed: `server/data/meta-ads-sync.ts` (shrinks to the Meta `read` function and its registration),
+    `server/integrations/meta-ads.ts`, the two Meta picker routes, `server/data/sources.ts`.
+  - Tests: `tests/meta-ads-connect.test.ts` (its line-13 mock of `@/server/data/meta-ads-sync` moves to
+    `@/server/data/ad-sync`).
 - **What:**
-  - **`googleAdsCall(token, customerId, loginCustomerId, query)`:**
-    - One `searchStream` POST. Token in the `Authorization` header; `login-customer-id` only when set; 15 s timeout.
-    - Retry `RETRIES = 2` on network, 5xx, `INTERNAL_ERROR` and `TRANSIENT_ERROR`, with backoff (1 s, 4 s).
-    - Never logs the URL, the query's customer id with the token, or Google's message. It logs only our reason,
-      the HTTP status and the error code name (e.g. `[google-ads] permission 403 USER_PERMISSION_DENIED`).
-  - **`classify(status, body)` → `StopReason | null`** (mirrors Meta's `classify`):
-    - **`reconnect`:** 401, or any `authenticationError` (`OAUTH_TOKEN_INVALID`, `GOOGLE_ACCOUNT_COOKIE_INVALID`, …).
-    - **`permission`:** 403 or `authorizationError` (`USER_PERMISSION_DENIED`, `CUSTOMER_NOT_ENABLED`, …).
-      `CUSTOMER_NOT_ENABLED` also sets `disabled: true` (shown as "This ad account is disabled in Google Ads").
-      `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` / `ACTION_NOT_PERMITTED` set `projectNotApproved: true` and log
-      loudly once per run. That is our setup, not the brand's.
-    - **`rate_limited`:** 429, `quotaError` (`RESOURCE_EXHAUSTED`, …).
-    - **`failed`:** 400 `queryError` / `requestError`. That is a bug in our query: log it and fail, and the job
-      retries then fails. So is anything unparseable.
-  - **`fetchGoogleAdWindow(token, { customerId, loginCustomerId }, from, to)` → `AdWindow`:**
-    1. `customer` query (U3): currency, time zone, status, test flag. Status not `ENABLED` → `permission` +
-       `disabled`.
-    2. Walk `from..to` in `GOOGLE_CHUNK_DAYS = 30` windows. Per window, two queries:
-       - **Spend:** `SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
-         metrics.clicks FROM campaign WHERE segments.date BETWEEN '<from>' AND '<to>'`.
-       - **Purchases:** `SELECT campaign.id, segments.date, metrics.conversions, metrics.conversions_value FROM
-         campaign WHERE segments.date BETWEEN … AND segments.conversion_action_category = 'PURCHASE'` (U2, or the
-         Task 0 fallback).
-       - Merge them on (campaign, date). A campaign day with purchases but no spend row is kept, with spend 0.
-    3. Same rules as Meta:
-       - A window is kept only when both queries returned whole.
-       - `days` lists every day of a kept window. A day with no rows has no campaigns.
-       - `MAX_MS = 4 min` → `capped`.
-       - A rate limit or `capped` after some windows returns those windows with `stoppedReason`.
-  - **Money and numbers:**
-    - `cost_micros` (int64 string) → `Decimal(micros).div(1e6).toDecimalPlaces(2)`. Rounded half-even to the
-      column's 2 places. JPY etc. stay whole because Google bills them whole.
-    - `conversions_value` (double) → `Decimal(String(v)).toDecimalPlaces(2)`.
-    - `conversions` → `Decimal(String(v)).toDecimalPlaces(2)` (Decision 4).
-    - Impressions and clicks → integers.
-    - Negative, NaN or non-finite → `failed`.
-  - **Currency:** every row must be in the customer's currency. GAQL returns money in the account currency, so
-    there is no per-row field. The check is that the currency returned by step 1 equals `settings.currency` (done
-    in the sync, Task 6).
-  - **`listGoogleAdAccounts(token, envLoginId)`** (used by the picker):
-    - `listAccessibleCustomers`, then for each id, the `customer_client WHERE level <= 1` query with
-      `login-customer-id` = that id.
-    - Collect non-manager, `ENABLED` clients with name, currency, zone and `viaManager` (the seed id when it is a
-      manager, else null).
-    - Sub-managers at level 1 are queried one level further, at most `MAX_DEPTH = 2`.
-    - Stops at `MAX_AD_ACCOUNTS` (reuse the Meta constant, 50) and returns `truncated: true`. Also caps the seeds
-      at 20.
-    - De-duplicates an account reached both directly and through a manager: direct wins (no header needed).
-- **Tests (unit, fixtures from Task 0):** `tests/google-ads.test.ts`:
-  - The headers: token in `Authorization`; `login-customer-id` present only when set; no `developer-token`.
-  - Micros to decimal: `12300000` → "12.30", `1` → "0.00", JPY.
-  - Fractional conversions kept to 2 places.
-  - The two queries are merged, including a purchases-only campaign day.
-  - A day with no rows is listed with no campaigns.
-  - Each error class maps to its reason: 401, 403 `USER_PERMISSION_DENIED`, 403 `CUSTOMER_NOT_ENABLED` → disabled,
-    `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` → permission + projectNotApproved, 429, 400 query error, 503 retried
-    then failed.
-  - A rate limit on window 2 keeps window 1.
-  - The time cap.
-  - The account list: direct + manager clients, de-dup, the 50 cap → truncated, managers never choosable.
-- **Done-check:** the module has no `prisma` import. Every log line carries only reason, status and code name.
+  - **`ad-sync.ts`:**
+    - `AdSettings` (`currency`, `reportsIn`, `loginCustomerId?`, `backfill?`).
+    - `adsBackfillPlan(zone, windowDays, now?)`.
+    - `enqueueAdsBackfill(source)`.
+    - `replaceAdDays(source, platform, currency, chunk)` and `chunks(days, size)`.
+    - `adSyncRunner({ platform, attributionDays, label, read })`: the META_ADS runner body made generic. `read(ctx,
+      settings, window)` returns an `AdWindow`. The runner checks currency and zone against settings, maps the stop
+      reason, marks reconnect, writes kept chunks, and returns the outcome.
+    - Meta registers `registerSync("META_ADS", adSyncRunner({ platform: "META", attributionDays: 7, label: "Meta",
+      read: metaRead }), { afterRun: enqueueAdAlerts })`.
+  - **`ad-sources.ts`, `saveAdSource(scope, { kind, externalId, connectionId, label, settings })`:**
+    - Owns its transaction.
+    - "Same account, same connection, and same `currency`, `reportsIn` and `loginCustomerId`, and on" → no change.
+    - Otherwise: other sources of the kind go OFF, the old chain's pending backfill jobs are dropped, and the source
+      is upserted with `syncedThrough: null`.
+    - Queues the backfill after commit. Returns the id.
+  - **`ads-picker.ts`:** `AdsPickerError(message, status)`, `adsProblem(error, label)`,
+    `adsPickerLimit(scope, key, perMin)`. Meta keeps 10 a minute and its messages word for word; `metaAdsProblem`
+    and `MetaAdsError` are removed.
+  - **`liveAdSources(scope, kinds)`:** one query. Per kind `{ externalIds, syncedThrough, offCount }`.
+    `liveSources(scope, kind)` becomes `(await liveAdSources(scope, [kind]))[kind]`. There is no combined
+    `syncedThrough`.
+- **Tests:** all existing Meta tests unchanged and green (`meta-ads`, `meta-ads-connect`, `meta-ads-token`,
+  `meta-ads-state.db`, `data-sources.db`, `budgets.db`, `ad-alerts.db`). New unit tests for `adsBackfillPlan` with
+  window sizes 7 and 30.
+- **Done-check:** tsc, unit and DB tests green. `git grep MetaAdsError` finds nothing. The Meta picker answers are
+  byte-identical in tests.
 
-### Task 5: Choosing the account (picker module + routes)
+### Task 3: The Google Ads client (`server/data/google-ads.ts`)
+
+Pure: no prisma import.
+
+- **`googleAdsCall(access, customerId, loginCustomerId, query, signal)`:**
+  - `access` is `{ current(), renew() }`, like `youtubeAccess`.
+  - Validates `customerId` and `loginCustomerId` against `^\d{10}$` and every date against `DAY` **before** they
+    reach the URL, a header or GAQL. Throws a bug error otherwise.
+  - Only the two allowed URL shapes (Decision 10).
+  - Token in `Authorization`; `login-customer-id` only when set; 15 s timeout combined with the job's `ctx.signal`.
+  - **On 401 or any `authenticationError`:** call `access.renew()` (`accessToken(conn, { force: true })`) once and
+    retry.
+    - If the renew throws `ReconnectNeeded`, the stop is `reconnect` (accessToken has marked it).
+    - A second 401 after a renew is `failed`, not reconnect: `accessToken` hands back the old token on a network
+      blip (`connections.ts:73-78`), so the job retries later.
+  - Retries `RETRIES = 2` on network, 5xx, `INTERNAL_ERROR` and `TRANSIENT_ERROR`, with backoff 1 s and 4 s.
+  - Logs only our reason, the HTTP status and the error code name.
+- **`classify(status, body)` → `StopReason | null`, mirroring Meta's:**
+  - `reconnect`: only after the renew above.
+  - `permission`: 403 or `authorizationError`.
+    - `CUSTOMER_NOT_ENABLED` also sets `disabled`.
+    - `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` / `ACTION_NOT_PERMITTED` set `projectNotApproved`, logged once a
+      run.
+  - `rate_limited`: 429 or `quotaError`. A retry delay in the details (U8) is logged, not waited for.
+  - `failed`: 400 `queryError` / `requestError` (our bug), a stream element carrying `error`, JSON that won't parse,
+    or anything unknown.
+- **`fetchGoogleAdWindow(access, { customerId, loginCustomerId }, from, to, signal)` → `AdWindow`:**
+  - Exactly **one** window of at most 30 days (Decision 6). No inner chunk walk, no `MAX_MS`, no `capped`.
+  - Calls:
+    1. **Customer:** currency, zone, status, test flag. Status not `ENABLED` → `permission` + `disabled`.
+    2. **Spend:** `SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
+       metrics.clicks FROM campaign WHERE segments.date BETWEEN '<from>' AND '<to>'`.
+    3. **Purchases:** `SELECT campaign.id, campaign.name, segments.date, metrics.conversions,
+       metrics.conversions_value FROM campaign WHERE segments.date BETWEEN … AND
+       segments.conversion_action_category = 'PURCHASE'` (U2).
+  - Merge on (campaign, date). A purchases-only row gets spend 0. The name comes from either query.
+  - `days` lists every day of the window. A day with no rows has no campaigns (U10).
+  - **Numbers:**
+    - Money: `cost_micros` → `Decimal(micros).div(1e6).toDecimalPlaces(2, Decimal.ROUND_HALF_EVEN)`.
+    - Conversions and value: `Decimal(String(v)).toDecimalPlaces(2, ROUND_HALF_EVEN)`.
+    - Impressions and clicks become integers.
+    - Only NaN or Infinity is `failed`. A negative conversion count or value (U11) is stored as Google reports it,
+      so sums match Google's.
+- **`listGoogleAdAccounts(access, signal)`:**
+  1. `listAccessibleCustomers`.
+  2. Per seed (at most 20), `customer_client WHERE level <= 1` with `login-customer-id` = the seed.
+  3. Sub-managers at level 1 are queried one level further, at most 10 sub-managers in all.
+  - Overall deadline 30 s.
+  - Collects non-manager, `ENABLED` clients: id, name, currency, zone, test flag, `viaManager`.
+  - A client reached directly wins over the same client via a manager (no header needed).
+  - **Per-seed errors are skipped:** `CUSTOMER_NOT_ENABLED` or `USER_PERMISSION_DENIED` on one seed drops that seed
+    only.
+  - **These stop the whole list:** not-approved, reconnect, quota, and the deadline.
+  - **More than 50 reachable accounts** → refused with "This Google login can reach N ad accounts; at most 50 can
+    be listed. Use a login with only this business's accounts." This matches Meta's `tooManyAdAccounts`
+    (owner question 3).
+- **Tests:** `tests/google-ads.test.ts`, on the Task 0 fixtures:
+  - Headers: no `developer-token`, the login header only when set.
+  - Id and date validation refused before any fetch.
+  - Only the two URL shapes.
+  - 401 → one renew → success; 401 twice → failed; renew refused → reconnect.
+  - Each error class; a stream element with `error`; bad JSON.
+  - Micros rounding half-even; fractional and negative conversions; a purchases-only row.
+  - The picker: direct + manager + sub-manager, de-dup, a skipped seed, >50 refused, deadline.
+  - **Fetch counts pinned:** a daily run = 3, a 30-day window = 3, a picker open with 2 seeds and 1 sub-manager =
+    1 + 2 + 1.
+- **Done-check:** tsc and unit tests green. No prisma import. Every log line holds only reason, status and code
+  name.
+
+### Task 4: Choosing the account (picker module + routes)
 
 - **Files:**
   - `server/integrations/google-ads.ts` (new).
-  - `server/integrations/ad-source.ts` (new): `saveAdSource`, extracted from `chooseMetaAdAccount`.
-  - `server/integrations/meta-ads.ts`: calls `saveAdSource`; `metaAdsProblem` stays.
-  - `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google-ads/accounts/route.ts` (new, GET).
-  - `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/google-ads/route.ts` (new, PUT).
+  - `server/db/read-cache.ts` (`readKey.googleAdsAccounts`).
+  - Routes (new): `app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google-ads/accounts/route.ts` (GET) and
+    `…/data-sources/google-ads/route.ts` (PUT).
+  - Shared: `GoogleAdAccountDto = { id, name, currency, timeZone, viaManager: string | null, testAccount }`,
+    `GoogleAdAccountsDto = { accounts }`, `ChooseGoogleAdAccountBody = { connectionId, customerId }`.
 - **What:**
-  - **`saveAdSource(tx, { kind, scope, externalId, connectionId, label, settings })`** holds what
-    `chooseMetaAdAccount`'s transaction does today:
-    - Switch the brand's other sources of that kind `OFF`.
-    - "Same account, same connection, currency and zone, and on" → no change.
-    - Otherwise drop the old chain's PENDING backfill jobs and upsert with `syncedThrough: null`.
-    - Return `{ source, restarted }`.
-    - Meta's behaviour must not change. The existing `meta-ads-state.db` test is the guard.
-    - Google's "same" also compares `settings.loginCustomerId`.
-  - **GET `google-ads/accounts?connectionId=`** (`integrations.manage`): 404 when the switch is off. Loads the
-    connection by id + brand + workspace + provider `GOOGLE_ADS` (another brand's id is a 404). Rate limit 10/min
-    per brand and person (`hitRateLimit`). Returns `GoogleAdAccountsDto`. `ReconnectNeeded` → 409 "Google Ads access
-    expired. Reconnect it in Connections." The not-approved code (`CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` /
-    `ACTION_NOT_PERMITTED`) is expected here first: the `customer_client` queries run against real accounts. It
-    becomes 503 "Google Ads isn't fully set up on this server yet. Ask your administrator.", logged once with the
-    code name. Other refusals → 502 "Google didn't answer. Try again in a minute."
-  - **PUT `data-sources/google-ads`** (`integrations.manage`): body `{ connectionId, customerId }` (customer id
-    `^\d{10}$`).
-    - Re-reads the live list. The account must be in it.
-    - `loginCustomerId` comes from the list, never from the body. When the list can't tell, use
-      `GOOGLE_ADS_LOGIN_CUSTOMER_ID`.
-    - Settings: `{ currency, reportsIn: timeZone, loginCustomerId?, backfill: adsBackfillPlan(timeZone,
-      GOOGLE_BACKFILL) }`.
-    - Then `enqueueAdsBackfill` and `kickRunner()`.
-    - `maxDuration = 300` like Meta's route.
-  - A test account (`testAccount: true`) is choosable only when `NODE_ENV !== "production"`.
+  - Both routes need `integrations.manage` and return 404 when the switch is off. The connection is loaded by id +
+    brand + workspace + provider `GOOGLE_ADS`.
+  - **GET:**
+    - `adsPickerLimit(…, 3)` per brand and person.
+    - The list comes from `cachedRead(readKey.googleAdsAccounts(connectionId), 10 min, …)`.
+    - `?refresh=1` forgets the cache first and still counts against the limit.
+    - Errors through `adsProblem(error, "Google Ads")`: reconnect → 409; not approved → 503 "Google Ads isn't fully
+      set up on this server yet. Ask your administrator."; too many accounts → 409 with its text; others → 502.
+  - **PUT:**
+    - Body `{ connectionId, customerId }`, with `customerId` matching `^\d{10}$`.
+    - The account must be in the cached list. `loginCustomerId` = its `viaManager`, never taken from the body.
+    - Then **one `customer` query** on that account confirms it is enabled and gives the current currency, zone and
+      test flag.
+    - A test account is choosable only when `NODE_ENV !== "production"`.
+    - `saveAdSource` with `{ currency, reportsIn, loginCustomerId?, backfill: adsBackfillPlan(zone, 30) }`, then
+      `kickRunner()`. `maxDuration = 300`.
 - **Tests:**
-  - `tests/google-ads-picker.test.ts` (unit, stubbed fetch and prisma mock as `meta-ads-connect.test.ts` does).
-  - `tests/db/google-ads-state.db.test.ts`:
-    - Choose → source + backfill job.
-    - Choose again → no second chain.
-    - Choose another → the first goes OFF and its pending windows are dropped.
-    - Another brand's connection id → 404.
-    - A person without integrations.manage → 403.
-    - Meta's choose still behaves as before (run `meta-ads-state.db`).
-- **Done-check:** both routes answer 404 with the switch off. No response or log holds a token or Google's text.
+  - Unit `tests/google-ads-picker.test.ts`: cache hit = 0 fetches; PUT = 1 fetch.
+  - DB `tests/db/google-ads-state.db.test.ts`:
+    - Choose → source + backfill job. Choose again → no second chain.
+    - Choose another → the first goes OFF and its pending windows go.
+    - Another brand's connection → 404. Without `integrations.manage` → 403.
+    - Switch off → 404.
+- **Done-check:** tsc, unit and DB tests green. No response or log holds a token or Google's text.
 
-### Task 6: The sync
+### Task 5: The Google sync
 
 - **Files:**
-  - `server/data/ad-days-write.ts` (new; `replaceAdDays` and `chunks` moved from `meta-ads-sync.ts`).
-  - `server/data/meta-ads-sync.ts`: imports them; passes `"META"` and `CHUNK_DAYS`.
-  - `server/data/google-ads-sync.ts` (new).
+  - `server/data/google-ads-sync.ts` (new): `googleRead` and its registration.
   - `server/jobs/runner.ts`: import it.
-  - `server/data/fx.ts`: `currenciesInUse` reads `GOOGLE_ADS` settings currency too.
+  - `server/data/sources.ts`: the switch in `enqueueDailyDataSyncs` and `requestSourceSync`.
+  - `server/data/fx.ts`: `currenciesInUse`.
 - **What:**
-  - **`replaceAdDays(source, platform, currency, chunk)`:** the delete filters `platform`; rows get `platform`;
-    `purchases` written as a decimal string.
-  - **`registerSync("GOOGLE_ADS", …)`:** a copy of the META_ADS runner's shape with Google's client:
-    - Zone = `settings.reportsIn`.
-    - Window = `ctx.window ?? dailyWindow(zoneToday(zone), GOOGLE_ATTRIBUTION_DAYS)`.
-    - `accessToken(connection)`.
-    - `fetchGoogleAdWindow`.
-    - `reconnect` → `markReconnect`.
-    - Currency or zone different from settings → throw ("changed at Google"), writes nothing.
-    - `permission` writes nothing.
-    - `rate_limited` / `capped` write what was read.
-    - `afterRun: enqueueAdAlerts`.
-    - If the switch is off at run time, return `{ count: 0, reason: "permission" }` without calling Google, so
-      turning the feature off stops all calls the next day.
-  - **`fx.currenciesInUse`:** `kind in [META_ADS, GOOGLE_ADS, SHOPIFY_ORDERS]`; ad kinds add their
-    `settings.currency`.
+  - `registerSync("GOOGLE_ADS", adSyncRunner({ platform: "GOOGLE", attributionDays: 30, label: "Google Ads", read:
+    googleRead }), { afterRun: enqueueAdAlerts })`.
+  - `googleRead` builds `access` from the connection (current = `accessToken(conn)`, renew = forced). It calls
+    `fetchGoogleAdWindow` with `ctx.signal` for the one window.
+  - **Worst case per run:** 3 calls × (15 s × 3 attempts + 5 s backoff) ≈ 150 s, inside `DEADLINE_MS` (240 s).
+    If backfill windows hit the deadline in practice, the upgrade is `halveOnCap` with a `capped` stop.
+  - **Switch off:**
+    - `enqueueDailyDataSyncs` and `requestSourceSync` skip `GOOGLE_ADS` sources (Sync now answers
+      `found: false`).
+    - A job already queued returns `{ count: 0, stopChain: true }` without calling Google. Status, `okAt` and
+      `lastResult` stay as they were. Never `permission` or ERROR.
+  - `currenciesInUse` reads `GOOGLE_ADS` settings currency beside `META_ADS`.
+- **Tests:** `tests/db/google-ads-sync.db.test.ts`, with the client stubbed:
+  - A window replaces only GOOGLE rows of that account; META rows are untouched.
+  - A dropped campaign day is gone. The same window twice gives the same rows. Daily + backfill overlap → no
+    unique-key error.
+  - Currency changed → nothing written, retried.
+  - Reconnect → connection and source ERROR.
+  - Rate limit on backfill window 2 → window 1 kept, `syncedThrough` not past it.
+  - **Switch off → 0 fetches**, no job queued by the sweep, status unchanged.
+  - `fx.test.ts`: a GBP Google account brings GBP into use.
+- **Done-check:** tsc, unit and DB tests green. With `scripts/mock-google-ads.mjs`, a local stack fills 180 days
+  and Sync now re-reads 30. The connection is seeded with a far-future `tokenExpiresAt`, so nothing tries a real
+  refresh.
+
+### Task 6: Reads, export, budgets
+
+- **Files:** `server/data/ads-read.ts`, `server/data/budgets.ts`, the four `ads/*` routes (DTO only),
+  `shared/data-sources.ts`.
+- **What:**
+  - **Summary:**
+    - One `groupBy(["platform", "currency"])` per range. `totals` (all platforms, per currency) is summed in code
+      from it.
+    - New DTO field `byPlatform: { platform, totals, previous }[]`.
+    - `totals` and `previous` keep their names and now cover both platforms.
+  - **`adsCampaigns`:** groups by platform too. New DTO field `AdsCampaignDto.platform`.
+  - **`adsDays(scope, range, live)`:**
+    - One query, with an OR branch per platform: `platform = P AND accountId IN (…) AND day <= P's syncedThrough`.
+    - It adds a `platform` field to each row.
+  - **`adsExportRows`:** a **Platform column at the end**, so Meta's columns don't move.
+  - **`shopRevenueOverSpend`:** spend from both platforms.
+  - **Budgets:**
+    - One `convertedSpend(scope, from, to, currency, live)` grouped by `[platform, currency, day]`, returning a
+      total per platform.
+    - `platformPacing` uses each platform's own `syncedThrough`.
+    - `listBudgets(scope, month, live, { platforms? })`: the alert job asks for its own platform only.
+    - `listBudgets` stops producing `google_later` (the type keeps it until Task 9b).
+    - `defaultCurrency`: the Meta account's, else Google's, else the shop's, else EUR.
 - **Tests:**
-  - `tests/db/google-ads-sync.db.test.ts` (stubbed client):
-    - A window replaces only GOOGLE rows of that account and leaves META rows untouched.
-    - A campaign dropped by Google for a day is gone.
-    - The same window twice writes the same rows.
-    - Daily + backfill overlapping → no duplicate-key error.
-    - Currency changed → nothing written, job retried.
-    - Reconnect → connection ERROR, source ERROR.
-    - A rate limit mid-backfill keeps window 1 and doesn't advance `syncedThrough` past it.
-  - The existing Meta sync tests pass unchanged.
-  - `tests/fx.test.ts`: a GBP Google account brings GBP into use.
-- **Done-check:** with a mock Google (`GOOGLE_ADS_API_BASE` → a local stub) on a local stack, choosing an account
-  fills 180 days and a Sync now re-reads 30.
+  - Extend `ads-read.test.ts`, `budgets.test.ts`, `budgets.db.test.ts`, `crm-ads-read.db.test.ts`.
+  - Two platforms in one currency: `totals` adds them, `byPlatform` splits them. Two currencies are never added.
+  - Google pacing ok / no_data / no_rate. Meta pacing numbers unchanged.
+  - Export column order: Meta's existing columns at the same positions.
+  - A stalled Google source doesn't cut Meta's days.
+  - Another brand's rows never appear.
+- **Done-check:** tsc, unit and DB tests green. Meta-only fixtures give the same numbers as before.
 
-### Task 7: Reads: summary, campaigns, daily rows, export, budgets
+### Task 7: Alerts
 
-- **Files:** `server/data/ads-read.ts`, `server/data/budgets.ts`, `server/data/sources.ts` (one helper), the
-  `ads/summary`, `ads/campaigns`, `ads/export`, `ads/budgets` routes (no logic change beyond the DTO).
+- **Files:** `server/ads/alerts.ts`, `server/notifications/ads.ts` (wording), migration `…_ad_alert_platform`
+  (`AdAlert.platform "AdPlatform" NOT NULL DEFAULT 'META'`), `tests/db/ad-alerts.db.test.ts`,
+  `tests/db/ad-alert-bell.db.test.ts`.
 - **What:**
-  - **`liveAdSources(scope)`** in `sources.ts`: one query over `AD_SOURCE_KINDS`.
-    - Returns per platform `{ externalIds, syncedThrough, offCount }`.
-    - Combined: `externalIds` as `{ platform, accountId }` pairs and `offCount`. There is no combined
-      `syncedThrough`: one platform stalling must not hold the other back (see Failure modes).
-    - `liveSources(scope, kind)` stays for the other kinds.
-  - **`ads-read.ts`:**
-    - `totals()` groups by `platform, currency`.
-    - `adsSummary` builds `totals` (per currency, all platforms, Decimal sums) and `byPlatform`.
-    - `adsDays` groups by `platform, currency, day` and takes `{ platform, accountId }` pairs.
-    - `adsCampaigns` selects and groups by `platform` and returns it.
-    - `adsExportRows` adds a "Platform" column (second, after Day).
-    - Purchases sum as `Decimal`, shown with up to 2 places (whole numbers stay whole). Decision 4 ripples here:
-      - `totalsOf(currency, spend, purchases, value)` takes `purchases` as a Decimal. `costPerPurchase` divides by
-        it, and null stays "purchases is zero".
-      - `adsDays`' `AdsDayRow.purchases` and `adsCampaigns`' raw SQL row become Decimal (the SQL `SUM` of a numeric
-        column). `Number(r.purchases)` goes.
-      - `adsExportRows` writes purchases as a number with up to 2 places.
-    - Every query keeps `workspaceId` + `brandId` and filters `platform IN (…)`.
-    - `shopRevenueOverSpend` uses spend from both platforms (Meta + Google): the blended ratio the owner asked for.
-  - **`budgets.ts`:**
-    - `convertedSpend(scope, from, to, currency, platforms, accounts?)` reads the given platforms' live accounts.
-    - `metaPacing` becomes `platformPacing(scope, platform, budget, month, live?)`, with the same rules and the
-      platform's live sources.
-    - `listBudgets` calls it for every row (no more `google_later`).
-    - `defaultCurrency`: the Meta account's, else the Google account's, else the shop's, else EUR.
-- **Tests:**
-  - Extend `tests/ads-read.test.ts`, `tests/budgets.test.ts`, `tests/db/budgets.db.test.ts`,
-    `tests/db/crm-ads-read.db.test.ts`:
-    - Two platforms in one currency → `totals` adds them, `byPlatform` splits them.
-    - Two currencies never added.
-    - Google pacing ok / no_data / no_rate.
-    - Meta pacing numbers unchanged.
-    - Export has the platform column.
-    - Fractional purchases sum right.
-    - Another brand's rows never appear.
-- **Done-check:** the Meta-only DB fixtures give the same numbers as before (except the added fields).
-
-### Task 8: Alerts
-
-- **Files:** `server/ads/alerts.ts`, `server/notifications/ads.ts` (wording only, if it names Meta),
-  `tests/db/ad-alerts.db.test.ts`, `tests/db/ad-alert-bell.db.test.ts`.
-- **What:**
-  - **`runAdAlerts`:** source kind `in AD_SOURCE_KINDS`. Platform = `AD_PLATFORM_OF[kind]`. `AdDay` rows filtered by
-    that platform. The candidate carries `platform`, written to `AdAlert.platform`.
-  - **Account subject keys** stay `<kind>:<brandId>:<accountId>[:<campaign>]`. Ids can't collide across platforms.
-  - **OVER_PACE key:**
-    - Meta keeps `OVER_PACE:<brandId>:<YYYY-MM>`. Changing it would re-notify this month's open Meta episode.
+  - **`runAdAlerts`:**
+    - Any source kind in `AD_SOURCE_KINDS`. Platform from the kind; rows filtered by it; `AdAlert.platform` written.
+    - It computes **only its own platform's pacing** (`listBudgets(…, { platforms: [P] })`).
+  - **Per-platform lags:**
+    - Meta `CONV_LAG_DAYS = 3`; Google `7` (U7, tune after a month).
+    - `READ_BACK_DAYS` is computed per platform from its lag. `evaluateAccount` takes the lag in its context.
+    - Known gap: at a 7-day lag, Google's ROAS_DOWN still sees conversions that will grow for up to 30 days. It can
+      raise early on a slow-converting account. The alert text says purchases can still grow, as Meta's does.
+  - **Keys:**
+    - Meta keeps `OVER_PACE:<brandId>:<YYYY-MM>`; changing it would re-notify this month's open episode.
     - Google uses `OVER_PACE:<brandId>:GOOGLE:<YYYY-MM>`.
-    - `evaluatePacing(pacing, brandId)` picks the key from `pacing.platform`.
-    - Each source's job evaluates only its own platform's pacing, not "find META".
-  - **`CONV_LAG_DAYS`:** stays 3 for Meta. Google gets `GOOGLE_CONV_LAG_DAYS = 7`. Google's click-date conversions
-    settle later (U7); unverified, tune after a month of data.
-    - `evaluateAccount` takes the lag in its context.
-    - `listAlerts`' `recentFrom` rule uses the larger lag for the conversion kinds. Simplest; a Google ROAS alert
-      may then show a few days longer in the chat.
-  - **`adAlertText`:** "Meta" / "Google Ads" from `platform`. The OVER_PACE line names the platform. Account ids
-    show as "Google Ads 123-456-7890" (hyphenated for people only).
-  - **`AdAlertView`** gets `platform`.
-  - **Decision 4 ripples:**
-    - `AlertDayRow.purchases` becomes a Decimal.
-    - `evaluateAccount` adds purchases with `.plus`.
-    - `r.purchases === 0` / `> 0` become `.isZero()` / `.gt(0)`.
-    - `ROAS_MIN_PURCHASES_DAY` / `_BASE` compare with `.gte`.
-    - `values` write purchases with `toString()`. Old alert rows hold integers as strings, which still read fine.
+    - Account keys are unchanged (ids can't collide).
+  - **`adAlertText`:** names the platform. OVER_PACE: "Google Ads spend at 130% of the December budget pace". A
+    Google account id shows hyphenated ("123-456-7890").
+  - `listAlerts`' `recentFrom` uses each kind's own lag per platform.
+  - `AdAlertView` gets `platform`.
 - **Tests:**
-  - A Google account's SPEND_UP, ROAS_DOWN and NO_PURCHASES on fixture rows.
-  - Meta and Google over pace in the same month → two alerts, two notices.
-  - A rerun → none new.
-  - Meta's existing alert tests unchanged.
-- **Done-check:** the bell, digest and chat show "Google Ads" alerts with the right wording.
+  - Google SPEND_UP, ROAS_DOWN and NO_PURCHASES on fixture rows.
+  - Meta and Google over pace in one month → two alerts, two notices. A rerun → none.
+  - **The Meta job doesn't compute Google pacing** (spy on `listBudgets`' platforms).
+  - Meta's alert tests unchanged.
+- **Done-check:** tsc, unit and DB tests green. **`adAlertText` asserts the exact strings** for a Google SPEND_UP,
+  a Google OVER_PACE and an unchanged Meta OVER_PACE.
 
-### Task 9: Digest and chat tools
+### Task 8: Digest and chat tools
 
-- **Files:** `server/digest/build.ts`, `server/chat/tools.ts`, `server/chat/prompt.ts` (if it says "Meta Ads"),
-  `tests/chat-ads-tools.test.ts`.
+- **Files:** `server/digest/build.ts`, `server/chat/tools.ts`, `server/chat/prompt.ts` (wording),
+  `shared/digest.ts` (wording), `tests/chat-ads-tools.test.ts`.
 - **What:**
-  - **Digest:** `adsSection` checks `synced` for either ad kind. Figures come from `adsSummary` (now both
-    platforms), plus `byPlatform` for the email lines.
-  - **Chat:**
-    - `adSources` → `liveAdSources`.
-    - **Default range:** the 30 days ending at the latest per-platform `syncedThrough`. Each platform's rows are
-      read only up to its own `syncedThrough`, and the answer says how far each is synced. So a stalled Google
-      source never freezes Meta's numbers. A source in ERROR for more than 3 days is left out, with a note naming
-      it.
-    - **Decision 4 ripples:** `foldAds` sums purchases as Decimals. Rows print them with up to 2 places. The digest's
-      `purchases` field becomes a number with up to 2 places (`shared/digest.ts` doc).
-    - `adsSummary`, `adCampaigns`, `adBudgets`, `revenuePerAdSpend` descriptions say "Meta and Google Ads".
-    - Rows gain a `platform` column.
-    - `NO_ADS`: "No ad account is connected or none has finished its first sync."
-    - `ADS_NOTES.attributionNote` names both lags (Meta 7 days; Google up to the conversion window, re-read for
-      30 days).
-    - `ALERTS_NOTE` names both syncs.
-    - `PACING_NOTE.no_data`: "No spend synced for this platform this month yet."
-    - `google_later` removed.
-    - `RATIO_WHY.no_spend`: "No ad spend …".
-- **Tests:**
-  - Chat tools with Meta-only, Google-only and both.
-  - The gate (`ads.read`) unchanged.
-  - The default range with Google stuck in ERROR still covers Meta's latest days.
-  - Digest with Google only.
-- **Done-check:** a chat answer about "ads last month" lists both platforms separately and never adds currencies.
+  - **Digest:** one `synced` lookup over both ad kinds. Figures from `adsSummary` (both platforms) with a line per
+    platform from `byPlatform`.
+  - **Chat setup:**
+    - `adSources` → `liveAdSources(scope, AD_SOURCE_KINDS)` once per message.
+    - `listBudgets` gets `live` as `Record<AdPlatform, LiveSources>` (today `tools.ts:660` passes Meta's).
+  - **Chat ranges and reads:**
+    - The default range is the 30 days ending at the latest per-platform `syncedThrough`.
+    - `adsDays` clips each platform to its own `syncedThrough` (one query), and `adCampaigns` uses the same clip.
+    - The answer says how far each platform is synced. A source in ERROR for more than 3 days is left out, with a
+      note naming it.
+  - **Chat wording:**
+    - Descriptions say "Meta and Google Ads". Rows gain `platform`.
+    - `NO_ADS`, `ADS_NOTES.attributionNote` (both lags), `ALERTS_NOTE`, `PACING_NOTE.no_data` and
+      `RATIO_WHY.no_spend` are reworded.
+    - The `google_later` note goes.
+- **Tests:** Meta-only, Google-only, both, and Google stuck in ERROR.
+- **Done-check:** tsc, unit and DB tests green. **Tool output asserted:** `adsSummary` with both platforms returns
+  per-platform rows and never a cross-currency sum; with Google stalled, Meta's last synced day is in the range;
+  `adBudgets` returns Google pacing `ok`.
 
-### Task 10: Web (apps/web, a separate branch `google-ads` there)
+### Task 9a: Web: connect, choose, show Google (worktree `backups/sma-google-ads/web`)
 
 - **Files:**
-  - `components/performance/ads-tab.tsx`, `components/performance/ad-budgets.tsx`,
-    `components/performance/performance-tabs.tsx`.
-  - `components/settings/api.ts` (`Provider` type), `components/settings/connections-tab.tsx` (label and
-    description), `components/settings/settings-board.tsx`.
-  - `components/workspace/performance-summary.tsx`, `lib/performance-summary.ts`,
-    `components/workspace/chat-pane.tsx` (wording only where they say Meta).
-  - `shared/` via sync-shared.
+  - `components/settings/api.ts` (`Provider`), `components/settings/connections-tab.tsx` (card and description),
+    `components/settings/settings-board.tsx`.
+  - `components/performance/ads-tab.tsx`, `components/performance/performance-tabs.tsx`.
+  - `shared/` via `sync:shared`.
 - **What:**
+  - **Connections:** a Google Ads card ("Read spend, clicks and purchases from your Google Ads account"), hidden
+    when not configured.
   - **Ads tab:**
-    - The title becomes "Ads". One `SyncedAt` per ad source, with its platform name.
-    - A Google account picker beside Meta's, shown when a `GOOGLE_ADS` connection exists and no Google source is on.
-      Pick the connection, then the account list (name, currency, zone, "via manager …"), then Save.
-    - "The first sync reads the last 180 days."
-    - The campaign table gets a Platform column and a platform filter (All / Meta / Google).
-    - The totals show the all-platform line, then per platform.
-    - The footnote has one line per connected platform (Decision 3 wording).
-    - With the switch off, nothing Google shows. The providers list says not configured.
-  - **Budgets:** the `google_later` case is removed; Google pacing renders like Meta's.
-  - **Connections:** a "Google Ads" card: "Read spend, clicks and purchases from your Google Ads account."
-- **Tests:** web unit tests for the picker states, the table column and filter, and the footnote lines;
-  `check-shared`; tsc.
-- **Done-check:** a browser check on a local stack (local server against `sma-testdb`, mock Google at
-  `GOOGLE_ADS_API_BASE`, egress guard on) at 375 and 1280 px:
-  - Connect (mock OAuth is out of scope: seed the connection).
-  - Pick an account.
-  - See days fill.
-  - Budgets pacing.
-  - Export.
-  - Switch off → hidden.
-  - Never against the dev servers on 3100/3101 or Neon.
+    - A Google picker beside Meta's: connection, then accounts (name, currency, zone, "via manager …"), then Save.
+      It shows the setup and too-many-accounts errors as given.
+    - One `SyncedAt` per ad source, named by platform.
+    - The footnote has one line per connected platform.
+    - The campaign table gains a Platform column. No platform filter (roadmap B covers it).
+- **Tests:** web unit tests for picker states and the footnote; `check-shared`; tsc.
+- **Done-check:** web tsc and tests green. A browser check on a local stack: local server and worker on a fresh
+  `sma-testdb` database, `scripts/mock-google-ads.mjs` as `GOOGLE_ADS_API_BASE`, the egress guard on, a seeded
+  far-future token. At 375 and 1280 px: pick, days fill, export, switch off → hidden. Never against 3100/3101 or
+  Neon.
 
-### Task 11: Review and merge
+### Task 9b: Web: per-platform totals and budgets
 
-- Four-lens pre-merge review by four separate agents, the fix pass, then merge server first, then sync-shared and web.
-- Neon gets the three migrations only with the owner's OK. Push only with the owner's explicit yes.
-- Deploy notes for the handover:
-  - Set `GOOGLE_ADS_ENABLED=true` only once the Cloud project has production access.
-  - Add the Google Ads callback URL (`/api/v1/integrations/google_ads/callback`) to the OAuth client's redirect URIs.
-  - Enable the "Google Ads API" in that Cloud project.
+- **Files:** `components/performance/ads-tab.tsx`, `components/performance/ad-budgets.tsx`,
+  `components/workspace/performance-summary.tsx`, `lib/performance-summary.ts`, `components/workspace/chat-pane.tsx`
+  (wording); server `shared/data-sources.ts` (drop `google_later` from `PacingDto`), then `sync:shared`.
+- **What:**
+  - Totals: the all-platform line, then per platform.
+  - Google pacing renders like Meta's.
+  - `google_later` is removed everywhere: this is its last use.
+- **Done-check:** server and web tsc and tests green. `git grep google_later` is empty in both repos. Browser check
+  of budgets at 375 and 1280 px on the local stack.
+
+### Task 10: Docs
+
+- **Files:**
+  - `.env.example`: `GOOGLE_ADS_ENABLED`, `GOOGLE_ADS_API_BASE`, `GOOGLE_ADS_REDIRECT_URI`.
+  - `docs/ENV_SETUP.md`: the switch, where it may be on, the redirect URI on the OAuth client.
+  - `docs/INTEGRATIONS.md`: provider, scope, access level, quota, read-only rule, no revoke on disconnect.
+  - `docs/DATA_MODEL.md`: `AdDay.purchases` decimal, `AdAlert.platform`, the new index, `GOOGLE_ADS` kinds.
+  - `docs/API_CONTRACTS.md`: the two routes and the DTO fields.
+  - `docs/HANDOVER.md`: an entry covering the v26 sunset (November 2027), the quota budget (3 calls a day per
+    account, 18 per backfill), the deploy order and the rollback.
+- **Done-check:** each doc names the same env vars and routes as the code.
+
+### Task 11: Review, deploy, merge
+
+- Four-lens pre-merge review by four separate agents, then the fix pass.
+- Merge server, then `sync:shared`, then web.
+- Neon migrations only with the owner's OK. Push only with the owner's explicit yes.
+
+## Deploy order
+
+Neon is shared with the old EC2 server and worker. The old Prisma client fails on rows holding enum values it
+doesn't know:
+- `refreshExpiringTokens` (`connections.ts:91`), `listConnections`, `enqueueDailyDataSyncs` (`sources.ts:265`);
+- old-worker `data.sync` jobs, which fail `z.enum(DATA_SOURCE_KINDS)`.
+
+So:
+1. Apply the migrations to Neon. Adding enum values is harmless while no row uses them.
+   - The Decimal change is safe for the old code only if Task 1a's done-check (main's DB tests on the migrated DB)
+     passed. If it didn't, steps 1 and 2 happen together, with the old server and worker stopped.
+2. Deploy the new server **and** worker on EC2.
+3. Only then set `GOOGLE_ADS_ENABLED=true`, on EC2 first. It stays off on any dev machine pointing at Neon.
+4. Before a real account can be read: Explorer access granted. Also add the callback URL
+   `/api/v1/integrations/google_ads/callback` to the OAuth client.
+
+## Rollback
+
+- **Runtime rollback = the switch.** Set `GOOGLE_ADS_ENABLED` off: no button, no routes, no sync, no Google call.
+  Tokens keep refreshing. Rows stay for later.
+- **Before old code runs against Neon again:**
+  1. Switch off.
+  2. `UPDATE "DataSource" SET status = 'OFF' WHERE kind = 'GOOGLE_ADS'`.
+  3. Delete pending and running `data.sync` jobs whose payload kind is `GOOGLE_ADS`.
+  4. Delete `GOOGLE_ADS` connections. Revoked rows are still read by `listConnections`' enum decoding.
+  5. Optionally delete `AdAlert` rows with `platform = 'GOOGLE'` (the old text would call them Meta).
+- **Enum values can't be dropped** in Postgres. They stay, unused.
+- **Down SQL for Task 1a,** only if the old code can't read decimals:
+  `ALTER TABLE "AdDay" ALTER COLUMN "purchases" TYPE integer USING round("purchases")`.
+  - This loses fractional Google purchases.
+  - It is followed by `DROP INDEX` of the new index if wanted.
+  - `AdAlert.platform` can stay: the old client never selects it.
 
 ## Failure modes
 
 | What happens | What the code does | Handled? |
 |---|---|---|
-| Access token expires (1 h) | `accessToken` refreshes 5 min ahead (Task 3). A refresh network blip uses the old token; the next call retries. | Yes |
-| Refresh token revoked (person removed the app, changed password) or expired (consent screen in "Testing": 7 days, U8) | `googleRefresh` gets 400 `invalid_grant` → `markReconnect` → connection ERROR → sync `ReconnectNeeded` → source ERROR "needs reconnecting". Connections shows Reconnect. | Yes. "Testing" status is an owner setup question. |
-| Google answers 401 mid-sync | `reconnect` → `markReconnect`, nothing written for that window, no retry. | Yes |
-| Cloud project still at Test access, real account | Shows first in the picker (its `customer_client` queries hit real accounts): 503 "Google Ads isn't fully set up on this server yet." Possibly already at connect (U9). If access is lowered after a source exists, the sync gets the code → `permission`, nothing written, logged as `project_not_approved` once per run. | Partly: at sync time the person sees "permission" while the fix is ours. Upgrade: a `setup` reason in `DATA_SYNC_ERRORS`. |
-| A Google source stuck in ERROR (or still backfilling) while Meta is fine | `liveAdSources`' combined `syncedThrough` is the minimum, so the chat's default range would freeze for Meta too. So the chat's default range uses each platform's own `syncedThrough` and says per platform how far it is synced. Only budgets pacing keeps "least advanced account of that platform decides". A source in ERROR for more than 3 days is left out of the default range, with a note naming it. | Yes (Task 9) |
-| Explorer daily cap reached (2,880 operations for all brands) | 429 `RESOURCE_EXHAUSTED` → `rate_limited`. Kept windows are written. The next daily run picks up the rest. | Yes, per run. The cap itself is a Ceiling item. |
-| Burst rate limit | Same as above. The job's partial follow-ups (FOLLOW_UPS) retry after a minute. | Yes |
-| Partial day data (today, yesterday still moving) | Daily windows end yesterday in the account zone. The last 30 days are re-read and replaced every day, so late conversions and invalid-click credits land. | Yes, to 30 days. Older corrections are missed (Ceiling). |
-| Re-reads overlapping (daily + Sync now + backfill) | Each window is delete-then-insert in one transaction with `skipDuplicates`. Same rows either way. Job keys de-dup the queue (sources.ts). | Yes |
-| Duplicate jobs (double press on Save, two workers) | `saveAdSource`'s "no change" rule queues no second chain. A re-choose drops the old chain's pending windows in the same transaction. Idempotency keys on jobs. | Yes |
-| Currency changed at Google (rare; Google doesn't allow it on a live account, but a re-created account can) | The sync compares with `settings.currency` and throws, writing nothing. Choosing the account again picks up the new currency and re-reads the backfill. | Yes |
-| Account currency not an ECB currency | Rows are stored. Pacing for that currency says `no_rate`. The ratio is "no rate". Money-floored alerts are skipped and logged. | Yes (as Meta) |
-| Account cancelled / suspended | `CUSTOMER_NOT_ENABLED` or status ≠ ENABLED → `permission` + disabled. Nothing written. Old rows stay. | Yes |
-| Person lost access to the account, or the manager link was removed | `USER_PERMISSION_DENIED` → `permission`. Choosing again re-reads the live list, so the account vanishes from it. | Yes |
-| Connection disconnected in Connections | Tokens deleted. The next sync throws `ReconnectNeeded` → source ERROR. Rows stay (like Meta). | Yes |
-| Feature switched off after accounts were chosen | Runner returns `permission` without calling Google. Screens hide Google. Rows stay for when it comes back. | Yes |
-| Google returns a malformed number or an unknown field (version change) | `failed`, retried, then failed with the fixed text. Logged with the code name. | Yes |
-| Two brands choose the same customer id | Allowed. Each brand has its own source and rows. Each sync costs its own calls. | Yes, by design |
-| Very large accounts (thousands of campaigns) | searchStream has no page limit. The 30-day window is buffered in memory: about 30 × campaigns rows. | Up to ~5k campaigns (Ceiling) |
+| Access token expires (1 h) | Refreshed 5 min ahead. A 401 anyway → one forced refresh and a retry. | Yes |
+| Refresh token revoked (app removed, password change) | The forced refresh gets `invalid_grant` → `accessToken` marks reconnect → source ERROR, Reconnect in Connections. | Yes |
+| Forced refresh hits a network blip | `accessToken` returns the old token, the retry gets 401 again → `failed`, retried later. Not marked reconnect. | Yes |
+| Project at Test access, real account (today's state) | Connect may fail with the setup text (U9). The picker answers 503 "isn't fully set up". If access drops after a source exists, the sync stops at `permission`, nothing written, logged `project_not_approved`. | Partly: at sync time people see "permission". Upgrade: a `setup` reason in `DATA_SYNC_ERRORS`. |
+| Explorer daily cap reached | 429 / `RESOURCE_EXHAUSTED` → `rate_limited`, nothing of that window written, retried by the follow-ups and the next day. | Per run, yes. The cap is a Ceiling item. |
+| Late conversions | The last 30 days are re-read and replaced daily. | To 30 days |
+| Overlapping runs (daily, Sync now, backfill) | One window = one delete-then-insert transaction with `skipDuplicates`. Job keys de-dup. | Yes |
+| Duplicate Save | `saveAdSource`'s "no change" rule. A re-choose drops the old chain's jobs in the same transaction. | Yes |
+| Currency or zone changed | Compared with settings: nothing written, the job throws and retries. Choosing again picks up the new values and re-reads. | Yes |
+| Currency without an ECB rate | Rows stored. Pacing `no_rate`. Money-floored alerts skipped and logged. | Yes, as Meta |
+| Account cancelled or access lost | `CUSTOMER_NOT_ENABLED` / status → `permission` + disabled. `USER_PERMISSION_DENIED` → `permission`. Old rows stay. | Yes |
+| One seed account broken in the picker | That seed is skipped; the rest list. | Yes |
+| A Google source stalled while Meta is fine | Each platform's own `syncedThrough` clips its reads. The chat names the stalled one; budgets use per-platform pacing. | Yes |
+| Switch turned off with sources chosen | Sweep and Sync now skip them. Queued jobs end with `stopChain`. Status unchanged. Tokens refresh. | Yes |
+| Disconnect | Tokens gone. The next sync throws `ReconnectNeeded` → source ERROR. Rows stay. No revoke at Google (Decision 11). | Yes |
+| Stream element carries `error`, or bad JSON | `failed`, retried, then the fixed text. | Yes |
+| Version sunset, unknown field | Query error → `failed` with the code name in the log. | Yes; Ceiling has the reminder |
+| A login reaching more than 50 accounts | Picker refuses with a fixed text (owner question 3). | Yes |
+| Reverse scope leak | `GOOGLE` and `GOOGLE_BUSINESS` authorize with `include_granted_scopes=true` (`providers.ts:369,385`). Once a login grants `adwords` to our client, a later Analytics or Business Profile token carries `adwords` too. | **Not handled here.** Options: (a) drop `include_granted_scopes` on both, if nothing relies on accumulated scopes (needs a check of Search Console and Business Profile reads); (b) keep it and document that those tokens are only used for their own APIs. Recommend (a) as its own small follow-up. |
 
 ## Ceiling
 
-- **API quota.** Explorer access is 2,880 operations a day across every brand on the server. Each account costs
-  about 2 calls a day plus 12 once for its backfill, and a few for each picker open. Explorer holds roughly 1,000
-  connected accounts, assuming one searchStream = one operation (U6). Basic (15,000) or Standard is the upgrade, and
-  needs brand verification of the Cloud project. A comment at `GOOGLE_ATTRIBUTION_DAYS` names this.
-- **Version sunset.** v26 sunsets in November 2027. Each major version lives about a year. One constant to move,
-  plus re-checking the fixtures. Put a reminder in the handover.
-- **Developer token.** Google will start rejecting the header in a future major version. We never send it, so
-  nothing to remove.
-- **Conversion window.** Corrections older than 30 days (accounts with 60–90 day windows) are never re-read.
-  Upgrade: read the account's longest window from `conversion_action` and re-read that many days. It costs nothing
-  extra in calls (still two per day).
-- **Memory.** A 30-day window is buffered whole. At ~5k campaigns that is ~150k rows. Smaller chunks are the
-  upgrade (the chunk size is a constant).
-- **One account per brand,** as with Meta. Several accounts per brand needs the picker and `saveAdSource` to stop
-  switching others off. Reads already handle several accounts.
-- **Picker breadth.** 20 seeds, depth 2, 50 accounts. An agency login with more sees `truncated` and should use a
-  login with only this business's accounts.
-- **Reads.** The new `(brandId, platform, day)` index carries the per-request sums to a few hundred campaigns ×
-  366 days per platform. Past that, a per-day rollup.
-- **Purchases category.** Only conversion actions categorised as Purchase count. An account that tracks sales
-  under another category shows 0 purchases (the footnote says so).
+- **Quota:**
+  - Explorer allows 2,880 operations a day across every brand.
+  - A connected account costs 3 a day (2 if U3 allows folding), 18 once for its backfill, and 1–30 per picker
+    open (cached 10 min).
+  - That holds roughly **900 accounts**, if one searchStream is one operation (U6).
+  - Basic (15,000) needs brand verification of the Cloud project, which isn't done yet.
+  - A comment at `GOOGLE_ATTRIBUTION_DAYS` names this.
+- **Users:** the consent screen is unverified: at most 100 users (3 used), each seeing Google's warning. Brand
+  verification lifts both.
+- **Version:** v26 sunsets in November 2027. Moving is one constant plus a fixture check. Recorded in the handover.
+- **Conversion window:** corrections older than 30 days are never read. Upgrade: read the account's longest window
+  from `conversion_action` and re-read that many days, at the same call count.
+- **Run time:** worst case about 150 s per run. Upgrade: `halveOnCap` with a `capped` stop.
+- **Memory:** a 30-day window is buffered whole: about 30 × campaigns rows. Fine to ~5k campaigns; smaller windows
+  past that.
+- **One account per brand,** as with Meta. Reads already handle several.
+- **Picker:** 20 seeds, 10 sub-managers, 50 accounts, 30 s.
+- **Reads:** the new index carries per-request sums to a few hundred campaigns × 366 days per platform (Task 1a
+  EXPLAIN). Past that, a per-day rollup.
+- **Purchases category:** accounts that track sales under another category show 0 purchases (the footnote says so).
 
 ## Owner questions
 
-(Ordered by what blocks the most.)
+Ordered by what blocks the most. Answered today: Cloud project access level (Test, Explorer under review), consent
+screen state (In production, unverified), the switch (`GOOGLE_ADS_ENABLED`).
 
-1. What access level does the Google Cloud project behind `GOOGLE_CLIENT_ID` have on the Google Ads API Overview page (Test, Explorer, Basic, Standard)? Without Explorer or above, no real account can be read.
-2. Is that project's OAuth consent screen "In production" and verified for the `adwords` scope? In "Testing", refresh tokens expire after 7 days.
-3. May we drop `GOOGLE_ADS_DEVELOPER_TOKEN` (Google ignores it since 2026-09-09) and use `GOOGLE_ADS_ENABLED=true` as the switch, or keep the old name as the switch?
-4. Should "purchases" for Google mean only Purchase-category conversions (comparable with Meta), or all primary conversions (what Google Ads shows as "Conv.")?
-5. Is showing fractional purchases (for example 2.6) acceptable, or should each campaign day be rounded?
-6. Can you give us a Google Ads test manager account with one client for fixtures and a first live check?
-7. Is re-reading the last 30 days enough, or do your Google accounts use a longer conversion window?
-8. Should the digest show Google and Meta as one ads total per currency with a per-platform line, or as two separate blocks?
+1. Should Google "purchases" be only Purchase-category conversions (comparable with Meta), or all primary conversions (what Google Ads shows as "Conv.")?
+2. Is a fractional purchase count (for example 2.6) acceptable on screen, or should each campaign day be rounded? (Gates Task 1a.)
+3. Should a Google login that reaches more than 50 ad accounts be refused, as Meta's are, or listed up to the first 50?
+4. Can you give us a Google Ads test manager account with one client account, for fixtures and a first real check while Explorer is under review?
+5. Is re-reading the last 30 days enough, or do your Google accounts use a longer conversion window?
+6. Should the digest show one ads total per currency with a line per platform, or two separate blocks?
