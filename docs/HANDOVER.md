@@ -3458,7 +3458,9 @@ Until EC2 is deployed:
   - R2: Approve is hidden while the draft or the alt text is open, with no leak through the peek footer.
   - R3: an old chain failure shows a muted "Last run failed".
   - R4: shell menus wait for hydration, and the e2e fails on a hydration warning.
-  - The owner decided (17:05) to clear the approval note when the person's own save moves the pin. The builder is adding this.
+  - The owner decided (17:05) to clear the approval note when the person's own save moves the pin. Built at head `5a2b12d`.
+    - It also clears after the person's own alt-text or picture save, since that save moves the pin too. Confirm with the owner during review.
+    - Web tests pass: 1578.
   - **FIRST THING 12-08:** run the four-lens review, fix, merge (it's a bug fix, so it goes first).
   - The R3 red case is checked by unit test only.
 - [x] Cleanup:
