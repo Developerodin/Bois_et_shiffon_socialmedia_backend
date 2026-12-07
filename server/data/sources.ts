@@ -291,7 +291,8 @@ export async function enqueueDailyDataSyncs(now = new Date()) {
  * Saves the run's result. Only fixed strings reach `error`; `okAt` moves on a run with no reason. A run that stopped
  * its chain (`quiet`: not a success, not a failure) keeps the previous okAt, reason, error and status, so it never
  * hides an earlier stop. `settings` is merged in by one jsonb statement in the same transaction: `- unset` then
- * `|| set`, top-level keys only, so keys it doesn't name are kept.
+ * `|| set`, top-level keys only, so keys it doesn't name are kept. A source that is OFF is never written (switched to
+ * another account while this run read): nothing here may switch it back on.
  */
 async function recordSync(
   source: DataSource,
@@ -306,7 +307,7 @@ async function recordSync(
   const okAt = reason || opts.quiet ? (prev?.okAt ?? null) : at;
   const kept = opts.quiet ? (prev?.reason ?? null) : reason;
   const lastResult: DataSyncResult = { at, startedAt, okAt, reason: kept, count, error: kept ? DATA_SYNC_ERRORS[kept] : null };
-  const where = { id: source.id, workspaceId: source.workspaceId, brandId: source.brandId };
+  const where = { id: source.id, workspaceId: source.workspaceId, brandId: source.brandId, status: { not: "OFF" as const } };
   // A permission or rate stop isn't the connection's fault; the source stays on and tries again tomorrow.
   const status = opts.quiet ? {} : { status: reason === "reconnect" || reason === "permission" ? ("ERROR" as const) : ("ACTIVE" as const) };
   const write = prisma.dataSource.updateMany({ where, data: { ...data, lastResult, ...status } });
@@ -316,9 +317,26 @@ async function recordSync(
     write,
     prisma.$executeRaw`
       UPDATE "DataSource" SET "settings" = (COALESCE("settings", '{}'::jsonb) - ${patch.unset ?? []}::text[]) || ${JSON.stringify(patch.set ?? {})}::jsonb
-      WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`,
+      WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "status" <> 'OFF'`,
   ]);
 }
+
+/**
+ * The source was switched off, or saved again (another account, a re-pick), while this run read: its result and its
+ * chain belong to a source that no longer exists as it was. Compared on updatedAt, which every write through Prisma
+ * moves (the raw runningSince stamp doesn't).
+ * ponytail: a daily or manual run that finishes while a backfill window of the same source runs also moves updatedAt,
+ * so that window's result isn't saved and its chain stops; the next sweep restarts it from syncedThrough (a day late,
+ * the window's rows already written). Rare: a daily run waits behind a running backfill. If it shows up, compare a
+ * generation counter bumped only by saveAdSource and the pickers instead.
+ */
+async function replaced(source: DataSource) {
+  const now = await prisma.dataSource.findFirst({ where: { id: source.id, workspaceId: source.workspaceId, brandId: source.brandId }, select: { status: true, updatedAt: true } });
+  return !now || now.status === "OFF" || now.updatedAt.getTime() !== source.updatedAt.getTime();
+}
+
+/** How many days a gap's backfill reads at a time, for a kind without a plan of its own. */
+const GAP_WINDOW_DAYS = 30;
 
 /** A backfill job of this source is running now (another than `jobId`). */
 const backfillRunning = (sourceId: string, jobId: string) =>
@@ -363,9 +381,13 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     outcome = await runSync(source.kind, { source, connection, mode: p.mode, window, lease, signal: AbortSignal.timeout(DEADLINE_MS) });
   } catch (error) {
     console.warn("[data] sync failed", source.brandId, source.kind, error instanceof Error ? error.message : error);
+    // A replaced source's run isn't retried: a retry would read for the old account.
+    if (await replaced(source)) return;
     await recordSync(source, error instanceof ReconnectNeeded ? "reconnect" : "failed", 0, {}, startedAt);
     throw error;
   }
+  // Switched off or saved again while this ran: save nothing, queue nothing (the new chain owns the source).
+  if (await replaced(source)) return void console.warn("[data] sync result dropped: source replaced", source.brandId, source.kind);
   // A daily or manual run only extends a held range: it never starts one, or the backfill would skip its days.
   const held = dayOf(source.syncedThrough);
   const read = window ?? (held !== null ? outcome.window : undefined);
@@ -377,9 +399,14 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   const halve = !!window && !!p.end && !outcome.stopChain && !outcome.complete && outcome.reason === "partial"
     && (p.retry ?? 0) >= PARTIAL_RETRIES && windowDays > 1 && !!OPTIONS[source.kind]?.halveOnCap
     ? Math.max(1, Math.floor(windowDays / 2)) : 0;
+  // A complete daily run that starts after a gap (switched off for longer than its re-read): syncedThrough can't
+  // move, so the gap is read again as a new backfill from syncedThrough to the run's last day, saved as the plan so
+  // the sweep restarts it if it dies. Any kind that reports its window (ads, Search Console); a plan's window length.
+  const gap = !window && outcome.complete && !outcome.stopChain && outcome.window && held !== null && outcome.window.from > addDays(held, 1)
+    ? { start: addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
   const settings = halve && plan
     ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: { ...plan, days: halve } } }
-    : outcome.settings;
+    : gap ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: gap } } : outcome.settings;
   await recordSync(source, outcome.reason ?? null, outcome.count, {
     ...(syncedThrough !== dayOf(source.syncedThrough) ? { syncedThrough: new Date(`${syncedThrough}T00:00:00Z`) } : {}),
     ...(outcome.cursor !== undefined ? { cursor: outcome.cursor } : {}),
@@ -400,6 +427,15 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   // A plan this run started: its first window, after today's daily spread (also from a daily, manual or follow-up run).
   const started = outcome.settings?.set?.backfill as BackfillPlan | undefined;
   if (started) await enqueueBackfill({ ...source, syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null }, started, { runAt: chainStart(source.id) });
+  // The gap's chain, unless one is queued or running (it ends earlier; the next daily run sees the gap again). Keyed
+  // by the day: two daily runs queue one.
+  if (gap && !started) {
+    const alive = await prisma.job.findFirst({
+      where: { type: DATA_SYNC_JOB, status: { in: ["PENDING", "RUNNING"] }, id: { not: lease.jobId }, idempotencyKey: { startsWith: `data:${source.id}:backfill:` } },
+      select: { id: true },
+    });
+    if (!alive) await enqueueBackfill(source, gap, { key: `data:${source.id}:backfill:gap:${new Date().toISOString().slice(0, 10)}`, runAt: chainStart(source.id) });
+  }
 
   // A cursor kind (Shopify orders) that stopped partway and moved its cursor carries on in a minute rather than at the
   // next daily sweep. Keyed by this job's id: a duplicate delivery queues one, and each step of a chain (or a later

@@ -245,6 +245,58 @@ describe("runDataSync", () => {
     expect(retry.runAt.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
   });
 
+  it("an account switched while its window runs: the old source stays OFF, keeps its result and queues nothing", async () => {
+    const a = await source("ds-a", "SEARCH_CONSOLE", { syncedThrough: new Date("2026-01-10"), settings: { backfill: { start: "2026-01-01", end: "2026-03-01", days: 30 } } });
+    const b = await source("ds-a", "SEARCH_CONSOLE");
+    next = async () => {
+      // The picker saves another account mid-run: A goes OFF, B on.
+      await prisma.dataSource.update({ where: { id: a.id }, data: { status: "OFF" } });
+      await prisma.dataSource.update({ where: { id: b.id }, data: { status: "ACTIVE" } });
+      return { count: 30, complete: true };
+    };
+    await runDataSync(payload(a, { mode: "backfill", from: "2026-01-11", to: "2026-02-09", end: "2026-03-01" }), lease);
+    const row = await prisma.dataSource.findUniqueOrThrow({ where: { id: a.id } });
+    expect(row.status).toBe("OFF");
+    expect(row.lastResult).not.toHaveProperty("at"); // only the run's start stamp, no result
+    expect(row.syncedThrough?.toISOString().slice(0, 10)).toBe("2026-01-10");
+    expect(await dataJobs(a.id)).toHaveLength(0);
+
+    // A failure of a switched-off run isn't recorded or retried either.
+    next = async () => { throw new Error("boom"); };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await runDataSync(payload(a, { mode: "backfill", from: "2026-01-11", to: "2026-02-09", end: "2026-03-01" }), lease);
+  });
+
+  it("the same account picked again while its old chain runs: the old window saves nothing and chains nothing", async () => {
+    const a = await source("ds-a", "SEARCH_CONSOLE", { syncedThrough: new Date("2026-01-10") });
+    next = async () => {
+      await prisma.dataSource.update({ where: { id: a.id }, data: { syncedThrough: null, settings: { backfill: { start: "2026-01-01", end: "2026-03-01", days: 30 } } } });
+      return { count: 30, complete: true };
+    };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await runDataSync(payload(a, { mode: "backfill", from: "2026-01-11", to: "2026-02-09", end: "2026-03-01" }), lease);
+    expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: a.id } })).syncedThrough).toBeNull();
+    expect(await dataJobs(a.id)).toHaveLength(0);
+  });
+
+  it("a daily run after a gap longer than its re-read (switched off for 40 days) queues the gap as one backfill", async () => {
+    const s = await source("ds-a", "SEARCH_CONSOLE", { syncedThrough: new Date("2026-10-01"), settings: { backfill: { start: "2026-04-01", end: "2026-09-30", days: 30 } } });
+    next = async () => ({ count: 27, complete: true, window: { from: "2026-11-10", to: "2026-12-06" } });
+    await runDataSync(payload(s), lease);
+    await runDataSync(payload(s), lease); // a second daily run the same day queues no second chain
+    const row = await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
+    expect(row.syncedThrough?.toISOString().slice(0, 10)).toBe("2026-10-01");
+    expect(row.settings).toMatchObject({ backfill: { start: "2026-10-02", end: "2026-12-06", days: 30 } });
+    const chain = (await dataJobs(s.id)).filter((j) => (j.payload as { mode: string }).mode === "backfill");
+    expect(chain).toHaveLength(1);
+    expect(chain[0].payload).toMatchObject({ from: "2026-10-02", to: "2026-10-31", end: "2026-12-06" });
+    expect(chain[0].idempotencyKey).toBe(`data:${s.id}:backfill:gap:${day}`);
+    // The chain then closes the gap: syncedThrough moves again, window by window.
+    next = async () => ({ count: 30, complete: true });
+    await runDataSync(chain[0].payload, lease);
+    expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).syncedThrough?.toISOString().slice(0, 10)).toBe("2026-10-31");
+  });
+
   it("a cursor run that stopped partway queues one follow-up a minute later, at most FOLLOW_UPS in a row; a full run none", async () => {
     const s = await source("ds-a", "SEARCH_CONSOLE", { cursor: "2026-11-20T00:00:00.000Z" });
     next = async () => ({ count: 100, reason: "partial", cursor: "2026-11-21T00:00:00.000Z" });
