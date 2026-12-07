@@ -74,11 +74,11 @@ describe("decide", () => {
   it("allows a different angle on a dismissed idea, marked as a variation", () => {
     const a = decide({ title: "Wooden table care in winter" }, [idea("How to care for a wooden table", "DISMISSED")]);
     expect(a.do).toBe("variation");
-    if (a.do === "variation") expect(variationNote(a.of, a.why)).toMatch(/^Variation of a dismissed idea "How to care for a wooden table": adds a seasonal angle\.$/);
+    if (a.do === "variation") expect(variationNote(a.of, a.why)).toMatch(/^Variation of an idea you dismissed "How to care for a wooden table": adds a seasonal angle\.$/);
   });
 
   it("notes a flagged repeat", () => {
-    expect(repeatNote(idea("How to care for a wooden table", "DISMISSED"))).toBe('Possible repeat of a dismissed idea "How to care for a wooden table".');
+    expect(repeatNote(idea("How to care for a wooden table", "DISMISSED"))).toBe('Possible repeat of an idea you dismissed "How to care for a wooden table".');
   });
 
   it("creates what matches nothing", () => {

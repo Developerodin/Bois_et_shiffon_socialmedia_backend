@@ -73,7 +73,7 @@ describe("Scout's save path", () => {
     expect(ours.map((o) => o.title)).toEqual([
       "How to care for a wooden table", "TV unit measurement checklist", "How to measure space for a TV unit", "Choosing a dining table", "Wooden table care in winter", "Oak bench in the hallway",
     ]);
-    expect(ours[2]!.reason).toBe('Possible repeat of a dismissed idea "TV unit measurement checklist". r');
+    expect(ours[2]!.reason).toBe('Possible repeat of an idea you dismissed "TV unit measurement checklist". r');
     expect(ours[4]!.reason).toBe('Variation of the idea "How to care for a wooden table": adds a seasonal angle. r');
 
     expect(seen.prompt).toContain('one per line:\n{"title":"Oak bench in the hallway","channel":"INSTAGRAM_POST"}');

@@ -186,7 +186,7 @@ export function repeatNote(of: Existing): string {
 }
 
 const what = (of: Existing) =>
-  of.ref.kind === "idea" ? (of.ref.status === "DISMISSED" ? "a dismissed idea" : of.ref.status === "PLANNED" ? "a planned idea" : "the idea") : of.ref.kind === "campaign" ? "the campaign" : of.ref.kind === "published" ? "the published post" : "the planned post";
+  of.ref.kind === "idea" ? (of.ref.status === "DISMISSED" ? "an idea you dismissed" : of.ref.status === "PLANNED" ? "a planned idea" : "the idea") : of.ref.kind === "campaign" ? "the campaign" : of.ref.kind === "published" ? "the published post" : "the planned post";
 
 /** The note a variation carries in its reason (no column for the link yet). */
 export function variationNote(of: Existing, why: string): string {
