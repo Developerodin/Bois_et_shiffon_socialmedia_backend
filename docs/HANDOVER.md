@@ -3389,11 +3389,13 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
 - Merging needs the owner's OK. Phase 1b is cut as `settings-1b` from main after this merge.
 - Plan 1a e2e covers 1722, 1440, 1280, 1024, 768 and 390. The 838×900 probe starts in 1b.
 
-## Handover for Tuesday 2026-12-08: start here (written 2026-12-07 ~17:25 IST)
+## Handover for Tuesday 2026-12-08: start here (written 2026-12-07, last updated ~18:00 IST)
 
 **State:** everything is on LOCAL main and NOTHING is pushed. EC2 runs old code; Neon is shared.
-- server main fa9c7bb (117 commits ahead of GitHub);
-- web main b14f85b (calendar P1 merged 12-07 ~17:58; unpushed).
+- server main: this handover commit (about 131 commits ahead of GitHub; docs since fa9c7bb: the ads plan revision plus handover updates);
+- web main b14f85b (100 ahead; calendar P1 merged 12-07 ~17:58).
+
+**Start 12-08 here:** all four plans are reviewed and every owner question is answered. The calendar P1 is merged. Start the 4 lanes (below), plus the small P1 follow-ups listed under "Calendar P1 bugs". No agent is running overnight.
 
 Push only with the owner's explicit yes, each time. When the owner says push, follow "Waiting for deploy (2026-12-07)" above, and add `scout-ideas` to EC2's `WEB_FEATURES`.
 
