@@ -11,7 +11,7 @@ import { notifyDisconnected } from "@/server/content/disconnected";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
 import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
-import { notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
+import { liveIdea, notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
@@ -76,6 +76,9 @@ export const plannerAgent: AgentDefinition = {
   },
 };
 
+/** A run whose every idea post was cancelled because a person put its idea aside meanwhile (snooze, dismiss, archive). */
+const LOST_IDEAS = "Nothing to plan: the ideas were snoozed, dismissed or archived while planning";
+
 /** The Planner's work, run while holding the brand's planner lock. */
 async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?: boolean }, hand: boolean, allowed: Set<string> | null, wf: WorkflowContext | null) {
     const { brand } = ctx;
@@ -106,10 +109,11 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const ideaIds = wf?.input.ideaIds;
     let opps = await prisma.opportunity.findMany({
       // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out). Else the
-      // shortlist, but not ideas another workflow holds for review (notHeldIdeas).
+      // shortlist, but not ideas another workflow holds for review (notHeldIdeas). Either way only ideas still in their
+      // window (an idea past it is History, even before the sweep marks it EXPIRED).
       where: ideaIds?.length
-        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { in: [...IDEA_PLANNABLE] } }
-        : { brandId: brand.brandId, status: "SHORTLISTED", ...(await notHeldIdeas(brand)) },
+        ? { brandId: brand.brandId, id: { in: ideaIds }, status: { in: [...IDEA_PLANNABLE] }, AND: [liveIdea(now)] }
+        : { brandId: brand.brandId, status: "SHORTLISTED", AND: [liveIdea(now), await notHeldIdeas(brand)] },
       orderBy: { score: "desc" },
       take: MAX_OPPORTUNITIES,
     });
@@ -118,7 +122,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     } else if (!opps.length) {
       opps = await prisma.opportunity.findMany({
         // Not a workflow's ideas: they wait for their person's review (REVIEW_IDEAS) or were left out by it.
-        where: { brandId: brand.brandId, status: "NEW", decision: "RECOMMEND", workflowId: null },
+        where: { brandId: brand.brandId, status: "NEW", decision: "RECOMMEND", workflowId: null, AND: [liveIdea(now)] },
         orderBy: { score: "desc" },
         take: 3,
       });
@@ -228,6 +232,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     let unscheduled = 0;
     const targetOf = new Map(wf?.input.targets.map((t) => [t.channel as string, t.connectionId]) ?? []);
     const created: string[] = [];
+    const createdForIdeas: string[] = [];
     for (const p of out.posts) {
       // A non-empty id that isn't a valid, not yet planned idea drops the post (invented, or a retry): a campaignId
       // never rescues it. Only an explicit "" makes a campaign-only post.
@@ -287,6 +292,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
         return created;
       });
       created.push(item.id);
+      if (p.opportunityId) createdForIdeas.push(item.id);
       if (variant) ownVariants.add(variant);
       if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
       planned++;
@@ -298,8 +304,22 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const marked = allowed || perDestination ? opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id)) : opps;
     // Only ideas still new or shortlisted: one a person snoozed, dismissed or archived while this ran keeps that decision.
     if (marked.length) await prisma.opportunity.updateMany({ where: { id: { in: marked.map((o) => o.id) }, brandId: brand.brandId, status: { in: [...IDEA_PLANNABLE] } }, data: { status: "PLANNED" } });
+    // That idea's posts this run just wrote go the way a cancelled workflow's do (still PLANNED, nothing written yet):
+    // cancelled, so no live post is left for an idea its person put aside. One the idea's PLANNED mark held stays.
+    let lost = 0;
+    if (createdForIdeas.length) {
+      ({ count: lost } = await prisma.contentItem.updateMany({
+        where: { id: { in: createdForIdeas }, brandId: brand.brandId, status: "PLANNED", versions: { none: {} }, opportunity: { is: { status: { not: "PLANNED" } } } },
+        data: { status: "CANCELLED" },
+      }));
+      if (lost) {
+        planned -= lost;
+        await ctx.log("WARN", `${lost} post(s) cancelled: their idea was snoozed, dismissed or archived while planning`);
+      }
+    }
     // Nothing planned on the chosen channels: the run is refunded and starts no chain.
     if (allowed && !planned) {
+      if (lost) throw new NothingToDoError(LOST_IDEAS);
       const names = [...allowed].map((c) => c.replace(/_/g, " ").toLowerCase()).join(", ");
       throw new NothingToDoError(`Nothing to plan on ${names}: the ideas left don't suit these channels. Pick more channels, or plan on all of them.`);
     }
@@ -315,7 +335,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       }
       // Nothing new, but an earlier attempt of this run (a job retry) planned the workflow's posts: they still go to review.
       if (!planned && !(await prisma.contentItem.count({ where: { workflowId: wf.id, brandId: brand.brandId, status: "PLANNED" } }))) {
-        throw new NothingToDoError("Nothing to plan: the chosen ideas already have posts");
+        throw new NothingToDoError(lost ? LOST_IDEAS : "Nothing to plan: the chosen ideas already have posts");
       }
       // Posts planned for a channel that isn't connected: whoever can reconnect it hears now, not at the next daily sweep.
       if (planned) await notifyDisconnected(new Date(), brand).catch(() => 0);

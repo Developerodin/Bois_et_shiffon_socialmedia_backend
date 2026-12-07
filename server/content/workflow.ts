@@ -5,7 +5,7 @@ import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
 import { destinationOf, type WorkflowInput } from "@/server/content/workflow-context";
-import { ideasInWorkflow, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
+import { ideasInWorkflow, liveIdea, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
 import { zoneToday } from "@/server/data/sources";
@@ -13,9 +13,10 @@ import { notifyWorkflowCancelled, notifyWorkflowSettled, notifyWorkflowStarted }
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
 import {
-  MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
+  IDEA_PLANNABLE, MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type PlanPostEdit, type WorkflowGate, type WorkflowIdeaView,
-  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, IDEA_PLANNABLE, paidStoryUnwritten } from "@/shared";
+  type WorkflowPostView, type WorkflowReview, type WorkflowStage, type WorkflowStageView, type WorkflowStatus, type WorkflowView, paidStoryUnwritten,
+} from "@/shared";
 
 /**
  * Content workflows ("create posts with agents"): one row holds what a person chose, and the stages stay AgentRuns
@@ -154,8 +155,8 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   }
   const ideaIds = body.ideaIds ? [...new Set(body.ideaIds)] : undefined;
   if (ideaIds) {
-    const ideas = await prisma.opportunity.findMany({ where: { id: { in: ideaIds }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] } }, select: { id: true, status: true, workflowId: true } });
-    if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or isn't new or shortlisted: planned, dismissed, snoozed, expired or archived)", 422);
+    const ideas = await prisma.opportunity.findMany({ where: { id: { in: ideaIds }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] }, AND: [liveIdea(now)] }, select: { id: true, status: true, workflowId: true } });
+    if (ideas.length !== ideaIds.length) throw new WorkflowError("A chosen idea isn't in this brand (or isn't new or shortlisted in its window: planned, dismissed, snoozed, expired or archived)", 422);
     if ((await ideasInWorkflow(scope, ideas)).size) throw new WorkflowError("A chosen idea is waiting in another workflow: approve or cancel that one first", 422);
   }
   // draftOnly is kept only on a target with no account, and only as sent: absent means a client from before the flag,
@@ -614,8 +615,8 @@ const GATE_POSTS = { plan: "PLANNED", briefs: "BRIEF_READY" } as const;
 async function keepIdeas(scope: Scope, workflowId: string, input: WorkflowInput, kept: ApprovedIdea[]) {
   const ids = kept.map((i) => i.id);
   if (new Set(ids).size !== ids.length) throw new WorkflowError("An idea is listed twice", 422);
-  const found = await prisma.opportunity.count({ where: { id: { in: ids }, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] } } });
-  if (found !== ids.length) throw new WorkflowError("An idea isn't one of this workflow's (or isn't new or shortlisted: planned, dismissed, snoozed, expired or archived)", 422);
+  const found = await prisma.opportunity.count({ where: { id: { in: ids }, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...IDEA_PLANNABLE] }, AND: [liveIdea(new Date())] } });
+  if (found !== ids.length) throw new WorkflowError("An idea isn't one of this workflow's (or isn't new or shortlisted in its window: planned, dismissed, snoozed, expired or archived)", 422);
   const updates: { id: string; productIds: string[] }[] = [];
   for (const idea of kept) {
     if (!idea.productIds) continue;

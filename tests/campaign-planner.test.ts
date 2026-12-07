@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({
   opportunity: { findMany: vi.fn(), updateMany: vi.fn() },
   contentWorkflow: { findMany: vi.fn(async () => []), findFirst: vi.fn(), updateMany: vi.fn() },
-  contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1) },
+  contentItem: { findMany: vi.fn(), create: vi.fn(), count: vi.fn(async () => 1), updateMany: vi.fn(async () => ({ count: 0 })) },
   brandProfile: { findFirst: vi.fn(async () => null) },
   // A planned slot starts the post's date history (recordDateChange).
   auditEvent: { create: vi.fn(async () => ({ id: "audit" })) },
