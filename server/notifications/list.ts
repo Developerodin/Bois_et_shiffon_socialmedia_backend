@@ -196,9 +196,11 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
  * hidden together.
  * Ceiling: the 100-row LIMIT applies before the DISTINCT, so it still stops the scan; with many grouped rows the badge
  * can show fewer than 100 when more than 100 unread rows exist, and the bell shows 99+ only past 100 groups. Upgrade if
- * that matters: a grouped subquery with its own LIMIT.
- * The same grouping lives in countUnread, listNotifications (the groups) and the web bell's header count (noticesIn):
- * change the three together. The badge equals the sum of noticesIn over the unread rows.
+ * that matters: a grouped subquery with its own LIMIT. Past 100 unread rows, which 100 are counted is arbitrary (no
+ * ORDER BY), so the badge can show less than the bell header's count.
+ * The same grouping lives in countUnread, listNotifications (the groups) and the web bell's header count (noticesIn in
+ * web components/shell/notification-bell.tsx, which the DB check's bellUnread mirrors): change the three together. The
+ * badge equals the sum of noticesIn over the unread rows.
  */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
   const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`

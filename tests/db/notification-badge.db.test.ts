@@ -37,7 +37,10 @@ const notice = (kind: NotificationKind, extra: { data?: Prisma.InputJsonValue; t
   userId: owner, workspaceId: ws, brandId: brand, kind, dedupeKey: `k${n++}`, createdAt: new Date(Date.now() - 1_000_000 + n * 1000), ...extra,
 });
 const add = (rows: ReturnType<typeof notice>[]) => prisma.notification.createMany({ data: rows });
-/** What the bell's header counts over its unread lines, as the web's noticesIn: a group's count, a workflow's line once. */
+/**
+ * What the bell's header counts over its unread lines: a group's count, a workflow's line once. Mirrors the web's
+ * noticesIn (components/shell/notification-bell.tsx); change them together.
+ */
 const bellUnread = async () => (await listNotifications(owner, ws)).notifications.filter((x) => !x.readAt).reduce((s, x) => s + (x.kind === "WORKFLOW" ? 1 : x.count), 0);
 
 describe("countUnread counts the bell's groups", () => {
@@ -49,6 +52,13 @@ describe("countUnread counts the bell's groups", () => {
 
   it("disconnected notices for two networks count 2", async () => {
     await add([notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }), notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }), notice("CHANNEL_DISCONNECTED", { data: { provider: "PINTEREST", count: 1 } })]);
+    expect(await countUnread(owner, ws)).toBe(2);
+    expect(await bellUnread()).toBe(2);
+  });
+
+  it("the same network disconnected on two brands counts 2 (one bell line per brand)", async () => {
+    const other = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "B2" } })).id;
+    await add([notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }), { ...notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }), brandId: other }]);
     expect(await countUnread(owner, ws)).toBe(2);
     expect(await bellUnread()).toBe(2);
   });
