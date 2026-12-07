@@ -19,19 +19,24 @@ Source of truth: `apps/web/app/globals.css` (hex, light mode only). The values b
 
 | Token | Value | Usage |
 |-------|-------|--------|
-| `--background` | `#f6f5f9` | Page background behind panels (cool off-white) |
-| `--foreground` | `#191620` | Primary text |
-| `--card` | `#ffffff` | Cards, panels, sidebar, top bar |
-| `--muted` | `#f2f0f7` | Secondary surfaces, loading placeholders, disabled buttons |
-| `--muted-foreground` | `#5e596b` | Meta text |
-| `--border` | `#ded9e6` | Card outlines, dividers |
-| `--primary` / `--primary-strong` | `#5b50d6` / `#4c40bb` | Actions, active nav |
-| `--accent` / `--accent-foreground` | `#eeeafc` / `#4c40bb` | Icon tiles, selected rows |
+| `--background` | `#f7f6f4` | Page background behind panels (warm off-white) |
+| `--foreground` | `#1c1917` | Primary text (ink) |
+| `--card` / `--popover` | `#ffffff` | Cards, panels, sidebar, top bar, menus and popovers |
+| `--muted` / `--secondary` | `#f1efec` | Secondary surfaces, loading placeholders, disabled buttons |
+| `--muted-foreground` | `#5f5a54` | Meta text |
+| `--border` / `--input` | `#e0dcd6` | Card outlines, dividers, input borders |
+| `--control` | `#8a857e` | The outline that marks a chosen tab, nav item or chip (3.6:1) |
+| `--disabled` | `#67625c` | Disabled control text |
+| `--primary` / `--primary-strong` | `#1c1917` | Actions, active nav: ink, the one accent is the darkest neutral, no purple (owner) |
+| `--primary-foreground` | `#ffffff` | Text on primary buttons |
+| `--accent` / `--accent-foreground` | `#ebe8e3` / `#1c1917` | Selected rows, chosen tabs and chips (with the `--control` outline), icon tiles |
+| `--ring` | `#1c1917` | Focus rings |
 | `--destructive` | `#b42318` | Errors, reject |
 | `--success` | `#1a7f4b` | Approved, healthy |
 | `--warning` | `#9a5b00` | Warnings |
 | `--success-ink` | `#146b3e` | Status text on tints (success badges); passes 4.5:1 on the tint |
 | `--warning-ink` | `#8a5100` | Status text on tints (warning badges); passes 4.5:1 on the tint |
+| `--status-info` | `#4f5f76` | The info status hue (awaiting approval, scheduled): a dot, a card edge, or a tinted pill's text |
 
 **Brand note:** In brand-scoped views, product/hero imagery carries color; platform chrome stays neutral so any onboarded brand’s assets dominate.
 
