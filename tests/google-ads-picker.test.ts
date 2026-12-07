@@ -72,7 +72,7 @@ describe("Google Ads picker", () => {
     const [a, b] = await Promise.all([listGoogleAdAccountsFor(scope, "c1"), listGoogleAdAccountsFor({ ...scope, userId: "u2" }, "c1")]);
     expect(a).toEqual(b);
     expect(fetch).toHaveBeenCalledTimes(4);
-    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 500, 86_400_000, 31);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 2000, 86_400_000, 31);
   });
 
   it("a refusal is cached for 2 minutes (no second Google call); a reconnect isn't", async () => {

@@ -24,7 +24,7 @@ import { AD_PLATFORMS, type GoogleAdAccountDto, type GoogleAdAccountsDto } from 
  * - concurrent misses on one connection share one read (per API instance: two instances may each read once);
  * - requests are limited to PICKS_PER_MIN a minute per brand and person, and Google calls to PICKER_CALLS_PER_DAY a day
  *   per brand: a list read is charged its worst case (LIST_CALLS) before it starts, a choose its one call.
- * Worst case per brand a day: PICKER_CALLS_PER_DAY (500) of Explorer's 2,880 operations, if someone refreshes all day.
+ * Worst case per brand a day: PICKER_CALLS_PER_DAY (2,000; owner chose loose for one brand, 2026-12-07) of Explorer's 2,880 operations, if someone refreshes all day.
  * Choosing reads the cached list (the account and its manager come from it, never from the request), then one
  * `customer` call on the account for its current currency, zone, status and test flag.
  */
@@ -37,7 +37,7 @@ const PICKS_PER_MIN = 3;
 const ACCOUNTS_TTL_MS = 10 * 60_000;
 const REFUSED_TTL_MS = 2 * 60_000;
 const REFRESH_AFTER_MS = 60_000;
-export const PICKER_CALLS_PER_DAY = 500;
+export const PICKER_CALLS_PER_DAY = 2000;
 const LIST_CALLS = 1 + MAX_SEEDS + MAX_SUB_MANAGERS;
 const limit = (scope: Scope) => adsPickerLimit(`google-ads:accounts:${scope.brandId}:${scope.userId}`, PICKS_PER_MIN, "Google");
 

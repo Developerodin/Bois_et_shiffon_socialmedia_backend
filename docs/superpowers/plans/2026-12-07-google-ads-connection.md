@@ -734,7 +734,7 @@ Pure: no prisma import.
     backfill (any kind that reports its window).
   - No Google alerts, and no Google alert notices in the bell, while switched off.
   - The picker refuses a login with more than 20 direct accounts or 10 sub-managers, caches refusals for 2 minutes,
-    honours refresh after a minute, merges concurrent reads per instance, and has a daily budget of 500 Google calls
+    honours refresh after a minute, merges concurrent reads per instance, and has a daily budget of 2,000 Google calls (owner, 2026-12-07)
     per brand.
   - The chat leaves a platform out once any live account has gone 3 days without a good sync (`oldestOkAt`).
   - `redirect: "error"` on Google calls; the connect callback's URL names the platform only.

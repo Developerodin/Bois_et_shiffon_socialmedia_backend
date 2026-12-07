@@ -3318,4 +3318,4 @@ Google Ads is not part of this deploy. It stays on its own `google-ads` branch u
 **Update (afternoon 2026-12-07): Google Ads merged to local main** (server a6e4cce, web a0c7943), after its four-lens review and fix pass.
 - **Neon:** its 4 additive migrations are applied (`20261207100000_ad_day_purchases_decimal`, `20261207110000_google_ads_provider`, `20261207110100_google_ads_source_kind`, `20261207120000_ad_alert_platform`). EC2's current code was tested against the decimal column.
 - **`GOOGLE_ADS_ENABLED` is off everywhere.** Turn it on, on EC2 only, after the deploy and after adding the OAuth redirect URI `<server>/api/v1/integrations/google_ads/callback`.
-- **Owner on the picker's daily Google-call cap per brand:** "keep it loose" (one brand, not live yet). The exact number is still to be confirmed; the code currently has 500.
+- **Owner on the picker's daily Google-call cap per brand:** "keep it loose" (one brand, not live yet). The owner then chose 2,000 a day.
