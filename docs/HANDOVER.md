@@ -3557,7 +3557,18 @@ Until EC2 is deployed:
     - landing source only from the capture start, said on screen [yes];
     - AI drafts only for reviews after the sync is on [yes];
     - a week's delay to hide a deleted review [yes].
-    - Read the security report for its questions too.
+  - Security headlines:
+    - D/F: check that the campaign belongs to the brand before any platform call, using only the stored ids (one Meta or Google manager login can see other clients' campaigns).
+    - G: auto-reply only when the review has no reply at send time, with a conditional "sending"/"cancelled" update and one job per review; record automatic sends with no actor; give auto drafts their own cap; plain-code checks on the output; default "drafts only".
+    - New tables need `workspaceId` and the composite brand link.
+    - Blank deleted reviews; route Google calls through a helper that refuses `:mutate`; never log raw landing URLs.
+    - Owner Qs:
+      - erase a review deleted on Google, keeping only the rating [yes];
+      - purge reviews 30 days after a disconnect [yes];
+      - attributed ROAS is information only [yes];
+      - no `catalog_management`; use URL matching [yes];
+      - auto-reply never replaces a person's reply [yes];
+      - store only the matched campaign id, not raw `utm_campaign` [yes].
 - [ ] A: list ongoing campaigns per platform.
 - [ ] B: daily spend and detailed analytics views.
 - [ ] C: sync the Google Business Profile.
