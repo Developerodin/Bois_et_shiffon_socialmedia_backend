@@ -3369,6 +3369,22 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
   - Languages: its skeleton already matches the body (140 px).
   - Roles: rows run 112–261 px because of the permission chips, so it keeps the default until Phase 3 replaces the chips.
 
+**Fix pass after the four-lens review (2026-12-07, 17:00):**
+- `useLoad` returns `set(data)`: the save's answer is shown and cached at once, and a read started before it is dropped.
+  Time's schedule and Languages call it with their PUT answer; the extra post-save GET is gone.
+- The quiet refresh after a cache hit is decided by a ref set when the state comes from the cache (so React's dev
+  double effect doesn't turn a failed refresh into an error). `tests/use-load-effect.test.ts` runs the effect in jsdom
+  (dev deps `jsdom`, `@testing-library/react`, `@testing-library/dom`).
+- Skeletons: Roles has a `rowClass` near its rows; `LoadedSection` keeps its `className` while loading; `inset` lists get a
+  gapless skeleton. `PillTabs` drops a pending arrow-key pick when the tab changes another way; its unused `className` is gone.
+- The fixture refuses a URL with any query parameter but `schema` (libpq's `?host=` could point elsewhere).
+- The read-only e2e excludes disclosure buttons only by name (none in the 1a tabs).
+
+**Accepted trade-offs (four-lens review):**
+- A cached tab can show its last data for one round-trip after access is revoked; the refresh's 403 then replaces it.
+- The Invitations row layout switches at `@2xl/settings` (672 px); at 1280 the tab is 680 px, an 8 px margin.
+- The strip scrolls the chosen tab into view only when the tab changes, not on a resize.
+
 **Open points:**
-- The four-lens review before merge is still to do. Merging needs the owner's OK.
+- Merging needs the owner's OK. Phase 1b is cut as `settings-1b` from main after this merge.
 - Plan 1a e2e covers 1722, 1440, 1280, 1024, 768 and 390. The 838×900 probe starts in 1b.

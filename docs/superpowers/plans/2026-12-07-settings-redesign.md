@@ -291,7 +291,7 @@ Files: `backups/sma-settings/screens/before-<tab>-<w>x<h>.png` (overwrite the ol
 - New `web/e2e/support/port-guard.ts`: `onPort(url, port)` + `requireThrowawayPort(port)` (the two `test.skip` lines).
   `time-layout.spec.ts:17-27` and `time-scheduling.spec.ts:19-28` import it (their behaviour unchanged).
 - New `server/scripts/settings-fixture.ts` (committed, guarded): refuses to run unless `DATABASE_URL` points at
-  `localhost:55432` **and** the database name matches `/^sma_settings_\d{4}$/`; creates the §1.1 fixture plus a
+  `localhost:55432` **and** the database name matches `/^(sma_)?settings_[a-z0-9_]+$/` with no query but `schema` (built 2026-12-07; the 1a run used `settings_1a_<mmdd>`); creates the §1.1 fixture plus a
   "Read only" custom WORKSPACE role (`members.read`, `roles.read`, `brand.read`, `inbox.read`) and a user holding it,
   whose email and password come from `E2E_READONLY_EMAIL` / `E2E_READONLY_PASSWORD` (never in the file). Phase 2 adds a
   `--members=500` option (finding P5). `backups/sma-settings/scripts/*` are never copied into a repo.
@@ -339,7 +339,7 @@ Files: `backups/sma-settings/screens/before-<tab>-<w>x<h>.png` (overwrite the ol
   `SystemTokenDialog`, `ShopifyDialog`, and all of `role-dialog.tsx`), e.g. `connections-tab.tsx:498`.
 
 **Phase 1a e2e: `web/e2e/settings-layout.spec.ts`** (new; `requireThrowawayPort(3900)`; read-only, never writes).
-Runs on the existing throwaway stack: web 3900 / server 3901, fresh `sma_settings_<mmdd>` DB, migrated, seeded,
+Runs on the existing throwaway stack: web 3900 / server 3901, fresh `settings_*` DB (e.g. `settings_1a_<mmdd>`), migrated, seeded,
 `settings-fixture.ts`, `-c playwright.t2.config.ts`, `E2E_ROLES=owner,viewer,readonly`, `E2E_TIME_BASE` set. The run must
 report **zero skipped**.
 - Sizes 1722×900, 1440×900, 1280×800, 1024×768, 768×1024, 390×844 (+ 838×900 probe from 1b on).
@@ -369,7 +369,7 @@ before merge.
 
 ### Phase 1b: Members, Project access, Connections
 
-Branch: `settings-1b` in both repos from main after 1a merged (server repo: DESIGN_SYSTEM/HANDOVER only).
+Branch: `settings-1b` in both repos, cut from main after this 1a merge (1a was built on `settings-redesign`; server repo: DESIGN_SYSTEM/HANDOVER only).
 
 **Task 1b.1 `Notice`.** New `components/ui/notice.tsx`. Before editing `analytics-states.tsx`, record
 `renderToStaticMarkup(<AnalyticsDataNotice …/>)` for both tones as inline strings in `tests/notice.test.ts`; after the
