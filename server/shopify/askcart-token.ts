@@ -2,6 +2,7 @@ import type { IntegrationConnection } from "@prisma/client";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { storedCredentials } from "@/server/services/stored-credentials";
 import { ASKCART_ACCOUNT, AskCartError, askCartConfig, askCartRevoke, askCartTokenRequest } from "@/server/shopify/askcart";
 
 type Creds = { accessToken: string; refreshToken?: string };
@@ -29,7 +30,7 @@ export async function askCartToken(conn: IntegrationConnection): Promise<string>
     return cfg.secret;
   }
   if (!conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
-  const creds = decryptCredentials<Creds>(conn.encryptedCredentials);
+  const creds = storedCredentials<Creds>(conn, conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
   if (!expiresAt || expiresAt - Date.now() > REFRESH_AHEAD_MS) return creds.accessToken;
   return refreshLocked(conn.id);
@@ -48,7 +49,7 @@ async function refreshLocked(id: string) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('askcart-refresh:' || ${id}))`;
     const row = await tx.integrationConnection.findUnique({ where: { id } });
     if (!row || row.status !== "ACTIVE" || !row.encryptedCredentials) throw new ReconnectNeeded("AskCart connection isn't connected");
-    const creds = decryptCredentials<Creds>(row.encryptedCredentials);
+    const creds = storedCredentials<Creds>(row, row.encryptedCredentials);
     const expiresAt = row.tokenExpiresAt?.getTime();
     if (!expiresAt || expiresAt - Date.now() > REFRESH_AHEAD_MS) return creds.accessToken; // refreshed while we waited
     const lost = async () => {

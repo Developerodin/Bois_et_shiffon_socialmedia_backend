@@ -28,11 +28,28 @@ export function encryptCredentials(data: unknown, version = currentKeyVersion())
   return `v1:${version}:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${ct.toString("base64")}`;
 }
 
+/**
+ * A stored envelope that can't be read: malformed, damaged, or sealed with a key this server doesn't hold. Its message
+ * is fixed (never the envelope); `cause` is the underlying error. A missing or malformed key is not this: that is the
+ * server's setup, thrown as a plain Error, so it never passes for one account's lost access.
+ */
+export class UnreadableCredentials extends Error {
+  constructor(cause: unknown) {
+    super("Stored credentials can't be read", { cause });
+    this.name = "UnreadableCredentials";
+  }
+}
+
 export function decryptCredentials<T>(envelope: string): T {
   const [format, version, iv, tag, ct] = envelope.split(":");
-  if (format !== "v1" || !ct) throw new Error("Unknown credential envelope");
-  const decipher = createDecipheriv("aes-256-gcm", key(Number(version)), Buffer.from(iv, "base64"));
-  decipher.setAuthTag(Buffer.from(tag, "base64"));
-  const pt = Buffer.concat([decipher.update(Buffer.from(ct, "base64")), decipher.final()]);
-  return JSON.parse(pt.toString("utf8")) as T;
+  if (format !== "v1" || !ct) throw new UnreadableCredentials(new Error("Unknown credential envelope"));
+  const k = key(Number(version));
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", k, Buffer.from(iv, "base64"));
+    decipher.setAuthTag(Buffer.from(tag, "base64"));
+    const pt = Buffer.concat([decipher.update(Buffer.from(ct, "base64")), decipher.final()]);
+    return JSON.parse(pt.toString("utf8")) as T;
+  } catch (e) {
+    throw new UnreadableCredentials(e);
+  }
 }
