@@ -97,14 +97,14 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const planning = await campaignsForPlanning(prisma, scope, from, end);
     // A workflow plans its own campaign's needs, or none: the brand's other campaigns are the plain Planner's.
     const campaigns = wf ? planning.campaigns.filter((c) => c.id === wf.input.campaignId) : planning.campaigns;
-    // Needs: 2 minus the live posts dated from now to `end` (past and undated posts don't count), and in a workflow its
-    // own undated tied posts too (an earlier attempt kept them with no free slot), so a retry adds nothing extra.
-    // Ceiling: a plain run's undated posts don't count, so each plain run with no free slot can add more of them.
+    // Needs: 2 minus the live posts dated from now to `end` and its undated ones (a run kept them with no free slot), so
+    // a later run (a retry, a new workflow, the plain Planner, the monthly automation) adds nothing extra. Past posts
+    // don't count.
     const counted = campaigns.length
       ? await prisma.contentItem.findMany({
           where: {
             brandId: brand.brandId, campaignId: { in: campaigns.map((c) => c.id) }, status: { notIn: ["CANCELLED", "REJECTED"] },
-            OR: [{ scheduledFor: { gte: now, lt: end } }, ...(wf ? [{ workflowId: wf.id, scheduledFor: null }] : [])],
+            OR: [{ scheduledFor: { gte: now, lt: end } }, { scheduledFor: null }],
           },
           select: { campaignId: true },
         })
@@ -261,7 +261,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime(), lastSlot.get(slotKey)?.getTime() ?? 0)) : from;
       const when = campaign?.endsAt
         ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone, prefs)
-        : nextSlot(channel, start, taken, 30, undefined, timeZone, prefs);
+        : // A standing priority: the 30 days count from `from` (the plan's window), not from its channel's last post.
+          nextSlot(channel, start, taken, Math.max(0, 30 - Math.floor((start.getTime() - from.getTime()) / DAY)), undefined, timeZone, prefs);
       if (campaign && when) lastSlot.set(slotKey, when);
       // No free slot (a workflow or a plain run alike, owner 2026-12-08): never dropped or unlinked; the post stays,
       // undated and tied, and shows under No date with its campaign.

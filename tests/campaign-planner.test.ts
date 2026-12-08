@@ -79,8 +79,8 @@ describe("Planner and campaigns", () => {
   it("counts only live posts dated from now to the 30-day end", async () => {
     await plannerAgent.run(ctx(), {});
     const where = db.contentItem.findMany.mock.calls.find((c) => c[0].where.campaignId)![0].where;
-    // A plain run: only the dated ones (a workflow also counts its own undated posts, below).
-    expect(where.OR).toEqual([{ scheduledFor: { gte: NOW, lt: new Date(NOW.getTime() + 30 * 24 * H) } }]);
+    // The dated ones in the window and the undated ones (kept with no free slot), on every run.
+    expect(where.OR).toEqual([{ scheduledFor: { gte: NOW, lt: new Date(NOW.getTime() + 30 * 24 * H) } }, { scheduledFor: null }]);
     expect(where.status).toEqual({ notIn: ["CANCELLED", "REJECTED"] });
   });
 
@@ -164,7 +164,7 @@ describe("Planner and campaigns", () => {
     expect((c as unknown as { log: { mock: { calls: unknown[][] } } }).log.mock.calls).toContainEqual(["WARN", "No free slot for Black Friday on instagram post: kept undated"]);
   });
 
-  it("counts a campaign workflow's own undated tied posts toward the need, so a retry adds nothing extra", async () => {
+  it("counts a campaign's undated tied posts toward the need, so a retried workflow adds nothing extra", async () => {
     const day = campaign({ startsAt: new Date("2026-11-29T13:00:00Z"), endsAt: new Date("2026-11-29T19:00:00Z") });
     planning.mockResolvedValue({ campaigns: [day], timeZone: "Europe/Paris" });
     db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode: "manual", productIds: [], campaignId: "c1" } });
@@ -174,7 +174,20 @@ describe("Planner and campaigns", () => {
     await expect(plannerAgent.run(ctx(), { workflowId: "wf1" })).rejects.toThrow(); // nothing left to plan
     expect(db.contentItem.create).not.toHaveBeenCalled();
     const needQuery = db.contentItem.findMany.mock.calls.map((c) => c[0] as { where: Record<string, unknown> }).find((q) => q.where.campaignId)!;
-    expect(needQuery.where.OR).toEqual([{ scheduledFor: { gte: expect.any(Date), lt: expect.any(Date) } }, { workflowId: "wf1", scheduledFor: null }]);
+    expect(needQuery.where.OR).toEqual([{ scheduledFor: { gte: expect.any(Date), lt: expect.any(Date) } }, { scheduledFor: null }]);
+  });
+
+  it("never dates a standing priority's post past the plan's 30 days: the second one stays undated and tied", async () => {
+    planning.mockResolvedValue({ campaigns: [campaign({ endsAt: null, offer: null, discountPercent: null, startsAt: new Date("2026-01-01T00:00:00Z") })], timeZone: "Europe/Paris" });
+    // The window runs to 5 Dec; every Instagram day in it is taken but Fri 4 Dec, and the days after it are free.
+    existing = Array.from({ length: 31 }, (_, n) => ({ channel: "INSTAGRAM_POST", scheduledFor: new Date(Date.UTC(2026, 10, 6 + n, 8)) }))
+      .filter((e) => !e.scheduledFor.toISOString().startsWith("2026-12-04"));
+    ai = vi.fn(async () => ({ posts: [post(), post()] }));
+    await plannerAgent.run(ctx(), {});
+    expect(created().map((p) => [p.campaignId, p.scheduledFor?.toISOString() ?? null])).toEqual([
+      ["c1", "2026-12-04T08:00:00.000Z"],
+      ["c1", null], // not 8 Dec
+    ]);
   });
 
   it("puts a standing priority post on its channel's cadence day, and keeps it undated with no free slot", async () => {
