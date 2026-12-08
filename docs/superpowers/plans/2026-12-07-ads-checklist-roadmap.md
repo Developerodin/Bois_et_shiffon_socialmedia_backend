@@ -260,111 +260,192 @@ not decided; open owner question 33 covers the G edit / discard row. No hard-cod
 - **Docs:** DESIGN_SYSTEM (chart section, campaign panel), API_CONTRACTS (`ads/days`), HANDOVER.
 - **Owner answers:** 9, 23, 24, 26. Nothing open.
 
-### B: detailed task list (2026-12-08, branch `ads-days-view`)
+### B: detailed task list (2026-12-08, branch `ads-days-view`), revised
 
-Written from the code on main (server e25b389, web b14f85b). The list has **not** had its own four-lens review yet.
-Tasks 1–3 are server only. Tasks 4–8 are web. Questions B1–B6 below are open; Tasks 5–7 wait for them.
+First written at be35062, then revised the same day. The revision folds in:
+- the four-lens review (`backups/reviews-1208/ads-b-plan-review.md`): every High (M1, C1, M2), every Medium (C2–C7,
+  M3, M4, S1) and the Lows S2, P1, C8 and M5;
+- the owner's binding answers B1–B6 and N1–N5 (`backups/reviews-1208/ads-b-owner-answers.md`).
 
-**Corrections to the approach above, from the code:**
-- `adsCampaigns` and `adsDays` already accept `live`, but `adsSummary` / `totals` and `adsExportRows` do not.
-  - Add `live` to them as an optional last parameter.
-  - Without it they behave as today. The weekly digest (`server/digest/build.ts:156`) and the existing DB tests keep
-    the old rule.
-- The Peek already mounts outside the Overview: `placement="page"`, as `TaskPeek` on /tasks uses it. What needs
-  generalising is `usePeek`. Its `PeekItem.view` is the Overview's `View` union, and `peekKey(view)` derives the key
-  from it.
-  - The additive change: `usePeek<I extends { title; crumb; fullPageHref? }>(item, keyOf = (i) => peekKey(i.view))`.
-  - The campaign panel passes its own key.
-  - `View`, `peekKey` and the existing callers are untouched.
-- `shared/` exists in both repos. New DTOs go into both, the same text. Merge server first, then web.
+**Decided (owner):**
+- **B1:** two stacked charts on one day axis: spend bars on top, a ROAS line below, one shared hover. Plain SVG.
+- **B2:** daily bars up to 92 days. Beyond that, bars per Monday week. The Days table stays daily.
+- **B3:** CTR, CPC and CPM go in the Days table and the panel's totals. The campaign table gains CTR and CPC. The top
+  totals keep their 5 figures.
+- **B4:** a Days export, in CSV and in Excel, properly formatted.
+- **B5:** the open campaign is in the URL as `?campaign=`, and Back closes the panel.
+- **B6:** the weekly digest counts connected accounts only, like the tab.
+- **N1:** the Days chart and table add Meta and Google into one figure per day, within a currency.
+- **N2:** Excel money cells are `#,##0.00`, with the currency in its own Currency column. The existing campaign-day export
+  gets the same formats.
+- **N3:** a day that only some platforms have synced is still shown, marked "partial", naming the missing platform.
+- **N4:** an opened campaign is not written to Recent.
+- **N5:** the digest says "through <day>" for a platform that isn't synced to the end of the week.
 
-**Task 1 (server, TDD, DB tests on sma-testdb). One rule for the tab.**
-- `adsSummary(scope, range, opts)` gains `opts.live?: Partial<LiveAds>`. `totals()` then uses `liveAdBranches(live, true)`
-  like `adsDays` does: the platform IN, the OR branches, and an empty result when there is no branch.
-- `adsExportRows(scope, range, live?)` gets the same treatment.
-- The routes `ads/summary`, `ads/campaigns` and `ads/export` each do one `liveAds(scope)` read and pass it to every
-  reader, including `shopRevenueOverSpend`.
-- Write the rule in the `ads-read.ts` header.
-- Tests (seeded rows; the summary, campaigns, days and export readers must agree):
-  - a switched-off account's rows are left out;
-  - days past `syncedThrough` are clipped;
-  - a platform still in its first sync shows nothing;
-  - with no `live`, the old behaviour is unchanged.
+**Builder choices (not product questions; listed so review can push back):**
+- The chart's currency defaults to the one with the most spend in the range.
+- CSV writes CTR as a ratio (0.0123). The same column is formatted `0.00%` in Excel.
+- A connected platform still in its first sync counts as "missing" on every day: those days are partial and name it.
+  When no platform has synced any day, the tab says it is reading the history instead of drawing anything.
 
-**Task 2 (server, TDD). Efficiency maths in one place.**
+**Task 1 (server, TDD, DB tests on sma-testdb). One rule everywhere: connected accounts only (answer 23, B6).**
+- `live` becomes a REQUIRED parameter of `adsSummary` (in `opts`), `adsCampaigns` and `adsExportRows` (M4).
+  - `totals()` uses `liveAdBranches(live, true)` as `adsDays` does: the platform `IN`, the `OR` branches, and nothing
+    when there is no branch.
+  - The `live`-less code and `shownIn()` are removed, since this change orphans them.
+- `adsSummary` forwards `live` to `shopRevenueOverSpend` (C5). `convertedSpend` gains an optional `clip` argument, used
+  only from `shopRevenueOverSpend`, so the ratio's spend stops at each platform's `syncedThrough` like the totals beside
+  it. Pacing doesn't pass it, so pacing is unchanged.
+- The routes `ads/summary`, `ads/campaigns`, `ads/export` and `ads/days` each read `liveAds(scope)` once and pass it on.
+- The rule is written in the `ads-read.ts` header.
+- **Tests:**
+  - The route tests in `tests/db/ad-day.db.test.ts` and `budgets.db.test.ts` seed `AdDay` rows without a source. They
+    now seed a live `META_ADS` source with `syncedThrough` past the seeded days. This is expected, not a regression (C2).
+  - Reader tests:
+    - a switched-off account is left out;
+    - days past `syncedThrough` are clipped;
+    - a platform in its first sync gives nothing;
+    - an empty `live` gives nothing.
+  - One "agree" test: the summary totals, the campaign rows, the days, the export and the ratio's spend sum to the
+    same figure (C5).
+  - Route-level tests check that the routes pass `live` (C2).
+- **Callers to update:** `tests/db/ads-platforms.db.test.ts` and `budgets.db.test.ts:186` (M4).
+
+**Task 2 (server, TDD). Efficiency maths in one place; campaign DTO (B3, S2).**
 - Move `foldAds` out of `server/chat/tools.ts` into `ads-read.ts` as `foldAdsDays(rows)`, exported next to `totalsOf`.
-- Add a pure `efficiencyOf(spend, impressions, clicks)`. It gives CTR, CPC and CPM (spend ÷ impressions × 1000, 2 places),
-  each null on a zero divisor.
-- The chat imports both. `tests/chat-ads-tools.test.ts` mocks the whole `ads-read` module, so its factory passes the
-  real `foldAdsDays` and `efficiencyOf` through (`vi.importActual`).
-- Unit tests:
-  - zero divisors;
-  - rounding;
-  - currencies kept apart;
-  - the chat's output is unchanged.
+  The chat imports it and its output is unchanged.
+- New `efficiencyOf(spend: Decimal, impressions: number, clicks: number)` returns
+  `{ ctr: number | null; cpc: string | null; cpm: string | null }` (C4):
+  - `ctr` is a ratio, 4 places, as the chat has it;
+  - `cpc` and `cpm` are money strings, 2 places;
+  - each is null on a zero divisor.
+- `AdsCampaignDto` gains `ctr` and `cpc`. `campaignName` is cleaned once with `cleanTitle` in `adsCampaigns`'s mapping (S2).
+- The chat's `adCampaigns` columns stay as they are.
+- `shared/data-sources.ts` changes the same way in both repos.
+- No mock change is needed in `tests/chat-ads-tools.test.ts`: its factory already spreads the real module (C8).
 
 **Task 3 (server). `GET ads/days?from&to[&platform&accountId&campaignId]`.**
-- Permission `ads.read`, `ADS_MAX_DAYS`, `Cache-Control: private, no-store`.
-- The campaign filter takes all three ids or none (400 otherwise). It is ANDed with the live branches, so a
-  disconnected account's campaign returns `[]`. `platform` must be shown (`shownAdPlatforms`).
-- `adsDays` gains an optional `campaign?: { platform; accountId; campaignId }`, which keeps the unique-index prefix.
-- Response `AdsDaysDto`: `{ days: AdsDayDto[] }`, with one row per day and currency, platforms added, and only days that
-  have rows. Each row carries:
-  - `day`, `currency`;
-  - `spend`, `impressions`, `clicks`, `purchases`, `purchaseValue`;
-  - `roas`, `costPerPurchase`, `ctr`, `cpc`, `cpm`.
-- The DTO goes in `shared/data-sources.ts` in both repos.
-- The web shows missing days inside the synced range as 0, and leaves days after the newest synced day empty. For that
-  the response also carries `syncedThrough`: the latest per-platform `syncedThrough` among the live platforms.
-- Route tests:
-  - 403 without `ads.read`;
-  - a bad range;
-  - a partial campaign filter;
-  - another brand's campaign returns `[]`;
-  - a disconnected account returns `[]`.
-- Docs: API_CONTRACTS.
+- `ads.read`, `ADS_MAX_DAYS`, `Cache-Control: private, no-store`.
+- **Campaign filter (C6):**
+  - zod: `platform` is one of `AD_BUDGET_PLATFORMS`; `accountId` and `campaignId` match `^[A-Za-z0-9_-]{1,64}$`;
+  - all three ids or none, else 400;
+  - a platform without a live branch, or an account not among its live `externalIds`, gives the empty answer without a
+    query;
+  - otherwise `adsDays(scope, range, live, campaign?)` ANDs `{ platform, accountId, campaignId }` with the live
+    branches, so the clip still applies;
+  - record an EXPLAIN on sma-testdb in the `ads-read.ts` header.
+- **Response `AdsDaysDto`:**
+  - `days: AdsDayDto[]`: one row per day and currency, platforms added (N1). Only days that have rows.
+  - `AdsDayDto = AdsTotals & { day; impressions; clicks; ctr; cpc; cpm }` (M5).
+  - `totals`: the same fields per currency over the range. The campaign panel's totals use them.
+  - `synced: Partial<Record<AdBudgetPlatform, { from: string; through: string } | null>>` (C1):
+    - one entry per live platform (only the filtered platform when there is a campaign filter);
+    - null while the platform hasn't finished its first sync;
+    - `through` is its `syncedThrough`;
+    - `from` is, per live source, the earlier of its saved `settings.backfill.start` and its first `AdDay` day (a gap
+      refill overwrites the plan start, and the first row covers that). The latest of those across the platform's
+      sources is used.
+- **The day grid (one pure helper in `shared/ads-days.ts`, in both repos, server-tested).**
+  - `adsDayGrid(range, days, synced, currency)` gives every day in the range with one of three states:
+    - **covered by every platform:** missing rows are 0;
+    - **partial:** covered by some platforms, so the row is shown and `missing` names the others;
+    - **unsynced:** covered by none, so there is no value: no bar, no zero.
+  - `adsWeeks(grid)` gives Monday weeks for ranges over 92 days. ROAS and CPC are computed from the sums, never by
+    averaging the days. A week is partial if any of its days is partial or unsynced, and the first and last weeks are
+    marked when they are cut short (P1, B2).
+  - The web chart, the Days table and the Days export all use these helpers, so they can't disagree.
+- **Tests:**
+  - 403 without `ads.read`; a bad range; a partial filter; a bad platform; an id that is too long;
+  - another brand's campaign gives `[]`; a disconnected account gives `[]`;
+  - the `Cache-Control` header;
+  - a lagging second platform; a range longer than the backfill; a campaign on the lagging platform.
+- **Ceiling:** each tab load now makes a third scan of the same rows (P1). That is fine at about 37k rows a year per
+  platform. Say so next to the route.
 
-**Task 4 (web). `usePeek` generalised additively** (see above). The existing peek tests stay green.
+**Task 4 (server). Days export (B4, N2).**
+- `ads/export?format=xlsx|csv&view=days` on the existing route reuses `ads.read`, `exportAllowed`, the audit event
+  (`metadata.view`) and the filename rule (`ads-days-<from>-<to>`).
+- One row per day and currency, from the grid of Task 3. Partial days carry a Note ("Partial: Google Ads not synced");
+  unsynced days are left out.
+- Columns: Day, Currency, Spend, Impressions, Clicks, CTR, CPC, CPM, Purchases, Purchase value, ROAS, Cost per purchase,
+  Note.
+- **`toXlsx`** gains an optional `format` per column (`date` written as an Excel serial day with `yyyy-mm-dd`, `money`
+  `#,##0.00`, `int` `#,##0`, `ratio` `0.00`, `percent` `0.00%`, `decimal` `#,##0.##`). Columns without one are written as
+  today. Its other caller, `audit-reports/export`, is unchanged.
+- The campaign-day export gets the same formats (N2). The values don't change.
+- CSV: ISO dates, plain numbers with a dot, a Currency column, through `toCsv`.
+- Tests: the `numFmt` and serial date in the sheet XML, `audit-reports`' sheet byte-identical, the CSV header and rows.
 
-**Task 5 (web). `AdsChart` in plain SVG** (`components/data/ads-chart.tsx`, the first chart; the DESIGN_SYSTEM
-chart section). Its shape depends on B1 and B2.
-- One currency at a time. A currency switch (SegmentedRadios) appears when there are several, client side.
-- Every bar has a hover and focus tooltip, recessive axes and tabular figures. The Days table is the chart's table view.
-- Days with no spend: the bar sits at zero and the ROAS line has a gap.
+**Task 5 (server). Digest (B6, N5).**
+- `adsSection` reads `liveAds` once and passes it to `adsSummary`. The digest's own `adsSynced` is removed.
+  - `has`: a platform with live accounts.
+  - Each platform's block is null ("no data yet") until it has a `syncedThrough`.
+- New `through?: Partial<Record<"META" | "GOOGLE", string>>` when a platform's `syncedThrough` is before the week's end.
+- The email line reads "Meta Ads (through 6 Dec): …". The web digest view shows the same.
+- `shared/digest.ts` changes in both repos. `tests/digest-build.test.ts` mocks `liveAds`.
 
-**Task 6 (web). A "Days" table under the chart** on the Ads tab, newest day first. Its columns and export depend on B3
-and B4.
+**Task 6 (web). Peek, generalised additively (M3, B5).**
+- `usePeek` gets overloads:
+  - `usePeek(item: PeekItem | null)` behaves as today;
+  - `usePeek<I extends PeekBase>(item: I | null, keyOf: (i: I) => string)` is new.
+- The four callers are untouched.
+- `?campaign=` is read with `useSearchParams` on the Performance page; `useGuardedPeekParam` is not used:
+  - the panel is read-only, so there is no unsaved guard;
+  - it isn't written to Recent (N4);
+  - `View` stays the Overview's.
+- **Encoding (S1):** `?campaign=<PLATFORM>.<accountId>.<campaignId>`. Each part is checked as in Task 3. A malformed
+  value is dropped with `replaceState`.
+- **Opening** pushes a history entry (`history.pushState`, as the page's own tab and range use native history). Back
+  pops it and the panel closes. Close calls `history.back()` when we pushed the entry; on a shared link it uses
+  `replaceState` without the param.
+- A range change keeps `?campaign=`. Switching to another tab drops it.
 
-**Task 7 (web). The campaign panel.**
-- A campaign row is a button that opens `Peek placement="page"`. The crumb reads "Ads › Campaign", the title is the
-  campaign name and the platform is shown.
-- The panel shows the campaign's totals for the range, the same chart and its Days table.
-- Days load on open only (`ads/days` with the three ids) and are dropped on close. The tab's focus and sync reloads
-  don't refetch the panel.
-- Opening it from a URL param or from local state depends on B5.
+**Task 7 (web). Chart, Days table, campaign table, panel.**
+- **`components/data/day-pair.tsx`** (client): the B1 chart, reusing `niceMax`, `column`, `compact` and `dayLabel` from
+  `day-bars.tsx`. Their margins become an export there; `DayBars` and its callers are unchanged (M1).
+  - One x scale for both plots: the same `W`, margins and band.
+  - Spend bars use `--chart-1`. Partial bars are drawn at reduced opacity with a dashed outline, and unsynced days are
+    empty.
+  - The ROAS line is 2 px with gaps where ROAS is null.
+  - A shared crosshair and a readout line ("12 Nov: spend €120.00 · ROAS 2.40 · partial: Google Ads not synced").
+  - The pointer and the arrow keys move the focused day, with an `aria-live` readout.
+  - Wide and narrow canvases, as `DayBars` does.
+  - Weeks when the range is over 92 days.
+- **Ads tab:**
+  - `ads/days` is loaded in the tab's existing `Promise.all` (P1).
+  - A currency switch (`SegmentedRadios`) appears when there are several currencies (M5).
+  - The chart sits above the campaign table. The Days table follows, newest first, with these columns: Day, Spend,
+    Impressions, Clicks, CTR, CPC, CPM, Purchases, Purchase value, ROAS, Cost per purchase. Partial rows carry their
+    note.
+  - The Days export buttons are Excel and CSV.
+  - The campaign table gains CTR and CPC (B3). A campaign's name is a button that opens the panel.
+- **States (C3):**
+  - A live source still reading its history: "Reading the ad account's history: through <day>" instead of "No ad spend".
+  - A range that ends after a platform's `syncedThrough`: "<platform> synced through <day>".
+- **Panel (C7):**
+  - `Peek placement="page"`, mounted beside the tab's body, so the tab's loading, 403 and error returns can't unmount it.
+  - Crumb "Ads › Campaign". The title comes from the loaded campaign list (cleaned), else "Campaign", never from the URL.
+  - Days are loaded with `useLoad`, its fetcher keyed on the ids and the range, so a range change refetches and a late
+    answer is dropped. The data goes when the panel unmounts after its slide-out, not on close.
+  - The panel's totals come from the response's `totals` and add CTR, CPC and CPM. It has the same currency switch
+    (every currency of the campaign), the same chart and the same Days table.
+  - A campaign that isn't live or isn't found shows "No days for this campaign in these dates."
 
-**Task 8.** Screenshots (1440, 1024, 390), with Meta and Google seeded, plus a disconnected account. Then the docs:
-- DESIGN_SYSTEM: the chart section, and the Peek on Performance;
-- HANDOVER: the totals and export change for brands with a disconnected account, and a platform in its first sync
-  showing nothing.
-
-**Open questions (recommended answer in brackets):**
-- **B1. One chart with two y-axes, or two?** Spend bars plus a ROAS line on one chart needs two y-scales (money and a
-  ratio). The dataviz rules forbid that: it is the most common chart mistake, because the crossing point means nothing.
-  [Two small charts stacked on the same day axis: spend bars on top, a ROAS line below. Same width and same days, with
-  one shared hover. It is still "spend + ROAS" and still plain SVG.]
-- **B2. Long ranges.** 366 daily bars are about 3 px wide at 1440 and under 1 px on a phone. [Daily bars up to 92
-  days. Beyond that, weekly bars (weeks start on Monday, labelled by that day, partial ends marked, as the chat does).
-  The Days table stays daily.]
-- **B3. Where the efficiency figures show.** CTR, CPC and CPM are new on screen; cost per purchase is already shown.
-  [In the Days table and in the panel's totals. The campaign table gains CTR and CPC (it already has clicks). The tab's
-  top totals stay as they are, so the stat row doesn't grow from 5 to 8.]
-- **B4. Days table export.** [No new export. The existing Excel export already has every campaign day; the table says
-  so in one line.]
-- **B5. Panel link.** Should the open campaign be in the URL (`?campaign=`: shareable, the browser's Back closes it), or
-  local only? [Local only for now: simpler, and campaign ids would sit in URLs and history. Revisit with A and D.]
-- **B6. The weekly digest.** It has its own "synced sources" rule, and the owner's answer 23 names the tab only. [The
-  digest stays as it is in B, and the handover says so.]
+**Task 8. Verify, screenshot, document.**
+- Typecheck, lint and unit tests in both repos. DB tests on sma-testdb.
+- A test stack on 3980/3981 with `GOOGLE_ADS_ENABLED=true` and seeded `AdDay`:
+  - Meta: 120 days, two currencies on one campaign;
+  - Google: lagging 3 days behind Meta;
+  - a switched-off Meta account with spend, to show it is left out;
+  - the cases above: lagging, a first sync, a range longer than the backfill.
+- Screenshots at 1440, 1024 and 390 in `backups/sma-ads-b/screens`: the tab (30 days and 180 days, which gives weeks),
+  the panel, a partial day's readout and the first-sync state.
+- Docs:
+  - DESIGN_SYSTEM: a chart section (`DayBars` as the pattern, the stacked pair and its shared hover), and the Peek on
+    Performance with `?campaign=`.
+  - API_CONTRACTS: `ads/days`, `view=days`, and the DTO fields.
+  - HANDOVER: totals, export and digest now count connected accounts only, and a platform in its first sync shows
+    nothing yet.
 
 ## C. Sync the Google Business Profile daily
 
