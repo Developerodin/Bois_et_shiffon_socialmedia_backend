@@ -1661,8 +1661,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
   const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
-  // Every decision names the version it was on, not only one on the latest (one read of their version numbers).
-  const versionIds = [...new Set(decisions.map((d) => d.contentVersionId))];
+  // Every decision and attempt names the version it was on, not only one on the latest (one read of their version numbers).
+  const versionIds = [...new Set([...decisions.map((d) => d.contentVersionId), ...attempts.map((a) => a.contentVersionId)])];
   const [users, versions] = await Promise.all([
     prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } }),
     versionIds.length ? prisma.contentVersion.findMany({ where: { id: { in: versionIds }, contentItemId: item.id }, select: { id: true, version: true } }) : [],
@@ -1798,7 +1798,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       // Every attempt's refusal code and text as people see it (publicRefusal: a refusal stored before its code was kept
       // is worded as its kind; Meta's ids and links never shown).
       const { error, code } = publicRefusal(a.provider, a.error, a.target);
-      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), ...story, code };
+      // The draft version the attempt carries (its contentVersionId and that version's number), so the apps say which.
+      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
     }),
     productIssues,
     // Auto-publish tried to book the latest version and was refused, and nothing was booked since; else null.

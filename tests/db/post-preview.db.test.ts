@@ -5,6 +5,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`) }));
 
 import { prisma } from "@/server/db/prisma";
+import { GET as view } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as preview, POST as unsaved } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
 import { packageHash } from "@/server/services/publishing";
 
@@ -137,5 +138,18 @@ describe("Post Preview read", () => {
     // A viewer can't preview an unsaved draft.
     who.userId = users.viewer!;
     expect((await post({ caption: "x" })).status).toBe(403);
+  });
+
+  it("a scheduled attempt says which version it carries, in the preview and in the post view", async () => {
+    who.userId = users.approver!;
+    const id = await carousel();
+    const v2 = (await prisma.contentVersion.findFirst({ where: { contentItemId: id, version: 2 } }))!;
+    const conn = (await prisma.integrationConnection.findFirst({ where: { brandId: brand, provider: "INSTAGRAM" } }))!;
+    const runAt = new Date(Date.now() + 86_400_000);
+    await prisma.publicationAttempt.create({ data: { workspaceId: ws, brandId: brand, contentItemId: id, contentVersionId: v2.id, packageHash: "h", connectionId: conn.id, provider: "INSTAGRAM", target: {}, status: "SCHEDULED", runAt, createdByUserId: users.approver! } });
+    const p = await (await get(id)).json();
+    expect(p.attempts).toEqual([{ status: "SCHEDULED", at: runAt.toISOString(), version: 2 }]);
+    const r = await (await view(new Request("http://x/api", { headers: { "X-Workspace-Id": ws } }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) })).json();
+    expect(r.attempts[0]).toMatchObject({ status: "SCHEDULED", contentVersionId: v2.id, version: 2 });
   });
 });

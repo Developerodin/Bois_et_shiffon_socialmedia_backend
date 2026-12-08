@@ -86,11 +86,21 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const last = new Map<string, string>();
   for (const d of decisions) if (!last.has(d.contentVersionId)) last.set(d.contentVersionId, d.verdict);
   const stateOf = (id: string): PreviewVersionState => (approval?.contentVersionId === id ? "approvedCurrent" : last.get(id) === "APPROVED" ? "approvedEarlier" : "none");
+  // Scheduled, going-out or published attempts and the version each carries (normally the latest: editing a booked
+  // post means cancelling it first). Status, time and version only.
+  const live = await prisma.publicationAttempt.findMany({
+    where: { contentItemId: item.id, status: { in: ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] } },
+    orderBy: { createdAt: "desc" }, take: 10, select: { status: true, runAt: true, publishedAt: true, contentVersionId: true },
+  });
+  const numberOf = new Map(versions.map((v) => [v.id, v.version]));
+  const missing = live.map((a) => a.contentVersionId).filter((id) => !numberOf.has(id));
+  if (missing.length) for (const v of await prisma.contentVersion.findMany({ where: { id: { in: missing }, contentItemId: item.id }, select: { id: true, version: true } })) numberOf.set(v.id, v.version);
   const base = {
     item,
     brandName: brand?.displayName ?? "",
     accounts,
     versions: versions.map((v) => ({ version: v.version, state: stateOf(v.id) })),
+    attempts: live.map((a) => ({ status: a.status, at: (a.publishedAt ?? a.runAt).toISOString(), version: numberOf.get(a.contentVersionId) ?? null })),
   };
   if (!pick) return { ...base, version: null };
   const isLatest = pick.id === latest?.id;
