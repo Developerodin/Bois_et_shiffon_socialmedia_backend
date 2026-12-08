@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
-import { changeProjectRole, removeFromProject } from "@/server/services/project-members";
+import { addToProject, changeProjectRole, removeFromProject } from "@/server/services/project-members";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 let w: Awaited<ReturnType<typeof settingsWorkspace>>;
@@ -90,5 +90,32 @@ describe("listProjectPeople", () => {
     expect(viaWorkspace.map((m) => m.email).sort()).toEqual(["admin@x.test", "owner@w-peer.test", "reader@x.test"]);
     expect(viaWorkspace.find((m) => m.email === "reader@x.test")).toMatchObject({ role: "Reader", active: true });
     expect(people.every((p) => typeof p.grantedAt === "string")).toBe(true);
+  });
+});
+
+describe("Add to project never changes an existing grant", () => {
+  const already = { status: 409, extra: { code: "project.alreadyMember" } };
+
+  it("a project admin can't demote a peer project admin, or change their own role, by adding their email", async () => {
+    const s = await settingsWorkspace("w-add-peer");
+    const pa = (await addMember(s.ws, s.roles, "pa@add.test", "member")).user;
+    await prisma.brandMember.create({ data: { workspaceId: s.ws, brandId: s.brandId, userId: pa.id, roleId: s.roles["project-admin"]! } });
+    const peerAdmin = (await addMember(s.ws, s.roles, "pa2@add.test", "member")).user;
+    const peerGrant = await prisma.brandMember.create({ data: { workspaceId: s.ws, brandId: s.brandId, userId: peerAdmin.id, roleId: s.roles["project-admin"]! } });
+    const add = (email: string, role: string) => addToProject({ workspaceId: s.ws, brandId: s.brandId, actorUserId: pa.id, email, roleId: s.roles[role]! });
+
+    await expect(add("PA2@add.test", "viewer")).rejects.toMatchObject(already);
+    await expect(add("pa@add.test", "viewer")).rejects.toMatchObject(already);
+    expect((await prisma.brandMember.findUniqueOrThrow({ where: { id: peerGrant.id } })).roleId).toBe(s.roles["project-admin"]);
+    expect((await prisma.brandMember.findFirstOrThrow({ where: { brandId: s.brandId, userId: pa.id } })).roleId).toBe(s.roles["project-admin"]);
+  });
+
+  it("an Owner gets the same answer: roles change only from the list; a member without a grant is still added", async () => {
+    const s = await settingsWorkspace("w-add-owner");
+    const m = (await addMember(s.ws, s.roles, "m@add.test", "member")).user;
+    const add = () => addToProject({ workspaceId: s.ws, brandId: s.brandId, actorUserId: s.owner.id, email: "m@add.test", roleId: s.roles.viewer! });
+    expect(await add()).toEqual({ invited: false });
+    await expect(add()).rejects.toMatchObject(already);
+    expect(await prisma.brandMember.count({ where: { brandId: s.brandId, userId: m.id } })).toBe(1);
   });
 });

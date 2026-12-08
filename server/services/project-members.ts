@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { effectivePermissions, isClientGrant, memberRole } from "@/server/auth/permissions";
 import { permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { findUserByEmail } from "@/server/auth/user-by-email";
@@ -85,11 +85,19 @@ export async function addToProject(input: { workspaceId: string; brandId: string
   if (wsRole && rolePermissions(wsRole).includes("brand.read")) {
     throw new AccountFlowError("This person already reaches every project through their workspace role", 409);
   }
-  const grant = await prisma.brandMember.upsert({
-    where: { brandId_userId: { brandId: input.brandId, userId: member.userId } },
-    update: { roleId: role.id },
-    create: { workspaceId: input.workspaceId, brandId: input.brandId, userId: member.userId, roleId: role.id },
-  });
+  // Add never changes an existing grant (owner's answer, B1): roles change only from the list, which runs the self and
+  // peer rules. Two adds at once: the unique (brandId, userId) refuses the second.
+  const alreadyMember = () =>
+    new AccountFlowError("Already on this project. Change their role in the list.", 409, { code: "project.alreadyMember" });
+  if (await prisma.brandMember.findUnique({ where: { brandId_userId: { brandId: input.brandId, userId: member.userId } } })) {
+    throw alreadyMember();
+  }
+  const grant = await prisma.brandMember
+    .create({ data: { workspaceId: input.workspaceId, brandId: input.brandId, userId: member.userId, roleId: role.id } })
+    .catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw alreadyMember();
+      throw error;
+    });
   await audit(input, "project.member_added", grant.id, { userId: member.userId, roleId: role.id });
   return { invited: false as const };
 }
