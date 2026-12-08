@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { READ_EVERY_MS, refreshCampaigns, writeCampaigns } from "@/server/data/ad-campaigns";
 import type { CampaignRead } from "@/server/data/ad-window";
+import { adsCampaigns } from "@/server/data/ads-read";
 
 /** AdCampaign against Postgres: the bulk upsert, REMOVED only after a complete read and only within one account. */
 let ws: string;
@@ -18,6 +19,8 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await prisma.adCampaign.deleteMany({});
+  await prisma.adDay.deleteMany({});
+  await prisma.dataSource.deleteMany({});
   vi.restoreAllMocks();
 });
 
@@ -66,5 +69,47 @@ describe("refreshCampaigns", () => {
     expect((await rows()).map((r) => [r.campaignId, r.status])).toEqual([["1", "REMOVED"], ["2", "ACTIVE"]]);
     await refreshCampaigns(src("act_1"), "META", read); // read just now: not again
     expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("adsCampaigns with campaign reads", () => {
+  const scope = () => ({ workspaceId: ws, brandId: "ac-a" });
+  const range = { from: "2026-12-01", to: "2026-12-07" };
+  const live = { META: { externalIds: ["act_1"], syncedThrough: "2026-12-31", offCount: 0 } };
+  const now = new Date("2026-12-08T12:00:00Z");
+  const day = (campaignId: string, spend: string, accountId = "act_1") => ({
+    workspaceId: ws, brandId: "ac-a", platform: "META" as const, accountId, campaignId, campaignName: `Old ${campaignId}`, day: new Date("2026-12-03"),
+    currency: "EUR", spend, impressions: 100, clicks: 10, purchases: "0", purchaseValue: "0",
+  });
+
+  beforeEach(async () => {
+    await prisma.dataSource.create({ data: { workspaceId: ws, brandId: "ac-a", kind: "META_ADS", externalId: "act_1", label: "A", settings: { currency: "EUR" } } });
+    await writeCampaigns(src("act_1"), "META", [
+      camp("spent", { name: "New‮name" }),
+      camp("idle"),
+      camp("paused", { status: "PAUSED", platformStatus: "PAUSED", budget: null, budgetPeriod: null }),
+      camp("ended", { endAt: new Date("2026-12-05T00:00:00Z"), budget: "500.00", budgetPeriod: "LIFETIME" }),
+    ]);
+    await writeCampaigns(src("act_old"), "META", [camp("elsewhere")]); // an account no longer connected
+    await prisma.adDay.createMany({ data: [day("spent", "40.00"), day("unread", "5.00"), day("paused", "1.00")] });
+  });
+
+  it("without a filter keeps today's spend-only list, with status, budget and the read name", async () => {
+    const r = await adsCampaigns(scope(), range, live, undefined, now);
+    expect(r.map((c) => [c.campaignId, c.status, c.spend])).toEqual([["spent", "ACTIVE", "40.00"], ["unread", null, "5.00"], ["paused", "PAUSED", "1.00"]]);
+    expect(r[0]).toMatchObject({ campaignName: "New name", budget: { amount: "25.00", period: "DAILY", shared: false } });
+    expect(r[1]).toMatchObject({ campaignName: "Old unread", budget: null });
+    expect(r[2].budget).toBeNull(); // set per ad set
+  });
+
+  it("active: ongoing campaigns only, a live one without spend with zeros in the account currency", async () => {
+    const r = await adsCampaigns(scope(), range, live, "active", now);
+    expect(r.map((c) => [c.campaignId, c.spend, c.currency])).toEqual([["spent", "40.00", "EUR"], ["idle", "0.00", "EUR"]]);
+  });
+
+  it("all: every campaign read (ended shown as such) plus any that spent; never another account's", async () => {
+    await writeCampaigns(src("act_1"), "META", [camp("spent"), camp("paused"), camp("ended", { endAt: new Date("2026-12-05T00:00:00Z") })]); // idle now REMOVED
+    const r = await adsCampaigns(scope(), range, live, "all", now);
+    expect(r.map((c) => [c.campaignId, c.status])).toEqual([["spent", "ACTIVE"], ["unread", null], ["paused", "ACTIVE"], ["ended", "ENDED"]]);
   });
 });

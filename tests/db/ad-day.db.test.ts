@@ -261,8 +261,8 @@ describe("ads routes", () => {
     await seedDays();
     const body = await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json();
     expect(body.campaigns).toEqual([
-      { platform: "META", accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10, ctr: 0.05, cpc: "1.55" },
-      { platform: "META", accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.00" },
+      { platform: "META", accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10, ctr: 0.05, cpc: "1.55", status: null, budget: null },
+      { platform: "META", accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.00", status: null, budget: null },
     ]);
   });
 
