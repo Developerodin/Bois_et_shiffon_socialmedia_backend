@@ -200,7 +200,8 @@ and keyboard, and a table as the chart's table view. One y-axis per plot, never 
 `DayPair` (Ads tab, campaign peek) stacks two plots on one day axis: spend columns on top, ROAS (a 2 px line, broken
 where a day has no ROAS) below, one shared crosshair and tooltip. The tooltip leads with the values (semibold),
 then the series with a short key. Focus the chart, then ←/→ move a day (the first press lands on the last day with
-data), Home/End jump, Esc clears; the readout is `aria-live`. Only the peak spend and the last ROAS are labelled.
+data), Home/End jump, Esc clears; the readout is `aria-live`. Only the peak spend and the last ROAS are labelled (the ROAS label is left off the phone canvas, where it
+would sit on the line). On touch, a tap shows that day's tooltip and it stays until the next tap.
 Spend ticks are whole currency, compact from 10,000; ROAS reads "2.40×" (ticks "2.5×"). A partial day (a platform
 not synced) is a 35 % column, keyed in the caption and named in the tooltip; an unsynced day has no mark, never a
 zero. Past 92 days the points are Monday weeks and the caption says so. Four canvases (360 / 520 / 720 / 960, by

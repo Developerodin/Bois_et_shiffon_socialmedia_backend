@@ -9,14 +9,14 @@ import { strToU8, zipSync } from "fflate";
 /**
  * `format` (optional; without it a cell is written as before): `date` a "YYYY-MM-DD" string written as an Excel date
  * (serial day, shown yyyy-mm-dd), `money` #,##0.00 (the currency goes in its own column), `int` #,##0, `decimal`
- * #,##0.## (fractional purchases), `ratio` 0.00 (ROAS), `percent` 0.00% (a ratio such as CTR).
+ * General (fractional purchases: 6 and 9.58; "#,##0.##" would show "6."), `ratio` 0.00 (ROAS), `percent` 0.00% (a ratio such as CTR).
  */
 export type XlsxFormat = "date" | "money" | "int" | "decimal" | "ratio" | "percent";
 export type XlsxColumn = { key: string; label: string; width: number; format?: XlsxFormat };
 
 // Style ids 0–2 are the plain ones below; each format gets its own cellXfs entry after them (custom numFmt ids from 164).
 const FORMATS: XlsxFormat[] = ["date", "money", "int", "decimal", "ratio", "percent"];
-const FORMAT_CODE: Record<XlsxFormat, string> = { date: "yyyy-mm-dd", money: "#,##0.00", int: "#,##0", decimal: "#,##0.##", ratio: "0.00", percent: "0.00%" };
+const FORMAT_CODE: Record<XlsxFormat, string> = { date: "yyyy-mm-dd", money: "#,##0.00", int: "#,##0", decimal: "General", ratio: "0.00", percent: "0.00%" };
 const styleOf = (f: XlsxFormat | undefined) => (f ? 3 + FORMATS.indexOf(f) : 2);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Days since 1899-12-30, Excel's day 0 (its 1900 leap-year quirk is before any day we write). */
