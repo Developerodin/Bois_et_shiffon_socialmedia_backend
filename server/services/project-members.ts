@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
-import { isClientGrant, memberRole } from "@/server/auth/permissions";
-import { rolePermissions } from "@/server/auth/permissions.catalog";
+import { effectivePermissions, isClientGrant, memberRole } from "@/server/auth/permissions";
+import { permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { AccountFlowError, assertCanGive, createInvitation } from "@/server/services/accounts";
@@ -12,9 +12,27 @@ const isActive = (u: { status: string; deletedAt: Date | null }) => u.status ===
  * everyone else through a project grant (BrandMember) with a PROJECT role.
  */
 export async function listProjectPeople(workspaceId: string, brandId: string) {
+  // Workspace roles that reach every project (brand.read; Owner and Admin from code, never their stored copy), so only
+  // their holders are read, not every member of the workspace.
+  const wsRoles = await prisma.role.findMany({ where: { workspaceId, scope: "WORKSPACE" }, select: { id: true, isSystem: true, slug: true, permissions: true } });
+  const reachIds = wsRoles.filter((r) => rolePermissions(r).includes("brand.read")).map((r) => r.id);
   const [members, grants, invites] = await Promise.all([
-    prisma.workspaceMember.findMany({ where: { workspaceId }, include: { user: true, roleRef: true }, orderBy: { createdAt: "asc" } }),
-    prisma.brandMember.findMany({ where: { workspaceId, brandId }, include: { user: true, role: true }, orderBy: { createdAt: "asc" } }),
+    prisma.workspaceMember.findMany({
+      where: { workspaceId, roleId: { in: reachIds } },
+      select: { userId: true, user: { select: { name: true, email: true, status: true, deletedAt: true } }, roleRef: { select: { name: true } } },
+      orderBy: { createdAt: "asc" },
+    }),
+    prisma.brandMember.findMany({
+      where: { workspaceId, brandId },
+      select: {
+        id: true,
+        userId: true,
+        createdAt: true,
+        user: { select: { name: true, email: true, status: true, deletedAt: true } },
+        role: { select: { id: true, name: true, isSystem: true, slug: true, permissions: true } },
+      },
+      orderBy: { createdAt: "asc" },
+    }),
     prisma.invitation.findMany({
       where: { workspaceId, brandId, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
       include: { role: true },
@@ -23,11 +41,18 @@ export async function listProjectPeople(workspaceId: string, brandId: string) {
   ]);
   return {
     // ponytail: legacy members with roleId null are left out here; none exist since the role migration.
-    viaWorkspace: members
-      .filter((m) => m.roleRef && rolePermissions(m.roleRef).includes("brand.read"))
-      .map((m) => ({ userId: m.userId, name: m.user.name, email: m.user.email, role: m.roleRef!.name, active: isActive(m.user) })),
+    viaWorkspace: members.map((m) => ({ userId: m.userId, name: m.user.name, email: m.user.email, role: m.roleRef!.name, active: isActive(m.user) })),
     // client: the grant is the system client-reviewer role (brandOwners leaves those out).
-    people: grants.map((g) => ({ id: g.id, userId: g.userId, name: g.user.name, email: g.user.email, role: { id: g.role.id, name: g.role.name, permissions: rolePermissions(g.role) }, active: isActive(g.user), client: isClientGrant(g.role) })),
+    people: grants.map((g) => ({
+      id: g.id,
+      userId: g.userId,
+      name: g.user.name,
+      email: g.user.email,
+      role: { id: g.role.id, name: g.role.name, permissions: rolePermissions(g.role) },
+      active: isActive(g.user),
+      client: isClientGrant(g.role),
+      grantedAt: g.createdAt.toISOString(),
+    })),
     invitations: invites.map((i) => ({ id: i.id, email: i.email, role: { id: i.role.id, name: i.role.name }, expiresAt: i.expiresAt.toISOString() })),
   };
 }
@@ -69,7 +94,38 @@ export async function addToProject(input: { workspaceId: string; brandId: string
   return { invited: false as const };
 }
 
+/** The grant on this project, with its role: 404 when it is another project's or gone. */
+async function projectGrant(input: { workspaceId: string; brandId: string; grantId: string }) {
+  const grant = await prisma.brandMember.findFirst({
+    where: { id: input.grantId, workspaceId: input.workspaceId, brandId: input.brandId },
+    include: { role: true },
+  });
+  if (!grant) throw new AccountFlowError("This person isn't on the project", 404);
+  return grant;
+}
+
+/**
+ * Someone who manages the project only through a project grant may change or remove only people whose project role
+ * is a strict subset of their own project permissions (owner's answer, Q3): not an equal role, not a stronger one,
+ * and not one that holds a key they lack. Workspace Owners, and any workspace role holding project.members.manage
+ * (Admins), manage every project through the workspace and are never blocked here.
+ */
+async function assertOutranks(scope: { workspaceId: string; brandId: string }, actorUserId: string, targetRole: { isSystem: boolean; slug: string; permissions: string[] }) {
+  const wsRole = (await memberRole(scope.workspaceId, actorUserId))?.role;
+  if (wsRole && ((wsRole.isSystem && wsRole.slug === "owner") || rolePermissions(wsRole).includes("project.members.manage"))) return;
+  const held = [...(await effectivePermissions(scope.workspaceId, actorUserId, scope.brandId))].filter((k) => permissionScope(k) === "PROJECT");
+  const target = new Set(rolePermissions(targetRole));
+  if ([...target].every((k) => held.includes(k as never)) && held.some((k) => !target.has(k))) return;
+  throw new AccountFlowError("You can't change or remove someone whose project role is equal to or stronger than yours.", 403, { code: "project.peerRole" });
+}
+
 export async function changeProjectRole(input: { workspaceId: string; brandId: string; actorUserId: string; grantId: string; roleId: string }) {
+  const grant = await projectGrant(input);
+  // No one changes their own project role (owner's answer, Q4).
+  if (grant.userId === input.actorUserId) {
+    throw new AccountFlowError("You can't change your own project role. Ask a workspace owner or admin.", 403, { code: "project.selfRole" });
+  }
+  await assertOutranks(input, input.actorUserId, grant.role);
   const role = await projectRole(input.workspaceId, input.roleId);
   await assertCanGive(input.workspaceId, input.actorUserId, role, input.brandId);
   const res = await prisma.brandMember.updateMany({
@@ -81,6 +137,9 @@ export async function changeProjectRole(input: { workspaceId: string; brandId: s
 }
 
 export async function removeFromProject(input: { workspaceId: string; brandId: string; actorUserId: string; grantId: string }) {
+  const grant = await projectGrant(input);
+  // Leaving a project yourself stays possible, as leaving the workspace does (Q4).
+  if (grant.userId !== input.actorUserId) await assertOutranks(input, input.actorUserId, grant.role);
   const res = await prisma.brandMember.deleteMany({ where: { id: input.grantId, workspaceId: input.workspaceId, brandId: input.brandId } });
   if (res.count === 0) throw new AccountFlowError("This person isn't on the project", 404);
   await audit(input, "project.member_removed", input.grantId, {});
