@@ -17,9 +17,12 @@ function salesLine(c: DigestSales) {
   return `${orders}, ${c.netExVat} ${c.currency} net excl. VAT${c.exVatFrom ? ` from ${c.exVatFrom}` : ""}${missing}`;
 }
 
-/** One platform's week, currencies kept apart. */
-const adsLine = (label: string, rows: DigestAds[] | null) =>
-  rows ? `${label}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : `${label}: no data yet`;
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+/** One platform's week, currencies kept apart; `through` when it is synced only part of the week (owner N5). */
+const adsLine = (label: string, rows: DigestAds[] | null, through?: string) => {
+  const name = through && rows ? `${label} (through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : label;
+  return rows ? `${name}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : `${label}: no data yet`;
+};
 
 function sectionLines(s: DigestSection): string[] {
   switch (s.kind) {
@@ -42,7 +45,9 @@ function sectionLines(s: DigestSection): string[] {
     case "ads":
       return [
         // Without a Google Ads account (and on digests built before it) the one block reads "Ads" as before.
-        ...(s.google === undefined ? [adsLine("Ads", s.data)] : [...(s.hasMeta === false ? [] : [adsLine(AD_PLATFORMS.META.label, s.data)]), adsLine(AD_PLATFORMS.GOOGLE.label, s.google)]),
+        ...(s.google === undefined
+          ? [adsLine("Ads", s.data, s.through?.META)]
+          : [...(s.hasMeta === false ? [] : [adsLine(AD_PLATFORMS.META.label, s.data, s.through?.META)]), adsLine(AD_PLATFORMS.GOOGLE.label, s.google, s.through?.GOOGLE)]),
         // One line each: adAlertText cleaned the text (no line breaks, control or bidi characters) when it was built.
         ...(s.alerts ?? []).map((a) => `  - alert: ${a.text}`),
         ...(s.moreAlerts ? [`  - ${n(s.moreAlerts)} more alerts in the app`] : []),

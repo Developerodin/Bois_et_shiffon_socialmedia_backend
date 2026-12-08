@@ -370,7 +370,47 @@ export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: Paci
 /** PUT ads/budgets. `amount` a decimal string; "0" removes the month's budget. */
 export type SetAdBudgetBody = { platform: AdBudgetPlatform; month: string; amount: string; currency: string };
 
-export type AdsCampaignDto = AdsTotals & { platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number };
+/**
+ * One campaign over the range in one currency. `campaignName` is cleaned on the server (one line, no control or bidi
+ * characters). `ctr` clicks ÷ impressions as a ratio (4 places), `cpc` spend ÷ clicks (2 places); null on a zero divisor.
+ */
+export type AdsCampaignDto = AdsTotals & {
+  platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number;
+  ctr: number | null; cpc: string | null;
+};
+
+/**
+ * Ads figures in one currency with the efficiency ratios: `ctr` clicks ÷ impressions as a ratio (4 places; show it as a
+ * percent), `cpc` spend ÷ clicks and `cpm` spend ÷ impressions × 1000 (money strings, 2 places); each null on a zero divisor.
+ */
+export type AdsFigures = AdsTotals & { impressions: number; clicks: number; ctr: number | null; cpc: string | null; cpm: string | null };
+
+/**
+ * One day (or week) of the ads day grid, in one currency, Meta and Google added (owner N1). `state`:
+ * - "full": every connected platform has synced this day; a day without rows reads 0;
+ * - "partial": only some have; `missing` names the others (owner N3); the figures are the synced platforms' only;
+ * - "unsynced": none has; `figures` null (never drawn as 0).
+ */
+export type AdsDayState = "full" | "partial" | "unsynced";
+export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPlatform[]; figures: AdsFigures | null };
+/** A Monday week (`day` is the Monday): `days` of it inside the range (under 7 for a cut first or last week). */
+export type AdsGridWeek = AdsGridDay & { days: number };
+
+/** The days each connected platform has read in full: from its history's first day through its syncedThrough. */
+export type AdsSyncedWindow = { from: string; through: string };
+
+/**
+ * GET ads/days. `currencies`: one entry per currency with rows, most spend first (the chart's default). `totals` the
+ * range's sums; `days` every day of the range; `weeks` only for ranges over ADS_WEEKS_AFTER days (B2).
+ * `synced`: one entry per connected platform (only the campaign's with a campaign filter), null until its first sync
+ * has finished.
+ */
+export type AdsDaysCurrency = { currency: string; totals: AdsFigures; days: AdsGridDay[]; weeks?: AdsGridWeek[] };
+export type AdsDaysDto = { currencies: AdsDaysCurrency[]; synced: Partial<Record<AdBudgetPlatform, AdsSyncedWindow | null>> };
+/** Ranges longer than this many days are drawn as Monday weeks (owner B2); the Days table stays daily. */
+export const ADS_WEEKS_AFTER = 92;
+/** `?campaign=` on the Performance page and the ads/days filter: the three ids each in this shape. */
+export const AD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** GET ads/campaigns, highest spend first. */
 export type AdsCampaignsDto = { campaigns: AdsCampaignDto[] };
 

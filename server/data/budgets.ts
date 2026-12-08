@@ -46,10 +46,12 @@ const daysBetween = (from: string, to: string) => (Date.parse(to) - Date.parse(f
  * when a rate is missing. Also the oldest stale rate used. Only ad accounts whose source is on (an account switched
  * off keeps its old rows, which mustn't count against this month's budget). Pacing passes one platform, so another
  * platform's missing rate never stops its figure; shop revenue ÷ spend passes every platform. Not ads-read's adsDays,
- * the same groupBy with every figure: ads-read imports this module, and this needs spend only.
+ * the same groupBy with every figure: ads-read imports this module, and this needs spend only. `clip` (shop revenue ÷
+ * spend on the Ads tab): each platform only up to its own syncedThrough, as the tab's totals; pacing clips by its own
+ * `through` and leaves it off.
  */
-export async function convertedSpend(scope: Scope, from: string, to: string, currency: string, live: Partial<LiveAds>) {
-  const branches = liveAdBranches(live);
+export async function convertedSpend(scope: Scope, from: string, to: string, currency: string, live: Partial<LiveAds>, clip = false) {
+  const branches = liveAdBranches(live, clip);
   const rows = branches.length
     ? await prisma.adDay.groupBy({
         by: ["currency", "day"],

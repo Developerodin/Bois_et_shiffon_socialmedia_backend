@@ -10,7 +10,7 @@ import {
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
-import { ADS_MAX_DAYS, adsCampaigns, adsDays, D, purchaseCount, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
+import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, purchaseCount, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
 import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
@@ -104,23 +104,14 @@ const PACING_NOTE: Record<string, string> = {
 };
 
 /**
- * adsDays rows folded per currency: the totals (totalsOf) plus impressions, clicks, CTR (clicks ÷ impressions) and
- * cost per click, each null when its divisor is 0. Never adds across currencies.
+ * adsDays rows folded per currency (ads-read foldAdsDays): the totals plus impressions, clicks, CTR and cost per click,
+ * each null when its divisor is 0. Never adds across currencies. The chat's figures stay as they were (no CPM).
  */
-function foldAds(rows: AdsDayRow[]) {
-  const by = new Map<string, { spend: ReturnType<typeof D>; value: ReturnType<typeof D>; purchases: ReturnType<typeof D>; impressions: number; clicks: number }>();
-  for (const r of rows) {
-    const t = by.get(r.currency) ?? { spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0 };
-    by.set(r.currency, { spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases.plus(r.purchases), impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks });
-  }
-  return [...by].sort(([a], [b]) => a.localeCompare(b)).map(([currency, t]) => ({
-    ...totalsOf(currency, t.spend, t.purchases, t.value),
-    impressions: t.impressions,
-    clicks: t.clicks,
-    ctr: t.impressions ? Math.round((t.clicks / t.impressions) * 10_000) / 10_000 : null,
-    cpc: t.clicks ? t.spend.div(t.clicks).toFixed(2) : null,
+const foldAds = (rows: AdsDayRow[]) =>
+  foldAdsDays(rows).map((f) => ({
+    currency: f.currency, spend: f.spend, purchases: f.purchases, purchaseValue: f.purchaseValue, roas: f.roas, costPerPurchase: f.costPerPurchase,
+    impressions: f.impressions, clicks: f.clicks, ctr: f.ctr, cpc: f.cpc,
   }));
-}
 const WEEKS_NOTE = "Weeks start on Monday and are labelled by that day; the first and last weeks can be partial.";
 /** stockRisk flags a best seller with less stock than this many days of its average sales. */
 const LOW_COVER_DAYS = 14;

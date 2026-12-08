@@ -1,4 +1,4 @@
-import type { AdAlertKind, DateRange, SearchMetrics } from "./data-sources";
+import type { AdAlertKind, AdBudgetPlatform, DateRange, SearchMetrics } from "./data-sources";
 import type { PermissionKey } from "./permissions";
 
 /**
@@ -37,6 +37,8 @@ export type DigestSection =
       google?: DigestAds[] | null;
       /** false: the brand has no Meta Ads account, so only the Google block is shown (set only beside `google`). */
       hasMeta?: false;
+      /** A platform synced only part of the week: the last day its figures cover ("YYYY-MM-DD"). Absent when all are complete. */
+      through?: Partial<Record<AdBudgetPlatform, string>>;
       alerts?: { kind: AdAlertKind; text: string; firstDay: string; lastDay: string }[];
       moreAlerts?: number;
     };

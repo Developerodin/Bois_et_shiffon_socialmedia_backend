@@ -6,7 +6,21 @@ import { strToU8, zipSync } from "fflate";
  * starting with "=" stays text).
  * ponytail: one sheet, plain styles; a real library (exceljs) if exports need several sheets, colours or links.
  */
-export type XlsxColumn = { key: string; label: string; width: number };
+/**
+ * `format` (optional; without it a cell is written as before): `date` a "YYYY-MM-DD" string written as an Excel date
+ * (serial day, shown yyyy-mm-dd), `money` #,##0.00 (the currency goes in its own column), `int` #,##0, `decimal`
+ * #,##0.## (fractional purchases), `ratio` 0.00 (ROAS), `percent` 0.00% (a ratio such as CTR).
+ */
+export type XlsxFormat = "date" | "money" | "int" | "decimal" | "ratio" | "percent";
+export type XlsxColumn = { key: string; label: string; width: number; format?: XlsxFormat };
+
+// Style ids 0–2 are the plain ones below; each format gets its own cellXfs entry after them (custom numFmt ids from 164).
+const FORMATS: XlsxFormat[] = ["date", "money", "int", "decimal", "ratio", "percent"];
+const FORMAT_CODE: Record<XlsxFormat, string> = { date: "yyyy-mm-dd", money: "#,##0.00", int: "#,##0", decimal: "#,##0.##", ratio: "0.00", percent: "0.00%" };
+const styleOf = (f: XlsxFormat | undefined) => (f ? 3 + FORMATS.indexOf(f) : 2);
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Days since 1899-12-30, Excel's day 0 (its 1900 leap-year quirk is before any day we write). */
+const serialDay = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000 + 25_569;
 
 // XML 1.0 forbids most control characters; drop them, then escape.
 const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -22,7 +36,8 @@ function cell(ref: string, v: unknown, style: number) {
 export function toXlsx(sheetName: string, columns: XlsxColumn[], rows: Record<string, unknown>[]): Uint8Array {
   const last = colName(columns.length - 1);
   const header = `<row r="1">${columns.map((c, i) => cell(`${colName(i)}1`, c.label, 1)).join("")}</row>`;
-  const body = rows.map((r, n) => `<row r="${n + 2}">${columns.map((c, i) => cell(`${colName(i)}${n + 2}`, r[c.key], 2)).join("")}</row>`).join("");
+  const value = (c: XlsxColumn, v: unknown) => (c.format === "date" && typeof v === "string" && DAY.test(v) ? serialDay(v) : v);
+  const body = rows.map((r, n) => `<row r="${n + 2}">${columns.map((c, i) => cell(`${colName(i)}${n + 2}`, value(c, r[c.key]), styleOf(c.format))).join("")}</row>`).join("");
   const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
@@ -32,14 +47,15 @@ export function toXlsx(sheetName: string, columns: XlsxColumn[], rows: Record<st
 </worksheet>`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+${numFmts(columns)}<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
 <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="3">
+<cellXfs count="${columns.some((c) => c.format) ? 3 + FORMATS.length : 3}">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+${columns.some((c) => c.format) ? FORMATS.map((_, i) => `<xf numFmtId="${164 + i}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top"/></xf>`).join("") : ""}
 </cellXfs>
 </styleSheet>`;
   return zipSync({
@@ -66,6 +82,12 @@ export function toXlsx(sheetName: string, columns: XlsxColumn[], rows: Record<st
     "xl/worksheets/sheet1.xml": strToU8(sheet),
     "xl/styles.xml": strToU8(styles),
   });
+}
+
+/** The custom number formats, only when a column uses one (so a sheet without formats is written exactly as before). */
+function numFmts(columns: XlsxColumn[]) {
+  if (!columns.some((c) => c.format)) return "";
+  return `<numFmts count="${FORMATS.length}">${FORMATS.map((f, i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(FORMAT_CODE[f])}"/>`).join("")}</numFmts>`;
 }
 
 /** A download that is never cached and never sniffed into something other than a spreadsheet. */
