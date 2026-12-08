@@ -183,14 +183,17 @@ model Subscription {
 }
 
 model WorkspaceMember {
-  id          String        @id @default(cuid())
-  workspaceId String
-  userId      String
+  id           String        @id @default(cuid())
+  workspaceId  String
+  userId       String
   /// Legacy tier; superseded by roleId (fallback when roleId is null)
-  role        WorkspaceRole @default(VIEWER)
-  roleId      String?
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  role         WorkspaceRole @default(VIEWER)
+  roleId       String?
+  /// Last request this person made in this workspace, written at most hourly (server/auth/last-active.ts). Null: no
+  /// request since tracking started.
+  lastActiveAt DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -691,6 +694,9 @@ model Invitation {
   expiresAt       DateTime
   acceptedAt      DateTime?
   revokedAt       DateTime?
+  /// Set (with revokedAt) when a resend or a new invite to the same person and scope took this one's place: the
+  /// newer invitation's id. No FK: the history row outlives nothing it points at, and old code reads it as revoked.
+  replacedById    String?
   invitedByUserId String?
   createdAt       DateTime  @default(now())
 
@@ -739,6 +745,7 @@ model EmailOutbox {
   createdAt DateTime    @default(now())
 
   @@index([status, createdAt])
+  @@index([to, createdAt])
 }
 
 enum IntegrationProvider {
