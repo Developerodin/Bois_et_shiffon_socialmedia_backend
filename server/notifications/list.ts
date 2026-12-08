@@ -194,26 +194,33 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
  * notice once. Counted as distinct keys: the group's partition (kind, brand, workflow) plus GROUP_KEY. The newer
  * workflow notice needs no visibility check of its own: a workflow's notices share its brand, so they are visible or
  * hidden together.
- * Ceiling: the 100-row LIMIT applies before the DISTINCT, so it still stops the scan; with many grouped rows the badge
- * can show fewer than 100 when more than 100 unread rows exist, and the bell shows 99+ only past 100 groups. Upgrade if
- * that matters: a grouped subquery with its own LIMIT. Past 100 unread rows, which 100 are counted is arbitrary (no
- * ORDER BY), so the badge can show less than the bell header's count.
+ * Counted exactly up to 100 groups, so the web shows "99+" from 100. The first read takes at most 101 rows (each with
+ * its group key) and counts rows and groups: with 100 rows or fewer nothing was cut and the groups are the answer. Only
+ * past 100 unread rows does a second read count distinct groups over all of them, LIMIT 100 on the groups (a LIMIT on
+ * the rows let grouped rows crowd the 100: 132 unread showed "99" or less).
+ * Why two reads, not one: without a row LIMIT the planner's estimate (each unread row times the visibility subplans)
+ * passes jit_above_cost, and every poll paid ~30 ms of JIT for a 3-10 ms query. EXPLAIN ANALYZE on the test DB,
+ * 2026-12-08, one person among 200,000 others' unread rows and 20,000 of their own read: the first read ~3 ms, no JIT
+ * (cost ~37k); the distinct read ~35-50 ms, of it ~30 ms JIT (cost ~300k), 132 to 5,000 unread alike.
+ * ceiling: a person past 100 unread pays the second read on each poll; when that matters, keep a counter.
  * The same grouping lives in countUnread, listNotifications (the groups) and the web bell's header count (noticesIn in
  * web components/shell/notification-bell.tsx, which the DB check's bellUnread mirrors): change the three together. The
  * badge equals the sum of noticesIn over the unread rows.
  */
 export async function countUnread(userId: string, workspaceId: string): Promise<number> {
-  const [row] = await prisma.$queryRaw<{ count: number }[]>(Prisma.sql`
-    SELECT count(DISTINCT k)::int AS count FROM (
+  const keys = Prisma.sql`
       SELECT n.kind::text || ':' || coalesce(n."brandId", '') || ':' || coalesce(n."workflowId", '') || ':' || ${GROUP_KEY} AS k
       FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${await notificationWhereSql(userId, workspaceId)}
         AND NOT (n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND EXISTS (
           SELECT 1 FROM "Notification" m
           WHERE m."userId" = n."userId" AND m."workspaceId" = n."workspaceId" AND m."workflowId" = n."workflowId"
-            AND m."readAt" IS NULL AND (m."createdAt", m.id) > (n."createdAt", n.id)))
-      LIMIT 100) x`);
-  return row?.count ?? 0;
+            AND m."readAt" IS NULL AND (m."createdAt", m.id) > (n."createdAt", n.id)))`;
+  const [first] = await prisma.$queryRaw<{ rows: number; groups: number }[]>(Prisma.sql`
+    SELECT count(*)::int AS rows, count(DISTINCT k)::int AS groups FROM (${keys} LIMIT 101) x`);
+  if (!first || first.rows <= 100) return first?.groups ?? 0;
+  const [all] = await prisma.$queryRaw<{ groups: number }[]>(Prisma.sql`SELECT count(*)::int AS groups FROM (SELECT DISTINCT k FROM (${keys}) r LIMIT 100) x`);
+  return all?.groups ?? 0;
 }
 
 /** Mark the person's own notifications read in this workspace; ids of anyone else's match nothing. */

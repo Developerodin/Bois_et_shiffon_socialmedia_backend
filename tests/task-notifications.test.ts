@@ -82,20 +82,28 @@ describe("notification API", () => {
     expect((await countGet(req("/count"))).status).toBe(401);
   });
 
-  it("count caps at 100", async () => {
-    db.$queryRaw.mockResolvedValue([{ count: 100 }]);
+  it("100 rows or fewer: one read, its groups; past that a second read caps the groups at 100", async () => {
+    db.$queryRaw.mockResolvedValueOnce([{ rows: 40, groups: 31 }]);
+    expect(await countUnread("u1", "w1")).toBe(31);
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(sqlOf(db.$queryRaw.mock.calls[0]!)).toMatch(/LIMIT 101\) x$/);
+
+    db.$queryRaw.mockClear();
+    db.$queryRaw.mockResolvedValueOnce([{ rows: 101, groups: 70 }]).mockResolvedValueOnce([{ groups: 100 }]);
     expect(await countUnread("u1", "w1")).toBe(100);
-    const sql = sqlOf(db.$queryRaw.mock.calls[0]!);
-    expect(sql).toMatch(/LIMIT 100/);
+    const sql = sqlOf(db.$queryRaw.mock.calls[1]!);
+    expect(sql).toMatch(/SELECT DISTINCT k FROM \([\s\S]*\) r LIMIT 100\) x$/);
     expect(sql).toMatch(/"readAt" IS NULL OFFSET 0/);
     expect(m.visible).toHaveBeenCalledWith("u1", "w1");
+
+    db.$queryRaw.mockResolvedValueOnce([{ rows: 101, groups: 70 }]).mockResolvedValueOnce([{ groups: 100 }]);
 
     const res = await countGet(req("/count"));
     expect(await res.json()).toEqual({ count: 100 });
   });
 
   it("list and count filter through the same where", async () => {
-    db.$queryRaw.mockResolvedValueOnce([{ count: 0 }]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    db.$queryRaw.mockResolvedValueOnce([{ rows: 0, groups: 0 }]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     await countUnread("u1", "w1");
     const res = await listGet(req(""));
     expect(await res.json()).toEqual({ notifications: [], nextCursor: null });

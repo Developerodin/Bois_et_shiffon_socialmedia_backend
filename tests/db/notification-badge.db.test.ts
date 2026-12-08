@@ -81,8 +81,28 @@ describe("countUnread counts the bell's groups", () => {
     expect(await bellUnread()).toBe(5);
   });
 
-  it("stops at 100 rows: 150 task notices count 100", async () => {
+  it("stops at 100 groups: 150 task notices count 100", async () => {
     await add(Array.from({ length: 150 }, () => notice("TASK_ASSIGNED", { taskId: task })));
     expect(await countUnread(owner, ws)).toBe(100);
+  });
+
+  // Each post's refusal twice (one notice per version), so in any scan order the first 100 rows hold repeats: a LIMIT
+  // on rows before the DISTINCT counted 70 or so here, and the web showed that instead of 99+.
+  const refused = (item: string) => notice("PUBLISH_PROBLEM", { data: { itemId: item, title: item, message: "x" } });
+
+  it("132 unread with grouped kinds in 101 groups count 100 (the web's 99+)", async () => {
+    await add([
+      ...Array.from({ length: 30 }, (_, i) => [refused(`twice${i}`), refused(`twice${i}`)]).flat(),
+      ...Array.from({ length: 70 }, (_, i) => refused(`once${i}`)),
+      notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }), notice("CHANNEL_DISCONNECTED", { data: { provider: "META", count: 1 } }),
+    ]);
+    expect(await prisma.notification.count({ where: { userId: owner, readAt: null } })).toBe(132);
+    expect(await countUnread(owner, ws)).toBe(100);
+  });
+
+  it("132 unread in 66 groups count 66, as the bell does", async () => {
+    await add(Array.from({ length: 66 }, (_, i) => [refused(`p${i}`), refused(`p${i}`)]).flat());
+    expect(await countUnread(owner, ws)).toBe(66);
+    expect(await bellUnread()).toBe(66);
   });
 });
