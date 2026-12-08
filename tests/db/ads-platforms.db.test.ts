@@ -63,7 +63,7 @@ describe("ads reads over both platforms", () => {
     ]);
     expect(out.previous).toEqual([{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }]);
     expect(out.byPlatform).toEqual([
-      { platform: "META", totals: [{ currency: "EUR", spend: "10.00", purchases: 2, purchaseValue: "40.00", roas: 4, costPerPurchase: "5.00" }], previous: [] },
+      { platform: "META", totals: [{ currency: "EUR", spend: "10.00", purchases: 2, purchaseValue: "40.00", roas: 4, costPerPurchase: "5.00" }], previous: [], previousCovered: false },
       {
         platform: "GOOGLE",
         totals: [
@@ -71,6 +71,7 @@ describe("ads reads over both platforms", () => {
           { currency: "USD", spend: "3.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null },
         ],
         previous: [{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }],
+        previousCovered: false,
       },
     ]);
   });

@@ -197,8 +197,12 @@ describe("ads routes", () => {
             { currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null },
           ],
           previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null }],
+          // act_1's rows start on 30 Oct, but act_9 (also live) starts later, and a platform's history starts with its
+          // latest-starting account: so the previous range isn't covered.
+          previousCovered: false,
         },
       ],
+      previousCovered: false,
     });
   });
 
