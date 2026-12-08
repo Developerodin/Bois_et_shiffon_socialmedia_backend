@@ -417,7 +417,7 @@ export type AdsSyncedWindow = { from: string; through: string };
  */
 export type AdsDaysCurrency = { currency: string; totals: AdsFigures; days: AdsGridDay[]; weeks?: AdsGridWeek[] };
 export type AdsDaysDto = { currencies: AdsDaysCurrency[]; synced: Partial<Record<AdBudgetPlatform, AdsSyncedWindow | null>> };
-/** Ranges longer than this many days are drawn as Monday weeks (owner B2); the Days table stays daily. */
+/** Ranges longer than this many days are drawn as Monday weeks (owner B2), in the chart and the Days table; the export stays daily. */
 export const ADS_WEEKS_AFTER = 92;
 /** `?campaign=` on the Performance page and the ads/days filter: the three ids each in this shape. */
 export const AD_ID = /^[A-Za-z0-9_-]{1,64}$/;

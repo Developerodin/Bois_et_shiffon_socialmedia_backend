@@ -420,19 +420,20 @@ export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<
   };
 }
 
+/** In the Days table's order (UX review S7): spend and ROAS first, then CTR, CPC, CPM, the purchases, the counts. */
 export const DAYS_EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },
   { key: "currency", label: "Currency", width: 10 },
   { key: "spend", label: "Spend", width: 12, format: "money" },
-  { key: "impressions", label: "Impressions", width: 13, format: "int" },
-  { key: "clicks", label: "Clicks", width: 10, format: "int" },
+  { key: "roas", label: "ROAS", width: 8, format: "ratio" },
   { key: "ctr", label: "CTR", width: 8, format: "percent" },
   { key: "cpc", label: "CPC", width: 10, format: "money" },
   { key: "cpm", label: "CPM", width: 10, format: "money" },
   { key: "purchases", label: "Purchases", width: 11, format: "decimal" },
   { key: "purchaseValue", label: "Purchase value", width: 15, format: "money" },
-  { key: "roas", label: "ROAS", width: 8, format: "ratio" },
   { key: "costPerPurchase", label: "Cost per purchase", width: 18, format: "money" },
+  { key: "impressions", label: "Impressions", width: 13, format: "int" },
+  { key: "clicks", label: "Clicks", width: 10, format: "int" },
   { key: "note", label: "Note", width: 36 },
 ];
 

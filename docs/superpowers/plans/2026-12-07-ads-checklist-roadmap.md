@@ -269,7 +269,7 @@ First written at be35062, then revised the same day. The revision folds in:
 
 **Decided (owner):**
 - **B1:** two stacked charts on one day axis: spend bars on top, a ROAS line below, one shared hover. Plain SVG.
-- **B2:** daily bars up to 92 days. Beyond that, bars per Monday week. The Days table stays daily.
+- **B2:** daily bars up to 92 days. Beyond that, bars per Monday week. The Days table stays daily (superseded 2026-12-08 by the owner: the table shows weeks too; the export stays daily).
 - **B3:** CTR, CPC and CPM go in the Days table and the panel's totals. The campaign table gains CTR and CPC. The top
   totals keep their 5 figures.
 - **B4:** a Days export, in CSV and in Excel, properly formatted.

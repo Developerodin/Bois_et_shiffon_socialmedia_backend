@@ -292,12 +292,12 @@ describe("Days export (view=days) and the campaign-day export's formats", () => 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-days-2026-10-31-2026-11-02.csv"');
     const lines = (await res.text()).replace(/^﻿/, "").trim().split("\r\n");
-    expect(lines[0]).toBe("Day,Currency,Spend,Impressions,Clicks,CTR,CPC,CPM,Purchases,Purchase value,ROAS,Cost per purchase,Note");
+    expect(lines[0]).toBe("Day,Currency,Spend,ROAS,CTR,CPC,CPM,Purchases,Purchase value,Cost per purchase,Impressions,Clicks,Note");
     expect(lines.slice(1)).toEqual([
-      "2026-11-01,EUR,1244.5,3000,30,0.01,41.48,414.83,2,40,0.03,622.25,",
-      "2026-11-01,USD,0,0,0,,,,0,0,,,",
-      "2026-11-02,EUR,0,0,0,,,,0,0,,,Partial: Google Ads not synced",
-      "2026-11-02,USD,3,1000,10,0.01,0.3,3,0,0,0,,Partial: Google Ads not synced",
+      "2026-11-01,EUR,1244.5,0.03,0.01,41.48,414.83,2,40,622.25,3000,30,",
+      "2026-11-01,USD,0,,,,,0,0,,0,0,",
+      "2026-11-02,EUR,0,,,,,0,0,,0,0,Partial: Google Ads not synced",
+      "2026-11-02,USD,3,0,0.01,0.3,3,0,0,,1000,10,Partial: Google Ads not synced",
     ]);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });
     expect(audit.metadata).toMatchObject({ format: "csv", view: "days", rows: 4 });

@@ -492,8 +492,8 @@ not switched off, per platform, clipped at its `syncedThrough`). A platform in i
     (strings, 2 places; null on a zero divisor).
   - `synced[platform]`: the days that platform has, `null` while its first sync runs.
 - `GET …/ads/export?view=campaigns|days&format=csv|xlsx&from&to`: `view=days` gives one row per synced day and
-  currency: Day, Currency, Spend, Impressions, Clicks, CTR, CPC, CPM, Purchases, Purchase value, ROAS, Cost per
-  purchase, Note ("Partial: Google Ads not synced"). Any other `view` is a 400. In xlsx, money is `#,##0.00` with the
+  currency, in the Days table's order: Day, Currency, Spend, ROAS, CTR, CPC, CPM, Purchases, Purchase value, Cost per
+  purchase, Impressions, Clicks, Note ("Partial: Google Ads not synced"). Always daily, also when the table shows weeks. Any other `view` is a 400. In xlsx, money is `#,##0.00` with the
   code in the Currency column, days are real dates, CTR a percent; the campaign-day export gets the same formats.
 - Long ranges (owner, 2026-12-08): `SEARCH_RANGE_MAX_DAYS` and `POSTS_MAX_DAYS` are 366 (sales and ads already
   were), and the Performance filter has a "12 months" preset (365 days). No comparison against days before the data:
