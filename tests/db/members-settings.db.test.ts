@@ -94,3 +94,25 @@ describe("PATCH member", () => {
     expect(olive).toBeTruthy();
   });
 });
+
+describe("last active", () => {
+  it("a workspace request records it for that workspace only, and not again within the hour", async () => {
+    const { GET: membersGet } = await import("@/app/api/v1/workspaces/[workspaceId]/members/route");
+    const other = await settingsWorkspace("w-members-other");
+    // The same person in a second workspace.
+    const olive = await prisma.workspaceMember.findFirstOrThrow({ where: { workspaceId: w.ws, userId: w.owner.id } });
+    await prisma.workspaceMember.create({ data: { workspaceId: other.ws, userId: w.owner.id, roleId: other.roles.member! } });
+    who.userId = w.owner.id;
+    const call = () => membersGet(new Request("http://localhost/x", { headers: { "X-Workspace-Id": w.ws } }), { params: Promise.resolve({ workspaceId: w.ws }) });
+    expect((await call()).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 200));
+    const first = (await prisma.workspaceMember.findUniqueOrThrow({ where: { id: olive.id } })).lastActiveAt;
+    expect(first).not.toBeNull();
+    expect((await prisma.workspaceMember.findFirstOrThrow({ where: { workspaceId: other.ws, userId: w.owner.id } })).lastActiveAt).toBeNull();
+    await call();
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await prisma.workspaceMember.findUniqueOrThrow({ where: { id: olive.id } })).lastActiveAt).toEqual(first);
+    const [row] = await listMembers(w.ws, { id: olive.id });
+    expect(row!.lastActiveAt).toBe(first!.toISOString());
+  });
+});
