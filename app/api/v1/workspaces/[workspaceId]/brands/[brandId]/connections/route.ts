@@ -1,7 +1,8 @@
 import { fromAccessError } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { AccessDeniedError } from "@/server/auth/errors";
-import { CONNECTIONS_READ } from "@/shared";
+import { prisma } from "@/server/db/prisma";
+import { CONNECTIONS_READ, type CatalogSync } from "@/shared";
 import { listConnections, listProviders, toConnectionDto } from "@/server/services/connections";
 
 /**
@@ -18,7 +19,20 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (!CONNECTIONS_READ.some((k) => scope.perms.has(k))) throw new AccessDeniedError(`Missing one of ${CONNECTIONS_READ.join(", ")}`);
     const manage = scope.perms.has("integrations.manage");
     const rows = (await listConnections(scope.workspaceId, scope.brandId)).filter((r) => manage || !MANAGE_ONLY.has(r.provider));
-    return Response.json({ providers: listProviders(), connections: rows.map(toConnectionDto) });
+    const connections = rows.map(toConnectionDto);
+    // Shopify rows carry the last product sync (from the brand's catalogue sync when it read Shopify): only its time and
+    // whether it worked, never the object. One read, and only when a Shopify row is shown.
+    if (connections.some((c) => c.provider === "SHOPIFY")) {
+      const profile = await prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { catalogSync: true } });
+      const sync = (profile?.catalogSync ?? null) as CatalogSync | null;
+      if (sync?.source === "SHOPIFY") {
+        return Response.json({
+          providers: listProviders(),
+          connections: connections.map((c) => (c.provider === "SHOPIFY" ? { ...c, lastSyncAt: sync.at, lastSyncOk: sync.error === null } : c)),
+        });
+      }
+    }
+    return Response.json({ providers: listProviders(), connections });
   } catch (error) {
     return fromAccessError(error);
   }
