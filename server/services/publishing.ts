@@ -9,7 +9,7 @@ import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, publishContent, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -68,18 +68,8 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
 const IMAGES: Record<ContentChannel, readonly [number, number]> = CHANNEL_IMAGES;
 const TEXT_LIMIT: Partial<Record<ContentChannel, number>> = CHANNEL_TEXT_MAX;
 
-/**
- * The pictures an approved version posts: its photoKeys, in their order, on a channel that takes pictures; none on a
- * channel that takes a video or frames (a non-Studio reel's photoKeys are its calendar cover, never posted). Scheduling,
- * posting, Move and auto-publish all post this one list, so what goes out is exactly what the approver saw.
- */
-export function approvedMedia(channel: ContentChannel, body: unknown): string[] {
-  if (IMAGES[channel][1] === 0) return [];
-  const keys = (body as { photoKeys?: unknown } | null | undefined)?.photoKeys;
-  return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === "string") : [];
-}
-/** A Pin's posted title: its pin title, else its hook, else the post's title (scheduling holds it to CHANNEL_SPEC). */
-export const pinTitleOf = (body: { pinTitle?: string; hook?: string }, title: string) => body.pinTitle || body.hook || title;
+// approvedMedia, pinTitleOf and pinDestination live in shared/publish-content.ts (the Post Preview uses them too).
+export { approvedMedia, pinDestination, pinTitleOf };
 /** The same keys in the same order. */
 export const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((k, i) => k === b[i]);
 /** The refusal of pictures or links a request or a booking names besides the approved draft's own. */
@@ -507,11 +497,6 @@ export const EDITABLE = EDITABLE_STATUSES;
 
 // cleanPinLink lives in shared/ (New post checks a pin link with it too).
 export { cleanPinLink };
-
-/** Where a pin leads: its own link (re-checked, since the body is JSON anyone with edit rights could have shaped), else the brand's website. */
-export function pinDestination(pinLink: unknown, websiteUrl: string | null | undefined): string | null {
-  return (typeof pinLink === "string" ? cleanPinLink(pinLink) : null) ?? safeHttpUrl(websiteUrl)?.href ?? null;
-}
 
 /**
  * Slide notes as stored, each trimmed. A carousel's notes pair with its pictures by position, so a blank note between
@@ -1185,11 +1170,13 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       return;
     }
   }
+  // The text fields exactly as the Post Preview shows them (shared/publish-content.ts).
+  const content = publishContent({ channel: item.channel, body, itemTitle: item.title, websiteUrl: profile?.websiteUrl });
   await deliver(conn, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { text: postText(body), title: pinTitleOf(body, item.title), altText: body.altText ?? "", link: pinDestination(body.pinLink, profile?.websiteUrl), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
+      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
       { id: conn.externalAccountId, token },
     );
   });
@@ -1673,8 +1660,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
   const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
-  // Every decision names the version it was on, not only one on the latest (one read of their version numbers).
-  const versionIds = [...new Set(decisions.map((d) => d.contentVersionId))];
+  // Every decision and attempt names the version it was on, not only one on the latest (one read of their version numbers).
+  const versionIds = [...new Set([...decisions.map((d) => d.contentVersionId), ...attempts.map((a) => a.contentVersionId)])];
   const [users, versions] = await Promise.all([
     prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true, email: true } }),
     versionIds.length ? prisma.contentVersion.findMany({ where: { id: { in: versionIds }, contentItemId: item.id }, select: { id: true, version: true } }) : [],
@@ -1810,7 +1797,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       // Every attempt's refusal code and text as people see it (publicRefusal: a refusal stored before its code was kept
       // is worded as its kind; Meta's ids and links never shown).
       const { error, code } = publicRefusal(a.provider, a.error, a.target);
-      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), ...story, code };
+      // The draft version the attempt carries (its contentVersionId and that version's number), so the apps say which.
+      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
     }),
     productIssues,
     // Auto-publish tried to book the latest version and was refused, and nothing was booked since; else null.

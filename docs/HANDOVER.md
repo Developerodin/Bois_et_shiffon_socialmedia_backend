@@ -3742,3 +3742,21 @@ Until EC2 is deployed:
 - [ ] Google OAuth redirect URI `<server>/api/v1/integrations/google_ads/callback`, then `GOOGLE_ADS_ENABLED` on EC2.
 - [ ] Google branding verification, privacy-policy wording, production domain, demo video.
 - [ ] 7 Boisetchiffons carousels need pictures before they can be scheduled.
+
+## Post Preview, branch `post-preview` (server + web, written 2026-12-08, not merged, not pushed)
+
+- Plan: `docs/superpowers/plans/2026-12-08-post-preview.md` ("As built" section at the top). Reviews:
+  `backups/reviews-1208/post-preview-plan-review.md` and `post-preview-review.md`.
+- **What:** `/calendar/<postId>/preview` (web, flag `posteditor`): Instagram feed, carousel, Reel and Story, Facebook,
+  Pinterest, drawn from exactly what the publisher sends (`shared/publish-content.ts`, now used by
+  `executePublication` too; nothing published changes, proven by a parity table over all 10 channels). Version
+  switcher (latest by default; an older approved one is "Approved earlier, superseded"), account switcher (the post's
+  own platform), readiness notices outside the post. Entry points: the drawer, the editor (unsaved draft in a new tab),
+  the calendar day popover.
+- **API:** `GET/POST content/:id/preview` (see API_CONTRACTS "Post Preview"). Attempts in the post view now carry
+  `contentVersionId` and `version`; the drawer and the preview say which version a scheduled or published post carries.
+- **No migration.** `shared/` changed: merge server first, then web, and run the sync.
+- **Later branch:** Threads, LinkedIn, X and YouTube mocks (registry entries); the readiness input builder shared
+  between `releaseState` and `unsavedPreview`.
+- **Local stack:** `backups/sma-preview/stack` (`up.sh`, the storage stub on 3992, `scripts/preview-fixture.ts`, which
+  refuses any DB but a `preview_*` one on localhost:55432).
