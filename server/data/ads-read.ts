@@ -10,6 +10,7 @@ import type { XlsxColumn } from "@/server/api/xlsx";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
 import { rateTable } from "./fx";
+import { campaignKey, campaignNames } from "./ad-campaigns";
 
 /**
  * Ads numbers for the Ads tab and its export, read only from AdDay (never from Meta or Google). Callers have checked ads.read.
@@ -23,8 +24,8 @@ import { rateTable } from "./fx";
  * index; without it a read scans the whole table (Task 1a EXPLAIN).
  * ponytail: sums run per request over that index; at many campaigns × 366 days a per-day rollup would replace them.
  * Campaign names: AdCampaign.name (the last campaign read, ad-campaigns.ts) wins where a row exists; AdDay.campaignName
- * is the fallback for campaigns not read yet. adsCampaigns (the campaign table and the chat) applies this; the export and alerts still read
- * AdDay's name (to do).
+ * is the fallback for campaigns not read yet: adsCampaigns (the campaign table and the chat), adsExportRows and the
+ * alerts (server/ads/alerts.ts) all apply it.
  */
 type Scope = { workspaceId: string; brandId: string };
 
@@ -267,15 +268,12 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
         workspaceId: scope.workspaceId,
         brandId: scope.brandId,
         platform: { in: platforms },
-        AND: [
-          { OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })) },
-          ...(filter === "active" ? [{ status: "ACTIVE" as const, OR: [{ endAt: null }, { endAt: { gt: now } }] }] : []),
-        ],
+        OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })),
       },
       orderBy: [{ accountId: "asc" }, { name: "asc" }],
     }),
   ]);
-  const key = (c: { platform: string; accountId: string; campaignId: string }) => `${c.platform}|${c.accountId}|${c.campaignId}`;
+  const key = campaignKey;
   const info = new Map(read.map((c) => [key(c), c]));
   const state = (c: (typeof read)[number] | undefined) =>
     !c ? null : c.status === "ACTIVE" && c.endAt && c.endAt <= now ? ("ENDED" as const) : c.status;
@@ -302,9 +300,15 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
 
   // A campaign read but with no spend in the range shows with zeros, in its account's currency (no AdDay row to take
   // it from). "all" leaves out removed campaigns that didn't spend; "active" keeps only the ongoing ones.
+  // An account with no campaign read yet (just after deploy, or a platform whose read isn't built) keeps its spend
+  // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
+  const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
+  const readAccounts = new Set(read.map((c) => `${c.platform}|${c.accountId}`));
   const spent = new Set(rows.map(key));
-  const kept = filter === "active" ? rows.filter((r) => info.has(key(r))) : rows;
-  const idle = read.filter((c) => !spent.has(key(c)) && c.status !== "REMOVED");
+  const kept = filter === "active"
+    ? rows.filter((r) => { const c = info.get(key(r)); return c ? ongoing(c) : !readAccounts.has(`${r.platform}|${r.accountId}`); })
+    : rows;
+  const idle = read.filter((c) => !spent.has(key(c)) && (filter === "active" ? ongoing(c) : c.status !== "REMOVED"));
   const currency = await accountCurrencies(scope, idle);
   const zeros = idle.flatMap((c) => {
     const cur = currency.get(`${c.platform}|${c.accountId}`);
@@ -357,14 +361,15 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
   const rows = await prisma.adDay.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, day: { gte: dayDate(range.from), lte: dayDate(range.to) }, ...only },
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { campaignId: "asc" }],
-    select: { platform: true, day: true, accountId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
+    select: { platform: true, day: true, accountId: true, campaignId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
   });
+  const names = await campaignNames(scope, rows);
   return rows.map((r) => {
     const t = totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue);
     return {
       day: r.day.toISOString().slice(0, 10),
       account: adAccountShown(r.platform, r.accountId),
-      campaign: cleanTitle(r.campaignName),
+      campaign: cleanTitle(names.get(campaignKey(r)) ?? r.campaignName),
       currency: r.currency,
       spend: r.spend.toNumber(),
       impressions: r.impressions,

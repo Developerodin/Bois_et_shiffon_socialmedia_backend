@@ -208,8 +208,14 @@ describe("runAdAlerts on Google Ads", () => {
       })),
     });
     await spend(A, "act_1", { ...flat("2026-11-18", "2026-11-24", 40), [S]: 900 }); // Meta: would raise SPEND_UP if read
+    // c2 was read by the campaign read under a newer name: the alert takes it.
+    await prisma.adCampaign.create({
+      data: { workspaceId: ws, brandId: A, platform: "GOOGLE", accountId: G, campaignId: "c2", name: "Read c2", status: "ACTIVE", platformStatus: "ENABLED", readAt: new Date() },
+    });
     await run(s);
+    await prisma.adCampaign.deleteMany({});
     const found = await alerts();
+    expect(found.find((a) => a.kind === "NO_PURCHASES")?.campaignName).toBe("Read c2");
     expect(found.map((a) => [a.kind, a.platform, a.accountId, ymd(a.firstDay)])).toEqual([
       ["SPEND_UP", "GOOGLE", G, S],
       ["ROAS_DOWN", "GOOGLE", G, "2026-11-18"],

@@ -88,3 +88,22 @@ export async function refreshCampaigns(source: Source & Pick<DataSource, "id">, 
     console.warn("[ads] campaign read failed", platform, source.brandId, source.id, error instanceof Error ? error.message : error);
   }
 }
+
+/** Key of a campaign across accounts and platforms. */
+export const campaignKey = (c: { platform: string; accountId: string; campaignId: string }) => `${c.platform}|${c.accountId}|${c.campaignId}`;
+
+/**
+ * The read names of these accounts' campaigns, by campaignKey: the one source for a campaign's name where it was read
+ * (AdDay.campaignName is the fallback for campaigns not read yet). Raw platform text: callers clean it to show it.
+ */
+export async function campaignNames(scope: { workspaceId: string; brandId: string }, accounts: { platform: AdPlatform; accountId: string }[]) {
+  const out = new Map<string, string>();
+  const unique = [...new Map(accounts.map((a) => [`${a.platform}|${a.accountId}`, { platform: a.platform, accountId: a.accountId }])).values()];
+  if (!unique.length) return out;
+  const rows = await prisma.adCampaign.findMany({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: { in: [...new Set(unique.map((a) => a.platform))] }, OR: unique },
+    select: { platform: true, accountId: true, campaignId: true, name: true },
+  });
+  for (const r of rows) out.set(campaignKey(r), r.name);
+  return out;
+}

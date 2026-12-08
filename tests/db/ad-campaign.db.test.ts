@@ -2,7 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { READ_EVERY_MS, refreshCampaigns, writeCampaigns } from "@/server/data/ad-campaigns";
 import type { CampaignRead } from "@/server/data/ad-window";
-import { adsCampaigns } from "@/server/data/ads-read";
+import { adsCampaigns, adsExportRows } from "@/server/data/ads-read";
 
 /** AdCampaign against Postgres: the bulk upsert, REMOVED only after a complete read and only within one account. */
 let ws: string;
@@ -105,6 +105,18 @@ describe("adsCampaigns with campaign reads", () => {
   it("active: ongoing campaigns only, a live one without spend with zeros in the account currency", async () => {
     const r = await adsCampaigns(scope(), range, live, "active", now);
     expect(r.map((c) => [c.campaignId, c.spend, c.currency])).toEqual([["spent", "40.00", "EUR"], ["idle", "0.00", "EUR"]]);
+  });
+
+  it("active: an account with no campaign read yet keeps its spend list", async () => {
+    await prisma.adDay.createMany({ data: [day("fresh", "7.00", "act_2")] });
+    const two = { META: { externalIds: ["act_1", "act_2"], syncedThrough: "2026-12-31", offCount: 0 } };
+    const r = await adsCampaigns(scope(), range, two, "active", now);
+    expect(r.map((c) => [c.accountId, c.campaignId, c.status])).toEqual([["act_1", "spent", "ACTIVE"], ["act_2", "fresh", null], ["act_1", "idle", "ACTIVE"]]);
+  });
+
+  it("the export names a read campaign by its read name", async () => {
+    const r = await adsExportRows(scope(), range, live);
+    expect(r.map((x) => x.campaign)).toEqual(["New name", "Old unread", "Campaign paused"]);
   });
 
   it("all: every campaign read (ended shown as such) plus any that spent; never another account's", async () => {

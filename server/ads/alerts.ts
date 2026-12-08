@@ -7,6 +7,7 @@ import { D } from "@/server/data/ads-read";
 import { currentMonth, listBudgets } from "@/server/data/budgets";
 import { rateTable, type Converted } from "@/server/data/fx";
 import type { AdSettings } from "@/server/data/ad-sync";
+import { campaignKey, campaignNames } from "@/server/data/ad-campaigns";
 import { addDays, dayDate, dayOf, shownAdPlatforms, utcToday, type SyncOutcome } from "@/server/data/sources";
 import { adAlertRecipients, notifyAdAlert } from "@/server/notifications/ads";
 import { recordEpisode } from "@/server/alerts/episode";
@@ -364,7 +365,10 @@ export async function runAdAlerts(payload: unknown) {
     select: { campaignId: true, campaignName: true, day: true, spend: true, purchases: true, purchaseValue: true },
   });
   const rates = settings.currency === "EUR" ? null : await rateTable(["EUR", settings.currency], addDays(dConv, -2), p.day);
-  const { candidates, noRate } = evaluateAccount(rows.map((r) => ({ ...r, day: dayOf(r.day) })), {
+  // The read name where the campaign was read (ads-read.ts header), else the days' own.
+  const names = await campaignNames(scope, [{ platform, accountId: source.externalId }]);
+  const named = rows.map((r) => ({ ...r, campaignName: names.get(campaignKey({ platform, accountId: source.externalId, campaignId: r.campaignId })) ?? r.campaignName }));
+  const { candidates, noRate } = evaluateAccount(named.map((r) => ({ ...r, day: dayOf(r.day) })), {
     brandId: source.brandId,
     accountId: source.externalId,
     currency: settings.currency,
