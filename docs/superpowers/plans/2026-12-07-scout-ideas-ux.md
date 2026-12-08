@@ -252,12 +252,12 @@ Phase 1 merges (Phases 1 and 2 both rework `idea-list.tsx`'s toolbar and count r
   - Shortlist and Dismiss as icon buttons with `aria-label="Shortlist <title>"`, 32 px, `pointer-coarse:size-11`,
     only when `ideaView` offers them (other actions stay reachable by expanding, or by Z on the row).
   - No `Thumb`: non-Shopify product images load at full size, so the compact line renders no product picture.
-  - The rest of the line is the expand button (`data-idea-expand`, `aria-expanded`, `aria-controls`): a click or Enter
+  - The rest of the line is the expand button (`data-idea-expand`, `aria-expanded`; as built, no `aria-controls`: a closed line has nothing to point at, and the full card's Details sets it once open): a click or Enter
     turns this row into the full card (the existing body, `open` already true). "Less" in the full card goes back to
     the line. Expanded state stays local to the card, as today's Details.
   - Planned and held rows show their status words in place of the buttons ("Planned", "Waiting in a workflow").
   - Narrow drawer: title truncates, marks max 2 then "+n", date in a second muted line under the title, with a
-    container step on the drawer body's `@container` (`@max-sm:`, a container query), not the window's `max-sm:`.
+    container step on the drawer body's `@container` (as built `@max-md:`, under 28rem: the narrowest drawer is 400 px, so `@max-sm:` never fired), not the window's `max-sm:`.
     Check at 390 px and at a narrow drawer in a 1440 px window: 08d396b moved logos off the card's first line because
     the date wrapped.
 - Logo chips (one filter, two controls):

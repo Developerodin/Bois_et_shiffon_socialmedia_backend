@@ -3569,7 +3569,13 @@ Until EC2 is deployed:
 - [~] Phase 2: compact view and logo filter chips BUILT 12-08, not merged: web `scout-ux-2-compact` (worktree `backups/sma-scoutux/web`, from main e750404), docs on server `scout-ideas-ux` (DESIGN_SYSTEM: `PlatformQuickChips`, `IdeaCard` `compact`). Waiting for review; no `shared/` change.
   - Cards / Lines per browser (`scout-ideas.view.v1`); the line shows the found age, the window's last day, the snooze date on Snoozed; logo chips with counts, Unassigned only when needed; the drawer drops its Active filters row.
   - The narrow step is `@max-md` (under 28rem), not the plan's `@max-sm`: the narrowest drawer is 400 px, so under 24rem never fired.
-  - Later, a shared-hook candidate: the localStorage view memory is copied inline in six places before this one (`cal.view.v1`, `tasks.view.v1`, `agent-strip.collapsed.v1`, `peek.width.v1`, `ws.layout.v1`, `nav.agentOrder.v1`), and `scout-ideas.view.v1` makes seven: read after mount in try/catch, write on change. A `useStoredChoice(key, parse)` hook would replace them; not done here (surgical).
+  - Fix pass after the four-lens review (`reviews-1208/scout-p2-review.md`, owner answers `scout-p2-owner-answers.md`):
+    - H1: Z on a line opens the full card with its Snooze menu ("Pick a date" keeps its form).
+    - M1: focus moves only after the line's own button or Details/Less, never on a mount, a page, a poll or the Lines switch.
+    - M4: an ended snooze back in To review shows no past "back" date.
+    - M2 (owner: the bigger option): `useStoredChoice` (`components/shell/use-stored-choice.ts`) now holds all seven remembered choices with their keys and behaviour: `cal.view.v1`, `tasks.view.v1`, `agent-strip.collapsed.v1`, `peek.width.v1`, `ws.layout.v1` (and its `.hint`), `nav.agentOrder.v1`, `scout-ideas.view.v1`. Left as they are: the top bar's Logs open/closed (`top-bar.tsx`, a remembered choice of the same kind, not in the owner's list: a candidate for the hook), and records rather than choices (the agent watcher's seen runs, Today's marks, the due-stories dismissal time).
+    - M3: `SegmentedRadios size="sm"` is 44 px on touch screens (all five callers).
+    - Lows: cached date formatter, one found-age helper, the line named title first, no Cards flash on reopen, no `aria-controls` on a closed line (recorded in the plan).
   - Browser-checked on the test stack at 1440 and 390 and a 400 px drawer: Lines saved and read back after a reload; a chip toggles the filter and shows pressed. Screenshots `backups/sma-scoutux/screens/p2`. The app has no dark theme (`color-scheme: light`); the "dark" shots emulate the browser preference and look the same.
 - [ ] Phase 3: best first.
 - [ ] Phase 4: review mode.
