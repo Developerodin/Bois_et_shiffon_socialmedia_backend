@@ -3562,8 +3562,10 @@ Until EC2 is deployed:
   - A 120-a-minute read limit on the ideas GET.
   - Branch per phase (1 → 2 → 3 → 4 → 5, with 1 and 2 in series); Playwright for review mode only. Q17 is moot.
 - [x] Plan revised with all findings + answers on `scout-ideas-ux` (13e4db6, rebased onto main; Q18–Q28 added). Follow-ups: History 'Window passed' excludes held ideas; Undo after bulk-by-filter is offered (expired stays final) with budget headroom (2,000 + 500 per 10 min), not a flat exemption. Merge the plan doc into main with Phase 1.
-- [ ] Phase 0: the IntersectionObserver stub only (the test tools are already on main).
-- [ ] Phase 1: load on scroll and Jump to top.
+- [x] Phase 0: the IntersectionObserver stub only (`tests/stubs/intersection-observer.ts`), first commit of web `scout-ux-1-scroll`.
+- [~] Phase 1: load on scroll and Jump to top BUILT 12-08, not merged: web `scout-ux-1-scroll` (worktree `backups/sma-scoutux/web`), docs on server `scout-ideas-ux` (DESIGN_SYSTEM: `useLoadOnScroll`, `JumpToTop`, `--ideas-bar-h`, Scout's ideas list). Waiting for the four-lens review, then merge server (plan + docs) and web; no `shared/` change.
+  - New: `use-load-on-scroll.ts`, `jump-to-top.tsx` (`JumpToTop`, `useBarHeightVar`), `autoLoadOn`/`countText`/`jumpLabel`/`AUTO_LOAD_MAX` in `lib/ideas-filter.ts`, `loaded` and `settling` from `useIdeasPages` (the Ideas panel ignores them).
+  - Browser-checked on the test stack (sma-testdb `scoutux_stack`, server 3970, web 3971, 305 seeded ideas) at 1440, 390 and a 400 px drawer: stops at 200 with the line; Shortlisted (45) loads fully and the count goes; Jump to top above the bulk bar at 390 (reason field open); a refused page shows the button's alert and loads nothing more; offline, the page waits and finishes when back. Screenshots `backups/sma-scoutux/screens/p1`.
 - [ ] Phase 2: compact view and logo filter chips.
 - [ ] Phase 3: best first.
 - [ ] Phase 4: review mode.
