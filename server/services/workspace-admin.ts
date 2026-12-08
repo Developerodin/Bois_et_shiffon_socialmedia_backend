@@ -217,14 +217,15 @@ async function assertNotPrimaryOwner(workspaceId: string, userId: string) {
 export async function changeMemberRole(workspaceId: string, actorUserId: string, memberId: string, roleId: string) {
   const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
   if (!member) throw new AccountFlowError("Member not found", 404);
-  // No one changes their own role, owners included (owner's answer, Q4): another owner or admin does it.
-  if (member.userId === actorUserId) {
-    throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
-  }
   await assertNotPrimaryOwner(workspaceId, member.userId);
   const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
   if (!role) throw new AccountFlowError("Pick a workspace role", 404);
   const current = await memberRole(workspaceId, member.userId);
+  // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
+  // guard below still applies. Every other change is made by another owner or admin.
+  if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
+    throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+  }
   // Only owners can create or remove owners.
   if (role.slug === "owner" || current?.role?.slug === "owner") {
     const actor = await memberRole(workspaceId, actorUserId);

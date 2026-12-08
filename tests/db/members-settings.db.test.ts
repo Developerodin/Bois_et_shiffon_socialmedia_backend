@@ -45,11 +45,30 @@ describe("listMembers", () => {
 });
 
 describe("own role", () => {
-  it("no one changes their own role, owners included, with a code", async () => {
-    const carl = (await listMembers(w.ws)).find((m) => m.name === "Carl")!;
-    await expect(changeMemberRole(w.ws, carl.userId, carl.id, w.roles.admin!)).rejects.toMatchObject({ status: 403, extra: { code: "member.selfRole" } });
+  it("a non-owner can't change their own role, with a code", async () => {
     const bob = (await listMembers(w.ws)).find((m) => m.name === "Bob")!;
     await expect(changeMemberRole(w.ws, bob.userId, bob.id, w.roles.member!)).rejects.toMatchObject({ status: 403, extra: { code: "member.selfRole" } });
+    await expect(changeMemberRole(w.ws, bob.userId, bob.id, w.roles.owner!)).rejects.toMatchObject({ status: 403, extra: { code: "member.selfRole" } });
+  });
+
+  it("an owner may step down to a lower role, and only that", async () => {
+    const s = await settingsWorkspace("w-step-down");
+    const { member: dee } = await addMember(s.ws, s.roles, "dee@step.test", "owner", "Dee");
+    await expect(changeMemberRole(s.ws, dee.userId, dee.id, s.roles.owner!)).rejects.toMatchObject({ status: 403, extra: { code: "member.selfRole" } });
+    await changeMemberRole(s.ws, dee.userId, dee.id, s.roles.admin!);
+    expect((await listMembers(s.ws, { id: dee.id }))[0]!.role?.slug).toBe("admin");
+    // Now an Admin: no further change to their own role.
+    await expect(changeMemberRole(s.ws, dee.userId, dee.id, s.roles.member!)).rejects.toMatchObject({ status: 403, extra: { code: "member.selfRole" } });
+  });
+
+  it("the last owner can't step down", async () => {
+    const s = await settingsWorkspace("w-last-owner");
+    const { member: eve } = await addMember(s.ws, s.roles, "eve@last.test", "owner", "Eve");
+    // Eve is the only Owner and not the primary owner (the primary-owner guard would answer first otherwise).
+    await prisma.workspace.update({ where: { id: s.ws }, data: { ownerUserId: null } });
+    await prisma.workspaceMember.updateMany({ where: { workspaceId: s.ws, userId: s.owner.id }, data: { roleId: s.roles.admin! } });
+    await expect(changeMemberRole(s.ws, eve.userId, eve.id, s.roles.admin!)).rejects.toMatchObject({ status: 409, message: "A workspace needs at least one owner" });
+    expect((await listMembers(s.ws, { id: eve.id }))[0]!.role?.slug).toBe("owner");
   });
 
   it("someone else's change still works", async () => {
