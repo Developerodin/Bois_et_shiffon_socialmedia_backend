@@ -65,6 +65,8 @@ describe("fetchMetaCampaigns", () => {
     expect(await fetchMetaCampaigns(TOKEN, "123", "EUR")).toEqual({ campaigns: null, stoppedReason: "failed" });
     stub([page([{ id: "1", name: "x", effective_status: "ACTIVE", daily_budget: "12.5" }])]);
     expect(await fetchMetaCampaigns(TOKEN, "123", "EUR")).toEqual({ campaigns: null, stoppedReason: "failed" });
+    stub([[200, { data: [fixture.data[0]], paging: { next: "https://graph.facebook.com/x?offset=500" } }]]); // next without a cursor
+    expect(await fetchMetaCampaigns(TOKEN, "123", "EUR")).toEqual({ campaigns: null, stoppedReason: "failed" });
     stub([[401, { error: { message: "x", code: 190 } }]]);
     expect(await fetchMetaCampaigns(TOKEN, "123", "EUR")).toEqual({ campaigns: null, stoppedReason: "reconnect" });
   });

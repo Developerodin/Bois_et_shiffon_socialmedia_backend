@@ -189,6 +189,9 @@ export async function graphPages<T>(
     if (!Array.isArray(data) && opts.requireData) throw new Stop("failed");
     onPage((Array.isArray(data) ? data : []) as T[]);
     const paging = a.body?.paging as { next?: string; cursors?: { after?: string } } | undefined;
+    // A "next" link without an after cursor: we can't walk on, and a list whose completeness marks rows removed must
+    // not read it as the last page.
+    if (opts.requireData && paging?.next && !paging.cursors?.after) throw new Stop("failed");
     const more = Boolean(paging?.next && paging.cursors?.after);
     const busy = usagePct(a.headers) >= USAGE_STOP_PCT;
     if (busy && more) throw new Stop("rate_limited"); // this list is unfinished: the caller drops it

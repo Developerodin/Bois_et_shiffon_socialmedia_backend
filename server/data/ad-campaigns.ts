@@ -42,7 +42,7 @@ export async function writeCampaigns(source: Source, platform: AdPlatform, campa
       INSERT INTO "AdCampaign" (id, "workspaceId", "brandId", platform, "accountId", "campaignId", name, status,
         "platformStatus", "deliveryStatus", objective, budget, "budgetPeriod", "budgetShared", "startAt", "endAt", "readAt")
       SELECT u.id, ${source.workspaceId}, ${source.brandId}, ${platform}::"AdPlatform", ${source.externalId}, u.cid, u.name,
-        u.status::"AdCampaignStatus", u.ps, u.ds, u.obj, u.budget, u.period::"AdBudgetPeriod", u.shared, u.start_at, u.end_at, ${now}
+        u.status::"AdCampaignStatus", u.ps, u.ds, u.obj, u.budget, u.period::"AdBudgetPeriod", u.shared, u.start_at, u.end_at, ${now.toISOString()}::timestamp(3)
       FROM unnest(
         ${rows.map(() => randomUUID())}::text[], ${col((c) => c.campaignId)}::text[], ${col((c) => c.name.slice(0, 500))}::text[],
         ${col((c) => c.status)}::text[], ${col((c) => c.platformStatus)}::text[], ${col((c) => c.deliveryStatus)}::text[],
