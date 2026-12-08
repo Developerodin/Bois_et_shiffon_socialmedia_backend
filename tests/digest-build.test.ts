@@ -36,8 +36,8 @@ beforeEach(() => {
   db.dataSource.findFirst.mockResolvedValue({ syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null });
   db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
   vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)] } as never);
-  vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [] });
-  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [] });
+  vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [], previousCovered: true });
+  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-01-01", previousCovered: true });
   vi.mocked(postsWithMetrics).mockResolvedValue([]);
 });
 
@@ -116,8 +116,8 @@ describe("brandSections", () => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     const t = (currency: string, spend: string) => ({ currency, spend, purchases: 2.5, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
     vi.mocked(adsSummary).mockResolvedValue({
-      totals: [t("EUR", "30.00")], previous: [], previousRange: WEEK,
-      byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [] }, { platform: "GOOGLE", totals: [t("EUR", "20.00")], previous: [] }],
+      totals: [t("EUR", "30.00")], previous: [], previousRange: WEEK, previousCovered: true,
+      byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t("EUR", "20.00")], previous: [], previousCovered: true }],
     });
     db.dataSource.findMany.mockResolvedValue([
       { kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
@@ -145,7 +145,7 @@ describe("brandSections", () => {
   it("ads: connected accounts only (owner B6), and through which day a platform is synced when it stops before the week's end (N5)", async () => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     const t = (currency: string, spend: string) => ({ currency, spend, purchases: 1, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
-    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [] }, { platform: "GOOGLE", totals: [t("EUR", "5.00")], previous: [] }] });
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: true, byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t("EUR", "5.00")], previous: [], previousCovered: true }] });
     db.dataSource.findMany.mockResolvedValue([
       { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
       { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },

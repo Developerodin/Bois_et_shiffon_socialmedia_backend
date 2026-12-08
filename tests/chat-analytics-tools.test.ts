@@ -137,11 +137,11 @@ describe("searchPerformance", () => {
     expect(String(rows[0][0])).not.toContain("\n");
   });
 
-  it("refuses more than 25 pages, and more than 90 days naming 90", async () => {
+  it("refuses more than 25 pages, and more than 366 days naming 366", async () => {
     const t = chatTools(scope);
     expect(parse(t.searchPerformance, { pages: 26 })).toBe(false);
     expect(parse(t.searchPerformance, { pageSort: "position" })).toBe(false);
-    expect((await run(t.searchPerformance, { from: "2026-08-01", to: "2026-11-30" })).error).toContain("at most 90 days");
+    expect((await run(t.searchPerformance, { from: "2025-11-29", to: "2026-11-30" })).error).toContain("at most 366 days");
   });
 
   it("gives the open declining pages by cleaned path and figures, never a host", async () => {

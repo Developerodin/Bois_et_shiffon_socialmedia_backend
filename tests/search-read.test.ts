@@ -6,12 +6,13 @@ import { SEARCH_RANGE_MAX_DAYS } from "@/shared";
 const q = (s: string) => new URLSearchParams(s);
 
 describe("parseDayRange", () => {
-  it("accepts up to 90 inclusive days", () => {
-    expect(parseDayRange(q("from=2026-08-01&to=2026-10-29"), SEARCH_RANGE_MAX_DAYS)).toEqual({ from: "2026-08-01", to: "2026-10-29" });
+  it("accepts up to 366 inclusive days (the Performance page's 12 months)", () => {
+    expect(SEARCH_RANGE_MAX_DAYS).toBe(366);
+    expect(parseDayRange(q("from=2025-11-01&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toEqual({ from: "2025-11-01", to: "2026-11-01" });
     expect(parseDayRange(q("from=2026-11-01&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toEqual({ from: "2026-11-01", to: "2026-11-01" });
   });
-  it("refuses 91 days, a reversed range, a missing or impossible day", () => {
-    expect(parseDayRange(q("from=2026-08-01&to=2026-10-30"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
+  it("refuses 367 days, a reversed range, a missing or impossible day", () => {
+    expect(parseDayRange(q("from=2025-10-31&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
     expect(parseDayRange(q("from=2026-11-02&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
     expect(parseDayRange(q("from=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
     expect(parseDayRange(q("from=2026-02-30&to=2026-03-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();

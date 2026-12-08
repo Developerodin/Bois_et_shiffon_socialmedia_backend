@@ -495,5 +495,11 @@ not switched off, per platform, clipped at its `syncedThrough`). A platform in i
   currency: Day, Currency, Spend, Impressions, Clicks, CTR, CPC, CPM, Purchases, Purchase value, ROAS, Cost per
   purchase, Note ("Partial: Google Ads not synced"). Any other `view` is a 400. In xlsx, money is `#,##0.00` with the
   code in the Currency column, days are real dates, CTR a percent; the campaign-day export gets the same formats.
+- Long ranges (owner, 2026-12-08): `SEARCH_RANGE_MAX_DAYS` and `POSTS_MAX_DAYS` are 366 (sales and ads already
+  were), and the Performance filter has a "12 months" preset (365 days). No comparison against days before the data:
+  `SearchSummaryDto` and `UrlHistoryDto.search` gain `dataFrom` (the site's first stored SITE day, or null) and
+  `previousCovered` (`dataFrom <= previousRange.from`); `AdsSummaryDto.previousCovered` (every synced platform's
+  history starts by the previous range's first day; first-sync platforms don't count) and the same per
+  `byPlatform` entry. When false, the tabs hide the "was" figures and say why.
 - `AdsCampaignDto` gains `ctr` and `cpc`. The digest ads section gains `through?: { META?: day, GOOGLE?: day }` when
   a platform is synced short of the week's end.

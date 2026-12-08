@@ -60,6 +60,9 @@ export type UrlHistoryDto = {
     totals: SearchMetrics;
     previous: SearchMetrics;
     previousRange: DateRange;
+    /** The site's first stored day, and whether the previous period starts on or after it (else "was" is hidden). */
+    dataFrom: string | null;
+    previousCovered: boolean;
     days: (SearchMetrics & { day: string })[];
     topQueries: SearchQueryRow[];
   } | null;

@@ -116,17 +116,26 @@ async function totals(scope: Scope, range: DateRange, live: Partial<LiveAds>) {
  */
 export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds> }): Promise<AdsSummaryDto> {
   const prev = previousRange(range);
-  const [now, before, ratio] = await Promise.all([
+  const [now, before, ratio, windows] = await Promise.all([
     totals(scope, range, opts.live),
     totals(scope, prev, opts.live),
     opts.crmRead ? shopRevenueOverSpend(scope, range, opts.live, true) : null,
+    syncedWindows(scope, opts.live),
   ]);
+  // "Before" only when the previous period lies inside the synced history (owner): per platform its own; all
+  // added, every synced platform's. A platform in its first sync (window null) doesn't count.
+  const covers = (p: AdBudgetPlatform) => { const w = windows[p]; return !!w && w.from <= prev.from; };
+  const synced = AD_BUDGET_PLATFORMS.filter((p) => windows[p]);
   const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
     platform,
     totals: now.per.get(platform) ?? [],
     previous: before.per.get(platform) ?? [],
+    previousCovered: covers(platform),
   }));
-  return { totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}) };
+  return {
+    totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}),
+    previousCovered: synced.length > 0 && synced.every(covers),
+  };
 }
 
 /**

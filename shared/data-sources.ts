@@ -174,7 +174,7 @@ export type SalesSummaryDto = { currencies: SalesCurrency[] };
 /** Google reports Search Console days in Pacific time; SearchDay keeps them as Google's days. */
 export const SEARCH_CONSOLE_ZONE = "America/Los_Angeles";
 /** The longest from..to a search read accepts, in days. */
-export const SEARCH_RANGE_MAX_DAYS = 90;
+export const SEARCH_RANGE_MAX_DAYS = 366;
 
 /** GET google/sites?connectionId: the Google account's verified sites, and the brand's chosen one. */
 export type SearchSiteDto = { siteUrl: string; permissionLevel: string };
@@ -206,6 +206,10 @@ export type SearchSummaryDto = {
   totals: SearchMetrics;
   previous: SearchMetrics;
   days: SearchDayRow[];
+  /** The site's first stored day (null: none yet). The tab says "Search Console data from <day>". */
+  dataFrom: string | null;
+  /** False when the previous period starts before dataFrom: its "was" figures would compare against missing days, so they are hidden (owner). */
+  previousCovered: boolean;
 };
 
 /**
@@ -306,8 +310,14 @@ export type AdsSummaryDto = {
   /** The same totals split per platform (Meta first), for each platform with rows in either period. */
   byPlatform: AdsPlatformTotals[];
   shopRevenueOverSpend?: ShopRevenueOverSpend;
+  /**
+   * False when the previous period starts before a synced platform's history (or none is synced): "Before" and its
+   * "was" figures are hidden (owner). A platform in its first sync doesn't count.
+   */
+  previousCovered: boolean;
 };
-export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[] };
+/** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
+export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[]; previousCovered: boolean };
 
 /**
  * Meta Ads problems found after an account's daily sync (prisma AdAlertKind): a spend jump, a ROAS drop, a campaign

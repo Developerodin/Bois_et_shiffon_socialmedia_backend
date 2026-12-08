@@ -31,6 +31,15 @@ export async function chosenSource(scope: Scope): Promise<{ siteUrl: string; syn
   return source ? { siteUrl: source.externalId, syncedThrough: source.syncedThrough?.toISOString().slice(0, 10) ?? null } : null;
 }
 
+/**
+ * The site's first stored SITE day (null: nothing stored yet). With the 90-day backfill, a site connected recently
+ * has no rows before it, so a previous period starting earlier would compare against missing days.
+ */
+export async function siteDataFrom(scope: Scope, siteUrl: string): Promise<string | null> {
+  const first = await prisma.searchDay.findFirst({ where: { brandId: scope.brandId, siteUrl, dimension: "SITE" }, orderBy: { day: "asc" }, select: { day: true } });
+  return first ? first.day.toISOString().slice(0, 10) : null;
+}
+
 /** The brand's chosen site (its source that isn't OFF), or null. */
 export async function chosenSite(scope: Scope) {
   return (await chosenSource(scope))?.siteUrl ?? null;
@@ -47,13 +56,14 @@ export async function searchSummary(scope: Scope, range: DateRange, opts: { mana
   const siteUrl = await chosenSite(scope);
   if (!siteUrl) {
     const zero = metrics({ clicks: 0, impressions: 0, positionSum: 0 });
-    return { hasSite: false, ...(opts.manage ? { siteUrl: null } : {}), ...base, totals: zero, previous: zero, days: [] };
+    return { hasSite: false, ...(opts.manage ? { siteUrl: null } : {}), ...base, totals: zero, previous: zero, days: [], dataFrom: null, previousCovered: false };
   }
-  const [previous, days] = await Promise.all([
+  const [previous, days, dataFrom] = await Promise.all([
     prisma.searchDay.aggregate({ where: rowsOf(scope, siteUrl, prev, "SITE"), _sum: SUM }),
     prisma.searchDay.findMany({ where: rowsOf(scope, siteUrl, range, "SITE"), orderBy: { day: "asc" }, select: { day: true, clicks: true, impressions: true, positionSum: true } }),
+    siteDataFrom(scope, siteUrl),
   ]);
-  // The range's totals are the sum of its days (at most 90 rows), so they never disagree with the chart.
+  // The range's totals are the sum of its days (at most 366 rows), so they never disagree with the chart.
   const sum = days.reduce((t, d) => ({ clicks: t.clicks + d.clicks, impressions: t.impressions + d.impressions, positionSum: t.positionSum + d.positionSum }), { clicks: 0, impressions: 0, positionSum: 0 });
   return {
     hasSite: true,
@@ -62,6 +72,8 @@ export async function searchSummary(scope: Scope, range: DateRange, opts: { mana
     totals: metrics(sum),
     previous: metrics(previous._sum),
     days: days.map((d) => ({ day: d.day.toISOString().slice(0, 10), ...metrics(d) })),
+    dataFrom,
+    previousCovered: !!dataFrom && dataFrom <= prev.from,
   };
 }
 

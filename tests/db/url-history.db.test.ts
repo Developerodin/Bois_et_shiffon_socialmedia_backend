@@ -86,6 +86,18 @@ describe("GET seo/url: search", () => {
     expect(out.search?.days).toEqual([{ day: "2026-11-02", clicks: 5, impressions: 50, ctr: 0.1, position: 3 }]);
     expect(out.search?.totals.clicks).toBe(5);
     expect(out.search?.previous.clicks).toBe(7);
+    // No SITE rows: no history known, so the comparison is hidden.
+    expect(out.search).toMatchObject({ dataFrom: null, previousCovered: false });
+  });
+
+  it("covers the previous range once the site's history starts by its first day; takes up to 366 days", async () => {
+    const site = (day: string) => prisma.searchDay.create({ data: { workspaceId: ws, brandId: "uh-a", siteUrl: SITE, dimension: "SITE", page: "", day: new Date(`${day}T00:00:00Z`), clicks: 1, impressions: 10, positionSum: 10 } });
+    await site("2026-10-26");
+    expect((await body()).search).toMatchObject({ dataFrom: "2026-10-26", previousCovered: false }); // previous starts 25 Oct
+    await site("2026-10-25");
+    expect((await body()).search).toMatchObject({ dataFrom: "2026-10-25", previousCovered: true });
+    expect((await get(PAGE, "from=2025-11-07&to=2026-11-07")).status).toBe(200);
+    expect((await get(PAGE, "from=2025-11-06&to=2026-11-07")).status).toBe(422);
   });
 });
 

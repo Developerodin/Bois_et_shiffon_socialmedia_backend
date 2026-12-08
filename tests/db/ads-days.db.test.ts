@@ -137,6 +137,25 @@ describe("one rule for the Ads tab: connected accounts only, each platform clipp
   });
 });
 
+describe("ads/summary: Before only when the previous period is inside the synced history (owner)", () => {
+  it("hidden overall and per platform until each synced platform's history covers it; a first-sync platform doesn't count", async () => {
+    await source("META_ADS", "act_1", "2026-11-14", { start: "2026-11-01" });
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-14", { start: "2026-11-05" });
+    await day("META", "2026-11-08", "10.00");
+    await day("GOOGLE", "2026-11-08", "5.00");
+    const get = async (q: string) => json<{ previousCovered: boolean; byPlatform: { platform: string; previousCovered: boolean }[] }>(await summary(req(`ads/summary?${q}`), { params }));
+    // Previous = 1–7 Nov: Meta's history (from 1 Nov) covers it, Google's (from 5 Nov) doesn't.
+    const week = await get("from=2026-11-08&to=2026-11-14");
+    expect(week.previousCovered).toBe(false);
+    expect(week.byPlatform.map((p) => [p.platform, p.previousCovered])).toEqual([["META", true], ["GOOGLE", false]]);
+    // Previous = 8–11 Nov: both cover it.
+    expect((await get("from=2026-11-12&to=2026-11-14")).previousCovered).toBe(true);
+    // Google back in its first sync: only Meta counts.
+    await prisma.dataSource.updateMany({ where: { kind: "GOOGLE_ADS" }, data: { syncedThrough: null } });
+    expect((await get("from=2026-11-08&to=2026-11-14")).previousCovered).toBe(true);
+  });
+});
+
 describe("GET ads/days", () => {
   it("one row per day and currency, Meta and Google added; a day without rows inside every window reads 0", async () => {
     await source("META_ADS", "act_1", "2026-11-04", { start: "2026-10-01" });
