@@ -190,6 +190,8 @@ let trackedSince: Promise<string | null> | undefined;
  * server process.
  */
 export function lastActiveSince() {
+  // Don't rename or squash this migration folder: its name is read here, and a mismatch makes every member without a
+  // record show "Not recorded yet".
   trackedSince ??= prisma
     .$queryRaw<{ finished_at: Date | null }[]>`SELECT "finished_at" FROM "_prisma_migrations" WHERE "migration_name" = '20261208100100_member_last_active' AND "rolled_back_at" IS NULL ORDER BY "finished_at" DESC LIMIT 1`
     .then(([row]) => row?.finished_at?.toISOString() ?? null)
@@ -201,41 +203,55 @@ export function lastActiveSince() {
 }
 
 /** Owners, counting legacy OWNER rows (no roleId) too. */
-async function ownerCount(workspaceId: string) {
-  return prisma.workspaceMember.count({
+async function ownerCount(workspaceId: string, db: Prisma.TransactionClient = prisma) {
+  return db.workspaceMember.count({
     where: { workspaceId, OR: [{ roleRef: { isSystem: true, slug: "owner" } }, { roleId: null, role: "OWNER" }] },
   });
 }
 
-async function assertNotPrimaryOwner(workspaceId: string, userId: string) {
-  const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { ownerUserId: true } });
+async function assertNotPrimaryOwner(workspaceId: string, userId: string, db: Prisma.TransactionClient = prisma) {
+  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { ownerUserId: true } });
   if (ws?.ownerUserId === userId) {
     throw new AccountFlowError("The primary owner can't be changed or removed. They can hand primary ownership to another member first.", 409);
   }
 }
 
+/**
+ * Role changes, removals and primary-owner hand-overs lock the workspace row first, so they run one at a time per
+ * workspace and the owner checks (primary owner, last owner) can't be passed by two at once. They are rare: the lock
+ * costs nothing in practice. `memberRole` and `assertCanGive` read outside the transaction; they run after the lock, so
+ * they see what the previous holder committed.
+ */
+async function lockWorkspace(tx: Prisma.TransactionClient, workspaceId: string) {
+  await tx.$queryRaw`SELECT 1 FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+}
+
 export async function changeMemberRole(workspaceId: string, actorUserId: string, memberId: string, roleId: string) {
-  const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
-  if (!member) throw new AccountFlowError("Member not found", 404);
-  await assertNotPrimaryOwner(workspaceId, member.userId);
-  const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
-  if (!role) throw new AccountFlowError("Pick a workspace role", 404);
-  const current = await memberRole(workspaceId, member.userId);
-  // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
-  // guard below still applies. Every other change is made by another owner or admin.
-  if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
-    throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
-  }
-  // Only owners can create or remove owners.
-  if (role.slug === "owner" || current?.role?.slug === "owner") {
-    const actor = await memberRole(workspaceId, actorUserId);
-    if (actor?.role?.slug !== "owner") throw new AccountFlowError("Only owners can change ownership", 409);
-  }
-  await assertCanGive(workspaceId, actorUserId, role);
-  if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId)) <= 1) {
-    throw new AccountFlowError("A workspace needs at least one owner", 409);
-  }
-  const updated = await prisma.workspaceMember.update({ where: { id: member.id }, data: { roleId: role.id } });
+  const { updated, member, current, role } = await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
+    if (!member) throw new AccountFlowError("Member not found", 404);
+    await assertNotPrimaryOwner(workspaceId, member.userId, tx);
+    const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
+    if (!role) throw new AccountFlowError("Pick a workspace role", 404);
+    const current = await memberRole(workspaceId, member.userId);
+    // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
+    // guard below still applies. Every other change is made by another owner or admin.
+    if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
+      throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+    }
+    // Only owners can create or remove owners.
+    if (role.slug === "owner" || current?.role?.slug === "owner") {
+      const actor = await memberRole(workspaceId, actorUserId);
+      if (actor?.role?.slug !== "owner") throw new AccountFlowError("Only owners can change ownership", 409);
+    }
+    await assertCanGive(workspaceId, actorUserId, role);
+    if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId, tx)) <= 1) {
+      throw new AccountFlowError("A workspace needs at least one owner", 409);
+    }
+    const updated = await tx.workspaceMember.update({ where: { id: member.id }, data: { roleId: role.id } });
+    return { updated, member, current, role };
+  });
   // Role change takes effect immediately: permissions are read per request.
   await audit(workspaceId, actorUserId, "member.role_changed", member.id, {
     userId: member.userId,
@@ -246,21 +262,23 @@ export async function changeMemberRole(workspaceId: string, actorUserId: string,
 }
 
 export async function removeMember(workspaceId: string, actorUserId: string, memberId: string) {
-  const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
-  if (!member) throw new AccountFlowError("Member not found", 404);
-  await assertNotPrimaryOwner(workspaceId, member.userId);
-  const current = await memberRole(workspaceId, member.userId);
-  if (current?.role?.slug === "owner") {
-    if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") throw new AccountFlowError("Only owners can remove an owner", 409);
-    if ((await ownerCount(workspaceId)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
-  }
-  await prisma.$transaction(async (tx) => {
+  const member = await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
+    if (!member) throw new AccountFlowError("Member not found", 404);
+    await assertNotPrimaryOwner(workspaceId, member.userId, tx);
+    const current = await memberRole(workspaceId, member.userId);
+    if (current?.role?.slug === "owner") {
+      if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") throw new AccountFlowError("Only owners can remove an owner", 409);
+      if ((await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
+    }
     await tx.brandMember.deleteMany({ where: { workspaceId, userId: member.userId } });
     await tx.workspaceMember.delete({ where: { id: member.id } });
     // Their weekly digests hold this workspace's figures: gone with them (a queued email is skipped at send).
     await tx.digest.deleteMany({ where: { workspaceId, userId: member.userId } });
     // Their cloned voices leave with them: archived, and deleted at ElevenLabs by a job queued in this transaction.
     await archiveMemberClones(tx, workspaceId, member.userId, actorUserId);
+    return member;
   });
   await audit(workspaceId, actorUserId, "member.removed", member.id, { userId: member.userId });
 }
