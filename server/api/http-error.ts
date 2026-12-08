@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { AccessDeniedError, BrandArchivedError } from "@/server/auth/errors";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 
 import type { ApiProblem } from "@/shared";
 
@@ -21,6 +22,10 @@ export function fromAccessError(error: unknown) {
   // auth.ts SessionUnverifiedError, matched by name (importing auth.ts here would pull Auth.js into every route).
   if (error instanceof Error && error.name === "SessionUnverifiedError") {
     return problemResponse({ type: "https://api.brandpilot/errors/session-unverified", title: "Service unavailable", status: 503, detail: error.message });
+  }
+  // This server can't read an account's stored access (its credentials key setup, stored-credentials.ts): temporary.
+  if (error instanceof CredentialsUnavailable) {
+    return problemResponse({ type: "https://api.brandpilot/errors/credentials-unavailable", title: "Service unavailable", status: 503, detail: "The account's access can't be read right now. Try again later." });
   }
   if (error instanceof BrandArchivedError) {
     return problemResponse({

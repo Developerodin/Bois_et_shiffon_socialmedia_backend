@@ -67,14 +67,15 @@ export async function holdsRightKey(version: number, now = Date.now()): Promise<
   return right;
 }
 
-export type KeyCheckWrite = "written" | "replaced" | "exists" | "no_key" | "wrong_key";
+export type KeyCheckWrite = "written" | "replaced" | "exists" | "no_key" | "wrong_key" | "not_all";
 
 /**
  * The script's write, for the current key version only. Refuses ("wrong_key") when envelopes of that version are stored
- * and this key opens none of the newest few, and ("exists") when a value is there, unless `replace`. Two runs at once
- * keep the first value (claimTransient).
+ * and this key opens none of the newest few; ("not_all") when it opens only some of them (mixed keys or a damaged
+ * envelope), unless `force`; and ("exists") when a value is there, unless `replace`. Two runs at once keep the first
+ * value (claimTransient).
  */
-export async function writeKeyCheck({ replace = false } = {}): Promise<{ version: number; result: KeyCheckWrite; opened: number; tried: number }> {
+export async function writeKeyCheck({ replace = false, force = false } = {}): Promise<{ version: number; result: KeyCheckWrite; opened: number; tried: number }> {
   const version = currentKeyVersion();
   let sealed: string;
   try {
@@ -91,6 +92,7 @@ export async function writeKeyCheck({ replace = false } = {}): Promise<{ version
   const opened = stored.filter((r) => opens(r.encryptedCredentials!)).length;
   const counts = { opened, tried: stored.length };
   if (stored.length && !opened) return { version, result: "wrong_key", ...counts };
+  if (opened < stored.length && !force) return { version, result: "not_all", ...counts };
   if (replace) {
     await putTransient(keyCheckEntry(version), sealed, FOREVER_MS);
     return { version, result: "replaced", ...counts };

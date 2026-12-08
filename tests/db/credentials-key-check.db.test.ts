@@ -73,6 +73,17 @@ describe("the one-off script's write", () => {
     expect(await stored()).toBeNull();
   });
 
+  it("refuses a key that opens only some of the newest envelopes (mixed keys or damage) unless force", async () => {
+    for (let i = 0; i < 3; i++) await connection(encryptCredentials({ accessToken: "t" }, V));
+    asServer(WRONG);
+    await connection(encryptCredentials({ accessToken: "t" }, V));
+    asServer(RIGHT);
+    expect(await writeKeyCheck()).toMatchObject({ result: "not_all", opened: 3, tried: 4 });
+    expect(await stored()).toBeNull();
+    expect(await writeKeyCheck({ force: true })).toMatchObject({ result: "written", opened: 3, tried: 4 });
+    expect(await holdsRightKey(V)).toBe(true);
+  });
+
   it("refuses an existing value unless replace; replace overwrites it", async () => {
     await writeKeyCheck();
     const before = (await stored())!.value;
