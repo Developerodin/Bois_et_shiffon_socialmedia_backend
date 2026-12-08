@@ -4,7 +4,10 @@ const google = vi.hoisted(() => ({ fetchGoogleAdWindow: vi.fn() }));
 vi.mock("@/server/data/google-ads", async (orig) => ({ ...(await orig<object>()), fetchGoogleAdWindow: google.fetchGoogleAdWindow }));
 
 import type { DataSource, IntegrationConnection } from "@prisma/client";
+import { randomBytes } from "node:crypto";
 import { prisma } from "@/server/db/prisma";
+import { accessToken } from "@/server/services/connections";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import type { AdWindow, CampaignDay } from "@/server/data/ad-window";
 import "@/server/data/google-ads-sync";
@@ -104,6 +107,23 @@ describe("GOOGLE_ADS sync", () => {
     await expect(runDataSync(job.payload, { jobId: job.id, leasedBy: null })).rejects.toThrow();
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn.id } })).status).toBe("ERROR");
     expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("ERROR");
+  });
+
+  it("a server that can't read the stored access (wrong key): the job fails and is retried, the source and the connection stay ACTIVE", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const s = await source();
+    vi.stubEnv("CREDENTIALS_ENCRYPTION_KEY_1", randomBytes(32).toString("base64"));
+    google.fetchGoogleAdWindow.mockImplementation(async () => {
+      await accessToken(conn);
+      throw new Error("not reached");
+    });
+    await enqueueBackfillJob(s, "2026-11-01", "2026-11-30");
+    const job = (await prisma.job.findFirst({ where: { type: DATA_SYNC_JOB } }))!;
+    await expect(runDataSync(job.payload, { jobId: job.id, leasedBy: null })).rejects.toBeInstanceOf(CredentialsUnavailable);
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn.id } })).status).toBe("ACTIVE");
+    const after = await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
+    expect(after.status).toBe("ACTIVE");
+    expect(after.lastResult).toMatchObject({ reason: "failed" });
   });
 
   it("a rate limit on backfill window 2 keeps window 1, and syncedThrough stays at its end", async () => {

@@ -1,30 +1,36 @@
-import { CredentialKeyMissing, currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
+import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
-import { claimTransient, getTransient } from "@/server/db/transient";
+import { claimTransient, getTransient, putTransient } from "@/server/db/transient";
 
 /**
  * A key check value per credentials key version (owner, 2026-12-08): a known text sealed with that version's key, kept
  * in the database. A server proves it holds the right key for a version by opening it. Only then does an envelope it
- * can't read count as damaged (the account is marked "Needs reconnect"); a server whose key doesn't open it, or that has
- * no key, has a setup problem and never marks (stored-credentials.ts).
+ * can't read count as damaged (the account is marked "Needs reconnect"); a server whose key doesn't open it, or that
+ * finds none, has a setup problem and never marks (stored-credentials.ts).
  *
- * Stored in TransientEntry (no migration), with an expiry far enough off that the worker's sweep never takes it.
- * Written by the first server holding that version that starts (ensureKeyCheck from instrumentation.ts and the worker),
- * through claimTransient: an insert that loses to another server's insert keeps the first value, and both then read it.
- * A server only writes it if it can open an envelope already stored under that version (or none exists yet), so a server
- * with a wrong key can't claim the version on a database that already has accounts and then mark them all.
- * ceiling: on an empty database the first server to start claims the version, right key or not. Every later server
- * with another key is then "wrong"; fixing it means deleting the entry (key below) and starting the right server first.
+ * No server or worker process writes it (owner: "One-off command"): only scripts/credentials-key-check.ts, run by a
+ * person on a known-good deployment (see its header for when and how). Until it has run for a version, nothing of that
+ * version is ever marked: the safe side.
  */
 const CHECK_TEXT = "credentials-key-check";
-const FOREVER_MS = 100 * 365 * 86_400_000;
-/** Envelopes tried as proof before a server writes the check value. */
+/** Envelopes the script tries as proof before it writes. */
 const PROOF_ROWS = 5;
+/** How long a process trusts "no check value" before reading again (it appears when the script runs). */
+const MISSING_TTL_MS = 5 * 60_000;
 
+/**
+ * The TransientEntry key holding a version's check value. Permanent in a table of short-lived values on purpose (no
+ * migration while Settings Phase 2 holds the slot): written with a 100-year expiry, so the worker's pruneOldRows (which
+ * deletes only rows whose expiresAt has passed) keeps it. Anything that clears TransientEntry by key or wholesale must
+ * leave `credentials:key-check:*`, or every server stops marking until the script runs again (server/db/transient.ts).
+ */
 export const keyCheckEntry = (version: number) => `credentials:key-check:v${version}`;
+const FOREVER_MS = 100 * 365 * 86_400_000;
 
-/** Per process: a version's verdict once known (a key is fixed for the life of the process). */
+/** Per process: a version's verdict (a key is fixed for the life of the process; restart after replacing the value). */
 const verdicts = new Map<number, boolean>();
+/** Per process: when a version was last found without a check value. */
+const missingAt = new Map<number, number>();
 
 /** Whether this server decrypts the envelope. */
 export function opens(envelope: string) {
@@ -36,46 +42,21 @@ export function opens(envelope: string) {
   }
 }
 
-/** Writes this version's check value if it's missing and this server may (see above). Never throws. */
-export async function ensureKeyCheck(version = currentKeyVersion()): Promise<void> {
-  try {
-    if (await getTransient<string>(keyCheckEntry(version))) return;
-    let sealed: string;
-    try {
-      sealed = encryptCredentials(CHECK_TEXT, version);
-    } catch (e) {
-      if (e instanceof CredentialKeyMissing) return; // no key for it here: nothing to write
-      throw e;
-    }
-    const stored = await prisma.integrationConnection.findMany({
-      where: { credentialKeyVersion: version, encryptedCredentials: { not: null } },
-      select: { encryptedCredentials: true },
-      orderBy: { updatedAt: "desc" },
-      take: PROOF_ROWS,
-    });
-    if (stored.length && !stored.some((r) => opens(r.encryptedCredentials!))) {
-      console.error("[credentials] key check not written: this server's key opens none of the stored envelopes (server setup)", `v${version}`);
-      return;
-    }
-    await claimTransient(keyCheckEntry(version), sealed, FOREVER_MS);
-  } catch (e) {
-    console.error("[credentials] key check not written", `v${version}`, e instanceof Error ? e.name : typeof e);
-  }
-}
-
 /**
- * Whether this server holds the right key for `version`: it opens the version's check value (written first if missing,
- * see ensureKeyCheck). False with no key, a different key, or no check value to test against (then nothing is marked).
+ * Whether this server holds the right key for `version`: it opens the version's check value. False with no key, a
+ * different key, or no check value (read again after 5 minutes). Never writes.
  */
-export async function holdsRightKey(version: number): Promise<boolean> {
+export async function holdsRightKey(version: number, now = Date.now()): Promise<boolean> {
   const known = verdicts.get(version);
   if (known !== undefined) return known;
-  let sealed = await getTransient<string>(keyCheckEntry(version));
+  const missing = missingAt.get(version);
+  if (missing !== undefined && now - missing < MISSING_TTL_MS) return false;
+  const sealed = await getTransient<string>(keyCheckEntry(version));
   if (!sealed) {
-    await ensureKeyCheck(version);
-    sealed = await getTransient<string>(keyCheckEntry(version));
+    missingAt.set(version, now);
+    return false;
   }
-  if (!sealed) return false; // not cached: a later call may find it written
+  missingAt.delete(version);
   let right = false;
   try {
     right = decryptCredentials<string>(sealed) === CHECK_TEXT;
@@ -86,5 +67,40 @@ export async function holdsRightKey(version: number): Promise<boolean> {
   return right;
 }
 
+export type KeyCheckWrite = "written" | "replaced" | "exists" | "no_key" | "wrong_key";
+
+/**
+ * The script's write, for the current key version only. Refuses ("wrong_key") when envelopes of that version are stored
+ * and this key opens none of the newest few, and ("exists") when a value is there, unless `replace`. Two runs at once
+ * keep the first value (claimTransient).
+ */
+export async function writeKeyCheck({ replace = false } = {}): Promise<{ version: number; result: KeyCheckWrite; opened: number; tried: number }> {
+  const version = currentKeyVersion();
+  let sealed: string;
+  try {
+    sealed = encryptCredentials(CHECK_TEXT, version);
+  } catch {
+    return { version, result: "no_key", opened: 0, tried: 0 };
+  }
+  const stored = await prisma.integrationConnection.findMany({
+    where: { credentialKeyVersion: version, encryptedCredentials: { startsWith: `v1:${version}:` } },
+    select: { encryptedCredentials: true },
+    orderBy: { updatedAt: "desc" },
+    take: PROOF_ROWS,
+  });
+  const opened = stored.filter((r) => opens(r.encryptedCredentials!)).length;
+  const counts = { opened, tried: stored.length };
+  if (stored.length && !opened) return { version, result: "wrong_key", ...counts };
+  if (replace) {
+    await putTransient(keyCheckEntry(version), sealed, FOREVER_MS);
+    return { version, result: "replaced", ...counts };
+  }
+  const won = await claimTransient(keyCheckEntry(version), sealed, FOREVER_MS);
+  return { version, result: won ? "written" : "exists", ...counts };
+}
+
 /** Tests only: forget the per-process verdicts. */
-export const forgetKeyVerdicts = () => verdicts.clear();
+export const forgetKeyVerdicts = () => {
+  verdicts.clear();
+  missingAt.clear();
+};

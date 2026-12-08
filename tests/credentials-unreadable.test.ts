@@ -18,7 +18,8 @@ import { CredentialKeyMissing, decryptCredentials, encryptCredentials, Unreadabl
 import { holdsRightKey } from "@/server/crypto/key-check";
 import { channelAnalytics } from "@/server/data/channel-analytics";
 import { accessToken, markReconnect } from "@/server/services/connections";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { forgetSetupLogged } from "@/server/services/stored-credentials";
 import { askCartToken } from "@/server/shopify/askcart-token";
 
 /**
@@ -36,8 +37,9 @@ const conn = (provider: string, envelope = BAD) => ({
 });
 const KEY = randomBytes(32).toString("base64");
 const MARKED = { where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", lastError: "The saved access can't be read. Reconnect Bois Page." } };
+const MARKED_ENVELOPE = { ...MARKED, where: { ...MARKED.where, encryptedCredentials: BAD } };
 const DAMAGED = "[connections] stored credentials unreadable";
-const SETUP = "[connections] credentials key wrong or missing for stored credentials (server setup)";
+const SETUP = "[connections] credentials key wrong or missing, or no key check value, for stored credentials (server setup)";
 
 let errors: ReturnType<typeof vi.spyOn>;
 beforeAll(() => {
@@ -46,6 +48,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   check.right = true;
+  forgetSetupLogged();
   errors = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -80,24 +83,28 @@ describe("an unreadable stored credential", () => {
   it("damaged, on a server holding the right key for its version: ReconnectNeeded and the account marked", async () => {
     await expect(accessToken(conn("META") as never)).rejects.toBeInstanceOf(ReconnectNeeded);
     expect(holdsRightKey).toHaveBeenCalledWith(1);
-    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith(MARKED);
+    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith(MARKED_ENVELOPE);
     logged(DAMAGED);
   });
 
-  it("a different key under the same version (its key check doesn't open): ReconnectNeeded, logged as setup, never marked", async () => {
+  it("a different key under the same version (its key check doesn't open): a temporary failure, never ReconnectNeeded or a mark; logged once", async () => {
     check.right = false;
-    await expect(accessToken(conn("META") as never)).rejects.toBeInstanceOf(ReconnectNeeded);
+    const error = await accessToken(conn("META") as never).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CredentialsUnavailable);
+    expect(error).not.toBeInstanceOf(ReconnectNeeded); // syncs, the runner and publishing then retry, not "reconnect"
+    await expect(askCartToken(conn("SHOPIFY") as never)).rejects.toBeInstanceOf(CredentialsUnavailable);
     expect(db.integrationConnection.updateMany).not.toHaveBeenCalled();
     logged(SETUP);
+    expect(errors).toHaveBeenCalledTimes(1);
   });
 
   it("no key at all, or a malformed _1 key beside a good unversioned one: the same, not marked", async () => {
     const sealed = encryptCredentials({ accessToken: "t" }, 1);
     process.env.CREDENTIALS_ENCRYPTION_KEY_1 = "not-a-key";
-    await expect(accessToken(conn("META", sealed) as never)).rejects.toBeInstanceOf(ReconnectNeeded);
+    await expect(accessToken(conn("META", sealed) as never)).rejects.toBeInstanceOf(CredentialsUnavailable);
     delete process.env.CREDENTIALS_ENCRYPTION_KEY_1;
     delete process.env.CREDENTIALS_ENCRYPTION_KEY;
-    await expect(accessToken(conn("META") as never)).rejects.toBeInstanceOf(ReconnectNeeded);
+    await expect(accessToken(conn("META") as never)).rejects.toBeInstanceOf(CredentialsUnavailable);
     expect(db.integrationConnection.updateMany).not.toHaveBeenCalled();
     logged(SETUP);
   });
@@ -121,7 +128,7 @@ describe("an unreadable stored credential", () => {
 
   it("makes askCartToken throw ReconnectNeeded and mark", async () => {
     await expect(askCartToken(conn("SHOPIFY") as never)).rejects.toBeInstanceOf(ReconnectNeeded);
-    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith(MARKED);
+    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith(MARKED_ENVELOPE);
     logged(DAMAGED);
   });
 
