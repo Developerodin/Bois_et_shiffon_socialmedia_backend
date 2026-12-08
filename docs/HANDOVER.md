@@ -3389,6 +3389,91 @@ Web only, plus this repo's guarded fixture and docs. No server code, no schema c
 - Merging needs the owner's OK. Phase 1b is cut as `settings-1b` from main after this merge.
 - Plan 1a e2e covers 1722, 1440, 1280, 1024, 768 and 390. The 838×900 probe starts in 1b.
 
+## Settings redesign Phase 1b, branch `settings-1b` (written 2026-12-08, not merged, not pushed)
+
+Plan: `docs/superpowers/plans/2026-12-07-settings-redesign.md` §3 Phase 1b. Web only, plus this repo's DESIGN_SYSTEM and
+HANDOVER. No server code, no schema change. Mobile untouched.
+
+**Phase 1a browser check (main, before 1b):** throwaway stack web 3961 / server 3960, DB `settings_1b_1208` on
+`sma-testdb:55432`, mock AI, egress guard. All seven tabs plus `/performance` and `/crm` at 1440, 1024 and 390, as owner and
+as the read-only user; every pill clicked on Settings, Performance and CRM at 390 and 1440. No hydration warning, console
+error, failed request or sideways overflow; the chosen pill always lands inside the strip. The read-only user has no enabled
+control in any Settings tab, no Invitations tab (by design), and gets "You can't see performance" on `/performance` (one
+expected 403). No 1a regression, so no `settings-1a-fixes` branch. Shots: `backups/sma-settings1b/screens/1a/`.
+
+**Web** (branch `settings-1b`, rebased onto web main `e750404` after Scout Phase 1 merged; the patch is unchanged):
+- `components/ui/notice.tsx` `Notice`: tones info/warning (`note`), ok (`status`), error (`alert`), each with an icon;
+  optional `title`, `action`, `onDismiss`. `AnalyticsDataNotice` wraps it; its markup is unchanged (recorded as strings in
+  `tests/notice.test.ts` before the change). A bare message (no title, no action) shrinks beside its icon: with the 16rem
+  minimum the icon took a line of its own inside a phone card (seen on the Project access link notice at 390).
+  `announce={false}` drops its role. `LiveNotice` (same file) is the result line: two always-mounted sr-only live
+  regions (`status` for ok, `alert` for errors) holding only the text, and a role-less `Notice` with Dismiss under them,
+  so there is no live region inside another and the share link is shown but never read out.
+- Members, Project access and Connections are on `SettingsTab` + `LoadedSection`, with cache keys `members:<ws>:-`,
+  `project:<ws>:<brand>`, `connections:<ws>:<brand>` (the `/connections` page has no cache provider, so it always reads).
+  - Members keeps its own table and cards; the table shows from `@3xl/settings` (1722, 1440, 1024 and a 790 px tab), cards at
+    1280, 768 and 390. Role column `w-44`; crown and bin side by side in `w-24` (one control tall: rows 69 px, were ~105).
+  - Project access rows and the add form switch at `@2xl/settings`; the form is capped at `max-w-3xl`.
+  - Connections' provider row switches at `@xl/settings`; the connect/disconnect banner is a `Notice` with Dismiss.
+  - Members' and Project access's status lines are a `LiveNotice`. Owner (2026-12-08): the line stays until the next
+    result replaces it (plan §2.4: no longer cleared when a request starts), and it has a Dismiss button.
+  - Project access and Connections are keyed by business in the board (as Languages and Time were), so a business switch
+    drops the last business's status line, share link and OAuth banner (review M1; the bug predates 1b).
+  - Hand-over confirm is ink (`confirmVariant="default"`).
+  - Skeleton rows measured: Members `h-40 @3xl/settings:h-[69px]`, Project access `h-28 @2xl/settings:h-[73px]`,
+    Connections `h-40 @xl/settings:h-28` (real rows vary 78 to 311 px by provider).
+- Two pre-existing bugs found by the 1b checks and fixed (both seen on main too):
+  - OAuth return that started on `/connections`: in dev, React's double effect ran the notice handler twice, and its
+    `replaceState` put the URL back on Settings under the `router.replace`. The handler now runs once per notice.
+    Seen in dev only; a production build was not checked.
+  - The Members, Project access and Connections confirms opened from code, so closing one left focus on the page body.
+    They now use `rememberFocus`. Invitations' Revoke confirm has the same gap; it predates 1a (web 08d396b) and is not
+    changed here.
+  - After a confirmed removal (Members Remove, Project access Remove/Revoke, Disconnect), `rememberFocus(…)({ removed:
+    headingId })` focuses the next row's first enabled control (else the previous row's), else the card heading. It is
+    chosen while the row is still there, and both exist on Settings and `/connections` (review M3). Checked: Project
+    access Revoke lands on the next Revoke; a Disconnect on `/connections` lands on the next provider's Reconnect.
+  - Owner: focus return moves into the shared `ConfirmDialog` in Phase 6 (per tab until then).
+- e2e: `settings-layout.spec.ts` now also covers the three tabs at the six sizes plus the 838×900 probe (Members table,
+  wrapper not scrolling, action buttons on one line), the read-only user in the three tabs, the OAuth return notice on
+  Settings and `/connections` and the bounce back, and the tab cache for five tabs. `e2e/support/port-guard.ts` gains
+  `throwawayPort()`: `E2E_THROWAWAY_PORT` picks the stack's web port (default 3900; only 3900–3999), and the guard
+  accepts only localhost or 127.0.0.1. `time-layout` and `time-scheduling` use it too (owner/coordinator, 2026-12-08).
+  A new e2e case checks that Cancel and Escape put focus back on the opener (Members remove and hand-over, Project
+  access remove, Connections disconnect). New jsdom tests: `tests/settings-brand-switch.test.ts` (M1) and
+  `tests/return-focus.test.ts` (M3).
+- Source checks (`tests/uiux-b3-settings.test.ts`) cover the three tabs.
+
+**Server:** DESIGN_SYSTEM §7 row `Notice`; §10 container steps `@xl/settings` and `@3xl/settings` now in use.
+
+**Checks** (stack above; run with `PLAYWRIGHT_BASE_URL=http://localhost:3961 E2E_THROWAWAY_PORT=3961
+E2E_ROLES=owner,viewer,readonly`, `-c playwright.t2.config.ts`):
+- Before the fix pass: web typecheck clean; lint 0 errors (3 old warnings in other files); vitest 1663 / 1663 (174 files);
+  e2e `settings-layout` 25 / 25, none skipped.
+- After the fix pass: typecheck clean, lint 0 errors, vitest 1675 / 1675 (176 files). A first `settings-layout` run was
+  cut off when Docker Desktop's engine stopped; after its restart, 26 / 26 passed, none skipped. That run first caught
+  a race in the OAuth bounce case: `/connections` drops `?connected=` from its URL once read, so the case now matches the
+  path only (passed 3 of 3 alone, then in the full run). Browser checks of the fix pass did run before that (Members live
+  regions and Dismiss; Project access Revoke focus; `/connections` Disconnect focus): shots in
+  `backups/sma-settings1b/screens/1b-fix/`.
+- Keyboard pass at 1440: remove, hand-over and disconnect confirms return focus to their button after Cancel or Escape.
+- Project access at 1440 and 390: the share-link notice (email off) and the error tone ("already reaches every project")
+  render as `Notice`s; shots `after-1b-owner-project-{link,error}-notice-*.png`.
+- One e2e run lost a test to Chromium's `ERR_INSUFFICIENT_RESOURCES`; it passed on rerun.
+- The worktree's server deps were installed with `--ignore-scripts` (the ffmpeg-static download failed), then
+  `prisma generate`.
+- Shots in `backups/sma-settings1b/screens/1b/` (`after-1b-<role>-<page>-<w>x<h>.png`; the three tabs also at 1280, 838
+  and 768; `/connections` at three widths; the two notices and the hand-over dialog).
+
+**Fix pass after the four-lens review (2026-12-08):** M1, M2, M3, L1 and L5 fixed as above. Left for later, on purpose:
+- L2: after a removal, switching tabs before the reload lands keeps the pre-removal list in the cache until the quiet
+  refresh (a failed refresh keeps it). Cheap fix when wanted: drop the cache entry after a successful write.
+- L3: the remember-focus steps are copied in five tabs; they fold into the Phase 6 `ConfirmDialog` move.
+- L4: one `LiveNotice` now holds the live wrapper (done with M2); further copies go away with the Phase 6 move.
+
+**Open points:** merge with the owner's OK. `time-layout` and `time-scheduling` now run on `E2E_THROWAWAY_PORT` but were
+not run in this pass.
+
 ## Handover for Tuesday 2026-12-08: start here (written 2026-12-07, last updated ~18:00 IST)
 
 **State:** everything is on LOCAL main and NOTHING is pushed. EC2 runs old code; Neon is shared.
@@ -3518,8 +3603,8 @@ Until EC2 is deployed:
 - [ ] F7: browser push, LATER (keep its security and performance requirements).
 
 **Settings (Lane 2), still left:**
-- [ ] Browser check of Phase 1a (the automated e2e passed 27/27). Run it on the test-DB stack (`sma-testdb`), not 3100 (Neon). Not done 12-07: there wasn't time to start that stack.
-- [ ] Phase 1b: Members, Project access and Connections on the frame (branch `settings-1b` from main).
+- [x] Browser check of Phase 1a on the test-DB stack (2026-12-08): no regression, see the Phase 1b entry.
+- [~] Phase 1b: Members, Project access and Connections on the frame: built on `settings-1b` (2026-12-08), awaiting the four-lens review and merge.
 - [ ] Phase 2:
   - Resend with "Replaced";
   - paged invitations (50 per page, exact counts);
