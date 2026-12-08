@@ -11,7 +11,9 @@ export function isPermissionKey(key: string): key is PermissionKey {
   return (PERMISSION_KEYS as string[]).includes(key);
 }
 
-const ALL = PERMISSION_KEYS;
+/** The key that makes a project grant a client grant (isClientGrant). Left out of ALL, so of Owner, Admin and PROJECT_KEYS. */
+export const CLIENT_KEY: PermissionKey = "content.approveAsClient";
+const ALL = PERMISSION_KEYS.filter((k) => k !== CLIENT_KEY);
 const WORKSPACE_ONLY: PermissionKey[] = [
   "workspace.manage", "members.read", "members.manage", "invitations.manage",
   "roles.read", "roles.manage", "audit.read", "brand.create", "brand.archive",
@@ -64,7 +66,7 @@ export const SYSTEM_ROLES: ReadonlyArray<{
     scope: "PROJECT",
     description: "Sees the work and reports, approves posts and downloads",
     // No agents.read (assistant, Translate) and no inbox.read: customer messages stay with the team that answers them.
-    permissions: ["brand.read", "analytics.read", "content.approve", "content.download", "tasks.read"],
+    permissions: ["brand.read", "analytics.read", "content.approve", CLIENT_KEY, "content.download", "tasks.read"],
   },
   { slug: "viewer", name: "Viewer", scope: "PROJECT", description: "Read-only access to this project", permissions: [...READ, "tasks.read"] },
 ];

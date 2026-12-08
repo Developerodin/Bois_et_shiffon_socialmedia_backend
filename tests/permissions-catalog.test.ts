@@ -7,13 +7,19 @@ import { backoffMs } from "@/server/jobs/queue";
 describe("permission catalog + system roles", () => {
   const role = (slug: string) => new Set(SYSTEM_ROLES.find((r) => r.slug === slug)!.permissions);
 
+  it("content.approveAsClient is a project key only the built-in Client reviewer holds by default", () => {
+    expect(isPermissionKey("content.approveAsClient")).toBe(true);
+    expect(permissionScope("content.approveAsClient")).toBe("PROJECT");
+    for (const r of SYSTEM_ROLES) expect(role(r.slug).has("content.approveAsClient")).toBe(r.slug === "client-reviewer");
+  });
+
   it("keys are unique and every system role uses known keys", () => {
     expect(new Set(PERMISSION_KEYS).size).toBe(PERMISSION_KEYS.length);
     for (const r of SYSTEM_ROLES) for (const p of r.permissions) expect(isPermissionKey(p)).toBe(true);
   });
 
-  it("owner has everything; admin everything but ownership", () => {
-    expect(role("owner").size).toBe(PERMISSION_KEYS.length);
+  it("owner has everything but the client key; admin everything but ownership", () => {
+    expect(role("owner").size).toBe(PERMISSION_KEYS.length - 1);
     expect(role("admin").has("workspace.manage")).toBe(false);
     expect(role("admin").has("members.manage")).toBe(true);
   });
@@ -79,7 +85,7 @@ describe("rolePermissions", () => {
     // Later migrations add keys to built-in rows; with those applied, the snapshot is the catalog (as sets: appended keys
     // land at the end of a stored row).
     let migrated = rows;
-    for (const name of ["_crm_ads_read", "_crm_manage", "_content_approve_date_change", "_content_approve_date_change_approver"]) {
+    for (const name of ["_crm_ads_read", "_crm_manage", "_content_approve_date_change", "_content_approve_date_change_approver", "_client_review_permission"]) {
       const added = readFileSync(join(dir, readdirSync(dir).find((d) => d.endsWith(name))!, "migration.sql"), "utf8");
       const addedKeys = [...added.match(/unnest\(ARRAY\[([^\]]*)\]/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]!);
       const addedTo = [...added.match(/"slug" IN \(([^)]*)\)/)![1]!.matchAll(/'([^']+)'/g)].map((k) => k[1]);
