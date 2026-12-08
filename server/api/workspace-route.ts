@@ -1,7 +1,9 @@
 import { requestUserId } from "@/server/auth/request-user";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { assertWorkspaceHeaderMatchesPath } from "@/server/api/workspace-headers";
-import { requirePermission } from "@/server/auth/permissions";
+import { AccessDeniedError } from "@/server/auth/errors";
+import { touchLastActive } from "@/server/auth/last-active";
+import { memberRole, permissionsOf } from "@/server/auth/permissions";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { AccountFlowError } from "@/server/services/accounts";
 
@@ -23,7 +25,10 @@ export function workspaceHandler<P extends { workspaceId: string }>(
     const params = await context.params;
     try {
       assertWorkspaceHeaderMatchesPath(params.workspaceId, request.headers.get("X-Workspace-Id"));
-      await requirePermission(params.workspaceId, userId, permission);
+      // requirePermission's reads, with the member row kept for Last active.
+      const found = await memberRole(params.workspaceId, userId);
+      if (found) touchLastActive(found.member);
+      if (!(await permissionsOf(found, params.workspaceId, userId)).has(permission)) throw new AccessDeniedError(`Missing permission ${permission}`);
       return await handler(request, { userId: userId, workspaceId: params.workspaceId }, params);
     } catch (error) {
       return accountErrorResponse(error) ?? fromAccessError(error);
@@ -34,10 +39,13 @@ export function workspaceHandler<P extends { workspaceId: string }>(
 export function accountErrorResponse(error: unknown) {
   if (error instanceof AccountFlowError) {
     return problemResponse({
+      // Extra fields first, so they never overwrite the problem's own.
+      ...error.extra?.body,
       type: "https://api.brandpilot/errors/account",
       title: error.status === 429 ? "Too many requests" : "Request failed",
       status: error.status,
       detail: error.message,
+      code: error.extra?.code,
     });
   }
   return null;

@@ -3,6 +3,7 @@ import { BrandStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { AccessDeniedError, BrandArchivedError } from "@/server/auth/errors";
 import { brandGrant, isClientGrant, isClientMember, memberRole, permissionsOf } from "@/server/auth/permissions";
+import { touchLastActive } from "@/server/auth/last-active";
 import { rolePermissions } from "@/server/auth/permissions.catalog";
 
 export type BrandAccessOptions = {
@@ -24,6 +25,7 @@ export async function requireWorkspaceMember(
   if (!member) {
     throw new AccessDeniedError("Not a workspace member");
   }
+  touchLastActive(member);
 
   return member;
 }
@@ -61,6 +63,7 @@ export async function brandAccess(
   if (!found) {
     throw new AccessDeniedError("Not a workspace member");
   }
+  touchLastActive(found.member);
 
   if (!brand) {
     throw new AccessDeniedError("Brand not found in workspace");

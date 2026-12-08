@@ -16,6 +16,8 @@ export class AccountFlowError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 403 | 404 | 409 | 429,
+    /** `code`: a stable name the clients branch on (e.g. "member.selfRole"); `body`: extra problem fields. */
+    readonly extra?: { code?: string; body?: Record<string, unknown> },
   ) {
     super(message);
     this.name = "AccountFlowError";
@@ -66,6 +68,8 @@ export async function createInvitation(input: {
   email: string;
   roleId: string;
   invitedByUserId: string;
+  /** A resend: the invitation this one takes the place of (resendInvitation). */
+  replacesId?: string;
 }) {
   const email = normEmail(input.email);
   const role = await prisma.role.findFirst({
@@ -91,11 +95,15 @@ export async function createInvitation(input: {
   const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: input.workspaceId } });
   const inviteUrl = appUrl(`/invite/${token.raw}`);
   return prisma.$transaction(async (tx) => {
-    // A new invite replaces any pending one for the same email and project.
-    await tx.invitation.updateMany({
-      where: { workspaceId: input.workspaceId, brandId: input.brandId ?? null, email, acceptedAt: null, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    const now = new Date();
+    if (input.replacesId) {
+      // Claimed first: of two resends at once (or a resend racing a revoke or an accept) one wins, the other gets 409.
+      const claimed = await tx.invitation.updateMany({
+        where: { id: input.replacesId, workspaceId: input.workspaceId, brandId: input.brandId ?? null, acceptedAt: null, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      if (claimed.count !== 1) throw notResendable();
+    }
     const invitation = await tx.invitation.create({
       data: {
         workspaceId: input.workspaceId,
@@ -108,6 +116,13 @@ export async function createInvitation(input: {
       },
       include: { role: true },
     });
+    // The new invite takes the place of any open one for the same email and project (one live link per person and
+    // scope): closed, and marked as replaced by it. Expired ones too (the claim above already closed a resent one).
+    await tx.invitation.updateMany({
+      where: { workspaceId: input.workspaceId, brandId: input.brandId ?? null, email, acceptedAt: null, revokedAt: null, id: { not: invitation.id } },
+      data: { revokedAt: now, replacedById: invitation.id },
+    });
+    if (input.replacesId) await tx.invitation.update({ where: { id: input.replacesId }, data: { replacedById: invitation.id } });
     const where = brand ? `${brand.displayName} (in ${workspace.name})` : workspace.name;
     const emailDelivery = await queueEmail(tx, {
       to: email,
@@ -118,13 +133,40 @@ export async function createInvitation(input: {
       data: {
         workspaceId: input.workspaceId,
         actorUserId: input.invitedByUserId,
-        action: "invitation.created",
+        action: input.replacesId ? "invitation.resent" : "invitation.created",
         entityType: "Invitation",
         entityId: invitation.id,
-        metadata: { email, roleId: role.id, brandId: input.brandId ?? null },
+        metadata: input.replacesId
+          ? { replacedId: input.replacesId, invitationId: invitation.id, email, roleId: role.id, brandId: input.brandId ?? null }
+          : { email, roleId: role.id, brandId: input.brandId ?? null },
       },
     });
     return { invitation, inviteUrl, emailDelivery };
+  });
+}
+
+const notResendable = () =>
+  new AccountFlowError("This invitation was already accepted or closed. Send a new one.", 409, { code: "invitation.notResendable" });
+
+/**
+ * Sends a pending or expired invitation again: a new link (7 days) to the same person, role and scope, from the person
+ * resending; the old link stops working and the old row shows Replaced. Every check of a new invitation runs again
+ * (role still there, only owners invite owners, the resender can give the role, not already a member).
+ * No rate limit: the owner's choice (A16); only people who manage invitations can resend.
+ */
+export async function resendInvitation(input: { workspaceId: string; brandId?: string; invitationId: string; actorUserId: string }) {
+  const row = await prisma.invitation.findFirst({
+    where: { id: input.invitationId, workspaceId: input.workspaceId, ...(input.brandId && { brandId: input.brandId }) },
+  });
+  if (!row) throw new AccountFlowError("Invitation not found", 404);
+  if (row.acceptedAt || row.revokedAt) throw notResendable();
+  return createInvitation({
+    workspaceId: input.workspaceId,
+    brandId: row.brandId ?? undefined,
+    email: row.email,
+    roleId: row.roleId,
+    invitedByUserId: input.actorUserId,
+    replacesId: row.id,
   });
 }
 
@@ -142,9 +184,16 @@ export async function inviteEmailStatuses(invitations: { id: string; email: stri
     orderBy: { createdAt: "desc" },
     select: { to: true, status: true, createdAt: true },
   });
+  // Rows by address, still newest first: each invitation looks only at its own address's sends (O(n), not O(n·m)).
+  const byTo = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const list = byTo.get(r.to);
+    if (list) list.push(r);
+    else byTo.set(r.to, [r]);
+  }
   return new Map(
     invitations.flatMap((i) => {
-      const row = rows.find((r) => r.to === i.email && r.createdAt.getTime() >= Date.parse(i.createdAt) - 1000);
+      const row = byTo.get(i.email)?.find((r) => r.createdAt.getTime() >= Date.parse(i.createdAt) - 1000);
       return row ? [[i.id, row.status] as const] : [];
     }),
   );
@@ -161,11 +210,16 @@ async function findOpenInvitation(rawToken: string) {
   return inv;
 }
 
-export async function previewInvitation(rawToken: string) {
+/**
+ * `signedIn`: whether the session (if any) is the invited account ("invitee") or another one ("other"); never which
+ * other account. An existing account accepts only while signed in as itself (acceptInvitation).
+ */
+export async function previewInvitation(rawToken: string, signedInUserId: string | null = null) {
   const inv = await findOpenInvitation(rawToken);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const user = await findUserByEmail(inv.email);
   return {
+    signedIn: !signedInUserId ? null : signedInUserId === user?.id ? ("invitee" as const) : ("other" as const),
     email: inv.email,
     workspaceName: inv.workspace.name,
     projectName: inv.brand?.displayName ?? null,
@@ -188,10 +242,24 @@ export async function sendInvitationCode(rawToken: string, request: Request) {
   await sendEmailCode({ email: inv.email }, request, "invite");
 }
 
-export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }, request?: Request) {
+/**
+ * `signedInUserId`: the request's session user (the route reads it, so this module doesn't import Auth.js). Joining an
+ * existing ACTIVE account needs that account's own session: whoever holds the link (the inviter too) can't add
+ * someone's account to a workspace. 403, not 401: the web sends every API 401 to the login page and would drop the
+ * invite page. New accounts prove the address with the emailed code instead, signed in or not.
+ */
+export async function acceptInvitation(
+  input: { token: string; name?: string; password?: string; code?: string; signedInUserId?: string | null },
+  request?: Request,
+) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const existing = await findUserByEmail(inv.email);
+  if (existing?.status === "ACTIVE" && input.signedInUserId !== existing.id) {
+    throw input.signedInUserId
+      ? new AccountFlowError(`You're signed in with another account. Sign out, then sign in as ${inv.email}.`, 403, { code: "invitation.wrongAccount" })
+      : new AccountFlowError(`Sign in as ${inv.email} to accept this invitation.`, 403, { code: "invitation.signInRequired" });
+  }
   const needsPassword = existing?.status !== "ACTIVE";
   if (needsPassword) {
     const parsed = Password.safeParse(input.password ?? "");

@@ -8,7 +8,7 @@ export const PATCH = workspaceHandler<P>("members.manage", async (req, { workspa
   const body = z.object({ roleId: z.string().min(1) }).safeParse(await req.json().catch(() => null));
   if (!body.success) return invalid("roleId is required");
   await changeMemberRole(workspaceId, userId, memberId, body.data.roleId);
-  const member = (await listMembers(workspaceId)).find((m) => m.id === memberId);
+  const [member] = await listMembers(workspaceId, { id: memberId });
   return Response.json({ member });
 });
 

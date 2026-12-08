@@ -455,7 +455,7 @@ describe("project members", () => {
   it("people who manage the project still see everything", async () => {
     callerInScope([], { isSystem: true, slug: "project-admin", permissions: ["brand.read", "project.members.manage"] });
     const body = await (await membersGet(req(), { params })).json();
-    expect(body).toEqual({ ...listed, roles: [{ id: "r1", name: "Approver", description: null }] });
+    expect(body).toEqual({ ...listed, roles: [{ id: "r1", name: "Approver", description: null }], me: "u1" });
   });
 });
 

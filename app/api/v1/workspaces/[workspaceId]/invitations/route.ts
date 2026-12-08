@@ -3,25 +3,37 @@ import { invalid, workspaceHandler } from "@/server/api/workspace-route";
 import { kickRunner } from "@/server/jobs/runner";
 import { prisma } from "@/server/db/prisma";
 import { createInvitation, inviteEmailStatuses } from "@/server/services/accounts";
-import { listInvitations } from "@/server/services/workspace-admin";
+import { INVITATION_STATUSES, invitationById, listInvitations } from "@/server/services/workspace-admin";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
 
-export const GET = workspaceHandler("invitations.manage", async (_req, { workspaceId }) => {
+const PageQuery = z.object({
+  page: z.coerce.number().int().min(1).max(10_000),
+  status: z.enum(INVITATION_STATUSES).optional(),
+  q: z.string().trim().max(120).optional(),
+});
+
+/** Without ?page= the list older clients know (up to 200); with it one page, the status counts and the search. */
+export const GET = workspaceHandler("invitations.manage", async (req, { workspaceId }) => {
+  const params = new URL(req.url).searchParams;
+  // The invite dialog's role list: inviting doesn't require roles.read.
+  const roles = prisma.role.findMany({
+    where: { workspaceId, scope: "WORKSPACE" },
+    orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }],
+    select: { id: true, slug: true, name: true },
+  });
+  if (params.has("page")) {
+    const query = PageQuery.safeParse(Object.fromEntries(params));
+    if (!query.success) return invalid("Invalid page, status or search");
+    const [page, roleList] = await Promise.all([listInvitations(workspaceId, query.data), roles]);
+    return Response.json({ ...page, roles: roleList });
+  }
   const invitations = await listInvitations(workspaceId);
-  const [emails, roles] = await Promise.all([
-    inviteEmailStatuses(invitations.filter((i) => i.status === "PENDING")),
-    // The invite dialog's role list: inviting doesn't require roles.read.
-    prisma.role.findMany({
-      where: { workspaceId, scope: "WORKSPACE" },
-      orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }],
-      select: { id: true, slug: true, name: true },
-    }),
-  ]);
+  const [emails, roleList] = await Promise.all([inviteEmailStatuses(invitations.filter((i) => i.status === "PENDING")), roles]);
   return Response.json({
     invitations: invitations.map((i) => ({ ...i, emailStatus: emails.get(i.id) ?? null })),
-    roles,
+    roles: roleList,
   });
 });
 
@@ -37,6 +49,5 @@ export const POST = workspaceHandler("invitations.manage", async (req, { workspa
     invitedByUserId: userId,
   });
   kickRunner();
-  const listed = (await listInvitations(workspaceId)).find((i) => i.id === invitation.id);
-  return Response.json({ invitation: listed, inviteUrl, emailDelivery }, { status: 201 });
+  return Response.json({ invitation: await invitationById(workspaceId, invitation.id), inviteUrl, emailDelivery }, { status: 201 });
 });

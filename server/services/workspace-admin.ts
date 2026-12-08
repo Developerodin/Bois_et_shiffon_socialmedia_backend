@@ -1,10 +1,10 @@
-import type { Prisma } from "@prisma/client";
+import type { EmailStatus, Prisma } from "@prisma/client";
 import { archiveMemberClones } from "@/server/reels/clones";
 import { z } from "zod";
 import { isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { isClientGrant, memberRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
-import { AccountFlowError, assertCanGive } from "@/server/services/accounts";
+import { AccountFlowError, assertCanGive, inviteEmailStatuses } from "@/server/services/accounts";
 import { OPEN_TASK_STATUSES } from "@/shared";
 
 /** Members + roles administration (Cad roles/members services, simplified). */
@@ -138,17 +138,34 @@ export async function deleteRole(workspaceId: string, actorUserId: string, roleI
   await audit(workspaceId, actorUserId, "role.deleted", role.id, { name: role.name });
 }
 
-export async function listMembers(workspaceId: string) {
+const ROLE_RANK: Record<string, number> = { owner: 1, admin: 2 };
+
+/**
+ * The workspace's members, or one (`id`): primary owner first, then Owners, Admins and everyone else, by name (or
+ * email) within each, so every client gets the same order.
+ * Ceiling: unpaged, fine to ~500 members (the web filters the loaded list); past that, server ?q=&page= and pages.
+ */
+export async function listMembers(workspaceId: string, opts?: { id?: string }) {
   const [members, workspace] = await Promise.all([
     prisma.workspaceMember.findMany({
-      where: { workspaceId },
-      include: { user: true, roleRef: true },
-      orderBy: { createdAt: "asc" },
+      where: { workspaceId, ...(opts?.id && { id: opts.id }) },
+      select: {
+        id: true,
+        userId: true,
+        role: true,
+        createdAt: true,
+        lastActiveAt: true,
+        user: { select: { name: true, email: true, status: true } },
+        roleRef: { select: { id: true, name: true, slug: true } },
+      },
     }),
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { ownerUserId: true } }),
   ]);
-  const legacy = await prisma.role.findMany({ where: { workspaceId, isSystem: true } });
-  return members.map((m) => {
+  // Legacy rows (no roleId) take their system role from the old tier: read only when there is one.
+  const legacy = members.some((m) => !m.roleRef)
+    ? await prisma.role.findMany({ where: { workspaceId, isSystem: true }, select: { id: true, name: true, slug: true } })
+    : [];
+  const rows = members.map((m) => {
     const role = m.roleRef ?? legacy.find((r) => r.slug === LEGACY_ROLE_SLUG[m.role]);
     return {
       id: m.id,
@@ -159,39 +176,82 @@ export async function listMembers(workspaceId: string) {
       role: role ? { id: role.id, name: role.name, slug: role.slug } : null,
       isPrimaryOwner: m.userId === workspace.ownerUserId,
       joinedAt: m.createdAt.toISOString(),
+      lastActiveAt: m.lastActiveAt?.toISOString() ?? null,
     };
+  });
+  const rank = (m: (typeof rows)[number]) => (m.isPrimaryOwner ? 0 : (ROLE_RANK[m.role?.slug ?? ""] ?? 3));
+  return rows.sort((a, b) => rank(a) - rank(b) || (a.name ?? a.email).localeCompare(b.name ?? b.email, "en", { sensitivity: "base" }));
+}
+
+let trackedSince: Promise<string | null> | undefined;
+/**
+ * When Last active started being recorded: the time its migration was applied here. Members who joined before it and
+ * have no record show "Not recorded yet"; those who joined after show "Never" (owner's answer, Q5). Read once per
+ * server process.
+ */
+export function lastActiveSince() {
+  // Don't rename or squash this migration folder: its name is read here, and a mismatch makes every member without a
+  // record show "Not recorded yet".
+  trackedSince ??= prisma
+    .$queryRaw<{ finished_at: Date | null }[]>`SELECT "finished_at" FROM "_prisma_migrations" WHERE "migration_name" = '20261208100100_member_last_active' AND "rolled_back_at" IS NULL ORDER BY "finished_at" DESC LIMIT 1`
+    .then(([row]) => row?.finished_at?.toISOString() ?? null)
+    .catch(() => {
+      trackedSince = undefined; // try again next time
+      return null;
+    });
+  return trackedSince;
+}
+
+/** Owners, counting legacy OWNER rows (no roleId) too. */
+async function ownerCount(workspaceId: string, db: Prisma.TransactionClient = prisma) {
+  return db.workspaceMember.count({
+    where: { workspaceId, OR: [{ roleRef: { isSystem: true, slug: "owner" } }, { roleId: null, role: "OWNER" }] },
   });
 }
 
-async function ownerCount(workspaceId: string) {
-  const members = await listMembers(workspaceId);
-  return members.filter((m) => m.role?.slug === "owner").length;
-}
-
-async function assertNotPrimaryOwner(workspaceId: string, userId: string) {
-  const ws = await prisma.workspace.findUnique({ where: { id: workspaceId }, select: { ownerUserId: true } });
+async function assertNotPrimaryOwner(workspaceId: string, userId: string, db: Prisma.TransactionClient = prisma) {
+  const ws = await db.workspace.findUnique({ where: { id: workspaceId }, select: { ownerUserId: true } });
   if (ws?.ownerUserId === userId) {
     throw new AccountFlowError("The primary owner can't be changed or removed. They can hand primary ownership to another member first.", 409);
   }
 }
 
+/**
+ * Role changes, removals and primary-owner hand-overs lock the workspace row first, so they run one at a time per
+ * workspace and the owner checks (primary owner, last owner) can't be passed by two at once. They are rare: the lock
+ * costs nothing in practice. `memberRole` and `assertCanGive` read outside the transaction; they run after the lock, so
+ * they see what the previous holder committed.
+ */
+async function lockWorkspace(tx: Prisma.TransactionClient, workspaceId: string) {
+  await tx.$queryRaw`SELECT 1 FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+}
+
 export async function changeMemberRole(workspaceId: string, actorUserId: string, memberId: string, roleId: string) {
-  const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
-  if (!member) throw new AccountFlowError("Member not found", 404);
-  await assertNotPrimaryOwner(workspaceId, member.userId);
-  const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
-  if (!role) throw new AccountFlowError("Pick a workspace role", 404);
-  const current = await memberRole(workspaceId, member.userId);
-  // Only owners can create or remove owners.
-  if (role.slug === "owner" || current?.role?.slug === "owner") {
-    const actor = await memberRole(workspaceId, actorUserId);
-    if (actor?.role?.slug !== "owner") throw new AccountFlowError("Only owners can change ownership", 409);
-  }
-  await assertCanGive(workspaceId, actorUserId, role);
-  if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId)) <= 1) {
-    throw new AccountFlowError("A workspace needs at least one owner", 409);
-  }
-  const updated = await prisma.workspaceMember.update({ where: { id: member.id }, data: { roleId: role.id } });
+  const { updated, member, current, role } = await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
+    if (!member) throw new AccountFlowError("Member not found", 404);
+    await assertNotPrimaryOwner(workspaceId, member.userId, tx);
+    const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
+    if (!role) throw new AccountFlowError("Pick a workspace role", 404);
+    const current = await memberRole(workspaceId, member.userId);
+    // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
+    // guard below still applies. Every other change is made by another owner or admin.
+    if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
+      throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+    }
+    // Only owners can create or remove owners.
+    if (role.slug === "owner" || current?.role?.slug === "owner") {
+      const actor = await memberRole(workspaceId, actorUserId);
+      if (actor?.role?.slug !== "owner") throw new AccountFlowError("Only owners can change ownership", 409);
+    }
+    await assertCanGive(workspaceId, actorUserId, role);
+    if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId, tx)) <= 1) {
+      throw new AccountFlowError("A workspace needs at least one owner", 409);
+    }
+    const updated = await tx.workspaceMember.update({ where: { id: member.id }, data: { roleId: role.id } });
+    return { updated, member, current, role };
+  });
   // Role change takes effect immediately: permissions are read per request.
   await audit(workspaceId, actorUserId, "member.role_changed", member.id, {
     userId: member.userId,
@@ -202,21 +262,23 @@ export async function changeMemberRole(workspaceId: string, actorUserId: string,
 }
 
 export async function removeMember(workspaceId: string, actorUserId: string, memberId: string) {
-  const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
-  if (!member) throw new AccountFlowError("Member not found", 404);
-  await assertNotPrimaryOwner(workspaceId, member.userId);
-  const current = await memberRole(workspaceId, member.userId);
-  if (current?.role?.slug === "owner") {
-    if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") throw new AccountFlowError("Only owners can remove an owner", 409);
-    if ((await ownerCount(workspaceId)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
-  }
-  await prisma.$transaction(async (tx) => {
+  const member = await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
+    if (!member) throw new AccountFlowError("Member not found", 404);
+    await assertNotPrimaryOwner(workspaceId, member.userId, tx);
+    const current = await memberRole(workspaceId, member.userId);
+    if (current?.role?.slug === "owner") {
+      if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") throw new AccountFlowError("Only owners can remove an owner", 409);
+      if ((await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
+    }
     await tx.brandMember.deleteMany({ where: { workspaceId, userId: member.userId } });
     await tx.workspaceMember.delete({ where: { id: member.id } });
     // Their weekly digests hold this workspace's figures: gone with them (a queued email is skipped at send).
     await tx.digest.deleteMany({ where: { workspaceId, userId: member.userId } });
     // Their cloned voices leave with them: archived, and deleted at ElevenLabs by a job queued in this transaction.
     await archiveMemberClones(tx, workspaceId, member.userId, actorUserId);
+    return member;
   });
   await audit(workspaceId, actorUserId, "member.removed", member.id, { userId: member.userId });
 }
@@ -239,30 +301,159 @@ export async function transferPrimaryOwnership(workspaceId: string, actorUserId:
   });
 }
 
-export async function listInvitations(workspaceId: string) {
-  const rows = await prisma.invitation.findMany({
-    where: { workspaceId },
-    include: { role: true, brand: { select: { displayName: true } } },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
-  const inviterIds = [...new Set(rows.map((r) => r.invitedByUserId).filter(Boolean))] as string[];
-  const inviters = await prisma.user.findMany({ where: { id: { in: inviterIds } }, select: { id: true, name: true, email: true } });
-  const now = new Date();
-  return rows.map((r) => ({
+export const INVITATION_STATUSES = ["PENDING", "ACCEPTED", "EXPIRED", "REVOKED", "REPLACED"] as const;
+export type InvitationStatus = (typeof INVITATION_STATUSES)[number];
+export const INVITATION_PAGE_SIZE = 50;
+
+type StatusFields = { acceptedAt: Date | null; revokedAt: Date | null; replacedById: string | null; expiresAt: Date };
+
+/** The one status rule. Accept and revoke exclude each other through their own claims (acceptedAt/revokedAt null). */
+export function invitationStatus(r: StatusFields, now: Date): InvitationStatus {
+  if (r.acceptedAt) return "ACCEPTED";
+  if (r.replacedById) return "REPLACED";
+  if (r.revokedAt) return "REVOKED";
+  if (r.expiresAt < now) return "EXPIRED";
+  return "PENDING";
+}
+
+/** invitationStatus as Prisma filters: each row matches exactly one (tests/db/invitations-pages.db.test.ts). */
+export function invitationStatusWhere(now: Date): Record<InvitationStatus, Prisma.InvitationWhereInput> {
+  return {
+    PENDING: { acceptedAt: null, revokedAt: null, expiresAt: { gte: now } },
+    EXPIRED: { acceptedAt: null, revokedAt: null, expiresAt: { lt: now } },
+    ACCEPTED: { acceptedAt: { not: null } },
+    REVOKED: { acceptedAt: null, revokedAt: { not: null }, replacedById: null },
+    REPLACED: { acceptedAt: null, replacedById: { not: null } },
+  };
+}
+
+/** A LIKE pattern that matches `q` literally (Prisma's `contains` doesn't escape % and _). */
+const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const invitationInclude = { role: { select: { id: true, name: true } }, brand: { select: { displayName: true } } } as const;
+type InvitationRow = Prisma.InvitationGetPayload<{ include: typeof invitationInclude }>;
+
+async function inviterNames(rows: { invitedByUserId: string | null }[]) {
+  const ids = [...new Set(rows.map((r) => r.invitedByUserId).filter(Boolean))] as string[];
+  const users = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, email: true } }) : [];
+  return new Map(users.map((u) => [u.id, u.name ?? u.email]));
+}
+
+/** The invitation as the API gives it: an explicit field map, never the row (it holds tokenHash). */
+function invitationDto(r: InvitationRow, now: Date, inviters: Map<string, string>, emailStatus: EmailStatus | null) {
+  return {
     id: r.id,
     email: r.email,
     role: { id: r.role.id, name: r.role.name },
     project: r.brand?.displayName ?? null,
-    status: r.acceptedAt ? "ACCEPTED" : r.revokedAt ? "REVOKED" : r.expiresAt < now ? "EXPIRED" : "PENDING",
-    expiresAt: r.expiresAt.toISOString(),
+    status: invitationStatus(r, now),
     createdAt: r.createdAt.toISOString(),
-    invitedBy: (() => {
-      const u = inviters.find((i) => i.id === r.invitedByUserId);
-      return u ? (u.name ?? u.email) : null;
-    })(),
-  }));
+    expiresAt: r.expiresAt.toISOString(),
+    acceptedAt: r.acceptedAt?.toISOString() ?? null,
+    revokedAt: r.revokedAt?.toISOString() ?? null,
+    invitedBy: (r.invitedByUserId && inviters.get(r.invitedByUserId)) || null,
+    emailStatus,
+  };
 }
+export type InvitationDto = ReturnType<typeof invitationDto>;
+
+/** One invitation of the workspace as the API gives it, with its email's status. */
+export async function invitationById(workspaceId: string, id: string) {
+  const row = await prisma.invitation.findFirstOrThrow({ where: { id, workspaceId }, include: invitationInclude });
+  const now = new Date();
+  const emails = await inviteEmailStatuses([{ id: row.id, email: row.email, createdAt: row.createdAt.toISOString() }]);
+  return invitationDto(row, now, await inviterNames([row]), emails.get(row.id) ?? null);
+}
+
+/**
+ * Without `opts` (EC2's web and the mobile app): today's list, newest first, up to 200, Replaced shown as Revoked.
+ * With `opts`: one page of 50 for a status (or all) and an email search, plus every status's count for the same search.
+ * Ceiling: offset pages are fine to ~10,000 invitations per workspace; past that, keyset on (createdAt, id) (the
+ * [workspaceId, createdAt] index serves both).
+ */
+export function listInvitations(workspaceId: string): Promise<LegacyInvitation[]>;
+export function listInvitations(workspaceId: string, opts: { page: number; status?: InvitationStatus; q?: string }): Promise<InvitationPage>;
+export async function listInvitations(workspaceId: string, opts?: { page: number; status?: InvitationStatus; q?: string }) {
+  const now = new Date();
+  if (!opts) {
+    const rows = await prisma.invitation.findMany({ where: { workspaceId }, include: invitationInclude, orderBy: { createdAt: "desc" }, take: 200 });
+    const inviters = await inviterNames(rows);
+    return rows.map((r) => {
+      const status = invitationStatus(r, now);
+      return {
+        id: r.id,
+        email: r.email,
+        role: { id: r.role.id, name: r.role.name },
+        project: r.brand?.displayName ?? null,
+        // Older clients know no Replaced: to them it is the revocation it also is.
+        status: status === "REPLACED" ? "REVOKED" : status,
+        expiresAt: r.expiresAt.toISOString(),
+        createdAt: r.createdAt.toISOString(),
+        invitedBy: (r.invitedByUserId && inviters.get(r.invitedByUserId)) || null,
+      };
+    }) satisfies LegacyInvitation[];
+  }
+
+  const q = opts.q?.trim().toLowerCase() || null;
+  const like = q && `%${likeEscape(q)}%`;
+  const where: Prisma.InvitationWhereInput = {
+    workspaceId,
+    ...(opts.status && invitationStatusWhere(now)[opts.status]),
+    // Emails are stored lower-case (normEmail); the pattern is escaped, so ILIKE's wildcards are only ours.
+    ...(q && { email: { contains: likeEscape(q), mode: "insensitive" } }),
+  };
+  const [rows, [c]] = await Promise.all([
+    prisma.invitation.findMany({
+      where,
+      include: invitationInclude,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (opts.page - 1) * INVITATION_PAGE_SIZE,
+      take: INVITATION_PAGE_SIZE,
+    }),
+    // One query for every count, with the same `now` as the list: a row can't be counted Pending and listed Expired.
+    prisma.$queryRaw<Record<"ALL" | InvitationStatus, number>[]>`
+      SELECT
+        COUNT(*)::int AS "ALL",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" >= ${now})::int AS "PENDING",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" < ${now})::int AS "EXPIRED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NOT NULL)::int AS "ACCEPTED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NOT NULL AND "replacedById" IS NULL)::int AS "REVOKED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "replacedById" IS NOT NULL)::int AS "REPLACED"
+      FROM "Invitation"
+      WHERE "workspaceId" = ${workspaceId} AND (${like}::text IS NULL OR "email" ILIKE ${like})`,
+  ]);
+  const counts = { ALL: c!.ALL, PENDING: c!.PENDING, ACCEPTED: c!.ACCEPTED, EXPIRED: c!.EXPIRED, REVOKED: c!.REVOKED, REPLACED: c!.REPLACED };
+  const [inviters, emails] = await Promise.all([
+    inviterNames(rows),
+    // Only the page's Pending rows show a delivery line.
+    inviteEmailStatuses(rows.filter((r) => invitationStatus(r, now) === "PENDING").map((r) => ({ id: r.id, email: r.email, createdAt: r.createdAt.toISOString() }))),
+  ]);
+  return {
+    invitations: rows.map((r) => invitationDto(r, now, inviters, emails.get(r.id) ?? null)),
+    page: opts.page,
+    pageSize: INVITATION_PAGE_SIZE,
+    total: counts[opts.status ?? "ALL"],
+    counts,
+  } satisfies InvitationPage;
+}
+
+export type LegacyInvitation = {
+  id: string;
+  email: string;
+  role: { id: string; name: string };
+  project: string | null;
+  status: Exclude<InvitationStatus, "REPLACED">;
+  expiresAt: string;
+  createdAt: string;
+  invitedBy: string | null;
+};
+export type InvitationPage = {
+  invitations: InvitationDto[];
+  page: number;
+  pageSize: number;
+  total: number;
+  counts: Record<"ALL" | InvitationStatus, number>;
+};
 
 export async function revokeInvitation(workspaceId: string, actorUserId: string, id: string) {
   const res = await prisma.invitation.updateMany({
