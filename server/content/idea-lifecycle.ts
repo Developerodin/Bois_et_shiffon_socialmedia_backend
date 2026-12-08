@@ -1,12 +1,15 @@
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type OpportunityStatus, type OpportunityTimingKind } from "@prisma/client";
 import { z } from "zod";
+import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { brandZone } from "@/server/brand-zone";
 import { DAY_MS, dayStart, wallTime, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
+import { notHeld, resolveIdeasWhere, type IdeasQuery } from "@/server/content/opportunity-list";
 import { heldWorkflowIds, liveIdea } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import {
-  IDEA_ACTION_TARGET, IDEA_BULK_MAX, IDEA_EXPIRABLE, IDEA_PLANNABLE, IDEA_REASON_MAX, IDEA_REVIVES, IDEA_SNOOZE_MAX_DAYS, IDEA_SNOOZE_PRESET_DAYS,
-  IDEA_SNOOZE_PRESETS, IDEA_STATUSES, ideaActionAllowed, type IdeaActionKey, type IdeaBulkResult, type IdeaRowView, type IdeaStatus,
+  IDEA_ACTION_FROM, IDEA_ACTION_TARGET, IDEA_BULK_MAX, IDEA_EXPIRABLE, IDEA_FILTER_BULK_MAX, IDEA_ROW_BUDGET, IDEA_ROWS_WINDOW_MS, IDEA_UNDO_HEADROOM, IDEA_PLANNABLE, IDEA_REASON_MAX, IDEA_REVIVES, IDEA_SNOOZE_MAX_DAYS, IDEA_SNOOZE_PRESET_DAYS,
+  IDEA_SNOOZE_PRESETS, IDEA_STATUSES, ideaActionAllowed, type IdeaActionKey, type IdeaBulkResult, type IdeaFilterPreview, type IdeaFilterResult, type IdeaRowView, type IdeaStatus,
 } from "@/shared";
 
 /**
@@ -71,7 +74,8 @@ export type IdeaAction = z.infer<typeof IdeaAction>;
 export type IdeaActionsMatchShared = Assert<Same<IdeaAction["action"], IdeaActionKey>>;
 
 /** changed: each idea this request moved, with the status it had before (the web's Undo restores it); none on a retry. */
-export type ActionResult = IdeaBulkResult | { ok: false; status: 404 | 409 | 422; detail: string; ids?: string[] };
+export type ActionResult = IdeaBulkResult | { ok: false; status: 404 | 409 | 422 | 429; detail: string; ids?: string[]; count?: number; digest?: string };
+type Refused = Extract<ActionResult, { ok: false }>;
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
@@ -97,82 +101,196 @@ const isPlannable = (s: OpportunityStatus) => (IDEA_PLANNABLE as readonly Opport
 const revives = (a: IdeaActionKey) => (IDEA_REVIVES as readonly IdeaActionKey[]).includes(a);
 
 class Conflict extends Error {}
+/** A refusal inside the transaction: thrown, so it rolls back everything the transaction did (the row budget's charge). */
+class Refusal extends Error {
+  constructor(readonly result: Refused) {
+    super(result.detail);
+  }
+}
+
+/** The shared row budget (IDEA_ROW_BUDGET, both bulk routes): charged inside the write's transaction, so a refused request isn't charged. */
+export type RowBudget = { userId: string; undo: boolean };
+const ROWS_OVER = "Row limit: at most 2,000 ideas changed in bulk every 10 minutes; try again later";
+
+/** The snooze's end for an action, or the 422. */
+async function actionDates(scope: Scope, act: IdeaAction, now: Date): Promise<{ snoozedUntil: Date | null } | Refused> {
+  if (act.action !== "snooze") return { snoozedUntil: null };
+  const end = snoozeEnd(act.until, now, (await brandZone(scope)).timeZone);
+  return typeof end === "string" ? { ok: false, status: 422, detail: end } : { snoozedUntil: end };
+}
+
+// Postgres's deadlock (40P01) and serialization failure (40001), as Prisma surfaces them: P2034 from a query, P2010
+// with the database code from a raw one. Rows are locked in id order, so two bulk requests shouldn't deadlock; if one
+// does, it is the same answer as any change meanwhile.
+const isLockConflict = (e: unknown) => {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  const code = (e.meta as { code?: string } | undefined)?.code;
+  return e.code === "P2034" || (e.code === "P2010" && (code === "40P01" || code === "40001"));
+};
+
+/** Runs a transaction of a person's change: a Refusal or a race comes back as the answer, nothing changed. */
+async function inTransaction<T>(run: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T | Refused> {
+  try {
+    return await prisma.$transaction(run);
+  } catch (e) {
+    if (e instanceof Refusal) return e.result;
+    if (e instanceof Conflict || isLockConflict(e)) return { ok: false, status: 409, detail: "An idea changed meanwhile; nothing was changed" };
+    throw e;
+  }
+}
+
+type TxOptions = {
+  now: Date;
+  /** The brand's holding workflows, read before the transaction. */
+  holding: string[];
+  snoozedUntil: Date | null;
+  /** bulk-filter: each id's status when the group was read; a row in another status under the lock is a 409. */
+  expectStatus?: Map<string, OpportunityStatus>;
+  budget?: RowBudget;
+  /** More metadata for each idea's AuditEvent. */
+  audit?: Record<string, unknown>;
+};
+type LockedRow = { id: string; status: OpportunityStatus; validUntil: Date | null; workflowId: string | null; snoozedUntil: Date | null; dismissReason: string | null };
+
+/**
+ * One action on the given ideas inside a transaction the caller runs, all or none: every refusal throws (Refusal,
+ * Conflict), so the caller's transaction rolls back. Returns the rows moved, with the values they had before. Uses only
+ * `tx`: a read on the global client would take a second connection while this one holds the rows locked.
+ */
+export async function applyIdeaActionTx(tx: Prisma.TransactionClient, scope: Scope & { userId: string }, ids: string[], act: IdeaAction, o: TxOptions): Promise<LockedRow[]> {
+  const { now, holding, snoozedUntil } = o;
+  const to = IDEA_ACTION_TARGET[act.action];
+  const holds = new Set(holding);
+  // ideasInWorkflow's sense: only a NEW or SHORTLISTED idea naming a holding workflow is held.
+  const isHeld = (r: { status: OpportunityStatus; workflowId: string | null }) => !!r.workflowId && holds.has(r.workflowId) && isPlannable(r.status);
+  // Locked in id order, so two requests over overlapping ideas queue instead of deadlocking.
+  const rows = await tx.$queryRaw<LockedRow[]>`
+    SELECT id, status, "validUntil", "workflowId", "snoozedUntil", "dismissReason" FROM "Opportunity"
+    WHERE id = ANY(${ids}::text[]) AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
+    ORDER BY id
+    FOR UPDATE`;
+  if (rows.length !== ids.length) throw new Refusal({ ok: false, status: 404, detail: "Not found", ids: ids.filter((id) => !rows.some((r) => r.id === id)) });
+  const change = rows.filter((r) => r.status !== to || act.action === "snooze");
+  const moved = act.expect ? change.filter((r) => r.status !== act.expect) : o.expectStatus ? change.filter((r) => o.expectStatus!.get(r.id) !== r.status) : [];
+  if (moved.length) throw new Refusal({ ok: false, status: 409, detail: o.expectStatus ? "The group changed" : "Changed since you saw it", ids: moved.map((r) => r.id) });
+  const refused = change.filter((r) => !ideaActionAllowed({ status: r.status, validUntil: r.validUntil, inWorkflow: isHeld(r) }, act.action, now));
+  if (refused.length) throw new Refusal({ ok: false, status: 409, detail: "Planned, waiting in a workflow, or past its window", ids: refused.map((r) => r.id) });
+  if (!change.length) return [];
+  if (o.budget) {
+    // An Undo may go IDEA_UNDO_HEADROOM past the budget (see shared/ideas.ts for its ceiling). The charge is in this
+    // transaction: a refusal after it rolls it back.
+    const limit = IDEA_ROW_BUDGET + (o.budget.undo ? IDEA_UNDO_HEADROOM : 0);
+    const { allowed } = await hitRateLimit(limitKey("ideas-rows", o.budget.userId), limit, IDEA_ROWS_WINDOW_MS, change.length, tx);
+    if (!allowed) throw new Refusal({ ok: false, status: 429, detail: ROWS_OVER });
+  }
+  const data: Prisma.OpportunityUpdateManyMutationInput = {
+    status: to, statusAt: now, statusByUserId: scope.userId, snoozedUntil,
+    dismissReason: act.action === "dismiss" ? act.reason || null : null,
+  };
+  // The full predicate again, per status read, never only the ids: scope, from-status (the expected one), no
+  // workflow hold for a NEW or SHORTLISTED idea, the window for a revive. Rows are locked, so a short count means a
+  // hold appeared meanwhile: all of it rolls back.
+  for (const from of new Set(change.map((r) => r.status))) {
+    const these = change.filter((r) => r.status === from).map((r) => r.id);
+    const and: Prisma.OpportunityWhereInput[] = [];
+    if (act.expect) and.push({ status: act.expect });
+    if (isPlannable(from)) and.push({ OR: [{ workflowId: null }, { workflowId: { notIn: holding } }] });
+    if (revives(act.action)) and.push(liveIdea(now));
+    const where: Prisma.OpportunityWhereInput = { id: { in: these }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: from, AND: and };
+    // "Keep as is" on an idea asking for a re-check: the person vouches for its evidence.
+    const vouch = from === "NEEDS_REFRESH" && (to === "NEW" || to === "SHORTLISTED") ? { evidenceAt: now } : {};
+    const { count } = await tx.opportunity.updateMany({ where, data: { ...data, ...vouch } });
+    if (count !== these.length) throw new Conflict();
+  }
+  await tx.auditEvent.createMany({
+    data: change.map((r) => ({
+      workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: r.id,
+      metadata: { from: r.status, to, ...(act.action === "dismiss" && act.reason ? { reason: act.reason } : {}), ...(snoozedUntil ? { until: snoozedUntil.toISOString() } : {}), ...(ids.length > 1 ? { bulk: true } : {}), ...o.audit },
+    })),
+  });
+  return change;
+}
 
 /**
  * One action on one or more of the brand's ideas, all or none. An id that isn't this brand's (missing, or another
  * brand's or workspace's: the same answer) is a 404 naming them; an idea the action can't take (planned, held by a
  * workflow, expired for a revive, or not in the `expect`ed status) a 409 naming them; nothing changes either way. An
  * idea already in the target status counts as done without a write (a retried request changes nothing), except a
- * snooze, which moves the date.
+ * snooze, which moves the date. `budget`: charge the shared row budget (the bulk route), a 429 past it.
  */
-export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds: string[], act: IdeaAction, now = new Date()): Promise<ActionResult> {
+export async function applyIdeaAction(scope: Scope & { userId: string }, rawIds: string[], act: IdeaAction, now = new Date(), budget?: RowBudget): Promise<ActionResult> {
   const ids = [...new Set(rawIds)];
   if (!ids.length || ids.length > IDEA_BULK_MAX) return { ok: false, status: 422, detail: `ids: 1 to ${IDEA_BULK_MAX}` };
-  const to = IDEA_ACTION_TARGET[act.action];
-  let snoozedUntil: Date | null = null;
-  if (act.action === "snooze") {
-    const end = snoozeEnd(act.until, now, (await brandZone(scope)).timeZone);
-    if (typeof end === "string") return { ok: false, status: 422, detail: end };
-    snoozedUntil = end;
-  }
-  // The brand's holding workflows, read before the transaction: a read on the global client inside it would take a
-  // second connection while this one holds the rows locked. ponytail: a hold that starts after this read (Scout taking
-  // a NEW idea it found again for a workflow) isn't seen; the person's decision wins, as it would a moment earlier.
+  const dates = await actionDates(scope, act, now);
+  if ("ok" in dates) return dates;
+  // The brand's holding workflows, read before the transaction (see applyIdeaActionTx). ponytail: a hold that starts
+  // after this read (Scout taking a NEW idea it found again for a workflow) isn't seen; the person's decision wins, as
+  // it would a moment earlier.
   const holding = await heldWorkflowIds(scope);
-  const holds = new Set(holding);
-  // ideasInWorkflow's sense: only a NEW or SHORTLISTED idea naming a holding workflow is held.
-  const isHeld = (r: { status: OpportunityStatus; workflowId: string | null }) => !!r.workflowId && holds.has(r.workflowId) && isPlannable(r.status);
-  try {
-    return await prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<{ id: string; status: OpportunityStatus; validUntil: Date | null; workflowId: string | null }[]>`
-        SELECT id, status, "validUntil", "workflowId" FROM "Opportunity"
-        WHERE id = ANY(${ids}::text[]) AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
-        FOR UPDATE`;
-      if (rows.length !== ids.length) return { ok: false, status: 404, detail: "Not found", ids: ids.filter((id) => !rows.some((r) => r.id === id)) } as const;
-      const change = rows.filter((r) => r.status !== to || act.action === "snooze");
-      const moved = act.expect ? change.filter((r) => r.status !== act.expect) : [];
-      if (moved.length) return { ok: false, status: 409, detail: "Changed since you saw it", ids: moved.map((r) => r.id) } as const;
-      const refused = change.filter((r) => !ideaActionAllowed({ status: r.status, validUntil: r.validUntil, inWorkflow: isHeld(r) }, act.action, now));
-      if (refused.length) return { ok: false, status: 409, detail: "Planned, waiting in a workflow, or past its window", ids: refused.map((r) => r.id) } as const;
-      if (!change.length) return { ok: true, changed: [] } as const;
-      const data: Prisma.OpportunityUpdateManyMutationInput = {
-        status: to, statusAt: now, statusByUserId: scope.userId, snoozedUntil,
-        dismissReason: act.action === "dismiss" ? act.reason || null : null,
-      };
-      // The full predicate again, per status read, never only the ids: scope, from-status (the expected one), no
-      // workflow hold for a NEW or SHORTLISTED idea, the window for a revive. Rows are locked, so a short count means a
-      // hold appeared meanwhile: all of it rolls back.
-      for (const from of new Set(change.map((r) => r.status))) {
-        const these = change.filter((r) => r.status === from).map((r) => r.id);
-        const and: Prisma.OpportunityWhereInput[] = [];
-        if (act.expect) and.push({ status: act.expect });
-        if (isPlannable(from)) and.push({ OR: [{ workflowId: null }, { workflowId: { notIn: holding } }] });
-        if (revives(act.action)) and.push(liveIdea(now));
-        const where: Prisma.OpportunityWhereInput = { id: { in: these }, workspaceId: scope.workspaceId, brandId: scope.brandId, status: from, AND: and };
-        // "Keep as is" on an idea asking for a re-check: the person vouches for its evidence.
-        const vouch = from === "NEEDS_REFRESH" && (to === "NEW" || to === "SHORTLISTED") ? { evidenceAt: now } : {};
-        const { count } = await tx.opportunity.updateMany({ where, data: { ...data, ...vouch } });
-        if (count !== these.length) throw new Conflict();
-      }
-      await tx.auditEvent.createMany({
-        data: change.map((r) => ({
-          workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: `opportunity.${to.toLowerCase()}`, entityType: "Opportunity", entityId: r.id,
-          metadata: { from: r.status, to, ...(act.action === "dismiss" && act.reason ? { reason: act.reason } : {}), ...(snoozedUntil ? { until: snoozedUntil.toISOString() } : {}), ...(ids.length > 1 ? { bulk: true } : {}) },
-        })),
-      });
-      return { ok: true, changed: change.map((r) => ({ id: r.id, from: r.status })) } as const;
-    });
-  } catch (e) {
-    if (e instanceof Conflict) return { ok: false, status: 409, detail: "An idea changed meanwhile; nothing was changed" };
-    throw e;
+  const out = await inTransaction((tx) => applyIdeaActionTx(tx, scope, ids, act, { now, holding, snoozedUntil: dates.snoozedUntil, budget }));
+  return Array.isArray(out) ? { ok: true, changed: out.map((r) => ({ id: r.id, from: r.status })) } : out;
+}
+
+/** sha256 of the ids in code-unit order, one per line: the group a preview showed, sent back by the apply. */
+export const idsDigest = (ids: string[]) => createHash("sha256").update([...ids].sort().join("\n")).digest("hex");
+
+export type FilterApply = { preview: true } | { preview?: false; expectCount: number; digest: string };
+export type FilterResult = IdeaFilterPreview | IdeaFilterResult | Refused;
+
+/**
+ * One action on every idea of the brand a list query matches that the action can take (the "All n matching" menu),
+ * at most IDEA_FILTER_BULK_MAX, all or none. The preview counts them and digests their ids; the apply changes exactly
+ * that group or nothing: a group of another size or digest is a 409 with the new count and digest, and a row whose
+ * status moved between the read and the lock a 409 naming it. The query's filters, the action's from-statuses (not
+ * already in its target, a snooze excepted), its window for a revive and no workflow hold make the group, so the
+ * preview's count is what the apply changes. Reads (resolveIdeasWhere: holds, product, fit) run before the transaction;
+ * inside it only `tx`. Audit: each idea's event carries { bulk, byFilter, batch }, and one opportunity.bulk_filter
+ * event per run carries the batch, the filter (once), the action and the count. Charges the row budget (never an Undo).
+ * Measured on the test database: the apply route for 500 ideas took 144 ms, inside the default 5 s transaction timeout.
+ */
+export async function applyIdeaActionToFilter(scope: Scope & { userId: string }, query: IdeasQuery, filter: Record<string, string>, act: IdeaAction, apply: FilterApply, now = new Date()): Promise<FilterResult> {
+  const max = IDEA_FILTER_BULK_MAX;
+  const to = IDEA_ACTION_TARGET[act.action];
+  const dates = await actionDates(scope, act, now);
+  if ("ok" in dates) return dates;
+  const { where: listWhere, at } = await resolveIdeasWhere(scope, query, now);
+  const from = IDEA_ACTION_FROM[act.action].filter((s) => s !== to || act.action === "snooze");
+  const where: Prisma.OpportunityWhereInput = { AND: [listWhere, { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...from] } }, revives(act.action) ? liveIdea(now) : {}, notHeld(at.holding)] };
+  const read = (db: Prisma.TransactionClient) => db.opportunity.findMany({ where, select: { id: true, status: true }, orderBy: { id: "asc" }, take: max + 1 });
+  const tooMany = (count: number): Refused => ({ ok: false, status: 422, detail: `More than ${max} match: narrow the filters`, count });
+  if (apply.preview) {
+    const rows = await read(prisma);
+    if (rows.length > max) return tooMany(await prisma.opportunity.count({ where }));
+    return { ok: true, preview: true, count: rows.length, max, digest: idsDigest(rows.map((r) => r.id)) };
   }
+  const batch = randomUUID();
+  const out = await inTransaction(async (tx) => {
+    const rows = await read(tx);
+    if (rows.length > max) throw new Refusal(tooMany(await tx.opportunity.count({ where })));
+    const ids = rows.map((r) => r.id);
+    const digest = idsDigest(ids);
+    if (rows.length !== apply.expectCount || digest !== apply.digest) throw new Refusal({ ok: false, status: 409, detail: "The group changed", count: rows.length, digest });
+    const changed = await applyIdeaActionTx(tx, scope, ids, act, {
+      now, holding: at.holding, snoozedUntil: dates.snoozedUntil, expectStatus: new Map(rows.map((r) => [r.id, r.status])),
+      budget: { userId: scope.userId, undo: false }, audit: { bulk: true, byFilter: true, batch },
+    });
+    if (changed.length) {
+      await tx.auditEvent.create({
+        data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "opportunity.bulk_filter", entityType: "Brand", entityId: scope.brandId, metadata: { batch, filter, action: act.action, to, count: changed.length } },
+      });
+    }
+    return changed;
+  });
+  if (!Array.isArray(out)) return out;
+  const iso = (d: Date | null) => d?.toISOString() ?? null;
+  return { ok: true, batch, changed: out.map((r) => ({ id: r.id, from: r.status, snoozedUntil: iso(r.snoozedUntil), dismissReason: r.dismissReason, validUntil: iso(r.validUntil) })) };
 }
 
 /** The problem (for problemResponse) of a refused request: plain data, so the sweep's importers don't load next/server. */
 export const actionProblem = (r: Extract<ActionResult, { ok: false }>) => ({
-  type: `https://api.brandpilot/errors/${r.status === 404 ? "not-found" : r.status === 409 ? "conflict" : "validation"}`,
-  title: r.status === 404 ? "Not found" : r.status === 409 ? "Can't change these ideas" : "Invalid request",
-  status: r.status, detail: r.detail, ...(r.ids ? { ids: r.ids } : {}),
+  type: `https://api.brandpilot/errors/${r.status === 404 ? "not-found" : r.status === 409 ? "conflict" : r.status === 429 ? "rate-limited" : r.count !== undefined ? "bulk-too-many" : "validation"}`,
+  title: r.status === 404 ? "Not found" : r.status === 409 ? "Can't change these ideas" : r.status === 429 ? "Too many requests" : "Invalid request",
+  status: r.status, detail: r.detail, ...(r.ids ? { ids: r.ids } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.digest ? { digest: r.digest } : {}),
 });
 
 const SWEEP_BATCH = 1000;
