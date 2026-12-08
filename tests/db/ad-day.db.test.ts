@@ -18,6 +18,7 @@ vi.mock("@/server/integrations/providers", async (orig) => ({ ...(await orig<obj
 vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "EAAB-secret") }));
 
 import type { DataSource, IntegrationConnection } from "@prisma/client";
+import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { brandAccess } from "@/server/auth/access";
 import { ensureSystemRoles } from "@/server/auth/permissions";
@@ -61,7 +62,7 @@ beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-ad-day" } })).id;
   for (const id of ["ad-a", "ad-b"]) await prisma.brand.create({ data: { id, workspaceId: ws, slug: id, displayName: id } });
   conn = await prisma.integrationConnection.create({
-    data: { workspaceId: ws, brandId: "ad-a", provider: "META_ADS", externalAccountId: "act_1", displayName: "Acct", scopes: ["ads_read"], encryptedCredentials: "x", credentialKeyVersion: 1, connectedByUserId: "u1" },
+    data: { workspaceId: ws, brandId: "ad-a", provider: "META_ADS", externalAccountId: "act_1", displayName: "Acct", scopes: ["ads_read"], encryptedCredentials: encryptCredentials({ accessToken: "EAAB-secret" }, 1), credentialKeyVersion: 1, connectedByUserId: "u1" },
   });
 });
 beforeEach(async () => {

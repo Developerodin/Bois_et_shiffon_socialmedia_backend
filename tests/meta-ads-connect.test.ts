@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   oAuthStateTransaction: { create: vi.fn(async () => ({})), findUnique: vi.fn(async () => null) },
-  integrationConnection: { findFirst: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
+  integrationConnection: { findFirst: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
   dataSource: { upsert: vi.fn(async () => ({ id: "ds1" })), updateMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async (): Promise<unknown[]> => []), findFirst: vi.fn(async (): Promise<unknown> => null) },
   job: { deleteMany: vi.fn(async () => ({ count: 0 })) },
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db)),

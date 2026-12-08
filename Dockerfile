@@ -21,7 +21,7 @@ RUN npm ci
 
 FROM deps AS build
 COPY . .
-RUN npm run build && npm run build:worker
+RUN npm run build && npm run build:worker && npm run build:key-check
 
 # runtime: the standalone output. The working directory is the app root, because the code finds assets/fonts and
 # server/email/assets through process.cwd() (the standalone trace copies both there).
@@ -40,6 +40,8 @@ CMD ["node", "server.js"]
 # Same node_modules as the API (prisma client, ffmpeg, ffprobe, sharp resolve upward from dist/), plus the bundle.
 FROM runtime AS worker
 COPY --from=build --chown=node:node /app/dist/worker.js dist/worker.js
+# One-off, by hand: docker compose run --rm worker node dist/credentials-key-check.js (scripts/credentials-key-check.ts).
+COPY --from=build --chown=node:node /app/dist/credentials-key-check.js dist/credentials-key-check.js
 CMD ["node", "dist/worker.js"]
 
 # One-off: applies pending migrations. Only the Prisma CLI (the version the lockfile pins) and prisma/.

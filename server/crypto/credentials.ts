@@ -8,11 +8,25 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
  */
 export const currentKeyVersion = () => Number(process.env.CREDENTIALS_KEY_VERSION ?? 1);
 
+/** This server has no usable key for an envelope's version: its setup, not the account's fault. */
+export class CredentialKeyMissing extends Error {
+  constructor(version: number) {
+    super(`Credential key v${version} missing or not 32 bytes (base64)`);
+    this.name = "CredentialKeyMissing";
+  }
+}
+
+const usable = (raw: string | undefined) => Buffer.from(raw ?? "", "base64").length === 32;
+
+/**
+ * The key for a version: CREDENTIALS_ENCRYPTION_KEY_<N> when set, else the unversioned one. A set but malformed _<N>
+ * is CredentialKeyMissing, never a silent fall back to the unversioned key: a typo in it is a setup error to fix, and
+ * that version then fails its key check (key-check.ts), so nothing read with it is marked.
+ */
 function key(version: number) {
   const raw = process.env[`CREDENTIALS_ENCRYPTION_KEY_${version}`] ?? process.env.CREDENTIALS_ENCRYPTION_KEY;
-  const buf = Buffer.from(raw ?? "", "base64");
-  if (buf.length !== 32) throw new Error(`Credential key v${version} missing or not 32 bytes (base64)`);
-  return buf;
+  if (!usable(raw)) throw new CredentialKeyMissing(version);
+  return Buffer.from(raw!, "base64");
 }
 
 /**
@@ -28,11 +42,28 @@ export function encryptCredentials(data: unknown, version = currentKeyVersion())
   return `v1:${version}:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${ct.toString("base64")}`;
 }
 
+/**
+ * A stored envelope that can't be read with the key this server holds for its version: malformed, damaged or tampered
+ * (or sealed with a different key under the same version number). Its message is fixed (never the envelope); `cause` is
+ * the underlying error. No key for the version is CredentialKeyMissing instead: the server's setup, not the account.
+ */
+export class UnreadableCredentials extends Error {
+  constructor(cause: unknown) {
+    super("Stored credentials can't be read", { cause });
+    this.name = "UnreadableCredentials";
+  }
+}
+
 export function decryptCredentials<T>(envelope: string): T {
   const [format, version, iv, tag, ct] = envelope.split(":");
-  if (format !== "v1" || !ct) throw new Error("Unknown credential envelope");
-  const decipher = createDecipheriv("aes-256-gcm", key(Number(version)), Buffer.from(iv, "base64"));
-  decipher.setAuthTag(Buffer.from(tag, "base64"));
-  const pt = Buffer.concat([decipher.update(Buffer.from(ct, "base64")), decipher.final()]);
-  return JSON.parse(pt.toString("utf8")) as T;
+  if (format !== "v1" || !ct) throw new UnreadableCredentials(new Error("Unknown credential envelope"));
+  const k = key(Number(version));
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", k, Buffer.from(iv, "base64"));
+    decipher.setAuthTag(Buffer.from(tag, "base64"));
+    const pt = Buffer.concat([decipher.update(Buffer.from(ct, "base64")), decipher.final()]);
+    return JSON.parse(pt.toString("utf8")) as T;
+  } catch (e) {
+    throw new UnreadableCredentials(e);
+  }
 }

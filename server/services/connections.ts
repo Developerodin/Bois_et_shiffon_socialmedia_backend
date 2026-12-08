@@ -20,16 +20,12 @@ export class ConnectionError extends Error {}
 /** The account's access is gone (expired, revoked on the platform): a person must reconnect it. */
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
 
-/** Mark an account as needing reconnect, with a reason people can read in Connections. */
-export async function markReconnect(connectionId: string, reason: string) {
-  await prisma.integrationConnection.updateMany({
-    where: { id: connectionId, status: "ACTIVE" },
-    data: { status: "ERROR", lastError: reason.slice(0, 300) },
-  });
-}
+/** Mark an account as needing reconnect (lives beside the credentials reader, which marks too: no import cycle). */
+export { markReconnect } from "@/server/services/stored-credentials";
 
 /**
  * A usable access token for this account, refreshed first when it expires within 3 days.
@@ -41,7 +37,7 @@ export async function markReconnect(connectionId: string, reason: string) {
  */
 export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean } = {}): Promise<string> {
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
-  const creds = decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials);
+  const creds = await storedCredentials<ConnectedAccount["credentials"]>(conn, conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
   // Google access tokens live an hour: refresh just before, not 3 days ahead (that would refresh on every call). A
   // YouTube token is only read to upload, which can take minutes: 30 minutes ahead, so an upload never outlives it.

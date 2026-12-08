@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/prisma";
 
 // Short-lived values shared across instances (challenges, in-flight markers, read caches).
 // Expired rows are ignored on read and deleted by the worker's pruneOldRows.
+// Exception: credentials:key-check:* rows are permanent (100-year expiry, server/crypto/key-check.ts); never clear them.
 
 const json = (value: unknown) => JSON.stringify(value ?? null);
 
