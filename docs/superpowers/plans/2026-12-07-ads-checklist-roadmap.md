@@ -904,6 +904,12 @@ From `backups/reviews-1207/owner-answers.md`, "Ads plan". The body above follows
 | 26 | A side panel reusing the Overview's peek. |
 | 27 | Yes: stop live reads after the first full sync. |
 
+
+**Build notes (2026-12-08):** the day grid, partial/unsynced states and Monday weeks are computed on the server
+(`adsDaysView` in `server/data/ads-read.ts`, Decimal sums), not in a `shared/ads-days.ts` helper; `shared/` carries
+only the types and `ADS_WEEKS_AFTER` / `AD_ID`. The Performance page's shared date filter caps custom ranges at 90
+days, so the weekly view is built and tested but not reachable from the page yet (owner question).
+
 ### Still open after the answers
 
 - **13 (figure):** the hourly limit for automatic review drafts. The correctness review proposed 20 an hour per

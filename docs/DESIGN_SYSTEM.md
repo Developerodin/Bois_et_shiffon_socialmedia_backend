@@ -125,6 +125,11 @@ The Overview's side peek for a post, document, agent or competitor. Not `Sheet`:
 - **Loading:** an agent not yet in the list, or documents not loaded, shows a `ListSkeleton` under the header; the agent view mounts only for a known agent. Before the title is known the agent title reads "Competitors agent" (key with hyphens as spaces), a post "Post", a document "Document". A role without `agents.read` sees "Your role doesn't include documents" / not-for-role text.
 - **Unsaved guard:** per editor (`useUnsavedGuard(dirty)` in `components/context/unsaved.ts`). Each dirty editor registers its own symbol and clears only its own on unmount, so two dirty editors (a post's caption and its release form) ask once. One shared `beforeunload` and capture-phase link listener is attached while any editor is dirty. `okToDiscard()` asks before closing, switching items or documents, and switching brand or workspace. `UnsavedGuardOff` turns the hook off inside a peek that is sliding out.
 
+- **On Performance (Ads tab):** the same component with `placement="page"` opens a campaign's days. Its key is
+  `?campaign=PLATFORM.account.campaign` (each part checked; a bad value is replaced away), so a link opens it and
+  Back closes it (pushState on the first open, replace after). An opened campaign is not written to Recent.
+  `usePeek(item, keyOf)` takes a key function for items that aren't Overview views.
+
 ### Reveal flash
 
 A button that points at a panel (`revealPanel` in `workspace.tsx`, `revealPlan` / `withPanel` in `panel-layout.tsx`) closes an open peek first (asking about unsaved work), then: panel shown, scrolls its header into view (`block: nearest`, smooth) and outlines the panel (`outline-2 outline-primary outline-offset-2`) for 1.2 s, one at a time; collapsed or absent, it is expanded or added first (saved), then scrolled to and flashed. Reduced motion: scroll jumps and there is no outline. Sidebar `?panel=` still inserts into the saved board.
@@ -185,6 +190,27 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
   unlimited workspaces), and `shootPriceBlocker` holds the press until the plan has been read.
 
 ---
+
+### Charts (built: `web/components/data/day-bars.tsx`, `day-pair.tsx`)
+
+`DayBars` is the pattern for a value per day: `--chart-1` columns at most 24 px wide with a 4 px rounded top and a
+2 px gap, solid 1 px gridlines in `--border`, axis text in `--muted-foreground`, a crosshair and readout on pointer
+and keyboard, and a table as the chart's table view. One y-axis per plot, never two scales on one.
+
+`DayPair` (Ads tab, campaign peek) stacks two plots on one day axis: spend columns on top, ROAS (a 2 px line, broken
+where a day has no ROAS) below, one shared crosshair and tooltip. The tooltip leads with the values (semibold),
+then the series with a short key. Focus the chart, then ←/→ move a day (the first press lands on the last day with
+data), Home/End jump, Esc clears; the readout is `aria-live`. Only the peak spend and the last ROAS are labelled.
+Spend ticks are whole currency, compact from 10,000; ROAS reads "2.40×" (ticks "2.5×"). A partial day (a platform
+not synced) is a 35 % column, keyed in the caption and named in the tooltip; an unsynced day has no mark, never a
+zero. Past 92 days the points are Monday weeks and the caption says so. Four canvases (360 / 520 / 720 / 960, by
+container width) keep the axis text near 12 px from a phone to the full tab.
+
+The Days table under it: synced days newest first, Day pinned on the left and the header sticky in its own scroll
+(max 28rem), numbers right-aligned and tabular, columns Spend, ROAS, CTR, CPC, CPM, then the rest. A partial day
+carries a "Partial" tag and the platform's name. The caption names the currency (and the year when all rows share
+it); a currency switch sits above when the brand spends in more than one. On a phone it scrolls sideways with Day
+pinned rather than squashing columns.
 
 ## 8. Imagery
 

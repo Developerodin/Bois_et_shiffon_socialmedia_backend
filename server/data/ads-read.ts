@@ -163,8 +163,9 @@ export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: str
  * accounts only, each platform clipped to its own syncedThrough (a stalled Google source never cuts Meta's days; a
  * platform not synced yet gives nothing). One query, one OR branch per platform (liveAdBranches). Ordered by day,
  * platform, currency. `campaign`: one campaign's rows only, ANDed with the live branches (so the clip still applies and
- * a disconnected account's campaign gives nothing). EXPLAIN on sma-testdb (2026-12-08): with the three ids it seeks the
- * unique (brandId, platform, accountId, campaignId, day) index; without them the (brandId, platform, day) one.
+ * a disconnected account's campaign gives nothing). EXPLAIN on sma-testdb (2026-12-08, seqscan off as the table is
+ * small): with the three ids each OR branch seeks the unique (brandId, platform, accountId, campaignId, day) index;
+ * without them, the (brandId, platform, accountId, day) one.
  */
 export async function adsDays(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<AdsDayRow[]> {
   const only = liveWhere(live);

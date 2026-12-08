@@ -3628,7 +3628,11 @@ Until EC2 is deployed:
     - F also matches non-Shopping/PMax Google campaigns BY LINKS (owner's choice, against the recommendation).
   - Note: counting only connected accounts changes today's totals and export for brands with a disconnected account.
 - [ ] A: list ongoing campaigns per platform.
-- [ ] B: daily spend and detailed analytics views.
+- [ ] B: daily spend and detailed analytics views. Built 2026-12-08 on `ads-days-view` (server + web), not merged:
+  spend + ROAS pair, Days table and CSV/Excel export, campaign peek via `?campaign=`, CTR/CPC/CPM, digest "through".
+  Totals, export and digest now count connected accounts only; a platform in its first sync shows nothing yet.
+  Merge server first (shared/ changed), then web; re-sync the mobile shared copy. Open: the page's 90-day date
+  filter keeps the weekly view (over 92 days) out of reach until the owner decides on the Ads range cap.
 - [ ] C: sync the Google Business Profile.
 - [ ] D: targeting and audience per campaign.
 - [ ] E: ROAS and attributed sales per day (needs the owner's privacy decision on order source and UTM).

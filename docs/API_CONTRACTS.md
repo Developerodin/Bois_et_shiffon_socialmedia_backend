@@ -473,3 +473,27 @@ Owner column, `content/owners`, decision and attempt `by`, `members` for non-man
 - Ads DTO fields added: `AdsSummaryDto.byPlatform` (`{ platform, totals, previous }[]`), `AdsCampaignDto.platform`,
   the export's last column `Platform` ("Meta Ads" / "Google Ads"; Google ids hyphenated), pacing per platform
   (`google_later` removed), the digest ads section's `google` block and `hasMeta: false`.
+
+## Ads days (branch `ads-days-view`, 2026-12-08; `ads.read`)
+
+Every ads read (summary, campaigns, export, days, digest) counts connected accounts only: `liveAds(scope)` (a source
+not switched off, per platform, clipped at its `syncedThrough`). A platform in its first sync gives nothing.
+
+- `GET /api/v1/workspaces/:w/brands/:b/ads/days?from&to[&platform&accountId&campaignId]` → `AdsDaysDto`
+  `{ currencies: AdsDaysCurrency[], synced: Partial<Record<AdBudgetPlatform, { from, through } | null>> }`.
+  Range at most 366 days (`ADS_MAX_DAYS`). The campaign filter needs all three ids (`platform` in
+  `AD_BUDGET_PLATFORMS`, ids matching `AD_ID`), else 400 (validation problem). `Cache-Control: private, no-store`.
+  - `AdsDaysCurrency` `{ currency, totals: AdsFigures, days: AdsGridDay[], weeks?: AdsGridWeek[] }`, the most spent
+    currency first; Meta and Google added within a currency. `weeks` (Monday weeks, `days` = days in range) only
+    when the range is over `ADS_WEEKS_AFTER` (92) days.
+  - `AdsGridDay` `{ day, state: "full" | "partial" | "unsynced", missing: AdBudgetPlatform[], figures: AdsFigures | null }`:
+    every day of the range; `partial` names the platforms not synced that day, `unsynced` has `figures: null`.
+  - `AdsFigures`: the summary's figures plus `impressions`, `clicks`, `ctr` (a ratio, 4 places), `cpc`, `cpm`
+    (strings, 2 places; null on a zero divisor).
+  - `synced[platform]`: the days that platform has, `null` while its first sync runs.
+- `GET …/ads/export?view=campaigns|days&format=csv|xlsx&from&to`: `view=days` gives one row per synced day and
+  currency: Day, Currency, Spend, Impressions, Clicks, CTR, CPC, CPM, Purchases, Purchase value, ROAS, Cost per
+  purchase, Note ("Partial: Google Ads not synced"). Any other `view` is a 400. In xlsx, money is `#,##0.00` with the
+  code in the Currency column, days are real dates, CTR a percent; the campaign-day export gets the same formats.
+- `AdsCampaignDto` gains `ctr` and `cpc`. The digest ads section gains `through?: { META?: day, GOOGLE?: day }` when
+  a platform is synced short of the week's end.
