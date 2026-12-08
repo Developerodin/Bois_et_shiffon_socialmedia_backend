@@ -104,6 +104,17 @@ export type IdeaSnoozePreset = (typeof IDEA_SNOOZE_PRESETS)[number];
 export const IDEA_SNOOZE_PRESET_DAYS: Record<IdeaSnoozePreset, number> = { tomorrow: 1, next_week: 7 };
 /** The most ideas one bulk request changes (all or none). */
 export const IDEA_BULK_MAX = 100;
+/** The most ideas one "All n matching" request (bulk on a filter) changes, all or none. */
+export const IDEA_FILTER_BULK_MAX = 500;
+/**
+ * Ideas a person may change by bulk in IDEA_ROWS_WINDOW_MS, across both bulk routes (one shared budget). An Undo (a
+ * bulk request carrying `expect`) may go IDEA_UNDO_HEADROOM past it, so a person who used the budget can still undo.
+ * ponytail: undoing a 500-idea Dismiss of snoozed ideas takes two steps an idea (restore, then snooze): 1,000 rows,
+ * past the headroom; that Undo stops partway and says to try again. Raise the headroom if that is seen in use.
+ */
+export const IDEA_ROW_BUDGET = 2000;
+export const IDEA_UNDO_HEADROOM = 500;
+export const IDEA_ROWS_WINDOW_MS = 10 * 60_000;
 /** A dismissal reason's most characters (one line: control and line-break characters become spaces). */
 export const IDEA_REASON_MAX = 300;
 
@@ -130,6 +141,10 @@ export function ideaPlannable(row: { status: IdeaStatus; validUntil: Date | stri
 
 /** The bulk route's answer: each idea it moved, with its status before (the web's Undo sends it back as `expect`). */
 export type IdeaBulkResult = { ok: true; changed: { id: string; from: IdeaStatus }[] };
+/** bulk-filter's preview: how many ideas the action would change, and a digest of their ids the apply sends back. */
+export type IdeaFilterPreview = { ok: true; preview: true; count: number; max: number; digest: string };
+/** bulk-filter's apply: as IdeaBulkResult, each row with the values Undo puts back (dates as ISO strings). */
+export type IdeaFilterResult = { ok: true; batch: string; changed: { id: string; from: IdeaStatus; snoozedUntil: string | null; dismissReason: string | null; validUntil: string | null }[] };
 
 /**
  * An idea row as GET opportunities returns it (JSON: dates as ISO strings). dismissReason and statusByUserId only for

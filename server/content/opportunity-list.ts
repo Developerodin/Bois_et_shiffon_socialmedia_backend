@@ -42,7 +42,7 @@ const notHeldNewSql = (holding: string[]) => Prisma.sql`(o.status <> 'NEW' OR o.
 export const expiredWhere = (now: Date): Prisma.OpportunityWhereInput => ({ status: { in: [...IDEA_EXPIRABLE] }, validUntil: { lte: now } });
 const expiredSql = (now: Date) => Prisma.sql`(o.status = ANY(${[...IDEA_EXPIRABLE]}::"OpportunityStatus"[]) AND o."validUntil" <= ${now})`;
 /** Not waiting in a running workflow (ideasInWorkflow's sense: NEW or SHORTLISTED naming a holding workflow), null-safe. */
-const notHeld = (holding: string[]): Prisma.OpportunityWhereInput => ({ OR: [{ status: { notIn: ["NEW", "SHORTLISTED"] } }, { workflowId: null }, { workflowId: { notIn: holding } }] });
+export const notHeld = (holding: string[]): Prisma.OpportunityWhereInput => ({ OR: [{ status: { notIn: ["NEW", "SHORTLISTED"] } }, { workflowId: null }, { workflowId: { notIn: holding } }] });
 const inSet = (set: readonly OpportunityStatus[]) => ({
   where: (): Prisma.OpportunityWhereInput => ({ status: { in: [...set] } }),
   sql: () => Prisma.sql`o.status = ANY(${[...set]}::"OpportunityStatus"[])`,
