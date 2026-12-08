@@ -138,17 +138,34 @@ export async function deleteRole(workspaceId: string, actorUserId: string, roleI
   await audit(workspaceId, actorUserId, "role.deleted", role.id, { name: role.name });
 }
 
-export async function listMembers(workspaceId: string) {
+const ROLE_RANK: Record<string, number> = { owner: 1, admin: 2 };
+
+/**
+ * The workspace's members, or one (`id`): primary owner first, then Owners, Admins and everyone else, by name (or
+ * email) within each, so every client gets the same order.
+ * Ceiling: unpaged, fine to ~500 members (the web filters the loaded list); past that, server ?q=&page= and pages.
+ */
+export async function listMembers(workspaceId: string, opts?: { id?: string }) {
   const [members, workspace] = await Promise.all([
     prisma.workspaceMember.findMany({
-      where: { workspaceId },
-      include: { user: true, roleRef: true },
-      orderBy: { createdAt: "asc" },
+      where: { workspaceId, ...(opts?.id && { id: opts.id }) },
+      select: {
+        id: true,
+        userId: true,
+        role: true,
+        createdAt: true,
+        lastActiveAt: true,
+        user: { select: { name: true, email: true, status: true } },
+        roleRef: { select: { id: true, name: true, slug: true } },
+      },
     }),
     prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { ownerUserId: true } }),
   ]);
-  const legacy = await prisma.role.findMany({ where: { workspaceId, isSystem: true } });
-  return members.map((m) => {
+  // Legacy rows (no roleId) take their system role from the old tier: read only when there is one.
+  const legacy = members.some((m) => !m.roleRef)
+    ? await prisma.role.findMany({ where: { workspaceId, isSystem: true }, select: { id: true, name: true, slug: true } })
+    : [];
+  const rows = members.map((m) => {
     const role = m.roleRef ?? legacy.find((r) => r.slug === LEGACY_ROLE_SLUG[m.role]);
     return {
       id: m.id,
@@ -159,13 +176,18 @@ export async function listMembers(workspaceId: string) {
       role: role ? { id: role.id, name: role.name, slug: role.slug } : null,
       isPrimaryOwner: m.userId === workspace.ownerUserId,
       joinedAt: m.createdAt.toISOString(),
+      lastActiveAt: m.lastActiveAt?.toISOString() ?? null,
     };
   });
+  const rank = (m: (typeof rows)[number]) => (m.isPrimaryOwner ? 0 : (ROLE_RANK[m.role?.slug ?? ""] ?? 3));
+  return rows.sort((a, b) => rank(a) - rank(b) || (a.name ?? a.email).localeCompare(b.name ?? b.email, "en", { sensitivity: "base" }));
 }
 
+/** Owners, counting legacy OWNER rows (no roleId) too. */
 async function ownerCount(workspaceId: string) {
-  const members = await listMembers(workspaceId);
-  return members.filter((m) => m.role?.slug === "owner").length;
+  return prisma.workspaceMember.count({
+    where: { workspaceId, OR: [{ roleRef: { isSystem: true, slug: "owner" } }, { roleId: null, role: "OWNER" }] },
+  });
 }
 
 async function assertNotPrimaryOwner(workspaceId: string, userId: string) {
@@ -178,6 +200,10 @@ async function assertNotPrimaryOwner(workspaceId: string, userId: string) {
 export async function changeMemberRole(workspaceId: string, actorUserId: string, memberId: string, roleId: string) {
   const member = await prisma.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
   if (!member) throw new AccountFlowError("Member not found", 404);
+  // No one changes their own role, owners included (owner's answer, Q4): another owner or admin does it.
+  if (member.userId === actorUserId) {
+    throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+  }
   await assertNotPrimaryOwner(workspaceId, member.userId);
   const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
   if (!role) throw new AccountFlowError("Pick a workspace role", 404);

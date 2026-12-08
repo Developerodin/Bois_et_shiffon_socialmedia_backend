@@ -21,7 +21,7 @@ beforeAll(async () => {
   process.env.SMTP_HOST = "";
   w = await settingsWorkspace("w-resend");
   admin = (await addMember(w.ws, w.roles, "admin@w-resend.test", "admin", "Ada Admin")).user.id;
-  viewer = (await addMember(w.ws, w.roles, "viewer@w-resend.test", "viewer")).user.id;
+  viewer = (await addMember(w.ws, w.roles, "viewer@w-resend.test", "member")).user.id;
 });
 
 const req = (ws = w.ws) => new Request(`http://localhost/api/v1/workspaces/${ws}/x`, { method: "POST", headers: { "X-Workspace-Id": ws } });
