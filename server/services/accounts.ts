@@ -16,6 +16,8 @@ export class AccountFlowError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 403 | 404 | 409 | 429,
+    /** `code`: a stable name the clients branch on (e.g. "member.selfRole"); `body`: extra problem fields. */
+    readonly extra?: { code?: string; body?: Record<string, unknown> },
   ) {
     super(message);
     this.name = "AccountFlowError";

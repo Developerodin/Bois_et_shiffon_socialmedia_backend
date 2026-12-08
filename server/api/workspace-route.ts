@@ -34,10 +34,13 @@ export function workspaceHandler<P extends { workspaceId: string }>(
 export function accountErrorResponse(error: unknown) {
   if (error instanceof AccountFlowError) {
     return problemResponse({
+      // Extra fields first, so they never overwrite the problem's own.
+      ...error.extra?.body,
       type: "https://api.brandpilot/errors/account",
       title: error.status === 429 ? "Too many requests" : "Request failed",
       status: error.status,
       detail: error.message,
+      code: error.extra?.code,
     });
   }
   return null;
