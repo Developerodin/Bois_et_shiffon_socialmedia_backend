@@ -106,6 +106,15 @@ export type YouTubeSettings = { title: string; privacy: YouTubePrivacy; madeForK
 export const youtubeTagsLength = (tags: readonly string[]) =>
   tags.reduce((n, t) => n + t.length + (/\s/.test(t) ? 2 : 0), 0) + Math.max(0, tags.length - 1);
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+/**
+ * The description YouTube receives (server/integrations/youtube.ts uploads it; the Post Preview shows it): #Shorts helps
+ * YouTube file a Short, so it is added at the end only when the post doesn't say it and it still fits 5000 bytes.
+ */
+export function youtubeDescription(description: string, short: boolean) {
+  if (!short || /#shorts\b/i.test(description)) return description;
+  const withTag = `${description}\n\n#Shorts`;
+  return utf8Bytes(withTag) <= YOUTUBE_LIMITS.descriptionBytesMax ? withTag : description;
+}
 /** Whether a video of this shape and length is a Short on YouTube. */
 export const youtubeShort = (v: { width: number; height: number; seconds: number }) =>
   v.width > 0 && v.height >= v.width && v.seconds > 0 && v.seconds <= YOUTUBE_LIMITS.shortSecondsMax;
