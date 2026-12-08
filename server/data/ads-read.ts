@@ -23,7 +23,7 @@ import { rateTable } from "./fx";
  * index; without it a read scans the whole table (Task 1a EXPLAIN).
  * ponytail: sums run per request over that index; at many campaigns × 366 days a per-day rollup would replace them.
  * Campaign names: AdCampaign.name (the last campaign read, ad-campaigns.ts) wins where a row exists; AdDay.campaignName
- * is the fallback for campaigns not read yet. adsCampaigns applies this today; the export, chat and alerts still read
+ * is the fallback for campaigns not read yet. adsCampaigns (the campaign table and the chat) applies this; the export and alerts still read
  * AdDay's name (to do).
  */
 type Scope = { workspaceId: string; brandId: string };

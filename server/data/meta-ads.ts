@@ -351,8 +351,10 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
 const CAMPAIGN_FIELDS = "id,name,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time";
 const CAMPAIGN_MAX_MS = 60_000;
 /**
- * Currencies whose Meta offset is 1 (budgets are in whole units); every other currency's offset is 100. From
- * Meta's Marketing API "Currencies" page (2026-12-08).
+ * Budgets come "at ad account currencies minimum denomination level, such as cents for USD" (Meta's Marketing API
+ * "Budgets" page, 2026-12-08). These are the currencies whose offset is 1 on the "Currencies" page; every other
+ * currency's is 100. That page states the offset for bids; that it holds for budgets too is inferred, not stated
+ * (check against Ads Manager on the first JPY/KRW/HUF… account).
  */
 const OFFSET_ONE = new Set(["CLP", "COP", "CRC", "HUF", "ISK", "IDR", "JPY", "KRW", "PYG", "TWD", "VND"]);
 
