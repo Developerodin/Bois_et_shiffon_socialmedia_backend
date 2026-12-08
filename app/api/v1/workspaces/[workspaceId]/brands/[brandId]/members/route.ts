@@ -25,7 +25,8 @@ export async function GET(request: Request, context: Ctx) {
       }),
       listProjectPeople(scope.workspaceId, scope.brandId),
     ]);
-    if (scope.perms.has("project.members.manage")) return Response.json({ ...people, roles });
+    // `me`: so the page can tell the caller's own grant (they can't change its role).
+    if (scope.perms.has("project.members.manage")) return Response.json({ ...people, roles, me: scope.userId });
     return Response.json({
       viaWorkspace: people.viaWorkspace.map((m) => ({ userId: m.userId, name: personName(m, { reveal: false }), role: m.role })),
       people: people.people.map((g) => ({ id: g.id, userId: g.userId, name: personName(g, { reveal: false }), role: { id: g.role.id, name: g.role.name } })),
