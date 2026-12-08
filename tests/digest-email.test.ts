@@ -43,6 +43,22 @@ describe("digest email: ads alerts", () => {
     expect(googleOnly).not.toContain("Meta Ads");
   });
 
+  it("shows the week before as 'was' where it is covered, and one line saying why where it isn't (owner 2026-12-08)", () => {
+    const google = [{ currency: "EUR", spend: "30.00", purchases: 2, purchaseValue: "90.00", roas: 3 }];
+    const text = digestText(body({ kind: "ads", key: "ads.read", data, google, was: { META: [{ currency: "EUR", spend: "100.00", purchases: 3, purchaseValue: "250.00", roas: 2.5 }], GOOGLE: null } }), "https://u");
+    expect(text).toContain("Meta Ads: 120.00 EUR spent, 4 purchases (was 100.00 EUR spent, 3 purchases)\nGoogle Ads: 30.00 EUR spent, 2 purchases\n  - no comparison: the week before is before the synced ad history");
+    const m = (clicks: number) => ({ clicks, impressions: 1000, ctr: 0.05, position: 3 });
+    const range = { from: "2026-11-14", to: "2026-11-20" };
+    expect(digestText(body({ kind: "seo", key: "analytics.read", data: { range, totals: m(50), previous: m(40), previousCovered: true } }), "https://u")).toContain("50 clicks, 1,000 impressions, CTR 5.0% (was 40 clicks, 1,000 impressions, CTR 5.0%)");
+    const uncovered = digestText(body({ kind: "seo", key: "analytics.read", data: { range, totals: m(50), previousCovered: false, dataFrom: "2026-11-01" } }), "https://u");
+    expect(uncovered).toContain("  - no comparison: Search Console data starts 2026-11-01");
+    expect(uncovered).not.toContain("(was");
+    // A digest stored before the coverage flag: no "was" (its week before may predate the data), no line.
+    const old = digestText(body({ kind: "seo", key: "analytics.read", data: { range, totals: m(50), previous: m(40) } }), "https://u");
+    expect(old).not.toContain("(was");
+    expect(old).not.toContain("no comparison");
+  });
+
   it("a platform whose sync stopped before the week: no data yet with its day, never 'no spend' (review D1)", () => {
     const text = digestText(body({ kind: "ads", key: "ads.read", data: null, google: [], through: { META: "2026-11-10" } }), "https://u");
     expect(text).toContain("Meta Ads: no data for this week yet (synced through 10 Nov)\nGoogle Ads: no spend");

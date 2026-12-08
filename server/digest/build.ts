@@ -95,7 +95,9 @@ async function seoSection(scope: Scope, weekAt: Date): Promise<DigestSection> {
   const range = { from: addDays(s.syncedThrough, -6), to: s.syncedThrough };
   const sum = await searchSummary(scope, range, { manage: false });
   // The week before only when stored history covers it (owner 2026-12-08): never a comparison against days before the data.
-  const data = sum.hasSite ? { range, totals: sum.totals, ...(sum.previousCovered ? { previous: sum.previous } : {}) } : null;
+  const data = sum.hasSite
+    ? { range, totals: sum.totals, previousCovered: sum.previousCovered, ...(sum.previousCovered ? { previous: sum.previous } : { dataFrom: sum.dataFrom }) }
+    : null;
   return { kind: "seo", key: "analytics.read", data, ...declines };
 }
 
@@ -152,12 +154,21 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
       ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? [])
       : null;
   const through = Object.fromEntries(synced.flatMap((p) => (live[p].syncedThrough! < week.to ? [[p, live[p].syncedThrough!]] : [])));
+  // The week before beside each block with figures: only when that platform's synced history covers it (owner
+  // 2026-12-08), else null so the digest says why.
+  const was = Object.fromEntries(
+    AD_BUDGET_PLATFORMS.flatMap((p) => {
+      const b = sum?.byPlatform.find((x) => x.platform === p);
+      return block(p) && b ? [[p, b.previousCovered ? digestAds(b.previous) : null]] : [];
+    }),
+  );
   return {
     kind: "ads",
     key: "ads.read",
     data: block("META"),
     ...(has.includes("GOOGLE") ? { google: block("GOOGLE"), ...(!has.includes("META") && { hasMeta: false as const }) } : {}),
     ...(Object.keys(through).length ? { through } : {}),
+    ...(Object.keys(was).length ? { was } : {}),
     ...extra,
   };
 }

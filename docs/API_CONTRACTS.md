@@ -502,4 +502,8 @@ not switched off, per platform, clipped at its `syncedThrough`). A platform in i
   history starts by the previous range's first day; first-sync platforms don't count) and the same per
   `byPlatform` entry. When false, the tabs hide the "was" figures and say why.
 - `AdsCampaignDto` gains `ctr` and `cpc`. The digest ads section gains `through?: { META?: day, GOOGLE?: day }` when
-  a platform is synced short of the week's end.
+  a platform is synced short of the week's end (with a null block: its sync stopped before the week, "no data yet").
+- Digest "was" (owner 2026-12-08): the ads section gains `was?: { META?: DigestAds[] | null, GOOGLE?: … }` (the week
+  before per platform with figures; null when its synced history doesn't cover that week), and the seo section's
+  `data` gains `previousCovered` and, when false, `dataFrom` (`previous` only when covered). Older stored digests
+  have neither, and show no "was".

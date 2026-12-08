@@ -124,7 +124,7 @@ describe("brandSections", () => {
       { kind: "GOOGLE_ADS", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
     ]);
     const row = (spend: string) => ({ currency: "EUR", spend, purchases: 2.5, purchaseValue: "10.00", roas: 1 });
-    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")] });
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")], was: { META: [], GOOGLE: [] } });
     expect(adsSummary).toHaveBeenCalledTimes(1);
     // Google connected but not synced yet: its block is No data yet; no Google account: no Google block at all.
     clearSectionMemo();
@@ -169,14 +169,27 @@ describe("brandSections", () => {
     expect(ads).toMatchObject({ data: null, google: [{ currency: "EUR", spend: "5.00" }], through: { META: "2026-11-10" } });
   });
 
+  it("ads: the week before per platform, only where that platform's synced history covers it (owner 2026-12-08)", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const t = (spend: string) => ({ currency: "EUR", spend, purchases: 1, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: false, byPlatform: [{ platform: "META", totals: [t("10.00")], previous: [t("8.00")], previousCovered: true }, { platform: "GOOGLE", totals: [t("5.00")], previous: [], previousCovered: false }] });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+    ]);
+    const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
+    expect(ads).toMatchObject({ was: { META: [{ currency: "EUR", spend: "8.00" }], GOOGLE: null } });
+  });
+
   it("seo: the week before only when stored history covers it (owner 2026-12-08)", async () => {
     const covered = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
     expect(covered).toMatchObject({ data: { previous: ZERO } });
     clearSectionMemo();
     vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-11-14", previousCovered: false });
     const seo = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
-    expect(seo).toMatchObject({ data: { totals: { impressions: 5 } } });
+    expect(seo).toMatchObject({ data: { totals: { impressions: 5 }, previousCovered: false, dataFrom: "2026-11-14" } });
     expect(seo).not.toHaveProperty("data.previous");
+    expect(covered).toMatchObject({ data: { previousCovered: true } });
   });
 
   it("a failing section drops only itself", async () => {

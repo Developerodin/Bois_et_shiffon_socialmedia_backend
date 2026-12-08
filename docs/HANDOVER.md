@@ -3637,8 +3637,10 @@ Until EC2 is deployed:
   (`previousCovered`; Ads tab, Search tab, URL history, both chat tools, the digest's stored Search week); Search
   Console keeps 90 days back, so its tab says "Search Console data from <day>".
   Review fix pass 2026-12-08: panel close keeps the picked range, digest "no data yet" for a platform synced only
-  before the week, cleaned names in the campaign-day export. Open (owner): the digest shows no "was" figures today,
-  so there is nothing visible to hide there yet.
+  before the week, cleaned names in the campaign-day export. The weekly digest now shows "was" (last week) figures for
+  Search and each ads platform, hidden with a one-line reason where stored history doesn't cover that week (owner);
+  digests stored before that show no "was". UI/UX review pass 2026-12-08 done (measured chart canvas, readout beside
+  the crosshair or a fixed phone line, weekly Days table, scroll cues, export labels "Export … to Excel/CSV").
   Merge server first (shared/ changed), then web; re-sync the mobile shared copy.
 - [ ] C: sync the Google Business Profile.
 - [ ] D: targeting and audience per campaign.
