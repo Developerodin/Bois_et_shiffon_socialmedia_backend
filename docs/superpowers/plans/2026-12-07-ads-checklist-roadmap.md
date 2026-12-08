@@ -260,6 +260,112 @@ not decided; open owner question 33 covers the G edit / discard row. No hard-cod
 - **Docs:** DESIGN_SYSTEM (chart section, campaign panel), API_CONTRACTS (`ads/days`), HANDOVER.
 - **Owner answers:** 9, 23, 24, 26. Nothing open.
 
+### B: detailed task list (2026-12-08, branch `ads-days-view`)
+
+Written from the code on main (server e25b389, web b14f85b). The list has **not** had its own four-lens review yet.
+Tasks 1–3 are server only. Tasks 4–8 are web. Questions B1–B6 below are open; Tasks 5–7 wait for them.
+
+**Corrections to the approach above, from the code:**
+- `adsCampaigns` and `adsDays` already accept `live`, but `adsSummary` / `totals` and `adsExportRows` do not.
+  - Add `live` to them as an optional last parameter.
+  - Without it they behave as today. The weekly digest (`server/digest/build.ts:156`) and the existing DB tests keep
+    the old rule.
+- The Peek already mounts outside the Overview: `placement="page"`, as `TaskPeek` on /tasks uses it. What needs
+  generalising is `usePeek`. Its `PeekItem.view` is the Overview's `View` union, and `peekKey(view)` derives the key
+  from it.
+  - The additive change: `usePeek<I extends { title; crumb; fullPageHref? }>(item, keyOf = (i) => peekKey(i.view))`.
+  - The campaign panel passes its own key.
+  - `View`, `peekKey` and the existing callers are untouched.
+- `shared/` exists in both repos. New DTOs go into both, the same text. Merge server first, then web.
+
+**Task 1 (server, TDD, DB tests on sma-testdb). One rule for the tab.**
+- `adsSummary(scope, range, opts)` gains `opts.live?: Partial<LiveAds>`. `totals()` then uses `liveAdBranches(live, true)`
+  like `adsDays` does: the platform IN, the OR branches, and an empty result when there is no branch.
+- `adsExportRows(scope, range, live?)` gets the same treatment.
+- The routes `ads/summary`, `ads/campaigns` and `ads/export` each do one `liveAds(scope)` read and pass it to every
+  reader, including `shopRevenueOverSpend`.
+- Write the rule in the `ads-read.ts` header.
+- Tests (seeded rows; the summary, campaigns, days and export readers must agree):
+  - a switched-off account's rows are left out;
+  - days past `syncedThrough` are clipped;
+  - a platform still in its first sync shows nothing;
+  - with no `live`, the old behaviour is unchanged.
+
+**Task 2 (server, TDD). Efficiency maths in one place.**
+- Move `foldAds` out of `server/chat/tools.ts` into `ads-read.ts` as `foldAdsDays(rows)`, exported next to `totalsOf`.
+- Add a pure `efficiencyOf(spend, impressions, clicks)`. It gives CTR, CPC and CPM (spend ÷ impressions × 1000, 2 places),
+  each null on a zero divisor.
+- The chat imports both. `tests/chat-ads-tools.test.ts` mocks the whole `ads-read` module, so its factory passes the
+  real `foldAdsDays` and `efficiencyOf` through (`vi.importActual`).
+- Unit tests:
+  - zero divisors;
+  - rounding;
+  - currencies kept apart;
+  - the chat's output is unchanged.
+
+**Task 3 (server). `GET ads/days?from&to[&platform&accountId&campaignId]`.**
+- Permission `ads.read`, `ADS_MAX_DAYS`, `Cache-Control: private, no-store`.
+- The campaign filter takes all three ids or none (400 otherwise). It is ANDed with the live branches, so a
+  disconnected account's campaign returns `[]`. `platform` must be shown (`shownAdPlatforms`).
+- `adsDays` gains an optional `campaign?: { platform; accountId; campaignId }`, which keeps the unique-index prefix.
+- Response `AdsDaysDto`: `{ days: AdsDayDto[] }`, with one row per day and currency, platforms added, and only days that
+  have rows. Each row carries:
+  - `day`, `currency`;
+  - `spend`, `impressions`, `clicks`, `purchases`, `purchaseValue`;
+  - `roas`, `costPerPurchase`, `ctr`, `cpc`, `cpm`.
+- The DTO goes in `shared/data-sources.ts` in both repos.
+- The web shows missing days inside the synced range as 0, and leaves days after the newest synced day empty. For that
+  the response also carries `syncedThrough`: the latest per-platform `syncedThrough` among the live platforms.
+- Route tests:
+  - 403 without `ads.read`;
+  - a bad range;
+  - a partial campaign filter;
+  - another brand's campaign returns `[]`;
+  - a disconnected account returns `[]`.
+- Docs: API_CONTRACTS.
+
+**Task 4 (web). `usePeek` generalised additively** (see above). The existing peek tests stay green.
+
+**Task 5 (web). `AdsChart` in plain SVG** (`components/data/ads-chart.tsx`, the first chart; the DESIGN_SYSTEM
+chart section). Its shape depends on B1 and B2.
+- One currency at a time. A currency switch (SegmentedRadios) appears when there are several, client side.
+- Every bar has a hover and focus tooltip, recessive axes and tabular figures. The Days table is the chart's table view.
+- Days with no spend: the bar sits at zero and the ROAS line has a gap.
+
+**Task 6 (web). A "Days" table under the chart** on the Ads tab, newest day first. Its columns and export depend on B3
+and B4.
+
+**Task 7 (web). The campaign panel.**
+- A campaign row is a button that opens `Peek placement="page"`. The crumb reads "Ads › Campaign", the title is the
+  campaign name and the platform is shown.
+- The panel shows the campaign's totals for the range, the same chart and its Days table.
+- Days load on open only (`ads/days` with the three ids) and are dropped on close. The tab's focus and sync reloads
+  don't refetch the panel.
+- Opening it from a URL param or from local state depends on B5.
+
+**Task 8.** Screenshots (1440, 1024, 390), with Meta and Google seeded, plus a disconnected account. Then the docs:
+- DESIGN_SYSTEM: the chart section, and the Peek on Performance;
+- HANDOVER: the totals and export change for brands with a disconnected account, and a platform in its first sync
+  showing nothing.
+
+**Open questions (recommended answer in brackets):**
+- **B1. One chart with two y-axes, or two?** Spend bars plus a ROAS line on one chart needs two y-scales (money and a
+  ratio). The dataviz rules forbid that: it is the most common chart mistake, because the crossing point means nothing.
+  [Two small charts stacked on the same day axis: spend bars on top, a ROAS line below. Same width and same days, with
+  one shared hover. It is still "spend + ROAS" and still plain SVG.]
+- **B2. Long ranges.** 366 daily bars are about 3 px wide at 1440 and under 1 px on a phone. [Daily bars up to 92
+  days. Beyond that, weekly bars (weeks start on Monday, labelled by that day, partial ends marked, as the chat does).
+  The Days table stays daily.]
+- **B3. Where the efficiency figures show.** CTR, CPC and CPM are new on screen; cost per purchase is already shown.
+  [In the Days table and in the panel's totals. The campaign table gains CTR and CPC (it already has clicks). The tab's
+  top totals stay as they are, so the stat row doesn't grow from 5 to 8.]
+- **B4. Days table export.** [No new export. The existing Excel export already has every campaign day; the table says
+  so in one line.]
+- **B5. Panel link.** Should the open campaign be in the URL (`?campaign=`: shareable, the browser's Back closes it), or
+  local only? [Local only for now: simpler, and campaign ids would sit in URLs and history. Revisit with A and D.]
+- **B6. The weekly digest.** It has its own "synced sources" rule, and the owner's answer 23 names the tab only. [The
+  digest stays as it is in B, and the handover says so.]
+
 ## C. Sync the Google Business Profile daily
 
 - **Now:**
