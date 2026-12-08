@@ -266,7 +266,7 @@ export const MAX_EDIT_PRODUCTS = 10;
  * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
  * Short flag stays what the video made it (youtube/posts.ts), and the video itself isn't in the editor at all.
  */
-function mergeYouTube(previous: unknown, sent: Partial<YouTubeSettings> | undefined): YouTubeSettings {
+export function mergeYouTube(previous: unknown, sent: Partial<YouTubeSettings> | undefined): YouTubeSettings {
   const prev = (previous ?? {}) as Partial<YouTubeSettings>;
   return {
     title: (sent?.title ?? prev.title ?? "").trim(),

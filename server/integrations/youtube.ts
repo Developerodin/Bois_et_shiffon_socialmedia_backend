@@ -1,7 +1,7 @@
 import { ProviderError } from "@/server/integrations/providers";
 import { PublishRefused, type Published } from "@/server/integrations/publishers"; // used only inside calls: the import cycle is safe
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { YOUTUBE_LIMITS, type YouTubePrivacy } from "@/shared";
+import { youtubeDescription, type YouTubePrivacy } from "@/shared";
 
 /**
  * Uploads a video to YouTube (Data API v3 videos.insert, resumable protocol), read from our storage a chunk at a time.
@@ -87,12 +87,8 @@ function sessionUrl(location: string | null): string {
   return u.href;
 }
 
-/** #Shorts helps YouTube file it; added at the end only when the post doesn't say it and it still fits 5000 bytes. */
-function describe(u: YouTubeUpload) {
-  if (!u.short || /#shorts\b/i.test(u.description)) return u.description;
-  const withTag = `${u.description}\n\n#Shorts`;
-  return new TextEncoder().encode(withTag).length <= YOUTUBE_LIMITS.descriptionBytesMax ? withTag : u.description;
-}
+/** The description as uploaded: #Shorts added to a Short (shared youtubeDescription, which the Post Preview shows). */
+const describe = (u: YouTubeUpload) => youtubeDescription(u.description, u.short);
 
 /** The next byte YouTube wants, from a 308's Range header ("bytes=0-1234"); none kept yet = 0. */
 const nextOffset = (res: Response) => {

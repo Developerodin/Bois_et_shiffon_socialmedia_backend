@@ -3,8 +3,8 @@ import { resolveBrandZone } from "@/server/brand-zone";
 import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
-import { currentApproval, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
-import { CHANNEL_SPEC, pinTitleOf, platformFields, publishContent, type PublishBody, type SpecChannel } from "@/shared";
+import { currentApproval, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
+import { CHANNEL_SPEC, pinTitleOf, platformFields, publishContent, type PublishBody, type SpecChannel, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
 const VERSIONS = 50;
@@ -144,6 +144,10 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   // presenter, language) stay; an emptied link field takes the link off.
   const body: Body = { ...((saved?.body as Body | undefined) ?? {}), ...edits };
   if (edits.pinLink !== undefined && !edits.pinLink) delete body.pinLink;
+  // A YouTube post's settings merge as saving merges them (title, privacy, kids, tags as sent; the Short flag stays the
+  // video's); other channels keep whatever the saved body had.
+  if (item.channel === "YOUTUBE_VIDEO") body.youtube = mergeYouTube(saved?.body ? (saved.body as Body).youtube : undefined, edits.youtube as Partial<YouTubeSettings> | undefined);
+  else if (edits.youtube !== undefined) body.youtube = (saved?.body as Body | undefined)?.youtube;
   const view = await rendered(scope, item, body, profile?.websiteUrl);
   const spec = CHANNEL_SPEC[item.channel as SpecChannel];
   const req = publishRequirements(item.channel);

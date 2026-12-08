@@ -7,7 +7,7 @@
  * Creative notes (CHANNEL_SPEC notPosted: the hook, slide notes, a reel's script) are never part of it.
  */
 import { CHANNEL_SPEC, type SpecChannel } from "./channel-spec";
-import { cleanPinLink } from "./content-limits";
+import { cleanPinLink, youtubeDescription } from "./content-limits";
 import { postText, type PostTextBody } from "./post-text";
 import { safeHttpUrl } from "./website";
 
@@ -31,12 +31,14 @@ export function pinDestination(pinLink: unknown, websiteUrl: string | null | und
   return (typeof pinLink === "string" ? cleanPinLink(pinLink) : null) ?? safeHttpUrl(websiteUrl)?.href ?? null;
 }
 
-export type PublishBody = PostTextBody & { hook?: string; pinTitle?: string; altText?: string; pinLink?: string; photoKeys?: unknown; videoKey?: unknown };
+export type PublishBody = PostTextBody & { hook?: string; pinTitle?: string; altText?: string; pinLink?: string; photoKeys?: unknown; videoKey?: unknown; youtube?: unknown };
 
 /**
  * The content fields of the publisher's payload, for every channel alike (each publisher reads the ones it sends):
  * `text` the posted text (postText), `title` a Pin's title, `altText`, `link` a Pin's destination, `mediaKeys` the
- * pictures in order (approvedMedia), `videoKey` a reel's or YouTube post's video. Stories post their frames instead.
+ * pictures in order (approvedMedia), `videoKey` a reel's or YouTube post's video, `youtube` a YouTube post's title and
+ * Short flag (body.youtube, as publishing.ts youtubePayload uploads them; null elsewhere or before it has settings).
+ * Stories post their frames instead.
  */
 export type PublishContent = {
   channel: SpecChannel;
@@ -46,6 +48,7 @@ export type PublishContent = {
   link: string | null;
   mediaKeys: string[];
   videoKey: string | null;
+  youtube: { title: string; short: boolean } | null;
 };
 
 export function publishContent(input: { channel: SpecChannel; body: PublishBody; itemTitle: string; websiteUrl: string | null | undefined }): PublishContent {
@@ -59,7 +62,14 @@ export function publishContent(input: { channel: SpecChannel; body: PublishBody;
     link: pinDestination(body.pinLink, input.websiteUrl),
     mediaKeys: approvedMedia(channel, body),
     videoKey: video,
+    youtube: channel === "YOUTUBE_VIDEO" ? youtubeOf(body.youtube) : null,
   };
+}
+
+function youtubeOf(raw: unknown): PublishContent["youtube"] {
+  const y = raw as { title?: unknown; short?: unknown } | null | undefined;
+  if (!y || typeof y !== "object") return null;
+  return { title: typeof y.title === "string" ? y.title : "", short: y.short === true };
 }
 
 /**
@@ -68,12 +78,19 @@ export function publishContent(input: { channel: SpecChannel; body: PublishBody;
  *   for reels and stories), pictures in order, or the reel's video.
  * - Facebook: the text as the photo's `caption` or the feed `message`, at most one picture, never a link.
  * - Pinterest: `title`, `description` and `altText` cut to CHANNEL_SPEC's caps, the `link` when there is one, one picture.
- * Threads, LinkedIn, X and YouTube: `text` only for now (their previews come in a later branch).
+ * - Threads: the `text` whole (the publisher doesn't cut it; scheduling refuses it over 500), at most one picture with
+ *   its `altText`.
+ * - LinkedIn and X: posted by hand (no provider), so nothing is cut: the `text` whole and at most one picture.
+ * - YouTube: the `title` and the `description` (the posted text) whole, as uploadVideo sends them (youtubeProblem
+ *   refuses them over YouTube's limits), the `videoKey`, and whether it is a `short` (vertical, from the video).
  */
 export type PlatformFields =
   | { platform: "instagram"; format: "feed" | "carousel" | "reel" | "story"; caption: string | null; altText: string | null; pictures: string[]; videoKey: string | null }
   | { platform: "facebook"; field: "caption" | "message"; text: string; picture: string | null }
   | { platform: "pinterest"; title: string; description: string; altText: string; link: string | null; picture: string | null }
+  | { platform: "threads"; text: string; picture: string | null; altText: string | null }
+  | { platform: "linkedin" | "x"; text: string; picture: string | null }
+  | { platform: "youtube"; title: string; description: string; videoKey: string | null; short: boolean }
   | { platform: "other"; text: string };
 
 const IG_FORMAT = { INSTAGRAM_POST: "feed", INSTAGRAM_CAROUSEL: "carousel", INSTAGRAM_REEL: "reel", INSTAGRAM_STORY: "story" } as const;
@@ -106,6 +123,17 @@ export function platformFields(c: PublishContent): PlatformFields {
       picture: c.mediaKeys[0] ?? null,
     };
   }
+  if (c.channel === "THREADS_POST") {
+    const picture = c.mediaKeys[0] ?? null;
+    return { platform: "threads", text: c.text, picture, altText: picture ? c.altText : null };
+  }
+  if (c.channel === "YOUTUBE_VIDEO") {
+    const short = c.youtube?.short ?? false;
+    return { platform: "youtube", title: c.youtube?.title ?? "", description: youtubeDescription(c.text, short), videoKey: c.videoKey, short };
+  }
+  if (c.channel === "LINKEDIN_POST") return { platform: "linkedin", text: c.text, picture: c.mediaKeys[0] ?? null };
+  if (c.channel === "X_POST") return { platform: "x", text: c.text, picture: c.mediaKeys[0] ?? null };
+  // A channel without its own fields yet (a new one): its posted text only, never another platform's shape.
   return { platform: "other", text: c.text };
 }
 

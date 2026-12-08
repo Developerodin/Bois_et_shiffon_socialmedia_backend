@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CAPTION_STORAGE_MAX } from "@/shared";
+import { CAPTION_STORAGE_MAX, YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { previewState, unsavedPreview } from "@/server/services/post-preview";
@@ -14,6 +14,8 @@ const Unsaved = z.object({
   body: z.object({
     hook: text(500), caption: z.string().max(CAPTION_STORAGE_MAX).default(""), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000),
     pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(), videoKey: z.string().min(1).max(300).optional(),
+    // A YouTube post's settings, as the edit action takes them (merged over the saved ones as saving merges them).
+    youtube: z.object({ title: z.string().max(300).optional(), privacy: z.enum(YOUTUBE_PRIVACY).optional(), madeForKids: z.boolean().optional(), tags: z.array(z.string().max(100)).max(50).optional() }).optional(),
   }),
 });
 

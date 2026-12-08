@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanPinLink, CHANNEL_SPEC, payloadText, platformFields, postText, publishContent, safeHttpUrl, type PublishBody, type SpecChannel } from "@/shared";
+import { cleanPinLink, CHANNEL_SPEC, payloadText, platformFields, postText, publishContent, safeHttpUrl, youtubeDescription, type PublishBody, type SpecChannel } from "@/shared";
 import { PUBLISHERS, type PostPayload } from "@/server/integrations/publishers";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -160,5 +160,65 @@ describe("the preview's platform fields are what the real publishers send", () =
     const calls = capture();
     await PUBLISHERS.THREADS!(payload("THREADS_POST", body), acct);
     expect(calls[0].params).toMatchObject({ media_type: "IMAGE", image_url: "https://signed/w/b/1.jpg", alt_text: "An oak table", text: (fields("THREADS_POST", body) as { text: string }).text });
+  });
+
+  it("Threads fields: the text whole, the one picture and its alt text", async () => {
+    const body = { ...BODIES.plain, caption: LONG, photoKeys: ["w/b/1.jpg", "w/b/2.jpg"] };
+    const calls = capture();
+    await PUBLISHERS.THREADS!(payload("THREADS_POST", body), acct);
+    const f = fields("THREADS_POST", body);
+    if (f.platform !== "threads") throw new Error();
+    expect(f.text.length).toBeGreaterThan(CHANNEL_SPEC.THREADS_POST.text.max!);
+    expect(calls[0].params).toMatchObject({ image_url: `https://signed/${f.picture}`, alt_text: f.altText, text: f.text });
+    expect(f.picture).toBe("w/b/1.jpg");
+  });
+
+  it("Threads without a picture: a text post, no alt text", async () => {
+    const body = { ...BODIES.plain, photoKeys: [] };
+    const calls = capture();
+    await PUBLISHERS.THREADS!(payload("THREADS_POST", body), acct);
+    expect(fields("THREADS_POST", body)).toMatchObject({ platform: "threads", picture: null, altText: null });
+    expect(calls[0].params).toMatchObject({ media_type: "TEXT" });
+    expect("image_url" in calls[0].params).toBe(false);
+  });
+
+  it("LinkedIn and X are posted by hand: the text whole (never cut) and the first picture", () => {
+    for (const [channel, platform] of [["LINKEDIN_POST", "linkedin"], ["X_POST", "x"]] as const) {
+      expect(CHANNEL_SPEC[channel].provider).toBeNull();
+      const body = { ...BODIES.plain, caption: LONG.repeat(10) };
+      expect(fields(channel, body)).toEqual({ platform, text: postText(body), picture: "w/b/1.jpg" });
+      expect(fields(channel, { ...body, photoKeys: [] })).toMatchObject({ picture: null });
+    }
+  });
+
+  it("YouTube: the title and Short flag from its settings, the posted text as the description, the video", () => {
+    const body = { ...BODIES.aiReel, hook: "HOOK-NOTE", youtube: { title: "Oak, oiled by hand", privacy: "public", madeForKids: false, short: true, tags: ["oak"] } };
+    // The description is the posted text (publishing.ts youtubePayload), AI line included, with #Shorts added as
+    // uploadVideo adds it to a Short.
+    expect(fields("YOUTUBE_VIDEO", body)).toEqual({ platform: "youtube", title: "Oak, oiled by hand", description: youtubeDescription(postText(body), true), videoKey: "w/b/clip.mp4", short: true });
+    expect(youtubeDescription(postText(body), true)).toBe(`${postText(body)}\n\n#Shorts`);
+    expect(postText(body)).toContain("Créé avec l'IA.");
+    const long = { ...body, youtube: { ...body.youtube, short: false } };
+    expect(fields("YOUTUBE_VIDEO", long)).toMatchObject({ description: postText(long), short: false });
+  });
+
+  it("YouTube's #Shorts: only on a Short, never twice, never past 5000 bytes", () => {
+    expect(youtubeDescription("Oak.", false)).toBe("Oak.");
+    expect(youtubeDescription("Oak. #shorts", true)).toBe("Oak. #shorts");
+    const full = "é".repeat(2497);
+    expect(youtubeDescription(full, true)).toBe(full);
+    expect(youtubeDescription("é".repeat(2490), true)).toMatch(/#Shorts$/);
+  });
+
+  it("a channel without fields of its own gets its posted text only, never another platform's shape", () => {
+    const c = { ...publishContent({ channel: "X_POST", body: BODIES.plain, itemTitle: "t", websiteUrl: null }), channel: "TIKTOK_POST" as SpecChannel };
+    expect(platformFields(c)).toEqual({ platform: "other", text: postText(BODIES.plain) });
+  });
+
+  it("YouTube before it has settings: no title, not a Short; other channels carry no YouTube settings", () => {
+    expect(fields("YOUTUBE_VIDEO", BODIES.aiReel)).toMatchObject({ platform: "youtube", title: "", short: false });
+    expect(fields("YOUTUBE_VIDEO", { ...BODIES.aiReel, youtube: { title: 7, short: "yes" } })).toMatchObject({ title: "", short: false });
+    const c = publishContent({ channel: "INSTAGRAM_REEL", body: { ...BODIES.aiReel, youtube: { title: "x", short: true } }, itemTitle: "t", websiteUrl: null });
+    expect(c.youtube).toBeNull();
   });
 });
