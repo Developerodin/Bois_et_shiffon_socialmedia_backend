@@ -74,7 +74,7 @@ export type IdeaAction = z.infer<typeof IdeaAction>;
 export type IdeaActionsMatchShared = Assert<Same<IdeaAction["action"], IdeaActionKey>>;
 
 /** changed: each idea this request moved, with the status it had before (the web's Undo restores it); none on a retry. */
-export type ActionResult = IdeaBulkResult | { ok: false; status: 404 | 409 | 422 | 429; detail: string; ids?: string[]; count?: number; digest?: string };
+export type ActionResult = IdeaBulkResult | { ok: false; status: 404 | 409 | 422 | 429 | 503; detail: string; ids?: string[]; count?: number; digest?: string };
 type Refused = Extract<ActionResult, { ok: false }>;
 
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
@@ -110,7 +110,7 @@ class Refusal extends Error {
 
 /** The shared row budget (IDEA_ROW_BUDGET, both bulk routes): charged inside the write's transaction, so a refused request isn't charged. */
 export type RowBudget = { userId: string; undo: boolean };
-const ROWS_OVER = "Row limit: at most 2,000 ideas changed in bulk every 10 minutes; try again later";
+const ROWS_OVER = `Row limit: at most ${IDEA_ROW_BUDGET.toLocaleString("en")} ideas changed in bulk every ${IDEA_ROWS_WINDOW_MS / 60_000} minutes; try again later`;
 
 /** The snooze's end for an action, or the 422. */
 async function actionDates(scope: Scope, act: IdeaAction, now: Date): Promise<{ snoozedUntil: Date | null } | Refused> {
@@ -135,6 +135,8 @@ async function inTransaction<T>(run: (tx: Prisma.TransactionClient) => Promise<T
   } catch (e) {
     if (e instanceof Refusal) return e.result;
     if (e instanceof Conflict || isLockConflict(e)) return { ok: false, status: 409, detail: "An idea changed meanwhile; nothing was changed" };
+    // The transaction ran past its timeout waiting for a lock (P2028), or no connection was free in time (P2024).
+    if (e instanceof Prisma.PrismaClientKnownRequestError && (e.code === "P2028" || e.code === "P2024")) return { ok: false, status: 503, detail: "Busy: nothing was changed; try again" };
     throw e;
   }
 }
@@ -288,8 +290,8 @@ export async function applyIdeaActionToFilter(scope: Scope & { userId: string },
 
 /** The problem (for problemResponse) of a refused request: plain data, so the sweep's importers don't load next/server. */
 export const actionProblem = (r: Extract<ActionResult, { ok: false }>) => ({
-  type: `https://api.brandpilot/errors/${r.status === 404 ? "not-found" : r.status === 409 ? "conflict" : r.status === 429 ? "rate-limited" : r.count !== undefined ? "bulk-too-many" : "validation"}`,
-  title: r.status === 404 ? "Not found" : r.status === 409 ? "Can't change these ideas" : r.status === 429 ? "Too many requests" : "Invalid request",
+  type: `https://api.brandpilot/errors/${r.status === 404 ? "not-found" : r.status === 409 ? "conflict" : r.status === 429 ? "rate-limited" : r.status === 503 ? "busy" : r.count !== undefined ? "bulk-too-many" : "validation"}`,
+  title: r.status === 404 ? "Not found" : r.status === 409 ? "Can't change these ideas" : r.status === 429 ? "Too many requests" : r.status === 503 ? "Busy" : "Invalid request",
   status: r.status, detail: r.detail, ...(r.ids ? { ids: r.ids } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.digest ? { digest: r.digest } : {}),
 });
 

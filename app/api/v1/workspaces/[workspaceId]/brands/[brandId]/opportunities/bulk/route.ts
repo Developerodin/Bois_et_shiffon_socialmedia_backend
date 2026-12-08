@@ -24,6 +24,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const body = Body.safeParse(await request.json().catch(() => null));
     if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 422, detail: `ids: 1 to ${IDEA_BULK_MAX}; action: shortlist, restore, archive, dismiss (reason?) or snooze (until); expect?: a status` });
     const { ids, ...act } = body.data;
+    // The headroom goes to any request carrying expect, which is how Undo sends its steps; a client could add expect to
+    // an ordinary request for 500 more rows. Accepted: a soft limit, and expect still has to match each idea's status.
     const result = await applyIdeaAction(scope, ids, act as IdeaAction, new Date(), { userId: scope.userId, undo: !!act.expect });
     return result.ok ? Response.json(result) : problemResponse(actionProblem(result));
   } catch (error) {

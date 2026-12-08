@@ -207,7 +207,7 @@ describe("bulk on a filter", () => {
     await hitRateLimit(key, IDEA_ROW_BUDGET, IDEA_ROWS_WINDOW_MS, IDEA_ROW_BUDGET - 2);
     const over = await run(b, { status: "review" }, { action: "archive" });
     expect(over.apply.status).toBe(429);
-    expect(over.apply.body.detail).toMatch(/^Row limit/);
+    expect(over.apply.body.detail).toBe("Row limit: at most 2,000 ideas changed in bulk every 10 minutes; try again later");
     expect(await statuses(ids)).toEqual(["NEW", "NEW", "NEW"]);
     // The bulk route shares it; its refusal wasn't charged either: 2 still fit.
     const two = await post(BULK, b, { ids: ids.slice(0, 2), action: "archive" });
