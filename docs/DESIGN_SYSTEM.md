@@ -249,7 +249,7 @@ Inside Settings, use **named literals only** (`@3xl/settings:block`), never an u
 (the admin `Table` wraps itself in one). Dialogs are the exception: they render in a portal outside the tab, where only
 the window can drive layout. `tests/uiux-b3-settings.test.ts` checks the tabs moved onto the frame.
 
-Top-bar budget: at 390 px the Overview's row (Menu, Search, New, bell, Recent, More, assistant) is seven 44 px icons with 4 px gaps inside 358 px. Adding a top-bar tool means checking 390, 640, 1024 and 1280 again (`components/shell/top-bar.tsx`).
+Top-bar budget: on a phone the Overview's row (Menu, Search, New, bell, workflows, Recent, More, assistant) is eight 40 px controls, 44 px tall, with 16 px padding a side. They fit with 4 px between them from 380 px (8 × 40 + 32 + 7 × 4). Below 380 px Recent's button hides (`max-[380px]:hidden`) and its rows move into More as a "Recently opened" group (`RecentMenu` variant `sub`, handed to the top bar through `components/shell/top-bar-more.ts`); a peek opened from there gives focus back to More (`data-top-more`). Adding a top-bar tool means checking 360, 375, 390, 414, 640, 1024 and 1280 again (`components/shell/top-bar.tsx`).
 
 ---
 
