@@ -90,7 +90,8 @@ export type PlatformFields =
   | { platform: "pinterest"; title: string; description: string; altText: string; link: string | null; picture: string | null }
   | { platform: "threads"; text: string; picture: string | null; altText: string | null }
   | { platform: "linkedin" | "x"; text: string; picture: string | null }
-  | { platform: "youtube"; title: string; description: string; videoKey: string | null; short: boolean };
+  | { platform: "youtube"; title: string; description: string; videoKey: string | null; short: boolean }
+  | { platform: "other"; text: string };
 
 const IG_FORMAT = { INSTAGRAM_POST: "feed", INSTAGRAM_CAROUSEL: "carousel", INSTAGRAM_REEL: "reel", INSTAGRAM_STORY: "story" } as const;
 
@@ -130,7 +131,10 @@ export function platformFields(c: PublishContent): PlatformFields {
     const short = c.youtube?.short ?? false;
     return { platform: "youtube", title: c.youtube?.title ?? "", description: youtubeDescription(c.text, short), videoKey: c.videoKey, short };
   }
-  return { platform: c.channel === "LINKEDIN_POST" ? "linkedin" : "x", text: c.text, picture: c.mediaKeys[0] ?? null };
+  if (c.channel === "LINKEDIN_POST") return { platform: "linkedin", text: c.text, picture: c.mediaKeys[0] ?? null };
+  if (c.channel === "X_POST") return { platform: "x", text: c.text, picture: c.mediaKeys[0] ?? null };
+  // A channel without its own fields yet (a new one): its posted text only, never another platform's shape.
+  return { platform: "other", text: c.text };
 }
 
 /** The text fields of the publisher's payload (PostPayload text, title, altText, link), straight from the content. */

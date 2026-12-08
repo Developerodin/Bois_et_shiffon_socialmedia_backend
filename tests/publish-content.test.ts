@@ -210,6 +210,11 @@ describe("the preview's platform fields are what the real publishers send", () =
     expect(youtubeDescription("é".repeat(2490), true)).toMatch(/#Shorts$/);
   });
 
+  it("a channel without fields of its own gets its posted text only, never another platform's shape", () => {
+    const c = { ...publishContent({ channel: "X_POST", body: BODIES.plain, itemTitle: "t", websiteUrl: null }), channel: "TIKTOK_POST" as SpecChannel };
+    expect(platformFields(c)).toEqual({ platform: "other", text: postText(BODIES.plain) });
+  });
+
   it("YouTube before it has settings: no title, not a Short; other channels carry no YouTube settings", () => {
     expect(fields("YOUTUBE_VIDEO", BODIES.aiReel)).toMatchObject({ platform: "youtube", title: "", short: false });
     expect(fields("YOUTUBE_VIDEO", { ...BODIES.aiReel, youtube: { title: 7, short: "yes" } })).toMatchObject({ title: "", short: false });
