@@ -1,5 +1,6 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
+import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/server/content/opportunity-list";
 
 /**
@@ -10,8 +11,10 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  * With any of them (server/content/opportunity-list.ts): filtered on the server, then paged.
  *   status=open|all|shortlisted|review|snoozed|planned|history (default all; the tabs: shared IDEA_TABS; dismissReason, statusByUserId only with content.create) · platforms=instagram,pinterest (OR) · unassigned=1 (OR with the platforms) ·
  *   q=<title text, case-insensitive> · product=<this brand's product id> · format=post,carousel,reel,story,pin,video (OR) ·
- *   fresh=new|recent|stale (evidenceAt: up to 7 days, 8-30, older; facets.stale = status=review&fresh=stale) · timing=evergreen (all ANDed) ·
- *   sort=best|recent|overlooked (default best; overlooked: NEW ideas only, oldest evidence first) ·
+ *   fresh=new|recent|stale (evidenceAt: up to 7 days, 8-30, older; facets.stale = status=review&fresh=stale) · timing=evergreen ·
+ *   signal=product_fit (features a live catalogue product, as the chip) · kind=expired (status=history only: "Window passed", held ideas left out) (all ANDed) ·
+ *   sort=best|recent|overlooked|fit (default best; overlooked: NEW ideas only, oldest evidence first; fit: "Best first", Scout's
+ *   advice then product fit, six tiers each in best's order) ·
  *   cursor=<nextCursor> (only with the sort it came from: another is a 400) · limit=1..100 (default 20, shared IDEAS_PAGE_SIZE)
  *   facets=0 (a background poll: the counts change only with the ideas, so the panel asks for them apart)
  *   → { opportunities, nextCursor, total?, facets? }; total and facets on the first page (no cursor) only. total counts
@@ -21,6 +24,13 @@ import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/serve
  * channels alone spans every brand and the planner wouldn't pick it.
  * Measured (EXPLAIN ANALYZE, 100,000 ideas over 20 brands, 5,000 in the brand): a page under 1 ms, the facets 5 ms,
  * both from that index. ponytail: past ~50,000 ideas a brand, add a btree_gin index on ("brandId", channels).
+ * sort=fit measured end to end (2026-12-08, tests/db/idea-list-fit-measure.db.test.ts, Docker Postgres, 5,000 ideas a
+ * brand, 200 products): each tier read 1-4 ms, none over 5; a page reads 1-4 tiers in sequence (6 at most: tiers
+ * that end empty), the live-product lookup beside the holds (2-3 ms). Handler time 7-28 ms against 9-24 ms for
+ * sort=best on the same data; the slowest single query is still the first page's facets, as before. No index added
+ * (the 20 ms rule is per query; the time is the chain). On Neon each extra tier read is one more round trip: a fit page
+ * costs (tiers read - 1) x the Neon round trip over sort=best. If that shows, read the remaining tiers together with a
+ * cap on parallel reads (listIdeas readTiers).
  */
 export async function GET(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {
@@ -28,6 +38,10 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (scope instanceof Response) return scope;
     const params = new URL(request.url).searchParams;
     if (!isPagedRequest(params)) return Response.json(await legacyIdeas(scope, scope.perms.has("content.create")));
+    // The paged list, per person (plan Q24): the drawer's 20 s poll, load on scroll and review's prefetch stay far under
+    // it. The legacy list above (mobile, reels, the strip) keeps no limit, as before.
+    const { allowed } = await hitRateLimit(limitKey("ideas-read", scope.userId), 120, 60_000);
+    if (!allowed) return problemResponse({ type: "https://api.brandpilot/errors/rate-limited", title: "Too many requests", status: 429, detail: "Too many reads of the ideas: wait a minute" });
     const query = parseIdeasQuery(params);
     if (typeof query === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: query });
     return Response.json(await listIdeas(scope, query, scope.perms.has("content.create")));

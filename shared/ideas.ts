@@ -1,5 +1,5 @@
 import type { PlatformKey } from "./channel-groups";
-import type { IdeaProduct, IdeaSignal } from "./idea-signals";
+import type { IdeaProduct, IdeaSignal, IdeaSignalKey } from "./idea-signals";
 
 /**
  * GET opportunities with paging parameters (server/content/opportunity-list.ts): a page's size (20 for both the Ideas
@@ -30,11 +30,22 @@ export const IDEA_TABS = ["review", "shortlisted", "snoozed", "planned", "histor
 export type IdeaTab = (typeof IDEA_TABS)[number];
 
 /**
- * The paged list's orders (sort=). best: score, newest first on ties. recent: evidenceAt, newest first. overlooked:
- * NEW ideas only, evidenceAt oldest first (the one definition of "previously overlooked").
+ * The paged list's orders (sort=). best ("Scout's ranking"): score, newest first on ties. recent: evidenceAt, newest
+ * first. overlooked: NEW ideas only, evidenceAt oldest first (the one definition of "previously overlooked"). fit
+ * ("Best first", Scout's drawer's default): Scout's advice first (recommended, hold, skip), within each the ideas that
+ * feature a live catalogue product first, then best's order. Appended, so every older cursor still parses.
  */
-export const IDEA_SORTS = ["best", "recent", "overlooked"] as const;
+export const IDEA_SORTS = ["best", "recent", "overlooked", "fit"] as const;
 export type IdeaSort = (typeof IDEA_SORTS)[number];
+/** signal= values: ideas featuring at least one of the brand's live (not archived) products, as the Strong product fit chip. */
+export const IDEA_SIGNAL_FILTERS = ["product_fit"] as const satisfies readonly IdeaSignalKey[];
+export type IdeaSignalFilter = (typeof IDEA_SIGNAL_FILTERS)[number];
+/**
+ * kind= values, with status=history only. expired: what the card reads as "Window passed": EXPIRED, or an open status
+ * past its validUntil, never an idea a running workflow holds (the card says "Waiting in a workflow" for those).
+ */
+export const IDEA_HISTORY_KINDS = ["expired"] as const;
+export type IdeaHistoryKind = (typeof IDEA_HISTORY_KINDS)[number];
 /** format= values: a channel's last word (post: every *_POST channel; video: YOUTUBE_VIDEO). */
 export const IDEA_FORMATS = ["post", "carousel", "reel", "story", "pin", "video"] as const;
 export type IdeaFormat = (typeof IDEA_FORMATS)[number];

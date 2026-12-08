@@ -267,6 +267,8 @@ Top-bar budget: at 390 px the Overview's row (Menu, Search, New, bell, Recent, M
 - **Count:** "Showing 40 of 151" only while more remain (`countText`); hidden once every match is loaded. The polite status still announces the new count after each page; the list is `aria-busy` while a page loads.
 - **Jump to top:** see `JumpToTop` (section 7).
 - **Cards / Lines and the logo chips:** see `IdeaCard` `compact` and `PlatformQuickChips` (section 7).
+- **Sort:** "Best first" is the default (`sort=fit`): Scout's advice first (Recommend, Hold, Reject), and inside each, ideas featuring one of the brand's live catalogue products first, then Scout's score. "Scout's ranking" (`sort=best`, the score alone), "Recently found" and "Previously overlooked" (To review only) follow. A server that refuses `fit` (a 400 whose detail starts `sort:` or `cursor:`, i.e. one older than the web) switches the drawer to Scout's ranking once (`sortRefused`, `lib/ideas-filter.ts`).
+- **Filters menu additions:** "Strong product fit only" (`signal=product_fit`, the same rule as the card's chip) on every tab; on History only, "Show: All / Window passed" (`kind=expired`: expired ideas and open ones past their window, not those held in a workflow). Leaving History drops Window passed. Both count in "Filters (n)".
 - **Ceiling:** every action burst and every poll that moves page 1 fetches the whole loaded tail again (100 a request: 2 at 200), and the DOM holds every loaded card. Past 200 the upgrade is virtualisation (a dependency that needs the owner's OK).
 
 ### Studio
