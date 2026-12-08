@@ -1,0 +1,8 @@
+{
+  "_note": "act_<id>/campaigns, shape from Meta's Marketing API Campaign reference (2026-12-08): unset fields absent, budgets numeric strings in minor units, times with a colon-less offset",
+  "data": [
+    { "id": "120200000000000001", "name": "Winter sale", "effective_status": "ACTIVE", "objective": "OUTCOME_SALES", "daily_budget": "2500", "start_time": "2026-12-01T10:00:00+0100" },
+    { "id": "120200000000000002", "name": "Lookbook", "effective_status": "PAUSED", "objective": "OUTCOME_AWARENESS", "lifetime_budget": "100000", "start_time": "2026-11-01T00:00:00+0100", "stop_time": "2026-11-30T23:59:00+0100" },
+    { "id": "120200000000000003", "name": "Ad-set budgets", "effective_status": "WITH_ISSUES", "objective": "OUTCOME_TRAFFIC", "daily_budget": "0", "start_time": "2026-10-01T09:00:00-0500" }
+  ]
+}

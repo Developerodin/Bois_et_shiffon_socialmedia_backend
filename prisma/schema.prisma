@@ -251,6 +251,7 @@ model Brand {
   siteCrawls           SiteCrawl[]
   seoAlerts            SeoAlert[]
   adDays               AdDay[]
+  adCampaigns          AdCampaign[]
   adBudgets            AdBudget[]
   adAlerts             AdAlert[]
   shopifyWrites        ShopifyWrite[]
@@ -2228,6 +2229,53 @@ model AdDay {
   @@unique([brandId, platform, accountId, campaignId, day])
   @@index([brandId, platform, accountId, day])
   @@index([brandId, platform, day])
+}
+
+/// ACTIVE: switched on at the platform (Meta ACTIVE, IN_PROCESS, WITH_ISSUES; Google ENABLED). REMOVED: missing from a
+/// complete read of the account (or removed at the platform); kept, never deleted, because AdDay rows point at it.
+/// "Ended" is not stored: it is derived from endAt at read time.
+enum AdCampaignStatus {
+  ACTIVE
+  PAUSED
+  REMOVED
+}
+
+enum AdBudgetPeriod {
+  DAILY
+  LIFETIME
+}
+
+/// One row per campaign, overwritten by each campaign read (daily or manual sync, at most every few hours). Days
+/// reference it by (platform, accountId, campaignId); the name here wins over AdDay.campaignName where a row exists.
+model AdCampaign {
+  id             String           @id @default(cuid())
+  workspaceId    String
+  brandId        String
+  platform       AdPlatform
+  /// the source's externalId, as in AdDay ("act_123" for Meta)
+  accountId      String
+  campaignId     String
+  name           String
+  status         AdCampaignStatus
+  /// the platform's own value (Meta effective_status, Google campaign.status)
+  platformStatus String
+  /// Google campaign.primary_status (delivery), null for Meta
+  deliveryStatus String?
+  /// Meta objective / Google advertising channel type
+  objective      String?
+  /// in the account currency's major units; null when the budget sits on the ad sets (Meta)
+  budget         Decimal?         @db.Decimal(14, 2)
+  budgetPeriod   AdBudgetPeriod?
+  /// a Google shared budget: the same amount shows on every campaign using it, never add them up
+  budgetShared   Boolean          @default(false)
+  startAt        DateTime?
+  endAt          DateTime?
+  readAt         DateTime
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([brandId, platform, accountId, campaignId])
+  @@index([brandId, platform, status])
 }
 
 enum AdAlertKind {

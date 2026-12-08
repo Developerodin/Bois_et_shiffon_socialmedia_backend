@@ -1,0 +1,90 @@
+import { randomUUID } from "node:crypto";
+import type { AdPlatform, DataSource } from "@prisma/client";
+import { prisma } from "@/server/db/prisma";
+import type { CampaignRead, CampaignsRead } from "./ad-window";
+
+/**
+ * AdCampaign: each ad account's campaigns with their status and budget, read in the daily or manual sync's afterRun
+ * hook (never in a backfill window) and overwritten in place.
+ *
+ * Rules:
+ * - Read at most once per READ_EVERY_MS per account (Sync now presses don't re-read).
+ * - A failed or partial read writes nothing and keeps the old rows; it never touches the days' outcome
+ *   (syncedThrough, lastResult, alerts). It is only logged.
+ * - A complete read upserts every campaign it returned and marks REMOVED those of this account (brandId, platform,
+ *   accountId) it no longer returned. They are never deleted: AdDay rows point at them. This differs from
+ *   replaceAdDays (sources.ts / ad-sync.ts), where a row the provider dropped for a day is gone.
+ */
+export const READ_EVERY_MS = 6 * 60 * 60_000;
+
+type Source = Pick<DataSource, "workspaceId" | "brandId" | "externalId">;
+
+/** True when this account's campaigns were read less than READ_EVERY_MS ago. */
+export async function campaignsFresh(source: Source, platform: AdPlatform, now = new Date()) {
+  const last = await prisma.adCampaign.findFirst({
+    where: { workspaceId: source.workspaceId, brandId: source.brandId, platform, accountId: source.externalId },
+    orderBy: { readAt: "desc" },
+    select: { readAt: true },
+  });
+  return !!last && now.getTime() - last.readAt.getTime() < READ_EVERY_MS;
+}
+
+/**
+ * Writes one complete campaign read in one transaction: one INSERT … ON CONFLICT over all rows, then one UPDATE
+ * marking the account's missing campaigns REMOVED. Returns the rows upserted.
+ * Ceiling: one statement per account, fine at hundreds to a few thousand campaigns (the reader's cap).
+ */
+export async function writeCampaigns(source: Source, platform: AdPlatform, campaigns: CampaignRead[], now = new Date()) {
+  const rows = [...new Map(campaigns.map((c) => [c.campaignId, c])).values()];
+  const col = <T>(f: (c: CampaignRead) => T) => rows.map(f);
+  const [upserted] = await prisma.$transaction([
+    prisma.$executeRaw`
+      INSERT INTO "AdCampaign" (id, "workspaceId", "brandId", platform, "accountId", "campaignId", name, status,
+        "platformStatus", "deliveryStatus", objective, budget, "budgetPeriod", "budgetShared", "startAt", "endAt", "readAt")
+      SELECT u.id, ${source.workspaceId}, ${source.brandId}, ${platform}::"AdPlatform", ${source.externalId}, u.cid, u.name,
+        u.status::"AdCampaignStatus", u.ps, u.ds, u.obj, u.budget, u.period::"AdBudgetPeriod", u.shared, u.start_at, u.end_at, ${now}
+      FROM unnest(
+        ${rows.map(() => randomUUID())}::text[], ${col((c) => c.campaignId)}::text[], ${col((c) => c.name.slice(0, 500))}::text[],
+        ${col((c) => c.status)}::text[], ${col((c) => c.platformStatus)}::text[], ${col((c) => c.deliveryStatus)}::text[],
+        ${col((c) => c.objective)}::text[], ${col((c) => c.budget)}::text[]::numeric[], ${col((c) => c.budgetPeriod)}::text[],
+        ${col((c) => c.budgetShared)}::boolean[], ${col((c) => c.startAt?.toISOString() ?? null)}::text[]::timestamp(3)[],
+        ${col((c) => c.endAt?.toISOString() ?? null)}::text[]::timestamp(3)[]
+      ) AS u(id, cid, name, status, ps, ds, obj, budget, period, shared, start_at, end_at)
+      ON CONFLICT ("brandId", platform, "accountId", "campaignId") DO UPDATE SET
+        name = EXCLUDED.name, status = EXCLUDED.status, "platformStatus" = EXCLUDED."platformStatus",
+        "deliveryStatus" = EXCLUDED."deliveryStatus", objective = EXCLUDED.objective, budget = EXCLUDED.budget,
+        "budgetPeriod" = EXCLUDED."budgetPeriod", "budgetShared" = EXCLUDED."budgetShared", "startAt" = EXCLUDED."startAt",
+        "endAt" = EXCLUDED."endAt", "readAt" = EXCLUDED."readAt"
+      WHERE "AdCampaign"."workspaceId" = EXCLUDED."workspaceId"`,
+    prisma.adCampaign.updateMany({
+      where: {
+        workspaceId: source.workspaceId,
+        brandId: source.brandId,
+        platform,
+        accountId: source.externalId,
+        campaignId: { notIn: rows.map((c) => c.campaignId) },
+        status: { not: "REMOVED" },
+      },
+      data: { status: "REMOVED", readAt: now },
+    }),
+  ]);
+  return upserted;
+}
+
+/**
+ * The afterRun step: reads the account's campaigns unless they are fresh, and writes a complete read. Never throws
+ * (a failure is logged), so the caller's next step (the alerts job) always runs.
+ */
+export async function refreshCampaigns(source: Source & Pick<DataSource, "id">, platform: AdPlatform, read: () => Promise<CampaignsRead>) {
+  try {
+    if (await campaignsFresh(source, platform)) return;
+    const got = await read();
+    if (!got.campaigns) {
+      console.warn("[ads] campaign read stopped", platform, source.brandId, source.id, got.stoppedReason ?? null);
+      return;
+    }
+    await writeCampaigns(source, platform, got.campaigns);
+  } catch (error) {
+    console.warn("[ads] campaign read failed", platform, source.brandId, source.id, error instanceof Error ? error.message : error);
+  }
+}
