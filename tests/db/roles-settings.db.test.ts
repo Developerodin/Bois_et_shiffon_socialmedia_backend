@@ -143,3 +143,56 @@ describe("deleteRole and invitations (Q1)", () => {
     await expect(deleteRole(w.ws, w.owner.id, role.id)).rejects.toMatchObject({ status: 409, message: "Move members off this role first" });
   });
 });
+
+describe("description (S1)", () => {
+  it('"" clears it; leaving it out keeps it', async () => {
+    const role = await createRole(w.ws, w.owner.id, { name: "Desc", scope: "WORKSPACE", description: "Old text", permissions: ["content.download"] });
+    await updateRole(w.ws, w.owner.id, role.id, { name: "Desc" });
+    expect((await prisma.role.findUniqueOrThrow({ where: { id: role.id } })).description).toBe("Old text");
+    await updateRole(w.ws, w.owner.id, role.id, { description: "" });
+    expect((await prisma.role.findUniqueOrThrow({ where: { id: role.id } })).description).toBeNull();
+  });
+});
+
+/** A member whose custom workspace role holds `permissions` (no system role, no "owner" slug). */
+async function holderOf(key: string, permissions: PermissionKey[]) {
+  const roleId = (await prisma.role.create({ data: { workspaceId: w.ws, slug: `custom-${key}`, name: key, scope: "WORKSPACE", permissions } })).id;
+  const user = await prisma.user.create({ data: { email: `${key}@roles.test`, name: key, status: "ACTIVE" } });
+  await prisma.workspaceMember.create({ data: { workspaceId: w.ws, userId: user.id, roleId } });
+  return { userId: user.id, roleId };
+}
+
+describe("only the keys being added need giving (S2)", () => {
+  it("keys the role already has are kept without a check; a key you lack can never be added", async () => {
+    const editor = await holderOf("editor-s2", ["roles.read", "roles.manage", "content.create"]);
+    const role = await customRole("Publisher", "PROJECT", ["content.approve", "content.download"]);
+    // Describe it, drop a key, add a key the editor holds: content.approve stays without being checked.
+    await updateRole(w.ws, editor.userId, role.id, { description: "Approves posts" });
+    await updateRole(w.ws, editor.userId, role.id, { permissions: ["content.approve"] });
+    const saved = await updateRole(w.ws, editor.userId, role.id, { permissions: ["content.approve", "content.create"] });
+    expect(saved.permissions).toEqual(["content.approve", "content.create"]);
+    // Adding back a key the editor lacks is refused, with or without the kept ones.
+    await expect(updateRole(w.ws, editor.userId, role.id, { permissions: ["content.approve", "content.create", "content.download"] })).rejects.toMatchObject({ status: 403 });
+    const other = await customRole("Plain", "PROJECT", ["content.create"]);
+    await expect(updateRole(w.ws, editor.userId, other.id, { permissions: ["content.create", "content.approve"] })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("workspace.manage, not the Owner role's name, decides (S3)", () => {
+  it("a custom role with workspace.manage can do what an Owner can", async () => {
+    const co = await holderOf("co-owner", ["workspace.manage", "roles.read", "roles.manage"]);
+    // Give ownership powers (assertCanGrant) and keys they don't hold (assertCanGive).
+    const made = await createRole(w.ws, co.userId, { name: "Big", scope: "WORKSPACE", permissions: ["workspace.manage", "content.approve"] });
+    expect(made.permissions).toEqual(["workspace.manage", "content.approve"]);
+    // Edit a role they hold (assertCanShapeRole).
+    const own = await updateRole(w.ws, co.userId, co.roleId, { permissions: ["workspace.manage", "roles.read", "roles.manage", "audit.read"] });
+    expect(own.permissions).toContain("audit.read");
+  });
+
+  it("a role without it can't", async () => {
+    const ed = await holderOf("no-ws-manage", ["roles.read", "roles.manage", "content.create"]);
+    await expect(createRole(w.ws, ed.userId, { name: "Grab", scope: "WORKSPACE", permissions: ["workspace.manage"] })).rejects.toMatchObject({ status: 409 });
+    await expect(createRole(w.ws, ed.userId, { name: "Grab2", scope: "PROJECT", permissions: ["content.approve"] })).rejects.toMatchObject({ status: 403 });
+    await expect(updateRole(w.ws, ed.userId, ed.roleId, { permissions: ["roles.read", "roles.manage"] })).rejects.toMatchObject({ status: 403, message: "You can't change a role you hold" });
+  });
+});

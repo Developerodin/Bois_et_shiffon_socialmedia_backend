@@ -66,21 +66,26 @@ async function heldRoleIds(workspaceId: string, userId: string) {
   return new Set([member?.roleId, ...grants.map((g) => g.roleId)].filter((id): id is string => !!id));
 }
 
-/** Ownership-level powers stay with owners: a role editor can't hand them out (or keep them in a role). */
+/**
+ * Ownership-level powers stay with those who hold them: only a workspace.manage holder can put workspace.manage in a
+ * role. `permissions`: the keys being added (keys a role already has are kept without a check).
+ */
 async function assertCanGrant(workspaceId: string, actorUserId: string, permissions: string[] | undefined) {
   if (!permissions?.includes("workspace.manage")) return;
-  if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") {
+  const actor = (await memberRole(workspaceId, actorUserId))?.role;
+  if (!actor || !rolePermissions(actor).includes("workspace.manage")) {
     throw new AccountFlowError("Only owners can give a role workspace ownership powers", 409);
   }
 }
 
 /**
- * No making a role stronger than yourself (assertCanGive on the permissions put in), and no editing a role you hold
- * (else you could raise yourself). Owners are never blocked.
+ * No making a role stronger than yourself (assertCanGive on the keys being added: keys it already has are kept without a
+ * check, and you never add one you don't hold), and no editing a role you hold (else you could raise yourself).
+ * workspace.manage holders are never blocked.
  */
 async function assertCanShapeRole(workspaceId: string, actorUserId: string, permissions: string[] | undefined, heldRoleId?: string) {
   const actor = await memberRole(workspaceId, actorUserId);
-  if (actor?.role?.isSystem && actor.role.slug === "owner") return;
+  if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
   if (heldRoleId && (actor?.role?.id === heldRoleId || (await prisma.brandMember.findFirst({ where: { workspaceId, userId: actorUserId, roleId: heldRoleId }, select: { id: true } })))) {
     throw new AccountFlowError("You can't change a role you hold", 403);
   }
@@ -127,8 +132,11 @@ export async function updateRole(
       throw new AccountFlowError("Only owners can change a built-in role", 409);
     }
   }
-  await assertCanGrant(workspaceId, actorUserId, input.permissions);
-  await assertCanShapeRole(workspaceId, actorUserId, input.permissions, role.id);
+  // Only the keys being added need giving: keeping or removing a key gives nothing to anyone.
+  const current = rolePermissions(role);
+  const added = input.permissions?.filter((k) => !current.includes(k));
+  await assertCanGrant(workspaceId, actorUserId, added);
+  await assertCanShapeRole(workspaceId, actorUserId, added, role.id);
   assertFitsScope(role.scope, input.permissions);
   // A client sees only what they review or what is shared with them: never every task.
   if (isClientGrant(role) && input.permissions?.includes("tasks.all")) {
@@ -139,7 +147,8 @@ export async function updateRole(
     where: { id: role.id, workspaceId, ...(expectedUpdatedAt && { updatedAt: new Date(expectedUpdatedAt) }) },
     data: role.isSystem
       ? { permissions: input.permissions }
-      : { name: input.name, description: input.description, permissions: input.permissions },
+      : // "" clears the description (stored as null); undefined leaves it.
+        { name: input.name, description: input.description === undefined ? undefined : input.description || null, permissions: input.permissions },
   });
   if (count === 0) {
     const [current] = await listRoles(workspaceId, actorUserId, { id: role.id });
