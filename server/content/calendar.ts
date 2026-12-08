@@ -34,8 +34,9 @@ const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_40
  * `prefs`: the brand's preferred days (instead of the channel's) and time (instead of 09:00), both brand-local. With
  * `until` too (owner-visible change, 2026-12-04: campaign posts used to take any weekday), a first pass takes only the
  * preferred days at the preferred time, at or after `from`; the any-weekday pass above runs only when that finds
- * nothing: no preferred day falls in the window, or every one is taken. Each call starts from `from`, so a post dated
- * by that fallback can land before one dated earlier on a preferred day (the planner dates posts one by one).
+ * nothing: no preferred day falls in the window, or every one is taken. Each call starts from `from`: the Planner passes
+ * the last slot of the same campaign and channel (when later than the campaign's start), so a post dated by that
+ * fallback never lands before one dated earlier on a preferred day.
  */
 export function nextSlot(channel: ContentChannel, from: Date, taken: Set<string>, horizonDays = 30, until?: Date, timeZone = "UTC", prefs: PostingSlots | null = null): Date | null {
   const usual = WEEKDAYS_BY_CHANNEL[channel];

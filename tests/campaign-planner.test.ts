@@ -118,6 +118,41 @@ describe("Planner and campaigns", () => {
     expect((c as unknown as { log: { mock: { calls: unknown[][] } } }).log.mock.calls).toContainEqual(["WARN", "No free slot for Black Friday"]);
   });
 
+  it("dates a campaign's posts on one channel in the model's order: a fallback post lands after a preferred-day one", async () => {
+    // Mon 23 to Fri 27 Nov, one preferred Wednesday: the first post takes it, the second falls back to any weekday.
+    planning.mockResolvedValue({ campaigns: [campaign({ startsAt: new Date("2026-11-23T07:00:00Z"), endsAt: new Date("2026-11-27T19:00:00Z") })], timeZone: "Europe/Paris" });
+    db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris", postingSlots: { days: [3], time: "09:00" } } as never);
+    ai = vi.fn(async () => ({ posts: [post(), post()] }));
+    await plannerAgent.run(ctx(), {});
+    expect(created().map((p) => p.scheduledFor!.toISOString())).toEqual(["2026-11-25T08:00:00.000Z", "2026-11-26T08:00:00.000Z"]);
+  });
+
+  it("keeps each channel's order on its own: one channel's later post doesn't hold another channel back", async () => {
+    planning.mockResolvedValue({ campaigns: [campaign({ startsAt: new Date("2026-11-23T07:00:00Z"), endsAt: new Date("2026-11-27T19:00:00Z") })], timeZone: "Europe/Paris" });
+    // Instagram's Monday to Wednesday are taken: its post goes on Thursday; Facebook's is still free on Monday.
+    existing = ["23", "24", "25"].map((d) => ({ channel: "INSTAGRAM_POST", scheduledFor: new Date(`2026-11-${d}T08:00:00Z`) }));
+    ai = vi.fn(async () => ({ posts: [post(), post({ channel: "FACEBOOK_POST" })] }));
+    await plannerAgent.run(ctx(), {});
+    expect(created().map((p) => [p.channel, p.scheduledFor!.toISOString()])).toEqual([
+      ["INSTAGRAM_POST", "2026-11-26T08:00:00.000Z"],
+      ["FACEBOOK_POST", "2026-11-23T08:00:00.000Z"],
+    ]);
+  });
+
+  it("keeps a campaign workflow's post with no free slot after its channel's last one: undated, tied, warned", async () => {
+    const day = campaign({ startsAt: new Date("2026-11-29T13:00:00Z"), endsAt: new Date("2026-11-29T19:00:00Z") }); // a Sunday flash sale
+    planning.mockResolvedValue({ campaigns: [day], timeZone: "Europe/Paris" });
+    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode: "manual", productIds: [], campaignId: "c1" } });
+    ai = vi.fn(async () => ({ posts: [post(), post()] }));
+    const c = ctx();
+    await plannerAgent.run(c, { workflowId: "wf1" });
+    expect(created().map((p) => [p.campaignId, p.scheduledFor?.toISOString() ?? null])).toEqual([
+      ["c1", "2026-11-29T13:00:00.000Z"],
+      ["c1", null],
+    ]);
+    expect((c as unknown as { log: { mock: { calls: unknown[][] } } }).log.mock.calls).toContainEqual(["WARN", "No free slot for Black Friday on instagram post: kept undated"]);
+  });
+
   it("puts a standing priority post on its channel's cadence day, and drops it with no free slot", async () => {
     planning.mockResolvedValue({ campaigns: [campaign({ endsAt: null, offer: null, discountPercent: null, startsAt: new Date("2026-01-01T00:00:00Z") })], timeZone: "Europe/Paris" });
     ai = vi.fn(async () => ({ posts: [post({ channel: "INSTAGRAM_CAROUSEL" })] }));
