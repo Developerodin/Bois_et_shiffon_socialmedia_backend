@@ -2,6 +2,7 @@ import type { ContentChannel } from "@prisma/client";
 import { CAPTION_LIMITS, CHANNEL_SPEC, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
+import { REFUSE } from "@/server/services/publish-readiness";
 
 /**
  * Deterministic content checks (no AI): same draft in → same result out.
@@ -123,6 +124,9 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   // Only where alt text is sent with the pictures (CHANNEL_SPEC), and the post has or needs one.
   const pictures = (body as { photoKeys?: unknown[] }).photoKeys?.length ?? 0;
   if (!body.altText?.trim() && spec.altText !== "none" && (spec.media.min > 0 || pictures > 0)) add("Alt text", "warn", "Describe the image for screen readers and search.");
+  // Scheduling refuses a carousel under its minimum (publishRequirements' minImages, the same CHANNEL_SPEC number). A
+  // warning only a person can clear (`person`: a rewrite can't add pictures), so it starts no Creator run.
+  if (channel === "INSTAGRAM_CAROUSEL" && pictures < spec.media.min) add("Pictures", "warn", `${REFUSE.minImages(spec.media.min)}; it has ${pictures}. Add them in the drawer before scheduling.`, true);
   // A warning, not a blocker: a person may add a link on purpose; the approver sees which link it is.
   const written = [body.hook, body.caption, ...(body.hashtags ?? []), ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? "", body.altText ?? ""].join("\n");
   const named = links ? refusedLinks(written, links) : [...new Set(`${text}\n${body.pinTitle ?? ""}\n${body.altText ?? ""}`.match(POST_LINK) ?? [])];

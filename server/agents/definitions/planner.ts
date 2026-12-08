@@ -97,10 +97,15 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const planning = await campaignsForPlanning(prisma, scope, from, end);
     // A workflow plans its own campaign's needs, or none: the brand's other campaigns are the plain Planner's.
     const campaigns = wf ? planning.campaigns.filter((c) => c.id === wf.input.campaignId) : planning.campaigns;
-    // Needs: 2 minus the live posts dated from now to `end` (past and undated posts don't count).
+    // Needs: 2 minus the live posts dated from now to `end` and its undated ones (a run kept them with no free slot), so
+    // a later run (a retry, a new workflow, the plain Planner, the monthly automation) adds nothing extra. Past posts
+    // don't count.
     const counted = campaigns.length
       ? await prisma.contentItem.findMany({
-          where: { brandId: brand.brandId, campaignId: { in: campaigns.map((c) => c.id) }, status: { notIn: ["CANCELLED", "REJECTED"] }, scheduledFor: { gte: now, lt: end } },
+          where: {
+            brandId: brand.brandId, campaignId: { in: campaigns.map((c) => c.id) }, status: { notIn: ["CANCELLED", "REJECTED"] },
+            OR: [{ scheduledFor: { gte: now, lt: end } }, { scheduledFor: null }],
+          },
           select: { campaignId: true },
         })
       : [];
@@ -233,6 +238,9 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const targetOf = new Map(wf?.input.targets.map((t) => [t.channel as string, t.connectionId]) ?? []);
     const created: string[] = [];
     const createdForIdeas: string[] = [];
+    // A campaign's posts are dated in the model's order on each channel: each starts no earlier than the last one dated
+    // for the same (campaign, channel). Ceiling: the order holds within one run; two runs don't order against each other.
+    const lastSlot = new Map<string, Date>();
     for (const p of out.posts) {
       // A non-empty id that isn't a valid, not yet planned idea drops the post (invented, or a retry): a campaignId
       // never rescues it. Only an explicit "" makes a campaign-only post.
@@ -240,7 +248,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       // A channel outside the chosen ones is dropped, whatever the model returned.
       if (allowed && !allowed.has(p.channel)) continue;
       // A campaign is kept only while it still needs posts this run.
-      let campaign = needs.get(p.campaignId) ? byId.get(p.campaignId) : undefined;
+      const campaign = needs.get(p.campaignId) ? byId.get(p.campaignId) : undefined;
       if (!p.opportunityId && !campaign) continue;
       const channel = p.channel as ContentChannel;
       // A destination already at its schedule's limit takes no more (checked before a slot is taken for it).
@@ -248,19 +256,17 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const variant = wf && p.opportunityId ? variantKey(p.opportunityId, channel, targetOf.get(p.channel) ?? null) : null;
       if (variant && ownVariants.has(variant)) continue;
       if (destination && perDestination && (destCount.get(destination) ?? 0) >= perDestination) continue;
-      // A campaign's posts (a standing priority's too) go no earlier than its start.
-      const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime())) : from;
-      let when = campaign?.endsAt
+      // A campaign's posts (a standing priority's too) go no earlier than its start, nor than its last post on this channel.
+      const slotKey = campaign ? `${campaign.id}|${channel}` : "";
+      const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime(), lastSlot.get(slotKey)?.getTime() ?? 0)) : from;
+      const when = campaign?.endsAt
         ? nextSlot(channel, start, taken, 30, new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone, prefs)
-        : nextSlot(channel, start, taken, 30, undefined, timeZone, prefs);
-      if (campaign && !when) {
-        // An undated campaign post is AI spent on a post nobody scheduled: drop it, its need goes back (an idea's
-        // post stays, unlinked, on today's path).
-        await ctx.log("WARN", `No free slot for ${campaign.name}`);
-        campaign = undefined;
-        if (!p.opportunityId) continue;
-        when = nextSlot(channel, from, taken, 30, undefined, timeZone, prefs);
-      }
+        : // A standing priority: the 30 days count from `from` (the plan's window), not from its channel's last post.
+          nextSlot(channel, start, taken, Math.max(0, 30 - Math.floor((start.getTime() - from.getTime()) / DAY)), undefined, timeZone, prefs);
+      if (campaign && when) lastSlot.set(slotKey, when);
+      // No free slot (a workflow or a plain run alike, owner 2026-12-08): never dropped or unlinked; the post stays,
+      // undated and tied, and shows under No date with its campaign.
+      if (campaign && !when) await ctx.log("WARN", `No free slot for ${campaign.name} on ${p.channel.replace(/_/g, " ").toLowerCase()}: kept undated`);
       if (campaign) needs.set(campaign.id, needs.get(campaign.id)! - 1);
       if (!when) unscheduled++;
       // A workflow idea's own products (kept by the person at REVIEW_IDEAS), whatever the model returned. Else only the

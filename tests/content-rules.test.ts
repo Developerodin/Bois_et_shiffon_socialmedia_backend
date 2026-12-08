@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { nextSlot, takenKey } from "@/server/content/calendar";
 import { checkDraft, overallOf, type DraftBody } from "@/server/content/rules";
+import { publishRequirements } from "@/server/services/publishing";
+import { CHANNEL_SPEC } from "@/shared";
 
 const good: DraftBody = {
   hook: "3 erreurs qui abîment une table en chêne",
@@ -65,6 +67,17 @@ describe("content rules", () => {
     for (const ch of ["FACEBOOK_POST", "LINKEDIN_POST", "X_POST", "INSTAGRAM_REEL"] as const) expect(checkDraft(ch, { ...bare, photoKeys: ["k.jpg"] } as DraftBody).map((x) => x.check), ch).not.toContain("Alt text");
     expect(checkDraft("THREADS_POST", bare).map((x) => x.check)).not.toContain("Alt text");
     expect(checkDraft("THREADS_POST", { ...bare, photoKeys: ["k.jpg"] } as DraftBody).map((x) => x.check)).toContain("Alt text");
+  });
+
+  it("warns, for a person, when a carousel has fewer pictures than scheduling takes", () => {
+    const keys = (n: number) => ({ ...good, photoKeys: Array.from({ length: n }, (_, i) => `k${i}.jpg`) }) as DraftBody;
+    const pictures = (ch: "INSTAGRAM_CAROUSEL" | "INSTAGRAM_POST" | "PINTEREST_PIN", n: number) => checkDraft(ch, keys(n)).filter((x) => x.check === "Pictures");
+    expect(pictures("INSTAGRAM_CAROUSEL", 0)).toEqual([{ check: "Pictures", status: "warn", note: "A carousel needs at least 2 images; it has 0. Add them in the drawer before scheduling.", person: true }]);
+    expect(pictures("INSTAGRAM_CAROUSEL", 1)).toEqual([{ check: "Pictures", status: "warn", note: "A carousel needs at least 2 images; it has 1. Add them in the drawer before scheduling.", person: true }]);
+    expect(pictures("INSTAGRAM_CAROUSEL", 2)).toEqual([]);
+    for (const ch of ["INSTAGRAM_POST", "PINTEREST_PIN"] as const) for (const n of [0, 1]) expect(pictures(ch, n), `${ch} ${n}`).toEqual([]);
+    // The minimum is scheduling's: they can't drift apart.
+    expect(CHANNEL_SPEC.INSTAGRAM_CAROUSEL.media.min).toBe(publishRequirements("INSTAGRAM_CAROUSEL").minImages);
   });
 
   it("a reel's script is a note, except a Studio reel's, which is its voice-over", () => {
