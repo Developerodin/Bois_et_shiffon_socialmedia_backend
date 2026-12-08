@@ -195,4 +195,18 @@ describe("Post Preview read", () => {
     expect(p.unsaved.text).toBe(["New", "Créé avec l'IA."].join("\n\n"));
     expect(p.unsaved.pictures.map((x: { key: string }) => x.key)).toEqual([own("ai")]);
   });
+
+  it("an unsaved YouTube draft shows its edited title over the saved settings; the Short flag stays the video's", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "YT", channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL" } });
+    const settings = { title: "Saved title", privacy: "public", madeForKids: false, short: true, tags: ["oak"] };
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Saved", videoKey: `${ws}/${brand}/clip.mp4`, youtube: settings }, createdBy: "agent" } });
+    const post = async (body: object) => {
+      const res = await unsaved(new Request("http://x/api", { method: "POST", headers: { "X-Workspace-Id": ws, "content-type": "application/json" }, body: JSON.stringify({ body }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: item.id }) });
+      expect(res.status).toBe(200);
+      return (await res.json()).unsaved.fields;
+    };
+    // short: false is not the editor's to change: the video decides it, as saving keeps it.
+    expect(await post({ caption: "New", youtube: { title: "  Edited title ", short: false } })).toMatchObject({ platform: "youtube", title: "Edited title", short: true, description: "New\n\n#Shorts" });
+    expect(await post({ caption: "New" })).toMatchObject({ title: "Saved title", short: true });
+  });
 });
