@@ -81,7 +81,7 @@ describe("resend an invitation", () => {
     expect((await row(body.invitation.id)).invitedByUserId).toBe(admin);
     await expect(previewInvitation(token)).rejects.toMatchObject({ status: 404 });
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "invitation.resent", entityId: body.invitation.id } });
-    expect(audit.metadata).toEqual({ replacedId: inv.id, invitationId: body.invitation.id });
+    expect(audit.metadata).toEqual({ replacedId: inv.id, invitationId: body.invitation.id, email: inv.email, roleId: inv.roleId, brandId: null });
   });
 
   it("an expired one: 201 and the old row is Replaced", async () => {

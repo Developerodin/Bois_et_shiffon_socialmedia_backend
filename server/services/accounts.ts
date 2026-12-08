@@ -137,7 +137,7 @@ export async function createInvitation(input: {
         entityType: "Invitation",
         entityId: invitation.id,
         metadata: input.replacesId
-          ? { replacedId: input.replacesId, invitationId: invitation.id }
+          ? { replacedId: input.replacesId, invitationId: invitation.id, email, roleId: role.id, brandId: input.brandId ?? null }
           : { email, roleId: role.id, brandId: input.brandId ?? null },
       },
     });
