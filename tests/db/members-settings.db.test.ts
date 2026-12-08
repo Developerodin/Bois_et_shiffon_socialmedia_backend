@@ -116,3 +116,12 @@ describe("last active", () => {
     expect(row!.lastActiveAt).toBe(first!.toISOString());
   });
 });
+
+describe("lastActiveSince", () => {
+  it("is when the Last active migration was applied", async () => {
+    const { lastActiveSince } = await import("@/server/services/workspace-admin");
+    const since = await lastActiveSince();
+    expect(since).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(Date.parse(since!)).toBeLessThanOrEqual(Date.now());
+  });
+});

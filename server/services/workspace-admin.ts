@@ -183,6 +183,23 @@ export async function listMembers(workspaceId: string, opts?: { id?: string }) {
   return rows.sort((a, b) => rank(a) - rank(b) || (a.name ?? a.email).localeCompare(b.name ?? b.email, "en", { sensitivity: "base" }));
 }
 
+let trackedSince: Promise<string | null> | undefined;
+/**
+ * When Last active started being recorded: the time its migration was applied here. Members who joined before it and
+ * have no record show "Not recorded yet"; those who joined after show "Never" (owner's answer, Q5). Read once per
+ * server process.
+ */
+export function lastActiveSince() {
+  trackedSince ??= prisma
+    .$queryRaw<{ finished_at: Date | null }[]>`SELECT "finished_at" FROM "_prisma_migrations" WHERE "migration_name" = '20261208100100_member_last_active' AND "rolled_back_at" IS NULL ORDER BY "finished_at" DESC LIMIT 1`
+    .then(([row]) => row?.finished_at?.toISOString() ?? null)
+    .catch(() => {
+      trackedSince = undefined; // try again next time
+      return null;
+    });
+  return trackedSince;
+}
+
 /** Owners, counting legacy OWNER rows (no roleId) too. */
 async function ownerCount(workspaceId: string) {
   return prisma.workspaceMember.count({
