@@ -9,6 +9,7 @@ const data = vi.hoisted(() => ({
   adsDays: vi.fn(),
   adsCampaigns: vi.fn(),
   adsSummary: vi.fn(),
+  syncedWindows: vi.fn(),
   shopRevenueOverSpend: vi.fn(),
   listBudgets: vi.fn(),
   listAlerts: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/server/data/ads-read", async (orig) => ({
   adsDays: data.adsDays,
   adsCampaigns: data.adsCampaigns,
   adsSummary: data.adsSummary,
+  syncedWindows: data.syncedWindows,
   shopRevenueOverSpend: data.shopRevenueOverSpend,
 }));
 vi.mock("@/server/data/budgets", async (orig) => ({ ...(await orig<object>()), listBudgets: data.listBudgets }));
@@ -59,6 +61,7 @@ beforeEach(() => {
   data.liveAds.mockResolvedValue(ads());
   data.adsDays.mockResolvedValue([]);
   data.adsCampaigns.mockResolvedValue([]);
+  data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" } });
   data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [], pacing: [], defaultCurrency: "EUR" });
   data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null });
   data.listAlerts.mockResolvedValue({ alerts: [], more: 0 });
@@ -130,6 +133,18 @@ describe("adsSummary", () => {
     expect(out.currencyNote).toMatch(/never add currencies/);
     expect(out.alerts).toEqual({ columns: ["kind", "text", "day", "lastSeen", "open"], rows: [] });
     expect(out).not.toHaveProperty("alertsNote");
+  });
+
+  it("leaves the previous figures out when the period before starts before the synced history (owner 2026-12-08)", async () => {
+    data.liveAds.mockResolvedValue(ads(META1, { externalIds: ["123"], syncedThrough: "2026-11-24", offCount: 0 }));
+    data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" }, GOOGLE: { from: "2026-10-20", through: "2026-11-24" } });
+    data.adsDays.mockResolvedValueOnce([day("2026-11-01", "EUR", "10.00")]).mockResolvedValueOnce([day("2026-10-05", "EUR", "20.00")]);
+    const out = await run(chatTools(scope).adsSummary, range);
+    expect(out.previous).toBeNull();
+    expect(out.previousNote).toMatch(/isn't compared/);
+    const by = out.byPlatform as { platform: string; previous: unknown }[];
+    expect(by.find((b) => b.platform === "META")!.previous).toEqual([expect.objectContaining({ currency: "EUR", spend: "20.00" })]);
+    expect(by.find((b) => b.platform === "GOOGLE")!.previous).toBeNull();
   });
 
   it("CTR and cost per click are null at zero", async () => {

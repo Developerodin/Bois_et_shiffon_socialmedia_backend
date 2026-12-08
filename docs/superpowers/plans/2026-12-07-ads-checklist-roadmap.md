@@ -285,8 +285,9 @@ First written at be35062, then revised the same day. The revision folds in:
 **Builder choices (not product questions; listed so review can push back):**
 - The chart's currency defaults to the one with the most spend in the range.
 - CSV writes CTR as a ratio (0.0123). The same column is formatted `0.00%` in Excel.
-- A connected platform still in its first sync counts as "missing" on every day: those days are partial and name it.
-  When no platform has synced any day, the tab says it is reading the history instead of drawing anything.
+- ~~A connected platform still in its first sync counts as "missing" on every day.~~ Superseded by the owner
+  (2026-12-08): a first-sync platform is not "missing", so its days aren't partial. When no platform has synced any
+  day, the tab says it is reading the history instead of drawing anything.
 
 **Task 1 (server, TDD, DB tests on sma-testdb). One rule everywhere: connected accounts only (answer 23, B6).**
 - `live` becomes a REQUIRED parameter of `adsSummary` (in `opts`), `adsCampaigns` and `adsExportRows` (M4).
@@ -907,8 +908,9 @@ From `backups/reviews-1207/owner-answers.md`, "Ads plan". The body above follows
 
 **Build notes (2026-12-08):** the day grid, partial/unsynced states and Monday weeks are computed on the server
 (`adsDaysView` in `server/data/ads-read.ts`, Decimal sums), not in a `shared/ads-days.ts` helper; `shared/` carries
-only the types and `ADS_WEEKS_AFTER` / `AD_ID`. The Performance page's shared date filter caps custom ranges at 90
-days, so the weekly view is built and tested but not reachable from the page yet (owner question).
+only the types and `ADS_WEEKS_AFTER` / `AD_ID`. The owner then raised the Performance page's custom-range cap to 366
+days on every tab (with a "12 months" preset), so the weekly view is reachable; comparisons are hidden where the
+period before starts ahead of the stored history (`previousCovered`).
 
 ### Still open after the answers
 

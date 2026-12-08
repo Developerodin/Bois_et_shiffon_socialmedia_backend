@@ -122,10 +122,7 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
     opts.crmRead ? shopRevenueOverSpend(scope, range, opts.live, true) : null,
     syncedWindows(scope, opts.live),
   ]);
-  // "Before" only when the previous period lies inside the synced history (owner): per platform its own; all
-  // added, every synced platform's. A platform in its first sync (window null) doesn't count.
-  const covers = (p: AdBudgetPlatform) => { const w = windows[p]; return !!w && w.from <= prev.from; };
-  const synced = AD_BUDGET_PLATFORMS.filter((p) => windows[p]);
+  const { covers, all } = previousCoverage(windows, prev);
   const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
     platform,
     totals: now.per.get(platform) ?? [],
@@ -134,8 +131,19 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
   }));
   return {
     totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}),
-    previousCovered: synced.length > 0 && synced.every(covers),
+    previousCovered: all,
   };
+}
+
+/**
+ * "Before" only when the previous period lies inside the synced history (owner): per platform its own window; `all`
+ * (all platforms added) needs every synced platform's. A platform in its first sync (window null) doesn't count.
+ * Shared by the Ads tab's summary and the chat's adsSummary tool.
+ */
+export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange) {
+  const covers = (p: AdBudgetPlatform) => { const w = windows[p]; return !!w && w.from <= prev.from; };
+  const synced = AD_BUDGET_PLATFORMS.filter((p) => windows[p]);
+  return { covers, all: synced.length > 0 && synced.every(covers) };
 }
 
 /**
@@ -278,7 +286,7 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
     return {
       day: r.day.toISOString().slice(0, 10),
       account: adAccountShown(r.platform, r.accountId),
-      campaign: r.campaignName,
+      campaign: cleanTitle(r.campaignName),
       currency: r.currency,
       spend: r.spend.toNumber(),
       impressions: r.impressions,
@@ -299,9 +307,12 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
  * history's first day through its syncedThrough. Per live source the first day is the earlier of its saved backfill
  * plan's start (`settings.backfill`) and its first AdDay row (a gap refill rewrites the plan's start; the first row still
  * shows how far back it reaches); with several accounts on a platform, the latest of those (every account has that day).
+ * Ceiling (review L4): after a gap refill on an account with no spend in its early days, both can start later than
+ * the real history, so days that were synced read partial and "before" is hidden: it errs towards hiding, never a
+ * false zero.
  * A source with neither starts at its syncedThrough. `only`: just that platform (a campaign's panel).
  */
-async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?: AdBudgetPlatform): Promise<AdsDaysDto["synced"]> {
+export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?: AdBudgetPlatform): Promise<AdsDaysDto["synced"]> {
   const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]?.externalIds.length && (!only || p === only));
   const out: AdsDaysDto["synced"] = {};
   const synced = platforms.filter((p) => live[p]!.syncedThrough);

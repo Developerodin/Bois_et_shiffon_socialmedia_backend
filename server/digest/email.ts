@@ -21,7 +21,8 @@ const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", t
 /** One platform's week, currencies kept apart; `through` when it is synced only part of the week (owner N5). */
 const adsLine = (label: string, rows: DigestAds[] | null, through?: string) => {
   const name = through && rows ? `${label} (through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : label;
-  return rows ? `${name}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : `${label}: no data yet`;
+  if (!rows) return through ? `${label}: no data for this week yet (synced through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : `${label}: no data yet`;
+  return `${name}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}`;
 };
 
 function sectionLines(s: DigestSection): string[] {

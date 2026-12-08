@@ -126,7 +126,7 @@ describe("one rule for the Ads tab: connected accounts only, each platform clipp
     expect(await adsSummary(scope(), range, { live: {} })).toMatchObject({ totals: [], previous: [], byPlatform: [] });
   });
 
-  it("campaign rows carry CTR and CPC and a cleaned name", async () => {
+  it("campaign rows carry CTR and CPC and a cleaned name, in the table and in the campaign-day export (review L2)", async () => {
     await source("META_ADS", "act_1", "2026-11-30");
     await prisma.adDay.create({
       data: { workspaceId: ws, brandId: "dv-a", platform: "META", accountId: "act_1", campaignId: "c9", campaignName: "Sale‮\nnow", day: new Date("2026-11-01T00:00:00Z"),
@@ -134,6 +134,7 @@ describe("one rule for the Ads tab: connected accounts only, each platform clipp
     });
     const [c] = await adsCampaigns(scope(), range, await liveAds(scope()));
     expect(c).toMatchObject({ campaignName: "Sale now", ctr: 0.0075, cpc: "0.40" });
+    expect((await adsExportRows(scope(), range, await liveAds(scope()))).map((r) => r.campaign)).toEqual(["Sale now"]);
   });
 });
 

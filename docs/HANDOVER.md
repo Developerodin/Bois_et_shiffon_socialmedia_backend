@@ -3630,9 +3630,16 @@ Until EC2 is deployed:
 - [ ] A: list ongoing campaigns per platform.
 - [ ] B: daily spend and detailed analytics views. Built 2026-12-08 on `ads-days-view` (server + web), not merged:
   spend + ROAS pair, Days table and CSV/Excel export, campaign peek via `?campaign=`, CTR/CPC/CPM, digest "through".
-  Totals, export and digest now count connected accounts only; a platform in its first sync shows nothing yet.
-  Merge server first (shared/ changed), then web; re-sync the mobile shared copy. Open: the page's 90-day date
-  filter keeps the weekly view (over 92 days) out of reach until the owner decides on the Ads range cap.
+  Totals, export and digest now count connected accounts only. A platform in its first sync is not "missing": its
+  days aren't partial, and with only first-sync platforms the tab says it is reading the history (owner).
+  Custom ranges go up to 366 days on every Performance tab, with a "12 months" preset, so the weekly view (over 92
+  days) is reachable. "Before" figures are hidden wherever the period before starts ahead of the stored history
+  (`previousCovered`; Ads tab, Search tab, URL history, both chat tools, the digest's stored Search week); Search
+  Console keeps 90 days back, so its tab says "Search Console data from <day>".
+  Review fix pass 2026-12-08: panel close keeps the picked range, digest "no data yet" for a platform synced only
+  before the week, cleaned names in the campaign-day export. Open (owner): the digest shows no "was" figures today,
+  so there is nothing visible to hide there yet.
+  Merge server first (shared/ changed), then web; re-sync the mobile shared copy.
 - [ ] C: sync the Google Business Profile.
 - [ ] D: targeting and audience per campaign.
 - [ ] E: ROAS and attributed sales per day (needs the owner's privacy decision on order source and UTM).

@@ -10,7 +10,7 @@ import {
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
-import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, purchaseCount, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
+import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
 import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
@@ -597,11 +597,15 @@ export function chatTools(scope: ChatScope) {
         const { live, notes, syncedThrough, offCount } = await adPlatforms();
         const prev = previousRange(range);
         // adsDays, not the Ads tab's adsSummary reader: that one adds shop revenue ÷ spend, a sales figure.
-        const [now, before, recent] = await Promise.all([
+        const [now, before, recent, windows] = await Promise.all([
           adsDays(scope, range, live),
           adsDays(scope, prev, live),
           listAlerts(scope, { recentFrom: addDays(utcToday(), -ALERT_DAYS) }, CHAT_ALERTS),
+          syncedWindows(scope, live),
         ]);
+        // No previous figures where the period before lies outside the synced history (owner 2026-12-08), else the
+        // model reads days that were never synced as zeros ("spend up from 0").
+        const { covers, all } = previousCoverage(windows, prev);
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
@@ -609,13 +613,14 @@ export function chatTools(scope: ChatScope) {
           syncedThrough,
           totals: foldAds(now),
           previousRange: prev,
-          previous: foldAds(before),
+          previous: all ? foldAds(before) : null,
+          ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),
           // Per platform only when there are two: one platform's split would repeat the totals.
           ...(platforms.length > 1 && {
             byPlatform: platforms.map((platform) => ({
               platform,
               totals: foldAds(now.filter((r) => r.platform === platform)),
-              previous: foldAds(before.filter((r) => r.platform === platform)),
+              previous: covers(platform) ? foldAds(before.filter((r) => r.platform === platform)) : null,
             })),
           }),
           ...(rangeDays(range) <= 31 && {
@@ -796,7 +801,9 @@ export function chatTools(scope: ChatScope) {
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,
-          previous: summary.previous,
+          // Only when stored history covers the period before (owner 2026-12-08); Search Console keeps 90 days back.
+          previous: summary.previousCovered ? summary.previous : null,
+          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so there's no comparison with the period before.` }),
           ...(rangeDays(range) <= 31 && {
             days: { columns: ["day", "clicks", "impressions", "ctr", "position"], rows: summary.days.map((d) => [d.day, d.clicks, d.impressions, d.ctr, d.position]) },
           }),

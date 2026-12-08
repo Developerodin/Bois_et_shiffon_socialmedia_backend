@@ -157,6 +157,28 @@ describe("brandSections", () => {
     expect(vi.mocked(adsSummary).mock.calls[0][2]).toMatchObject({ live: { META: { externalIds: ["act_1"], syncedThrough: "2026-11-22" }, GOOGLE: { externalIds: ["123"], syncedThrough: "2026-11-20" } } });
   });
 
+  it("ads: a platform whose sync stopped before the week reads no data yet with its day, never no spend (review D1)", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const t = { currency: "EUR", spend: "5.00", purchases: 1, purchaseValue: "10.00", roas: 2, costPerPurchase: "5.00" };
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: true, byPlatform: [{ platform: "META", totals: [], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t], previous: [], previousCovered: true }] });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-10T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+    ]);
+    const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
+    expect(ads).toMatchObject({ data: null, google: [{ currency: "EUR", spend: "5.00" }], through: { META: "2026-11-10" } });
+  });
+
+  it("seo: the week before only when stored history covers it (owner 2026-12-08)", async () => {
+    const covered = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
+    expect(covered).toMatchObject({ data: { previous: ZERO } });
+    clearSectionMemo();
+    vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-11-14", previousCovered: false });
+    const seo = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
+    expect(seo).toMatchObject({ data: { totals: { impressions: 5 } } });
+    expect(seo).not.toHaveProperty("data.previous");
+  });
+
   it("a failing section drops only itself", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(salesSummary).mockRejectedValue(new Error("boom"));

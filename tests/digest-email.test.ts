@@ -42,6 +42,11 @@ describe("digest email: ads alerts", () => {
     expect(googleOnly).toContain("B (2026-11-16 to 2026-11-22)\nGoogle Ads: 30.00 EUR spent");
     expect(googleOnly).not.toContain("Meta Ads");
   });
+
+  it("a platform whose sync stopped before the week: no data yet with its day, never 'no spend' (review D1)", () => {
+    const text = digestText(body({ kind: "ads", key: "ads.read", data: null, google: [], through: { META: "2026-11-10" } }), "https://u");
+    expect(text).toContain("Meta Ads: no data for this week yet (synced through 10 Nov)\nGoogle Ads: no spend");
+  });
 });
 
 describe("digest email: declining pages", () => {

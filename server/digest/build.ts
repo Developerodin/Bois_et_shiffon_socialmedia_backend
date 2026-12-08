@@ -94,7 +94,9 @@ async function seoSection(scope: Scope, weekAt: Date): Promise<DigestSection> {
   // syncedThrough is the last complete day held: the 7 days ending there (Google lags 2-3 days behind the week).
   const range = { from: addDays(s.syncedThrough, -6), to: s.syncedThrough };
   const sum = await searchSummary(scope, range, { manage: false });
-  return { kind: "seo", key: "analytics.read", data: sum.hasSite ? { range, totals: sum.totals, previous: sum.previous } : null, ...declines };
+  // The week before only when stored history covers it (owner 2026-12-08): never a comparison against days before the data.
+  const data = sum.hasSite ? { range, totals: sum.totals, ...(sum.previousCovered ? { previous: sum.previous } : {}) } : null;
+  return { kind: "seo", key: "analytics.read", data, ...declines };
 }
 
 async function postsSection(scope: Scope, week: DateRange, now: Date): Promise<DigestSection> {
@@ -143,8 +145,12 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
   const has = AD_BUDGET_PLATFORMS.filter((p) => live[p].externalIds.length);
   const synced = has.filter((p) => live[p].syncedThrough);
   const sum = synced.length ? await adsSummary(scope, week, { live }) : null;
+  // A platform whose sync stopped before the week holds nothing for it: "no data yet" (with its `through` day), never
+  // "no spend" (review D1).
   const block = (platform: AdBudgetPlatform) =>
-    sum && synced.includes(platform) ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? []) : null;
+    sum && synced.includes(platform) && live[platform].syncedThrough! >= week.from
+      ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? [])
+      : null;
   const through = Object.fromEntries(synced.flatMap((p) => (live[p].syncedThrough! < week.to ? [[p, live[p].syncedThrough!]] : [])));
   return {
     kind: "ads",
@@ -231,7 +237,7 @@ function hasNews(s: DigestSection) {
   switch (s.kind) {
     case "content": return s.published + s.scheduled + s.awaitingApproval > 0;
     case "tasks": return s.done + s.open + s.overdue > 0;
-    case "seo": return (!!s.data && s.data.totals.impressions + s.data.previous.impressions > 0) || !!s.declines?.count;
+    case "seo": return (!!s.data && s.data.totals.impressions + (s.data.previous?.impressions ?? 0) > 0) || !!s.declines?.count;
     case "posts": return s.published > 0;
     case "sales": return !!s.data?.length;
     case "ads": return !!s.data?.length || !!s.alerts?.length;
