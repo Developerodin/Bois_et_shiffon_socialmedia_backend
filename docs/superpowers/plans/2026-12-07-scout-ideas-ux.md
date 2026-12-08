@@ -165,7 +165,8 @@ fields), `web/lib/ideas-filter.ts` (pure helpers).
   - `countText(shown, total, hasMore): string | null`: `"Showing 40 of 151"` while more remain, `null` once all are
     loaded.
   - `jumpLabel(shown, total)`: `"40 of 151"`.
-- `use-load-on-scroll.ts`: `useLoadOnScroll(sentinel: RefObject<HTMLElement>, on: boolean, load: () => void)`.
+- `use-load-on-scroll.ts`: `useLoadOnScroll(on: boolean, load: () => unknown)`, returning the sentinel's callback ref
+  (as built: it follows a sentinel that mounts again).
   - Root: `sentinel.current.closest("[data-peek-body]")` (the drawer's scroller), `rootMargin: "0px 0px 600px 0px"`
     (about a page ahead).
   - The observer fires on crossing only. After each load the sentinel may still be in view (short pages, a tall
@@ -183,8 +184,8 @@ fields), `web/lib/ideas-filter.ts` (pure helpers).
   - Count bar: only the `Showing … of …` span uses `countText` and hides when it returns null. The row's other
     contents (Select visible, Clear filters, keys hint) and the `role="status"` announcement stay. The announcement
     (`ideasAnnouncement`) already says "151 ideas match. Showing 40." after each load. Focus never moves on an auto load.
-- Bar height `--ideas-bar-h`: copy `UnsavedHost`'s code (`components/shell/unsaved-bar.tsx:116-140`) exactly and cite
-  it in a comment: a `ResizeObserver` on the drawer's sticky bulk bar measures `offsetHeight` on every resize (the
+- Bar height `--ideas-bar-h` (as built: one shared `useBarHeightVar(name, bar, shown, target?)` in
+  `components/shell/use-bar-height-var.ts`, used by `UnsavedHost` for `--unsaved-bar-h` too, instead of a copy): a `ResizeObserver` on the drawer's sticky bulk bar measures `offsetHeight` on every resize (the
   bar's height changes with the reason field and the Plan button, so not once), and sets `0px` while the bar is hidden
   and on unmount. The variable is set on the drawer's element, not `:root`. The two variables don't stack inside the
   drawer: the peek already ends above `--unsaved-bar-h` (`peek.tsx:99`), so inside it only `--ideas-bar-h` applies.
@@ -194,8 +195,10 @@ fields), `web/lib/ideas-filter.ts` (pure helpers).
   - `sticky` inside the list column, bottom-right, `bottom: var(--ideas-bar-h, 0px)` plus its gap, so it never sits on
     the bulk bar at 390 px.
   - `pointer-coarse:size-11` and min 44 px tall.
-  - On click: `scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" })`, then focus the list's tab-stop card
-    (`tabStop`) with `preventScroll: true`. With no cards, focus goes to the search field.
+  - On click: `scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" })`, then focus the FIRST card, which becomes
+    the list's tab stop, with `preventScroll: true` (owner, 2026-12-08: the card focused before, often far down, would
+    pull the next key press back there; don't change this back to `tabStop`). With no cards, focus goes to the search
+    field.
   - It is a real button in the tab order after the list; hidden (not rendered) below the threshold.
 - Failure modes:
   - Failed auto load: `more === "failed"` stops scroll loading; the button and its alert show; a click retries.
