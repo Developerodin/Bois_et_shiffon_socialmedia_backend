@@ -124,6 +124,7 @@ The Overview's side peek for a post, document, agent or competitor. Not `Sheet`:
 - **Mobile:** same component, full width and covering the panel tabs' content; reveals switch the tab (`setMobilePanel`) instead of scrolling.
 - **Loading:** an agent not yet in the list, or documents not loaded, shows a `ListSkeleton` under the header; the agent view mounts only for a known agent. Before the title is known the agent title reads "Competitors agent" (key with hyphens as spaces), a post "Post", a document "Document". A role without `agents.read` sees "Your role doesn't include documents" / not-for-role text.
 - **Unsaved guard:** per editor (`useUnsavedGuard(dirty)` in `components/context/unsaved.ts`). Each dirty editor registers its own symbol and clears only its own on unmount, so two dirty editors (a post's caption and its release form) ask once. One shared `beforeunload` and capture-phase link listener is attached while any editor is dirty. `okToDiscard()` asks before closing, switching items or documents, and switching brand or workspace. `UnsavedGuardOff` turns the hook off inside a peek that is sliding out.
+- **Bottom bars:** a sticky or fixed bar at the bottom publishes its height as a CSS variable, so what floats above it ends above it: `--unsaved-bar-h` on `:root` (`UnsavedHost`, `components/shell/unsaved-bar.tsx`; the shell, the page peek and the toasts end above the unsaved bar) and `--ideas-bar-h` on Scout's drawer list (`useBarHeightVar`, `components/agents/drawer/jump-to-top.tsx`: the bulk bar; Jump to top sits above it). Both use a `ResizeObserver` on the bar (`offsetHeight` on every resize) and are `0px` while the bar is hidden and on unmount. They don't stack: the peek already ends above `--unsaved-bar-h`, so inside the drawer only `--ideas-bar-h` applies.
 
 ### Reveal flash
 
@@ -172,6 +173,8 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
 | `LoadedSection` | A Settings card around one `useLoad` (`components/settings/shared.tsx`): `PageSection` props plus `state`, `onRetry`, `loadingLabel`, `loadingRows`, `rowClass`, `intro`, `empty`, `forbidden`, `children(data)`. Loading: the skeleton in the card. Ready: `children(data)` in the card. `className` (e.g. `pb-0` for an inset list) applies when loading and ready, so the padding doesn't jump; `inset` gives the skeleton the inset list's shape (no gap, `-mx-5`). `empty` applies to array data only. Empty list, forbidden or failed: the card keeps its header and `intro`, and the `EmptyState` or `LoadError` sits below it (never a card in a card). `intro` shows in every state (the Invitations description). The section id and `<id>-h` exist in every state |
 | `useLoad` tab cache | `useLoad(fetcher, { cacheKey })` inside a `LoadCacheContext` (the Settings board provides one `Map` while it is mounted): a cached answer shows at once and the fetch runs as a quiet refresh (a failure keeps the data, a 403 still replaces it); every ready answer is cached. A save calls `set(data)` with its answer (shown and cached at once; an older read still in flight is dropped), or rereads. Keys name the load, workspace and business (`invitations:<w>:-`, `languages:<w>:<b>`), so a switch never shows another's data. Without a provider or a key, nothing changes |
 | `ConfirmDialog` | In-app confirm (`components/settings/shared.tsx`). `confirmVariant`: `"destructive"` (default, red) for a loss of access or data, `"default"` (ink) for a step that loses nothing (handing over ownership) |
+| `useLoadOnScroll` | Load on scroll (`components/workspace/use-load-on-scroll.ts`): `useLoadOnScroll(sentinel, on, load)` calls `load` when the sentinel comes within 600 px of the bottom of the drawer's scroller (`[data-peek-body]`), one page at a time (nothing more until `load` settles), and checks the sentinel's rect again after each page (the observer fires on crossing only). A sentinel with no layout box never loads; no `IntersectionObserver`: nothing happens. Rules for a list that uses it: the Load more button stays (the keyboard and screen-reader path); focus never moves on an auto load; off while a page loads or failed, while a new filter's page 1 loads, and while an action's refetch of the loaded pages is pending (`settling`); a cap (Scout's drawer: `AUTO_LOAD_MAX` 200 loaded ideas, `lib/ideas-filter.ts`) past which only the button loads, said beside it |
+| `JumpToTop` | "Top · 40 of 151" (`components/agents/drawer/jump-to-top.tsx`; Scout's drawer list): rendered once the drawer's scroller is past 1.5 of its own heights (a rAF-throttled passive scroll listener), sticky at the bottom right of the list column above `--ideas-bar-h`, a row of its own at the list's end (it never covers the Load more row). A click scrolls to the top (`behavior: "auto"` under reduced motion) and focuses the first card, which becomes the tab stop (the search field when there is none), with `preventScroll`. `size="sm"`: 44 px tall on coarse pointers |
 
 ---
 
@@ -253,6 +256,13 @@ Top-bar budget: at 390 px the Overview's row (Menu, Search, New, bell, Recent, M
 - Left: source + timestamp + provenance link
 - Center: title + AI summary (labeled)
 - Right: score + actions (shortlist / reject)
+
+### Scout's ideas list (drawer, flag `scout-ideas`)
+
+- **Load on scroll:** the next page loads as the end of the list comes near, up to 200 loaded ideas (`AUTO_LOAD_MAX`); then "Scroll loading stops at 200 ideas: load more by hand, or narrow the filters." beside Load more. The button is always there while more remain; its name says "Load more ideas, showing 40 of 151".
+- **Count:** "Showing 40 of 151" only while more remain (`countText`); hidden once every match is loaded. The polite status still announces the new count after each page; the list is `aria-busy` while a page loads.
+- **Jump to top:** see `JumpToTop` (section 7).
+- **Ceiling:** every action burst and every poll that moves page 1 fetches the whole loaded tail again (100 a request: 2 at 200), and the DOM holds every loaded card. Past 200 the upgrade is virtualisation (a dependency that needs the owner's OK).
 
 ### Studio
 
