@@ -6,6 +6,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 import type { OpportunityStatus } from "@prisma/client";
 import { resetRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
+import { IDEAS_READS_PER_MINUTE } from "@/server/content/opportunity-list";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 
 /**
@@ -67,7 +68,7 @@ async function all(query: string, limit: number) {
   let cursor = first.body.nextCursor;
   for (let n = 0; cursor; n++) {
     expect(n).toBeLessThan(200);
-    await resetRateLimit(limitKey("ideas-read", who.userId)); // limit=1 reads 150 pages, past the 120-a-minute budget
+    await resetRateLimit(limitKey("ideas-read", who.userId)); // limit=1 reads 150 pages: a fresh budget for each
     const next = await get(`${query}&limit=${limit}&cursor=${cursor}`);
     expect(next.status, next.body.detail).toBe(200);
     rows.push(...next.body.opportunities);
@@ -165,9 +166,13 @@ describe("kind=expired (History · Window passed)", () => {
 });
 
 describe("the read limit", () => {
-  it("answers 429 past 120 paged reads a minute per person, never on the legacy list", async () => {
+  it("answers 429 past 300 paged reads a minute per person, never on the legacy list", async () => {
+    expect(IDEAS_READS_PER_MINUTE).toBe(300);
     let last = 0;
-    for (let i = 0; i < 121; i++) last = (await get("status=planned&limit=1&facets=0")).status;
+    const statuses: number[] = [];
+    for (let i = 0; i < 301; i++) statuses.push((await get("status=planned&limit=1&facets=0")).status);
+    expect(statuses.slice(0, 300).every((s) => s === 200)).toBe(true);
+    last = statuses[300]!;
     expect(last).toBe(429);
     expect((await get("")).status).toBe(200);
   });

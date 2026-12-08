@@ -63,7 +63,7 @@ beforeAll(async () => {
   await prisma.opportunity.createMany({ data: [1, 2, 3].map((i) => ({ ...base, dedupeKey: `s${i}`, title: `Short ${i}`, score: 10 + i, status: "SHORTLISTED" as const, workflowId: i === 3 ? wf.id : null })) });
   who.userId = users.reader;
 });
-// The paged GET allows 120 reads a minute per person: each test starts with a fresh budget.
+// The paged GET allows 300 reads a minute per person: each test starts with a fresh budget.
 beforeEach(() => resetRateLimit(limitKey("ideas-read", who.userId)));
 
 const get = async (query = "", b = brand) => {

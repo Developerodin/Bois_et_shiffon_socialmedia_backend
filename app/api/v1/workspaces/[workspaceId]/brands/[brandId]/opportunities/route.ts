@@ -1,7 +1,7 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
-import { isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/server/content/opportunity-list";
+import { IDEAS_READS_PER_MINUTE, isPagedRequest, legacyIdeas, listIdeas, parseIdeasQuery } from "@/server/content/opportunity-list";
 
 /**
  * Ideas from the Opportunities agent, best first. inWorkflow: waiting in a content workflow (ideasInWorkflow), so
@@ -38,9 +38,14 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (scope instanceof Response) return scope;
     const params = new URL(request.url).searchParams;
     if (!isPagedRequest(params)) return Response.json(await legacyIdeas(scope, scope.perms.has("content.create")));
-    // The paged list, per person (plan Q24): the drawer's 20 s poll, load on scroll and review's prefetch stay far under
-    // it. The legacy list above (mobile, reels, the strip) keeps no limit, as before.
-    const { allowed } = await hitRateLimit(limitKey("ideas-read", scope.userId), 120, 60_000);
+    // The paged list, per person (owner, Phase 3 review M2: 300 a minute). Every paged GET counts, across brands and
+    // tabs: page 1 and the facets, the Load more tail again after each action (1 request up to 100 loaded, 2 at 200),
+    // Plan's two idea lists, the Ideas panel's 6 s poll (10 a minute) and review's prefetch. Keyboard triage at about a
+    // decision a second makes 2 to 6 reads each: 80 to 160 a minute at 20 to 200 loaded, so 300 leaves headroom and
+    // still stops a runaway client. On a 429 the list waits a minute and shows the last update; decisions still go
+    // through. The bucket is one upsert before each paged read: one more Neon round trip per request, every sort (the
+    // measured numbers below include it). The legacy list above (mobile, reels, the strip) keeps no limit, as before.
+    const { allowed } = await hitRateLimit(limitKey("ideas-read", scope.userId), IDEAS_READS_PER_MINUTE, 60_000);
     if (!allowed) return problemResponse({ type: "https://api.brandpilot/errors/rate-limited", title: "Too many requests", status: 429, detail: "Too many reads of the ideas: wait a minute" });
     const query = parseIdeasQuery(params);
     if (typeof query === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: query });

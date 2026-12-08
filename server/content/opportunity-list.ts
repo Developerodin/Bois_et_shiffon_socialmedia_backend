@@ -115,13 +115,20 @@ const FIT_TIERS = (liveIds: string[]): Where[] =>
  * best and fit read the [workspaceId, brandId, status, score] index; recent and overlooked the [workspaceId, brandId,
  * status, evidenceAt] one (per status: a tab of several statuses merges or sorts them, fine to tens of thousands a brand).
  */
+/** The paged GET's reads a minute per person (route.ts; owner, Phase 3 review M2). */
+export const IDEAS_READS_PER_MINUTE = 300;
+
+/** Scout's ranking's order and its rows after a cursor: best's, and fit's inside each tier (one copy, so they can't drift). */
+const RANK_ORDER: Prisma.OpportunityOrderByWithRelationInput[] = [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }];
+const rankAfter = (c: CursorKey): Where => {
+  const at = new Date(c.at);
+  return { OR: [{ score: { lt: c.s } }, { score: c.s, createdAt: { lt: at } }, { score: c.s, createdAt: at, id: { lt: c.id } }] };
+};
+
 const SORTS: Record<IdeaSort, { order: Prisma.OpportunityOrderByWithRelationInput[]; after: (c: CursorKey) => Where; key: (o: Row, t: number) => object; where?: Where; tiers: (liveIds: string[]) => Where[] }> = {
   best: {
-    order: [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-    after: (c) => {
-      const at = new Date(c.at);
-      return { OR: [{ score: { lt: c.s } }, { score: c.s, createdAt: { lt: at } }, { score: c.s, createdAt: at, id: { lt: c.id } }] };
-    },
+    order: RANK_ORDER,
+    after: rankAfter,
     key: (o) => ({ o: "best", s: o.score, at: o.createdAt.toISOString(), id: o.id }),
     tiers: ONE_TIER,
   },
@@ -139,11 +146,8 @@ const SORTS: Record<IdeaSort, { order: Prisma.OpportunityOrderByWithRelationInpu
     tiers: ONE_TIER,
   },
   fit: {
-    order: [{ score: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-    after: (c) => {
-      const at = new Date(c.at);
-      return { OR: [{ score: { lt: c.s } }, { score: c.s, createdAt: { lt: at } }, { score: c.s, createdAt: at, id: { lt: c.id } }] };
-    },
+    order: RANK_ORDER,
+    after: rankAfter,
     key: (o, t) => ({ o: "fit", t, s: o.score, at: o.createdAt.toISOString(), id: o.id }),
     tiers: FIT_TIERS,
   },
@@ -361,7 +365,8 @@ async function liveFitIds(s: Scope, status: IdeaStatusFilter, now: Date): Promis
  * The query's where, built on ideasWhere: the status set, the platforms, the narrowing filters, the sort's own where,
  * and kind=. Its lookups (the holding workflows, the product filter's product, the live fit products when signal= or
  * sort=fit needs them) run together. `tiers`: the sort's (one `{}`, six for fit). listIdeas uses it; so will bulk on a
- * filter (plan Phase 5), so both read the same rows.
+ * filter (plan Phase 5), so both read the same rows. Its lookups read on the global client: in a transaction (Phase 5's
+ * bulk), call it before `$transaction`, never inside.
  */
 export async function resolveIdeasWhere(s: Scope, q: Pick<IdeasQuery, "status" | "platforms" | "sort" | "narrow">, now: Date): Promise<{ where: Where; at: IdeasAt; tiers: Where[] }> {
   const needFit = q.sort === "fit" || q.narrow.signal === "product_fit";
