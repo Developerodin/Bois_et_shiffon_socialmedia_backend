@@ -178,13 +178,20 @@ describe("GET ads/days", () => {
     ]);
   });
 
-  it("a platform in its first sync is null in synced and missing from every day", async () => {
+  it("a platform in its first sync is null in synced and not counted as missing (owner): the days are full", async () => {
     await source("META_ADS", "act_1", "2026-11-02", { start: "2026-11-01" });
     await source("GOOGLE_ADS", GOOGLE_ID, null, { start: "2026-11-01" });
     await day("META", "2026-11-01", "1.00");
     const body = await json<AdsDaysDto>(await days(req("ads/days?from=2026-11-01&to=2026-11-02"), { params }));
     expect(body.synced).toEqual({ META: { from: "2026-11-01", through: "2026-11-02" }, GOOGLE: null });
-    expect(body.currencies[0].days.map((d) => [d.state, d.missing])).toEqual([["partial", ["GOOGLE"]], ["partial", ["GOOGLE"]]]);
+    expect(body.currencies[0].days.map((d) => [d.state, d.missing])).toEqual([["full", []], ["full", []]]);
+  });
+
+  it("only platforms in their first sync: every day unsynced, no figures", async () => {
+    await source("META_ADS", "act_1", null, { start: "2026-11-01" });
+    const body = await json<AdsDaysDto>(await days(req("ads/days?from=2026-11-01&to=2026-11-02"), { params }));
+    expect(body.synced).toEqual({ META: null });
+    expect(body.currencies).toEqual([]);
   });
 
   it("a range longer than the history: days before the backfill's start are unsynced, not 0; the earlier of plan start and first row wins", async () => {

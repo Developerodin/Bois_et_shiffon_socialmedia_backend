@@ -105,8 +105,8 @@ describe("postPerformance", () => {
     expect((await run(chatTools(scope).postPerformance, range)).notes).not.toContain("Only the top 500 posts by reach in this period were read.");
   });
 
-  it("refuses more than 90 days, naming 90", async () => {
-    expect((await run(chatTools(scope).postPerformance, { from: "2026-08-01", to: "2026-11-30" })).error).toContain("at most 90 days");
+  it("refuses more than 366 days, naming 366", async () => {
+    expect((await run(chatTools(scope).postPerformance, { from: "2025-11-29", to: "2026-11-30" })).error).toContain("at most 366 days");
   });
 });
 

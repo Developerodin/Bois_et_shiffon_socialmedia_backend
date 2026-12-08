@@ -340,7 +340,9 @@ const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).g
  * "partial" where only some have (`missing` names the others), "unsynced" where none has (no figures, never 0).
  */
 function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string) {
-  const platforms = AD_BUDGET_PLATFORMS.filter((p) => p in synced);
+  // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
+  // says so. Partial is kept for a platform lagging behind or a day before its history starts. None synced: unsynced.
+  const platforms = AD_BUDGET_PLATFORMS.filter((p) => synced[p]);
   const byDay = new Map<string, DaySums>();
   for (const r of rows) if (r.currency === currency) byDay.set(r.day, addSums(byDay.get(r.day) ?? noSums(), r));
   return rangeDayList(range).map((day): { cell: AdsGridDay; sums: DaySums | null } => {

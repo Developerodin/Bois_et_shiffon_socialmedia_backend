@@ -719,7 +719,7 @@ export function chatTools(scope: ChatScope) {
 
     // Posts and Search Console: read-only, from our own PostMetric and SearchDay rows; analytics.read, like the
     // Performance tabs. Titles and page URLs are typed by people, so they go through cleanTitle.
-    // ponytail: postsWithMetrics reads at most the top 500 posts by reach; a brand posting more than 500 in 90 days
+    // ponytail: postsWithMetrics reads at most the top 500 posts by reach; a brand posting more than 500 in the range
     // gets a note, and its totals cover those 500.
     postPerformance: tool({
       description:
