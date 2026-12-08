@@ -1,4 +1,4 @@
-import type { EmailStatus, Prisma } from "@prisma/client";
+import { type EmailStatus, Prisma } from "@prisma/client";
 import { archiveMemberClones } from "@/server/reels/clones";
 import { z } from "zod";
 import { isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
@@ -26,12 +26,22 @@ function assertFitsScope(scope: "WORKSPACE" | "PROJECT", permissions: string[] |
   }
 }
 
-export async function listRoles(workspaceId: string) {
-  const roles = await prisma.role.findMany({
-    where: { workspaceId },
-    include: { _count: { select: { members: true, brandMembers: true } } },
-    orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }],
-  });
+/**
+ * The workspace's roles (or one, `id`), each with `peopleCount`: distinct people holding it (workspace roles on
+ * workspace members, project roles on project grants). With `viewerUserId`, `heldByMe` says whether the viewer holds it
+ * (their workspace role or any of their project grants). `memberCount` stays for older clients.
+ */
+export async function listRoles(workspaceId: string, viewerUserId?: string, opts?: { id?: string }) {
+  const [roles, projectCounts, held] = await Promise.all([
+    prisma.role.findMany({
+      where: { workspaceId, ...(opts?.id && { id: opts.id }) },
+      include: { _count: { select: { members: true, brandMembers: true } } },
+      orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }],
+    }),
+    prisma.$queryRaw<{ roleId: string; n: number }[]>`SELECT "roleId", COUNT(DISTINCT "userId")::int AS n FROM "BrandMember" WHERE "workspaceId" = ${workspaceId} GROUP BY "roleId"`,
+    viewerUserId ? heldRoleIds(workspaceId, viewerUserId) : Promise.resolve(new Set<string>()),
+  ]);
+  const projectPeople = new Map(projectCounts.map((c) => [c.roleId, c.n]));
   return roles.map((r) => ({
     id: r.id,
     slug: r.slug,
@@ -41,24 +51,41 @@ export async function listRoles(workspaceId: string) {
     scope: r.scope,
     permissions: rolePermissions(r).filter(isPermissionKey),
     memberCount: r._count.members + r._count.brandMembers,
+    updatedAt: r.updatedAt.toISOString(),
+    peopleCount: r.scope === "PROJECT" ? (projectPeople.get(r.id) ?? 0) : r._count.members,
+    heldByMe: held.has(r.id),
   }));
 }
 
-/** Ownership-level powers stay with owners: a role editor can't hand them out (or keep them in a role). */
+/** The role ids a person holds in a workspace: their workspace role and their project grants' roles. */
+async function heldRoleIds(workspaceId: string, userId: string) {
+  const [member, grants] = await Promise.all([
+    prisma.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId, userId } }, select: { roleId: true } }),
+    prisma.brandMember.findMany({ where: { workspaceId, userId }, select: { roleId: true } }),
+  ]);
+  return new Set([member?.roleId, ...grants.map((g) => g.roleId)].filter((id): id is string => !!id));
+}
+
+/**
+ * Ownership-level powers stay with those who hold them: only a workspace.manage holder can put workspace.manage in a
+ * role. `permissions`: the keys being added (keys a role already has are kept without a check).
+ */
 async function assertCanGrant(workspaceId: string, actorUserId: string, permissions: string[] | undefined) {
   if (!permissions?.includes("workspace.manage")) return;
-  if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") {
+  const actor = (await memberRole(workspaceId, actorUserId))?.role;
+  if (!actor || !rolePermissions(actor).includes("workspace.manage")) {
     throw new AccountFlowError("Only owners can give a role workspace ownership powers", 409);
   }
 }
 
 /**
- * No making a role stronger than yourself (assertCanGive on the permissions put in), and no editing a role you hold
- * (else you could raise yourself). Owners are never blocked.
+ * No making a role stronger than yourself (assertCanGive on the keys being added: keys it already has are kept without a
+ * check, and you never add one you don't hold), and no editing a role you hold (else you could raise yourself).
+ * workspace.manage holders are never blocked.
  */
 async function assertCanShapeRole(workspaceId: string, actorUserId: string, permissions: string[] | undefined, heldRoleId?: string) {
   const actor = await memberRole(workspaceId, actorUserId);
-  if (actor?.role?.isSystem && actor.role.slug === "owner") return;
+  if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
   if (heldRoleId && (actor?.role?.id === heldRoleId || (await prisma.brandMember.findFirst({ where: { workspaceId, userId: actorUserId, roleId: heldRoleId }, select: { id: true } })))) {
     throw new AccountFlowError("You can't change a role you hold", 403);
   }
@@ -90,6 +117,8 @@ export async function updateRole(
   actorUserId: string,
   roleId: string,
   input: Partial<z.infer<typeof RoleInput>>,
+  /** The `updatedAt` the editor opened; a different one now means someone else changed the role (409 role.stale). */
+  expectedUpdatedAt?: string,
 ) {
   const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId } });
   if (!role) throw new AccountFlowError("Role not found", 404);
@@ -103,38 +132,69 @@ export async function updateRole(
       throw new AccountFlowError("Only owners can change a built-in role", 409);
     }
   }
-  await assertCanGrant(workspaceId, actorUserId, input.permissions);
-  await assertCanShapeRole(workspaceId, actorUserId, input.permissions, role.id);
+  // Only the keys being added need giving: keeping or removing a key gives nothing to anyone.
+  const current = rolePermissions(role);
+  const added = input.permissions?.filter((k) => !current.includes(k));
+  await assertCanGrant(workspaceId, actorUserId, added);
+  await assertCanShapeRole(workspaceId, actorUserId, added, role.id);
   assertFitsScope(role.scope, input.permissions);
   // A client sees only what they review or what is shared with them: never every task.
   if (isClientGrant(role) && input.permissions?.includes("tasks.all")) {
     throw new AccountFlowError("The Client reviewer role can't see every task", 409);
   }
-  const updated = await prisma.role.update({
-    where: { id: role.id },
+  // Stale check after every existing check, so their refusals still win. Prisma sets @updatedAt on updateMany too.
+  const { count } = await prisma.role.updateMany({
+    where: { id: role.id, workspaceId, ...(expectedUpdatedAt && { updatedAt: new Date(expectedUpdatedAt) }) },
     data: role.isSystem
       ? { permissions: input.permissions }
-      : { name: input.name, description: input.description, permissions: input.permissions },
+      : // "" clears the description (stored as null); undefined leaves it.
+        { name: input.name, description: input.description === undefined ? undefined : input.description || null, permissions: input.permissions },
   });
+  if (count === 0) {
+    const [current] = await listRoles(workspaceId, actorUserId, { id: role.id });
+    if (!current || !expectedUpdatedAt) throw new AccountFlowError("This role was deleted", 404);
+    throw new AccountFlowError("Someone changed this role while you were editing.", 409, { code: "role.stale", body: { role: current } });
+  }
+  const updated = await prisma.role.findFirst({ where: { id: role.id, workspaceId } });
+  if (!updated) throw new AccountFlowError("This role was deleted", 404);
   await audit(workspaceId, actorUserId, "role.updated", role.id, { before: role.permissions, after: updated.permissions });
   return updated;
 }
 
+const PENDING_INVITES_ON_ROLE = "Pending invitations use this role: revoke them first";
+
 export async function deleteRole(workspaceId: string, actorUserId: string, roleId: string) {
   const role = await prisma.role.findFirst({
     where: { id: roleId, workspaceId },
-    include: { _count: { select: { members: true, brandMembers: true, invitations: true } } },
+    include: { _count: { select: { members: true, brandMembers: true } } },
   });
   if (!role) throw new AccountFlowError("Role not found", 404);
   if (role.isSystem) throw new AccountFlowError("System roles can't be deleted", 409);
-  if (role._count.members || role._count.brandMembers || role._count.invitations) {
-    throw new AccountFlowError("Move members and invitations off this role first", 409);
+  if (role._count.members || role._count.brandMembers) {
+    throw new AccountFlowError("Move members off this role first", 409);
+  }
+  // Only a pending invitation keeps the role (owner's answer, Q1); accepted, revoked, expired and replaced rows go with
+  // it (the audit log keeps their invitation.created / accepted entries).
+  const pending = { acceptedAt: null, revokedAt: null, expiresAt: { gte: new Date() } };
+  if (await prisma.invitation.findFirst({ where: { workspaceId, roleId: role.id, ...pending }, select: { id: true } })) {
+    throw new AccountFlowError(PENDING_INVITES_ON_ROLE, 409, { code: "role.pendingInvitations" });
   }
   // Deleting it would leave its open tasks with no owner (the column is SET NULL).
   if (await prisma.task.findFirst({ where: { workspaceId, ownerRoleId: role.id, status: { in: [...OPEN_TASK_STATUSES] } }, select: { id: true } })) {
     throw new AccountFlowError("Give this role's open tasks to someone else first", 409);
   }
-  await prisma.role.delete({ where: { id: role.id } });
+  try {
+    await prisma.$transaction([
+      prisma.invitation.deleteMany({ where: { workspaceId, roleId: role.id, NOT: pending } }),
+      prisma.role.delete({ where: { id: role.id } }),
+    ]);
+  } catch (e) {
+    // A member or invitation that arrived after the checks: its FK (Restrict) refuses the delete and nothing is removed.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003") {
+      throw new AccountFlowError("Someone was given this role meanwhile: try again", 409);
+    }
+    throw e;
+  }
   await audit(workspaceId, actorUserId, "role.deleted", role.id, { name: role.name });
 }
 
