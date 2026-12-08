@@ -497,3 +497,37 @@ Response (GET):
 Response (POST): the same `item`, `brandName`, `accounts`; `versions: []`; `unsaved: { readiness, timeZone, text, fields, pictures, video, frames, story }`, readiness judged as if saved and waiting for approval.
 
 The post view (`GET content/:id`) attempts now carry `contentVersionId` and `version` (that version's number, or null).
+
+## Ads days (branch `ads-days-view`, 2026-12-08; `ads.read`)
+
+Every ads read (summary, campaigns, export, days, digest) counts connected accounts only: `liveAds(scope)` (a source
+not switched off, per platform, clipped at its `syncedThrough`). A platform in its first sync gives nothing.
+
+- `GET /api/v1/workspaces/:w/brands/:b/ads/days?from&to[&platform&accountId&campaignId]` → `AdsDaysDto`
+  `{ currencies: AdsDaysCurrency[], synced: Partial<Record<AdBudgetPlatform, { from, through } | null>> }`.
+  Range at most 366 days (`ADS_MAX_DAYS`). The campaign filter needs all three ids (`platform` in
+  `AD_BUDGET_PLATFORMS`, ids matching `AD_ID`), else 400 (validation problem). `Cache-Control: private, no-store`.
+  - `AdsDaysCurrency` `{ currency, totals: AdsFigures, days: AdsGridDay[], weeks?: AdsGridWeek[] }`, the most spent
+    currency first; Meta and Google added within a currency. `weeks` (Monday weeks, `days` = days in range) only
+    when the range is over `ADS_WEEKS_AFTER` (92) days.
+  - `AdsGridDay` `{ day, state: "full" | "partial" | "unsynced", missing: AdBudgetPlatform[], figures: AdsFigures | null }`:
+    every day of the range; `partial` names the platforms not synced that day, `unsynced` has `figures: null`.
+  - `AdsFigures`: the summary's figures plus `impressions`, `clicks`, `ctr` (a ratio, 4 places), `cpc`, `cpm`
+    (strings, 2 places; null on a zero divisor).
+  - `synced[platform]`: the days that platform has, `null` while its first sync runs.
+- `GET …/ads/export?view=campaigns|days&format=csv|xlsx&from&to`: `view=days` gives one row per synced day and
+  currency, in the Days table's order: Day, Currency, Spend, ROAS, CTR, CPC, CPM, Purchases, Purchase value, Cost per
+  purchase, Impressions, Clicks, Note ("Partial: Google Ads not synced"). Always daily, also when the table shows weeks. Any other `view` is a 400. In xlsx, money is `#,##0.00` with the
+  code in the Currency column, days are real dates, CTR a percent; the campaign-day export gets the same formats.
+- Long ranges (owner, 2026-12-08): `SEARCH_RANGE_MAX_DAYS` and `POSTS_MAX_DAYS` are 366 (sales and ads already
+  were), and the Performance filter has a "12 months" preset (365 days). No comparison against days before the data:
+  `SearchSummaryDto` and `UrlHistoryDto.search` gain `dataFrom` (the site's first stored SITE day, or null) and
+  `previousCovered` (`dataFrom <= previousRange.from`); `AdsSummaryDto.previousCovered` (every synced platform's
+  history starts by the previous range's first day; first-sync platforms don't count) and the same per
+  `byPlatform` entry. When false, the tabs hide the "was" figures and say why.
+- `AdsCampaignDto` gains `ctr` and `cpc`. The digest ads section gains `through?: { META?: day, GOOGLE?: day }` when
+  a platform is synced short of the week's end (with a null block: its sync stopped before the week, "no data yet").
+- Digest "was" (owner 2026-12-08): the ads section gains `was?: { META?: DigestAds[] | null, GOOGLE?: … }` (the week
+  before per platform with figures; null when its synced history doesn't cover that week), and the seo section's
+  `data` gains `previousCovered` and, when false, `dataFrom` (`previous` only when covered). Older stored digests
+  have neither, and show no "was".

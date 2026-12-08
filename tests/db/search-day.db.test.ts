@@ -319,6 +319,8 @@ describe("search reads", () => {
     expect(body.totals).toEqual({ clicks: 40, impressions: 400, ctr: 0.1, position: 8 });
     expect(body.previous).toEqual({ clicks: 5, impressions: 50, ctr: 0.1, position: 5 });
     expect(body.previousRange).toEqual({ from: "2026-11-01", to: "2026-11-07" });
+    // The site's history starts on 2 Nov, after the previous range's first day: its "was" figures are hidden.
+    expect(body).toMatchObject({ dataFrom: "2026-11-02", previousCovered: false });
     expect(body.days).toEqual([
       { day: "2026-11-08", clicks: 10, impressions: 100, ctr: 0.1, position: 2 },
       { day: "2026-11-09", clicks: 30, impressions: 300, ctr: 0.1, position: 10 },
@@ -334,7 +336,16 @@ describe("search reads", () => {
 
   it("no site chosen: zeros, no rows", async () => {
     const body = await (await summary("from=2026-11-08&to=2026-11-14")).json();
-    expect(body).toMatchObject({ hasSite: false, siteUrl: null, days: [], totals: { clicks: 0, position: null } });
+    expect(body).toMatchObject({ hasSite: false, siteUrl: null, days: [], totals: { clicks: 0, position: null }, dataFrom: null, previousCovered: false });
+  });
+
+  it("the previous range is covered once the site's history starts on or before its first day", async () => {
+    await searchSource("sc-a", (await connection("sc-a")).id);
+    await seed("sc-a", SITE, "2026-11-01", 5, 50, 250);
+    await seed("sc-a", SITE, "2026-11-08", 10, 100, 200);
+    expect(await (await summary("from=2026-11-08&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-01", previousCovered: true });
+    expect(await (await summary("from=2026-11-07&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-01", previousCovered: false });
+    expect(await (await summary("from=2026-01-01&to=2026-11-14")).json()).toMatchObject({ previousCovered: false }); // a long range
   });
 
   it("top pages summed over the range, 50 a page with a cursor, this brand only", async () => {
@@ -353,9 +364,11 @@ describe("search reads", () => {
     expect((await pages(`from=2026-11-08&to=2026-11-14&sort=impressions&cursor=${first.nextCursor}`)).status).toBe(422);
   });
 
-  it("over 90 days is 422; without analytics.read is 403", async () => {
-    expect((await summary("from=2026-01-01&to=2026-11-14")).status).toBe(422);
-    expect((await pages("from=2026-01-01&to=2026-11-14")).status).toBe(422);
+  it("366 days is fine, 367 is 422; without analytics.read is 403", async () => {
+    expect((await summary("from=2025-11-14&to=2026-11-14")).status).toBe(200);
+    expect((await pages("from=2025-11-14&to=2026-11-14&sort=clicks")).status).toBe(200);
+    expect((await summary("from=2025-11-13&to=2026-11-14")).status).toBe(422);
+    expect((await pages("from=2025-11-13&to=2026-11-14&sort=clicks")).status).toBe(422);
     auth.perms = new Set(["brand.read", "integrations.manage"]);
     expect((await summary("from=2026-11-08&to=2026-11-14")).status).toBe(403);
     expect((await pages("from=2026-11-08&to=2026-11-14")).status).toBe(403);

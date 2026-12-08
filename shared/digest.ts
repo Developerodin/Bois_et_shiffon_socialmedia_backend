@@ -1,4 +1,4 @@
-import type { AdAlertKind, DateRange, SearchMetrics } from "./data-sources";
+import type { AdAlertKind, AdBudgetPlatform, DateRange, SearchMetrics } from "./data-sources";
 import type { PermissionKey } from "./permissions";
 
 /**
@@ -17,9 +17,17 @@ export type DigestSection =
   /**
    * The latest 7 complete Search Console days (Google lags 2-3 days), in Google's Pacific days. `declines`: the pages
    * found losing search traffic during the digest's week (each in exactly one digest): how many, and up to 3 cleaned
-   * page paths (no host, no query text). Absent on digests built before declines existed.
+   * page paths (no host, no query text). Absent on digests built before declines existed. `data.previous`: the week
+   * before, only when stored Search Console history covers it; `previousCovered` says which, with `dataFrom` (the
+   * first stored day) when it doesn't (owner 2026-12-08: "was" figures, hidden with a reason). Digests built before
+   * that carry `previous` without `previousCovered`: shown without "was" (their week before may predate the data).
    */
-  | { kind: "seo"; key: "analytics.read"; data: { range: DateRange; totals: SearchMetrics; previous: SearchMetrics } | null; declines?: { count: number; pages: string[] } }
+  | {
+      kind: "seo";
+      key: "analytics.read";
+      data: { range: DateRange; totals: SearchMetrics; previous?: SearchMetrics; previousCovered?: boolean; dataFrom?: string | null } | null;
+      declines?: { count: number; pages: string[] };
+    }
   /** The week's published posts with the most reach (reach null until read). */
   | { kind: "posts"; key: "analytics.read"; published: number; top: { title: string | null; channel: string; reach: number | null }[] }
   /** Per currency, never added across currencies. */
@@ -37,6 +45,17 @@ export type DigestSection =
       google?: DigestAds[] | null;
       /** false: the brand has no Meta Ads account, so only the Google block is shown (set only beside `google`). */
       hasMeta?: false;
+      /**
+       * A platform synced only part of the week: the last day its figures cover ("YYYY-MM-DD"). Absent when all are
+       * complete. With a null block the sync stopped before the week: the day it last reached.
+       */
+      through?: Partial<Record<AdBudgetPlatform, string>>;
+      /**
+       * The week before, per platform with figures this week (owner 2026-12-08): its rows when the platform's synced
+       * history covers that week, null when it doesn't (the digest says why). Absent on older digests and for a
+       * platform with no figures this week.
+       */
+      was?: Partial<Record<AdBudgetPlatform, DigestAds[] | null>>;
       alerts?: { kind: AdAlertKind; text: string; firstDay: string; lastDay: string }[];
       moreAlerts?: number;
     };

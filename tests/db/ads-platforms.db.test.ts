@@ -54,14 +54,16 @@ describe("ads reads over both platforms", () => {
     await day("GOOGLE", "2026-11-02", "3.00", { currency: "USD", campaignId: "c2" });
     await day("GOOGLE", "2026-10-31", "7.00"); // the previous period
     await day("GOOGLE", "2026-11-01", "999.00", { brandId: "pl-b" });
-    const out = await adsSummary(scope(), { from: "2026-11-01", to: "2026-11-02" });
+    await source("META_ADS", "act_1", "2026-11-30");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-30");
+    const out = await adsSummary(scope(), { from: "2026-11-01", to: "2026-11-02" }, { live: await liveAds(scope()) });
     expect(out.totals).toEqual([
       { currency: "EUR", spend: "15.50", purchases: 3.5, purchaseValue: "60.00", roas: 3.87, costPerPurchase: "4.43" },
       { currency: "USD", spend: "3.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null },
     ]);
     expect(out.previous).toEqual([{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }]);
     expect(out.byPlatform).toEqual([
-      { platform: "META", totals: [{ currency: "EUR", spend: "10.00", purchases: 2, purchaseValue: "40.00", roas: 4, costPerPurchase: "5.00" }], previous: [] },
+      { platform: "META", totals: [{ currency: "EUR", spend: "10.00", purchases: 2, purchaseValue: "40.00", roas: 4, costPerPurchase: "5.00" }], previous: [], previousCovered: false },
       {
         platform: "GOOGLE",
         totals: [
@@ -69,6 +71,7 @@ describe("ads reads over both platforms", () => {
           { currency: "USD", spend: "3.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null },
         ],
         previous: [{ currency: "EUR", spend: "7.00", purchases: 0, purchaseValue: "0.00", roas: 0, costPerPurchase: null }],
+        previousCovered: false,
       },
     ]);
   });
@@ -76,12 +79,15 @@ describe("ads reads over both platforms", () => {
   it("campaigns carry their platform; export keeps Meta's columns in place and adds Platform last", async () => {
     await day("META", "2026-11-01", "10.00");
     await day("GOOGLE", "2026-11-01", "20.00");
-    expect((await adsCampaigns(scope(), { from: "2026-11-01", to: "2026-11-01" })).map((c) => [c.platform, c.accountId, c.spend])).toEqual([
+    await source("META_ADS", "act_1", "2026-11-30");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-30");
+    const live = await liveAds(scope());
+    expect((await adsCampaigns(scope(), { from: "2026-11-01", to: "2026-11-01" }, live)).map((c) => [c.platform, c.accountId, c.spend])).toEqual([
       ["GOOGLE", GOOGLE_ID, "20.00"],
       ["META", "act_1", "10.00"],
     ]);
     expect(EXPORT_COLUMNS.map((c) => c.key)).toEqual(["day", "account", "campaign", "currency", "spend", "impressions", "clicks", "purchases", "purchaseValue", "roas", "costPerPurchase", "platform"]);
-    const rows = await adsExportRows(scope(), { from: "2026-11-01", to: "2026-11-01" });
+    const rows = await adsExportRows(scope(), { from: "2026-11-01", to: "2026-11-01" }, live);
     expect(rows.map((r) => [r.account, r.platform])).toEqual([["123-456-7890", "Google Ads"], ["act_1", "Meta Ads"]]);
   });
 
@@ -118,7 +124,6 @@ describe("ads reads over both platforms", () => {
     const rows = await adsCampaigns(scope(), range, await liveAds(scope()));
     expect(rows.map((c) => [c.platform, c.accountId, c.spend])).toEqual([["GOOGLE", GOOGLE_ID, "2.00"], ["META", "act_1", "2.00"]]); // a spend tie: by account id
     expect(await adsCampaigns(scope(), range, {})).toEqual([]);
-    expect((await adsCampaigns(scope(), range)).map((c) => c.accountId)).toEqual(["act_off", GOOGLE_ID, "act_1"]); // the Ads tab: everything
   });
 
   it("liveAds: the oldest last good sync of the live sources, whatever their status; none yet (first backfill) gives nothing; one in ERROR that never synced gives null", async () => {
@@ -156,12 +161,12 @@ describe("Google Ads switched off", () => {
     await day("META", "2026-11-01", "10.00");
     await day("GOOGLE", "2026-11-01", "20.00");
     const range = { from: "2026-11-01", to: "2026-11-02" };
-    const sum = await adsSummary(scope(), range);
+    const live = await liveAds(scope());
+    const sum = await adsSummary(scope(), range, { live });
     expect(sum.totals.map((t) => t.spend)).toEqual(["10.00"]);
     expect(sum.byPlatform.map((b) => b.platform)).toEqual(["META"]);
-    expect((await adsCampaigns(scope(), range)).map((c) => c.platform)).toEqual(["META"]);
-    expect((await adsExportRows(scope(), range)).map((r) => r.platform)).toEqual(["Meta Ads"]);
-    const live = await liveAds(scope());
+    expect((await adsCampaigns(scope(), range, live)).map((c) => c.platform)).toEqual(["META"]);
+    expect((await adsExportRows(scope(), range, live)).map((r) => r.platform)).toEqual(["Meta Ads"]);
     expect(live.GOOGLE).toEqual({ externalIds: [], syncedThrough: null, offCount: 0 });
     expect((await adsDays(scope(), range, live)).map((r) => r.platform)).toEqual(["META"]);
     expect((await listDataSources(scope(), new Set(["ads.read"]))).map((s) => s.kind)).toEqual(["META_ADS"]);

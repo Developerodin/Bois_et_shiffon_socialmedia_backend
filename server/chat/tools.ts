@@ -10,7 +10,7 @@ import {
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
-import { ADS_MAX_DAYS, adsCampaigns, adsDays, D, purchaseCount, shopRevenueOverSpend, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
+import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
 import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
@@ -104,23 +104,14 @@ const PACING_NOTE: Record<string, string> = {
 };
 
 /**
- * adsDays rows folded per currency: the totals (totalsOf) plus impressions, clicks, CTR (clicks ÷ impressions) and
- * cost per click, each null when its divisor is 0. Never adds across currencies.
+ * adsDays rows folded per currency (ads-read foldAdsDays): the totals plus impressions, clicks, CTR and cost per click,
+ * each null when its divisor is 0. Never adds across currencies. The chat's figures stay as they were (no CPM).
  */
-function foldAds(rows: AdsDayRow[]) {
-  const by = new Map<string, { spend: ReturnType<typeof D>; value: ReturnType<typeof D>; purchases: ReturnType<typeof D>; impressions: number; clicks: number }>();
-  for (const r of rows) {
-    const t = by.get(r.currency) ?? { spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0 };
-    by.set(r.currency, { spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases.plus(r.purchases), impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks });
-  }
-  return [...by].sort(([a], [b]) => a.localeCompare(b)).map(([currency, t]) => ({
-    ...totalsOf(currency, t.spend, t.purchases, t.value),
-    impressions: t.impressions,
-    clicks: t.clicks,
-    ctr: t.impressions ? Math.round((t.clicks / t.impressions) * 10_000) / 10_000 : null,
-    cpc: t.clicks ? t.spend.div(t.clicks).toFixed(2) : null,
+const foldAds = (rows: AdsDayRow[]) =>
+  foldAdsDays(rows).map((f) => ({
+    currency: f.currency, spend: f.spend, purchases: f.purchases, purchaseValue: f.purchaseValue, roas: f.roas, costPerPurchase: f.costPerPurchase,
+    impressions: f.impressions, clicks: f.clicks, ctr: f.ctr, cpc: f.cpc,
   }));
-}
 const WEEKS_NOTE = "Weeks start on Monday and are labelled by that day; the first and last weeks can be partial.";
 /** stockRisk flags a best seller with less stock than this many days of its average sales. */
 const LOW_COVER_DAYS = 14;
@@ -606,11 +597,15 @@ export function chatTools(scope: ChatScope) {
         const { live, notes, syncedThrough, offCount } = await adPlatforms();
         const prev = previousRange(range);
         // adsDays, not the Ads tab's adsSummary reader: that one adds shop revenue ÷ spend, a sales figure.
-        const [now, before, recent] = await Promise.all([
+        const [now, before, recent, windows] = await Promise.all([
           adsDays(scope, range, live),
           adsDays(scope, prev, live),
           listAlerts(scope, { recentFrom: addDays(utcToday(), -ALERT_DAYS) }, CHAT_ALERTS),
+          syncedWindows(scope, live),
         ]);
+        // No previous figures where the period before lies outside the synced history (owner 2026-12-08), else the
+        // model reads days that were never synced as zeros ("spend up from 0").
+        const { covers, all } = previousCoverage(windows, prev);
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
@@ -618,13 +613,14 @@ export function chatTools(scope: ChatScope) {
           syncedThrough,
           totals: foldAds(now),
           previousRange: prev,
-          previous: foldAds(before),
+          previous: all ? foldAds(before) : null,
+          ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),
           // Per platform only when there are two: one platform's split would repeat the totals.
           ...(platforms.length > 1 && {
             byPlatform: platforms.map((platform) => ({
               platform,
               totals: foldAds(now.filter((r) => r.platform === platform)),
-              previous: foldAds(before.filter((r) => r.platform === platform)),
+              previous: covers(platform) ? foldAds(before.filter((r) => r.platform === platform)) : null,
             })),
           }),
           ...(rangeDays(range) <= 31 && {
@@ -728,7 +724,7 @@ export function chatTools(scope: ChatScope) {
 
     // Posts and Search Console: read-only, from our own PostMetric and SearchDay rows; analytics.read, like the
     // Performance tabs. Titles and page URLs are typed by people, so they go through cleanTitle.
-    // ponytail: postsWithMetrics reads at most the top 500 posts by reach; a brand posting more than 500 in 90 days
+    // ponytail: postsWithMetrics reads at most the top 500 posts by reach; a brand posting more than 500 in the range
     // gets a note, and its totals cover those 500.
     postPerformance: tool({
       description:
@@ -805,7 +801,9 @@ export function chatTools(scope: ChatScope) {
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,
-          previous: summary.previous,
+          // Only when stored history covers the period before (owner 2026-12-08); Search Console keeps 90 days back.
+          previous: summary.previousCovered ? summary.previous : null,
+          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so there's no comparison with the period before.` }),
           ...(rangeDays(range) <= 31 && {
             days: { columns: ["day", "clicks", "impressions", "ctr", "position"], rows: summary.days.map((d) => [d.day, d.clicks, d.impressions, d.ctr, d.position]) },
           }),

@@ -16,6 +16,7 @@ import { prisma } from "@/server/db/prisma";
 import { SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { adsSummary } from "@/server/data/ads-read";
 import { saveRates } from "@/server/data/fx";
+import { liveAds } from "@/server/data/sources";
 import { GET as getBudgets, PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/budgets/route";
 import { GET as summary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/summary/route";
 import type { AdBudgetsDto } from "@/shared";
@@ -183,10 +184,10 @@ describe("shop revenue ÷ ad spend", () => {
     expect(await summaryAs(new Set(["ads.read"]))).not.toHaveProperty("shopRevenueOverSpend");
   });
 
-  it("adsSummary without opts (the digest's path) → no ratio", async () => {
+  it("adsSummary without crmRead (the digest's path) → no ratio", async () => {
     await order("2026-10-03", "600");
     await spend("2026-10-03", "100");
-    expect(await adsSummary({ workspaceId: ws, brandId: "bu-a" }, { from: "2026-10-01", to: "2026-10-10" })).not.toHaveProperty("shopRevenueOverSpend");
+    expect(await adsSummary({ workspaceId: ws, brandId: "bu-a" }, { from: "2026-10-01", to: "2026-10-10" }, { live: await liveAds({ workspaceId: ws, brandId: "bu-a" }) })).not.toHaveProperty("shopRevenueOverSpend");
   });
 
   it("null when nothing was spent, a rate is missing or the shop has two currencies", async () => {

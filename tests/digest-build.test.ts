@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   dataSource: { findFirst: vi.fn(), findMany: vi.fn() },
@@ -28,15 +28,16 @@ const ZERO = { clicks: 0, impressions: 0, ctr: null, position: null };
 const totals = (c: string, n: number) => ({ currency: c, totals: { orders: n, gross: "0.00", discounts: "0.00", netSales: `${n}0.00`, total: "0.00", refunded: "0.00" }, previous: {}, days: [], netExVat: `${n}0.00`, exVatFrom: null, exVatMissing: 0 });
 const MANAGER = new Set<string>(["brand.read", "analytics.read", "crm.read", "ads.read", "tasks.read"]);
 
+afterEach(() => vi.unstubAllEnvs());
 beforeEach(() => {
   vi.clearAllMocks();
   clearSectionMemo();
   db.$queryRaw.mockResolvedValue([{ published: 2, scheduled: 1, awaitingApproval: 0 }]);
   db.dataSource.findFirst.mockResolvedValue({ syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null });
-  db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
+  db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
   vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)] } as never);
-  vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [] });
-  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [] });
+  vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [], previousCovered: true });
+  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-01-01", previousCovered: true });
   vi.mocked(postsWithMetrics).mockResolvedValue([]);
 });
 
@@ -112,32 +113,83 @@ describe("brandSections", () => {
   });
 
   it("ads: Meta Ads and Google Ads as two blocks from their own platform's totals, never added together", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     const t = (currency: string, spend: string) => ({ currency, spend, purchases: 2.5, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
     vi.mocked(adsSummary).mockResolvedValue({
-      totals: [t("EUR", "30.00")], previous: [], previousRange: WEEK,
-      byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [] }, { platform: "GOOGLE", totals: [t("EUR", "20.00")], previous: [] }],
+      totals: [t("EUR", "30.00")], previous: [], previousRange: WEEK, previousCovered: true,
+      byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t("EUR", "20.00")], previous: [], previousCovered: true }],
     });
     db.dataSource.findMany.mockResolvedValue([
-      { kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
-      { kind: "GOOGLE_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
+      { kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
     ]);
     const row = (spend: string) => ({ currency: "EUR", spend, purchases: 2.5, purchaseValue: "10.00", roas: 1 });
-    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")] });
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")], was: { META: [], GOOGLE: [] } });
     expect(adsSummary).toHaveBeenCalledTimes(1);
     // Google connected but not synced yet: its block is No data yet; no Google account: no Google block at all.
     clearSectionMemo();
     db.dataSource.findMany.mockResolvedValue([
-      { kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
-      { kind: "GOOGLE_ADS", syncedThrough: null, lastResult: null },
+      { kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", externalId: "123", syncedThrough: null, lastResult: null },
     ]);
     expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toMatchObject({ data: [row("10.00")], google: null });
     clearSectionMemo();
-    db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
+    db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
     expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).not.toHaveProperty("google");
     // Google only: the section says there is no Meta account, so no Meta line is shown.
     clearSectionMemo();
-    db.dataSource.findMany.mockResolvedValue([{ kind: "GOOGLE_ADS", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null }]);
+    db.dataSource.findMany.mockResolvedValue([{ kind: "GOOGLE_ADS", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
     expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toMatchObject({ data: null, google: [row("20.00")], hasMeta: false });
+  });
+
+  it("ads: connected accounts only (owner B6), and through which day a platform is synced when it stops before the week's end (N5)", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const t = (currency: string, spend: string) => ({ currency, spend, purchases: 1, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: true, byPlatform: [{ platform: "META", totals: [t("EUR", "10.00")], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t("EUR", "5.00")], previous: [], previousCovered: true }] });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
+    ]);
+    const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
+    expect(ads).toMatchObject({ through: { GOOGLE: "2026-11-20" } });
+    expect(ads).not.toHaveProperty("through.META");
+    // The summary reads the live accounts it was given, the same rule as the Ads tab.
+    expect(vi.mocked(adsSummary).mock.calls[0][2]).toMatchObject({ live: { META: { externalIds: ["act_1"], syncedThrough: "2026-11-22" }, GOOGLE: { externalIds: ["123"], syncedThrough: "2026-11-20" } } });
+  });
+
+  it("ads: a platform whose sync stopped before the week reads no data yet with its day, never no spend (review D1)", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const t = { currency: "EUR", spend: "5.00", purchases: 1, purchaseValue: "10.00", roas: 2, costPerPurchase: "5.00" };
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: true, byPlatform: [{ platform: "META", totals: [], previous: [], previousCovered: true }, { platform: "GOOGLE", totals: [t], previous: [], previousCovered: true }] });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-10T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+    ]);
+    const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
+    expect(ads).toMatchObject({ data: null, google: [{ currency: "EUR", spend: "5.00" }], through: { META: "2026-11-10" } });
+  });
+
+  it("ads: the week before per platform, only where that platform's synced history covers it (owner 2026-12-08)", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const t = (spend: string) => ({ currency: "EUR", spend, purchases: 1, purchaseValue: "10.00", roas: 1, costPerPurchase: "4.00" });
+    vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: false, byPlatform: [{ platform: "META", totals: [t("10.00")], previous: [t("8.00")], previousCovered: true }, { platform: "GOOGLE", totals: [t("5.00")], previous: [], previousCovered: false }] });
+    db.dataSource.findMany.mockResolvedValue([
+      { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+    ]);
+    const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
+    expect(ads).toMatchObject({ was: { META: [{ currency: "EUR", spend: "8.00" }], GOOGLE: null } });
+  });
+
+  it("seo: the week before only when stored history covers it (owner 2026-12-08)", async () => {
+    const covered = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
+    expect(covered).toMatchObject({ data: { previous: ZERO } });
+    clearSectionMemo();
+    vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-11-14", previousCovered: false });
+    const seo = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
+    expect(seo).toMatchObject({ data: { totals: { impressions: 5 }, previousCovered: false, dataFrom: "2026-11-14" } });
+    expect(seo).not.toHaveProperty("data.previous");
+    expect(covered).toMatchObject({ data: { previousCovered: true } });
   });
 
   it("a failing section drops only itself", async () => {

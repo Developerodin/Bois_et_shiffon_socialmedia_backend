@@ -160,7 +160,12 @@ describe("META_ADS sync", () => {
 });
 
 describe("ads routes", () => {
+  /** The routes count connected accounts only (ads-read header): live sources synced past every seeded day. */
+  async function liveAccounts(...ids: string[]) {
+    for (const id of ids) await prisma.dataSource.update({ where: { id: (await adSource("ad-a", id)).id }, data: { syncedThrough: new Date("2026-12-31") } });
+  }
   async function seedDays() {
+    await liveAccounts("act_1", "act_9");
     const base = { workspaceId: ws, platform: "META" as const, impressions: 100, clicks: 5 };
     await prisma.adDay.createMany({
       data: [
@@ -192,8 +197,12 @@ describe("ads routes", () => {
             { currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null },
           ],
           previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null }],
+          // act_1's rows start on 30 Oct, but act_9 (also live) starts later, and a platform's history starts with its
+          // latest-starting account: so the previous range isn't covered.
+          previousCovered: false,
         },
       ],
+      previousCovered: false,
     });
   });
 
@@ -235,6 +244,7 @@ describe("ads routes", () => {
       ],
     });
     expect((await prisma.adDay.findFirstOrThrow({ where: { campaignId: "c8" } })).purchases.toFixed(2)).toBe("3.00");
+    await liveAccounts("act_7");
     const body = await (await summary(req("ads/summary?from=2026-11-01&to=2026-11-02"), { params })).json();
     expect(body.totals).toEqual([{ currency: "EUR", spend: "16.00", purchases: 5.75, purchaseValue: "30.00", roas: 1.88, costPerPurchase: "2.78" }]);
     const list = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json()).campaigns;
@@ -249,8 +259,8 @@ describe("ads routes", () => {
     await seedDays();
     const body = await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-02"), { params })).json();
     expect(body.campaigns).toEqual([
-      { platform: "META", accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10 },
-      { platform: "META", accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5 },
+      { platform: "META", accountId: "act_1", campaignId: "c1", campaignName: "=HYPERLINK(\"http://evil\",\"x\")", currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10, ctr: 0.05, cpc: "1.55" },
+      { platform: "META", accountId: "act_9", campaignId: "c9", campaignName: "India", currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.00" },
     ]);
   });
 

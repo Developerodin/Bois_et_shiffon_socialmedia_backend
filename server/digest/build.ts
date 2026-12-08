@@ -1,6 +1,6 @@
 import "server-only";
 import { Prisma, type DataSourceKind } from "@prisma/client";
-import { AD_PLATFORM_OF, AD_SOURCE_KINDS, type AdsTotals, type DataSyncResult, type DateRange, type DigestAds, type DigestBody, type DigestBrand, type DigestSection } from "@/shared";
+import { AD_BUDGET_PLATFORMS, type AdBudgetPlatform, type AdsTotals, type DataSyncResult, type DateRange, type DigestAds, type DigestBody, type DigestBrand, type DigestSection } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { isClientGrant, isClientMember, permissionsOf } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
@@ -11,7 +11,7 @@ import { adsSummary } from "@/server/data/ads-read";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { salesSummary } from "@/server/data/sales-read";
 import { searchSummary } from "@/server/data/search-read";
-import { addDays, brandTimeZone, shownAdKinds, zoneToday } from "@/server/data/sources";
+import { addDays, brandTimeZone, liveAds, zoneToday } from "@/server/data/sources";
 import { handlesCustomers, memberAccess, taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { openTaskSql } from "@/server/tasks/sql";
 
@@ -94,7 +94,11 @@ async function seoSection(scope: Scope, weekAt: Date): Promise<DigestSection> {
   // syncedThrough is the last complete day held: the 7 days ending there (Google lags 2-3 days behind the week).
   const range = { from: addDays(s.syncedThrough, -6), to: s.syncedThrough };
   const sum = await searchSummary(scope, range, { manage: false });
-  return { kind: "seo", key: "analytics.read", data: sum.hasSite ? { range, totals: sum.totals, previous: sum.previous } : null, ...declines };
+  // The week before only when stored history covers it (owner 2026-12-08): never a comparison against days before the data.
+  const data = sum.hasSite
+    ? { range, totals: sum.totals, previousCovered: sum.previousCovered, ...(sum.previousCovered ? { previous: sum.previous } : { dataFrom: sum.dataFrom }) }
+    : null;
+  return { kind: "seo", key: "analytics.read", data, ...declines };
 }
 
 async function postsSection(scope: Scope, week: DateRange, now: Date): Promise<DigestSection> {
@@ -118,27 +122,14 @@ async function salesSection(scope: Scope, week: DateRange): Promise<DigestSectio
   };
 }
 
-/**
- * Which ad platforms have a source that is on and has synced (the same rule as synced(), per kind), in one query, and
- * which have a source at all.
- */
-async function adsSynced(scope: Scope) {
-  const sources = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: shownAdKinds() }, status: { not: "OFF" } },
-    select: { kind: true, syncedThrough: true, lastResult: true },
-  });
-  const platformOf = (kind: string) => AD_PLATFORM_OF[kind as (typeof AD_SOURCE_KINDS)[number]];
-  return {
-    has: new Set(sources.map((s) => platformOf(s.kind))),
-    synced: new Set(sources.filter((s) => s.syncedThrough || (s.lastResult as DataSyncResult | null)?.okAt).map((s) => platformOf(s.kind))),
-  };
-}
 const digestAds = (totals: AdsTotals[]): DigestAds[] =>
   totals.map((t) => ({ currency: t.currency, spend: t.spend, purchases: t.purchases, purchaseValue: t.purchaseValue, roas: t.roas }));
 
 /**
  * The week's ads figures as two blocks, Meta Ads and Google Ads, each from its own platform's totals and never added
- * together (owner), and the ads alerts RAISED in the 7 days before this digest's cutoff (weekAt +
+ * together (owner), over the ad accounts connected now, each platform up to its own synced day (the Ads tab's rule,
+ * owner B6; ads-read header). A platform whose first sync hasn't finished reads "no data yet"; one synced only part of
+ * the week says through which day (`through`, owner N5). Also the ads alerts RAISED in the 7 days before this digest's cutoff (weekAt +
  * AFTER_SWEEP_MS), by when they were raised, not by their day: a conversion alert's day is 3 days before it is
  * raised, so a day-overlap rule would drop one raised early in the week. With one fixed cutoff each alert lands in
  * exactly one weekly digest. Alerts are read even without synced data (an alert implies one, but don't depend on it).
@@ -146,21 +137,38 @@ const digestAds = (totals: AdsTotals[]): DigestAds[] =>
  */
 async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<DigestSection> {
   const cutoff = weekAt.getTime() + AFTER_SWEEP_MS;
-  const [sources, raised] = await Promise.all([
-    adsSynced(scope),
+  const [live, raised] = await Promise.all([
+    liveAds(scope),
     listAlerts(scope, { createdFrom: new Date(cutoff - 7 * 86_400_000), createdBefore: new Date(cutoff) }, DIGEST_ALERTS),
   ]);
   // adAlertText cleaned each text (one line, no control or bidi characters), so the plain-text email can't be forged.
   const alerts = raised.alerts.map((a) => ({ kind: a.kind, text: a.text, firstDay: a.firstDay, lastDay: a.lastDay }));
   const extra = alerts.length ? { alerts, ...(raised.more ? { moreAlerts: raised.more } : {}) } : {};
-  const sum = sources.synced.size ? await adsSummary(scope, week) : null;
-  const block = (platform: "META" | "GOOGLE") =>
-    sum && sources.synced.has(platform) ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? []) : null;
+  const has = AD_BUDGET_PLATFORMS.filter((p) => live[p].externalIds.length);
+  const synced = has.filter((p) => live[p].syncedThrough);
+  const sum = synced.length ? await adsSummary(scope, week, { live }) : null;
+  // A platform whose sync stopped before the week holds nothing for it: "no data yet" (with its `through` day), never
+  // "no spend" (review D1).
+  const block = (platform: AdBudgetPlatform) =>
+    sum && synced.includes(platform) && live[platform].syncedThrough! >= week.from
+      ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? [])
+      : null;
+  const through = Object.fromEntries(synced.flatMap((p) => (live[p].syncedThrough! < week.to ? [[p, live[p].syncedThrough!]] : [])));
+  // The week before beside each block with figures: only when that platform's synced history covers it (owner
+  // 2026-12-08), else null so the digest says why.
+  const was = Object.fromEntries(
+    AD_BUDGET_PLATFORMS.flatMap((p) => {
+      const b = sum?.byPlatform.find((x) => x.platform === p);
+      return block(p) && b ? [[p, b.previousCovered ? digestAds(b.previous) : null]] : [];
+    }),
+  );
   return {
     kind: "ads",
     key: "ads.read",
     data: block("META"),
-    ...(sources.has.has("GOOGLE") ? { google: block("GOOGLE"), ...(!sources.has.has("META") && { hasMeta: false as const }) } : {}),
+    ...(has.includes("GOOGLE") ? { google: block("GOOGLE"), ...(!has.includes("META") && { hasMeta: false as const }) } : {}),
+    ...(Object.keys(through).length ? { through } : {}),
+    ...(Object.keys(was).length ? { was } : {}),
     ...extra,
   };
 }
@@ -240,7 +248,7 @@ function hasNews(s: DigestSection) {
   switch (s.kind) {
     case "content": return s.published + s.scheduled + s.awaitingApproval > 0;
     case "tasks": return s.done + s.open + s.overdue > 0;
-    case "seo": return (!!s.data && s.data.totals.impressions + s.data.previous.impressions > 0) || !!s.declines?.count;
+    case "seo": return (!!s.data && s.data.totals.impressions + (s.data.previous?.impressions ?? 0) > 0) || !!s.declines?.count;
     case "posts": return s.published > 0;
     case "sales": return !!s.data?.length;
     case "ads": return !!s.data?.length || !!s.alerts?.length;

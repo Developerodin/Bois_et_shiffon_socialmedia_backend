@@ -17,9 +17,21 @@ function salesLine(c: DigestSales) {
   return `${orders}, ${c.netExVat} ${c.currency} net excl. VAT${c.exVatFrom ? ` from ${c.exVatFrom}` : ""}${missing}`;
 }
 
-/** One platform's week, currencies kept apart. */
-const adsLine = (label: string, rows: DigestAds[] | null) =>
-  rows ? `${label}: ${rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend"}` : `${label}: no data yet`;
+const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const adsFigures = (rows: DigestAds[]) => (rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend");
+/**
+ * One platform's week, currencies kept apart; `through` when it is synced only part of the week (owner N5); `was`:
+ * the week before when its history covers it, null for a line saying why not (owner 2026-12-08).
+ */
+const adsLines = (label: string, rows: DigestAds[] | null, through?: string, was?: DigestAds[] | null): string[] => {
+  const name = through && rows ? `${label} (through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : label;
+  if (!rows) return [through ? `${label}: no data for this week yet (synced through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : `${label}: no data yet`];
+  return [
+    `${name}: ${adsFigures(rows)}${was ? ` (was ${adsFigures(was)})` : ""}`,
+    ...(was === null ? ["  - no comparison: the week before is before the synced ad history"] : []),
+  ];
+};
+const searchFigures = (m: { clicks: number; impressions: number; ctr: number | null }) => `${n(m.clicks)} clicks, ${n(m.impressions)} impressions, CTR ${pct(m.ctr)}`;
 
 function sectionLines(s: DigestSection): string[] {
   switch (s.kind) {
@@ -30,8 +42,10 @@ function sectionLines(s: DigestSection): string[] {
     case "seo":
       return [
         s.data
-          ? `Search (${s.data.range.from} to ${s.data.range.to}): ${n(s.data.totals.clicks)} clicks, ${n(s.data.totals.impressions)} impressions, CTR ${pct(s.data.totals.ctr)}`
+          ? `Search (${s.data.range.from} to ${s.data.range.to}): ${searchFigures(s.data.totals)}${s.data.previousCovered && s.data.previous ? ` (was ${searchFigures(s.data.previous)})` : ""}`
           : "Search: no data yet",
+        // "was" only on digests that know their week before is covered; else one line saying why (owner 2026-12-08).
+        ...(s.data?.previousCovered === false ? [`  - no comparison: Search Console data starts ${s.data.dataFrom ?? s.data.range.from}`] : []),
         // Paths were cleaned when the digest was built (one line, no host or query text).
         ...(s.declines?.count ? [`  - losing search traffic: ${n(s.declines.count)}${s.declines.pages.length ? ` (${s.declines.pages.join(", ")})` : ""}`] : []),
       ];
@@ -42,7 +56,9 @@ function sectionLines(s: DigestSection): string[] {
     case "ads":
       return [
         // Without a Google Ads account (and on digests built before it) the one block reads "Ads" as before.
-        ...(s.google === undefined ? [adsLine("Ads", s.data)] : [...(s.hasMeta === false ? [] : [adsLine(AD_PLATFORMS.META.label, s.data)]), adsLine(AD_PLATFORMS.GOOGLE.label, s.google)]),
+        ...(s.google === undefined
+          ? adsLines("Ads", s.data, s.through?.META, s.was?.META)
+          : [...(s.hasMeta === false ? [] : adsLines(AD_PLATFORMS.META.label, s.data, s.through?.META, s.was?.META)), ...adsLines(AD_PLATFORMS.GOOGLE.label, s.google, s.through?.GOOGLE, s.was?.GOOGLE)]),
         // One line each: adAlertText cleaned the text (no line breaks, control or bidi characters) when it was built.
         ...(s.alerts ?? []).map((a) => `  - alert: ${a.text}`),
         ...(s.moreAlerts ? [`  - ${n(s.moreAlerts)} more alerts in the app`] : []),

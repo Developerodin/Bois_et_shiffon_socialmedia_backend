@@ -37,7 +37,7 @@ beforeEach(() => {
   perms.set = new Set(["analytics.read"]);
   data.postsWithMetrics.mockResolvedValue([]);
   data.liveSources.mockResolvedValue({ externalIds: ["sc-domain:x"], syncedThrough: "2026-11-23", offCount: 0 });
-  data.searchSummary.mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range, previousRange: range, totals: metric, previous: metric, days: [{ day: "2026-11-01", ...metric }] });
+  data.searchSummary.mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range, previousRange: range, totals: metric, previous: metric, days: [{ day: "2026-11-01", ...metric }], dataFrom: "2026-01-01", previousCovered: true });
   data.searchPages.mockResolvedValue({ pages: [], nextCursor: null });
   data.searchQueries.mockResolvedValue({ queries: [], nextCursor: null, coverage: { clicks: null, impressions: null }, since: null });
   data.listSeoAlerts.mockResolvedValue({ alerts: [], more: 0 });
@@ -105,8 +105,8 @@ describe("postPerformance", () => {
     expect((await run(chatTools(scope).postPerformance, range)).notes).not.toContain("Only the top 500 posts by reach in this period were read.");
   });
 
-  it("refuses more than 90 days, naming 90", async () => {
-    expect((await run(chatTools(scope).postPerformance, { from: "2026-08-01", to: "2026-11-30" })).error).toContain("at most 90 days");
+  it("refuses more than 366 days, naming 366", async () => {
+    expect((await run(chatTools(scope).postPerformance, { from: "2025-11-29", to: "2026-11-30" })).error).toContain("at most 366 days");
   });
 });
 
@@ -116,6 +116,14 @@ describe("searchPerformance", () => {
     expect(data.liveSources).toHaveBeenCalledWith(scope, "SEARCH_CONSOLE");
     expect(data.searchSummary).toHaveBeenCalledWith(scope, { from: "2026-10-27", to: "2026-11-23" }, { manage: false });
     expect(out).toMatchObject({ from: "2026-10-27", to: "2026-11-23", hasSite: true });
+  });
+
+  it("leaves the previous period out when it starts before the stored Search Console data (owner 2026-12-08)", async () => {
+    expect((await run(chatTools(scope).searchPerformance, {})).previous).toEqual(metric);
+    data.searchSummary.mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range, previousRange: range, totals: metric, previous: metric, days: [], dataFrom: "2026-09-01", previousCovered: false });
+    const out = await run(chatTools(scope).searchPerformance, {});
+    expect(out.previous).toBeNull();
+    expect(out.previousNote).toBe("Search Console data starts 2026-09-01, so there's no comparison with the period before.");
   });
 
   it("no site: hasSite false with a note", async () => {
@@ -137,11 +145,11 @@ describe("searchPerformance", () => {
     expect(String(rows[0][0])).not.toContain("\n");
   });
 
-  it("refuses more than 25 pages, and more than 90 days naming 90", async () => {
+  it("refuses more than 25 pages, and more than 366 days naming 366", async () => {
     const t = chatTools(scope);
     expect(parse(t.searchPerformance, { pages: 26 })).toBe(false);
     expect(parse(t.searchPerformance, { pageSort: "position" })).toBe(false);
-    expect((await run(t.searchPerformance, { from: "2026-08-01", to: "2026-11-30" })).error).toContain("at most 90 days");
+    expect((await run(t.searchPerformance, { from: "2025-11-29", to: "2026-11-30" })).error).toContain("at most 366 days");
   });
 
   it("gives the open declining pages by cleaned path and figures, never a host", async () => {

@@ -162,7 +162,9 @@ describe("GET insights/posts", () => {
 
   it("rejects a bad or too long range", async () => {
     expect((await get("from=2026-11-23&to=2026-11-01")).status).toBe(422);
-    expect((await get("from=2026-01-01&to=2026-11-23")).status).toBe(422);
+    // The cap is 366 days, both ends counted (Performance page's long ranges, owner 2026-12-08): 366 ok, 367 refused.
+    expect((await get("from=2025-11-23&to=2026-11-23")).status).toBe(200);
+    expect((await get("from=2025-11-22&to=2026-11-23")).status).toBe(422);
     expect((await get("from=x&to=2026-11-23")).status).toBe(422);
   });
 

@@ -126,6 +126,11 @@ The Overview's side peek for a post, document, agent or competitor. Not `Sheet`:
 - **Unsaved guard:** per editor (`useUnsavedGuard(dirty)` in `components/context/unsaved.ts`). Each dirty editor registers its own symbol and clears only its own on unmount, so two dirty editors (a post's caption and its release form) ask once. One shared `beforeunload` and capture-phase link listener is attached while any editor is dirty. `okToDiscard()` asks before closing, switching items or documents, and switching brand or workspace. `UnsavedGuardOff` turns the hook off inside a peek that is sliding out.
 - **Bottom bars:** a sticky or fixed bar at the bottom publishes its height as a CSS variable, so what floats above it ends above it: `--unsaved-bar-h` on `:root` (`UnsavedHost`, `components/shell/unsaved-bar.tsx`; the shell, the page peek and the toasts end above the unsaved bar) and `--ideas-bar-h` on Scout's drawer list (the bulk bar; Jump to top sits above it). Both use one hook, `useBarHeightVar(name, bar, shown, target?)` (`components/shell/use-bar-height-var.ts`; no target: `:root`): a `ResizeObserver` on the bar (`offsetHeight` on every resize) and are `0px` while the bar is hidden and on unmount. They don't stack: the peek already ends above `--unsaved-bar-h`, so inside the drawer only `--ideas-bar-h` applies.
 
+- **On Performance (Ads tab):** the same component with `placement="page"` opens a campaign's days. Its key is
+  `?campaign=PLATFORM.account.campaign` (each part checked; a bad value is replaced away), so a link opens it and
+  Back closes it (pushState on the first open, replace after). An opened campaign is not written to Recent.
+  `usePeek(item, keyOf)` takes a key function for items that aren't Overview views.
+
 ### Reveal flash
 
 A button that points at a panel (`revealPanel` in `workspace.tsx`, `revealPlan` / `withPanel` in `panel-layout.tsx`) closes an open peek first (asking about unsaved work), then: panel shown, scrolls its header into view (`block: nearest`, smooth) and outlines the panel (`outline-2 outline-primary outline-offset-2`) for 1.2 s, one at a time; collapsed or absent, it is expanded or added first (saved), then scrolled to and flashed. Reduced motion: scroll jumps and there is no outline. Sidebar `?panel=` still inserts into the saved board.
@@ -195,6 +200,46 @@ A `History` tool button "Recent" (label hidden below `sm`) beside Layout, in the
   unlimited workspaces), and `shootPriceBlocker` holds the press until the plan has been read.
 
 ---
+
+### Charts (built: `web/components/data/day-bars.tsx`, `day-pair.tsx`)
+
+`DayBars` is the pattern for a value per day: `--chart-1` columns at most 24 px wide with a 4 px rounded top and a
+2 px gap, solid 1 px gridlines in `--border`, axis text in `--muted-foreground`, a crosshair and readout on pointer
+and keyboard, and a table as the chart's table view. One y-axis per plot, never two scales on one.
+
+`DayPair` (Ads tab, campaign peek) stacks two plots on one day axis: spend columns on top, ROAS (a 2 px line, broken
+where a day has no ROAS; lone points 8 px with a 2 px surface ring, the focus dot 10 px) below, one shared
+crosshair and readout. Focus the chart, then ←/→ move a day (the first press lands on the last day with data),
+Home/End jump, Esc clears; the readout is also `aria-live`. Only the peak spend and the last ROAS are labelled, the
+last ROAS in the right margin past its point, never on the line; both step aside while a day is read.
+
+Tooltip rules:
+- It never covers the hovered column, the y-ticks or the axis labels. On desktop it floats beside the crosshair
+  (right of it in the plot's left 55 %, else left of it), starting below the "Spend" label and clamped to the plot's
+  left edge.
+- Where the plot is too narrow for its 12rem card on either side of the crosshair (a phone), it doesn't float: a
+  fixed one-line readout (`h-5`, `text-xs`, always reserved, so nothing moves on a tap) sits above the plot, e.g.
+  "Sun 6 Dec · €76.58 · 2.21× · No Google Ads" (owner).
+- It leads with the values (semibold), then the series with its key: a small column for spend, a short line for
+  ROAS ("ROAS (Meta Ads only)" on a partial day). Days carry the weekday, as the table does ("Sun 22 Nov").
+- On touch, a tap shows that day and it stays until the next tap.
+
+Spend ticks are whole currency, compact from 10,000; ROAS reads "2.40×" (ticks "2.5×"). Date ticks carry the year
+when the points span two calendar years ("Dec 2025" for weeks); from 720 px a daily chart ticks each Monday. A
+partial day (a platform not synced), or a week the range cuts, is a 60 % column and a 60 % line (3.34:1 on the card,
+above WCAG's 3:1 for graphics; other full days dim to 85 % while hovering), keyed in the caption and named in the
+readout; an unsynced day has no mark, never a zero, and a synced day with no spend has a 1 px baseline tick. Past 92
+days the points are Monday weeks and the caption says so, and "Synced from <day>" when the range starts before the
+history. One canvas, measured to its box's width (`ResizeObserver`), so the axis text is 12 px at every width.
+
+The Days table under it: synced days newest first (Monday weeks when the chart draws weeks; the export stays
+daily), Day pinned on the left (`min-w-[11rem]`) and the header sticky in its own scroll (max 28rem), rows `py-2.5`,
+numbers right-aligned and tabular, columns Spend, ROAS, CTR, CPC, CPM, then the rest (the export uses the same
+order). A partial row carries a "Partial" tag (`text-xs`, sentence case) and a short reason on one line ("No Google
+Ads", "3 days"). Purchases show one decimal on every row once any is fractional. The caption names the currency
+(and the year when all rows share it); the currency switch sits in the Days header row, left of "Export days to
+Excel" and "Export days to CSV". Wide tables (Days, Campaigns) scroll sideways inside a named, focusable region
+(`ScrollTable`) with a right-edge fade while there is more, and the pinned column gets a shadow once scrolled.
 
 ## 8. Imagery
 
