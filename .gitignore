@@ -55,3 +55,6 @@ next-env.d.ts
 # Single-box deploy: env files and TLS certificates live here, never in git
 /deploy/env/
 /deploy/certs/
+
+# Docs (plans, handover, design notes) stay local, not in git
+docs/
