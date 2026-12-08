@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => {
   const d = {
     $transaction: vi.fn(async (f: (tx: unknown) => unknown): Promise<unknown> => f(d)),
-    integrationConnection: { updateMany: vi.fn(), findMany: vi.fn(async (): Promise<unknown[]> => []) },
+    integrationConnection: { updateMany: vi.fn(), findUnique: vi.fn(async () => null), findMany: vi.fn(async (): Promise<unknown[]> => []) },
     publicationAttempt: { findMany: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     contentItem: { updateMany: vi.fn(async () => ({ count: 1 })) },
     auditEvent: { create: vi.fn(async () => ({})) },
@@ -13,7 +13,7 @@ const db = vi.hoisted(() => {
 });
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
-vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, heldKeyVersions: () => "all" as const, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old", refreshToken: "r" }) }));
+vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old", refreshToken: "r" }) }));
 vi.mock("@/server/integrations/providers", () => ({
   PROVIDERS: { INSTAGRAM: { refresh, label: "Instagram" }, THREADS: { refresh, label: "Threads" }, META_ADS: { noRefresh: true, label: "Meta Ads" } },
   providerConfig: () => ({ clientId: "id", secret: "s" }),

@@ -18,22 +18,15 @@ export class CredentialKeyMissing extends Error {
 
 const usable = (raw: string | undefined) => Buffer.from(raw ?? "", "base64").length === 32;
 
+/**
+ * The key for a version: CREDENTIALS_ENCRYPTION_KEY_<N> when set, else the unversioned one. A set but malformed _<N>
+ * is CredentialKeyMissing, never a silent fall back to the unversioned key: a typo in it is a setup error to fix, and
+ * that version then fails its key check (key-check.ts), so nothing read with it is marked.
+ */
 function key(version: number) {
   const raw = process.env[`CREDENTIALS_ENCRYPTION_KEY_${version}`] ?? process.env.CREDENTIALS_ENCRYPTION_KEY;
   if (!usable(raw)) throw new CredentialKeyMissing(version);
   return Buffer.from(raw!, "base64");
-}
-
-/**
- * The key versions this server can open: "all" when the unversioned CREDENTIALS_ENCRYPTION_KEY is set (key() falls back
- * to it for any version), else the versions with their own CREDENTIALS_ENCRYPTION_KEY_<N>.
- */
-export function heldKeyVersions(): number[] | "all" {
-  if (usable(process.env.CREDENTIALS_ENCRYPTION_KEY)) return "all";
-  return Object.keys(process.env)
-    .map((k) => /^CREDENTIALS_ENCRYPTION_KEY_(\d+)$/.exec(k))
-    .filter((m): m is RegExpExecArray => !!m && usable(process.env[m[0]]))
-    .map((m) => Number(m[1]));
 }
 
 /**

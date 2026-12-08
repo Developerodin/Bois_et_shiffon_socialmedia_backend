@@ -27,7 +27,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(a
 
 import { createHash } from "node:crypto";
 import { prisma } from "@/server/db/prisma";
-import { decryptCredentials } from "@/server/crypto/credentials";
+import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { runCatalogSync } from "@/server/catalog/sync";
 import { ConnectionError, disconnect } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -279,7 +279,8 @@ describe("per-brand mode: review fixes", () => {
   it("a single-store connection left after switching to per-brand asks to connect again", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await prisma.integrationConnection.create({
-      data: { workspaceId: ws, brandId: "ac-a", provider: "SHOPIFY", externalAccountId: "askcart", displayName: "B&C", scopes: ["askcart"], credentialKeyVersion: 1, encryptedCredentials: "x", connectedByUserId: user },
+      // What single-store connect stores (askcart/route.ts): an empty token, sealed.
+      data: { workspaceId: ws, brandId: "ac-a", provider: "SHOPIFY", externalAccountId: "askcart", displayName: "B&C", scopes: ["askcart"], credentialKeyVersion: 1, encryptedCredentials: encryptCredentials({ accessToken: "" }, 1), connectedByUserId: user },
     });
     const f = vi.fn();
     vi.stubGlobal("fetch", f);

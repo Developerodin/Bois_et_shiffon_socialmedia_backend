@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   oAuthStateTransaction: { create: vi.fn(async () => ({})), findUnique: vi.fn(async () => null) },
-  integrationConnection: { findFirst: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
+  integrationConnection: { findFirst: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
   dataSource: { upsert: vi.fn(async () => ({ id: "ds1" })), updateMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async (): Promise<unknown[]> => []), findFirst: vi.fn(async (): Promise<unknown> => null) },
   job: { deleteMany: vi.fn(async () => ({ count: 0 })) },
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db)),
@@ -17,7 +17,7 @@ vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));
 const complete = vi.hoisted(() => vi.fn());
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: "u1" } }) }));
 vi.mock("@/server/services/connections", async () => ({ ...(await vi.importActual<object>("@/server/services/connections")), completeConnect: complete }));
-vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, heldKeyVersions: () => "all" as const, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
+vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { chooseMetaAdAccount, listMetaAdAccounts } from "@/server/integrations/meta-ads";

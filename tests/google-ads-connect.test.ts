@@ -15,7 +15,7 @@ const db = vi.hoisted(() => ({
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/access", () => ({ requireBrandAccess: vi.fn(async () => ({})) }));
 vi.mock("@/server/auth/permissions", () => ({ requirePermission: vi.fn(async () => ({})) }));
-vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, heldKeyVersions: () => "all" as const, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old-at", refreshToken: "rt" }) }));
+vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old-at", refreshToken: "rt" }) }));
 
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { googleAdsApi } from "@/server/integrations/google-ads-api";
