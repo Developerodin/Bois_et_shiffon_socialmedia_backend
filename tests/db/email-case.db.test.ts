@@ -94,7 +94,7 @@ describe("sign-in finds a mixed-case account", () => {
       data: { workspaceId: ws, email: "invitee@example.com", roleId: roles.member!, tokenHash: hashToken("tok-invitee"), expiresAt: new Date(Date.now() + 86_400_000), invitedByUserId: owner.id },
     });
     expect((await previewInvitation("tok-invitee")).existingAccount).toBe(true);
-    await acceptInvitation({ token: "tok-invitee" });
+    await acceptInvitation({ token: "tok-invitee", signedInUserId: u.id });
     expect(await prisma.workspaceMember.count({ where: { workspaceId: ws, userId: u.id } })).toBe(1);
     expect(await prisma.user.count({ where: { email: { equals: "invitee@example.com", mode: "insensitive" } } })).toBe(1);
   });

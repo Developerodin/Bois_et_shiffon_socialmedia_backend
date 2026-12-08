@@ -210,11 +210,16 @@ async function findOpenInvitation(rawToken: string) {
   return inv;
 }
 
-export async function previewInvitation(rawToken: string) {
+/**
+ * `signedIn`: whether the session (if any) is the invited account ("invitee") or another one ("other"); never which
+ * other account. An existing account accepts only while signed in as itself (acceptInvitation).
+ */
+export async function previewInvitation(rawToken: string, signedInUserId: string | null = null) {
   const inv = await findOpenInvitation(rawToken);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const user = await findUserByEmail(inv.email);
   return {
+    signedIn: !signedInUserId ? null : signedInUserId === user?.id ? ("invitee" as const) : ("other" as const),
     email: inv.email,
     workspaceName: inv.workspace.name,
     projectName: inv.brand?.displayName ?? null,
@@ -237,10 +242,24 @@ export async function sendInvitationCode(rawToken: string, request: Request) {
   await sendEmailCode({ email: inv.email }, request, "invite");
 }
 
-export async function acceptInvitation(input: { token: string; name?: string; password?: string; code?: string }, request?: Request) {
+/**
+ * `signedInUserId`: the request's session user (the route reads it, so this module doesn't import Auth.js). Joining an
+ * existing ACTIVE account needs that account's own session: whoever holds the link (the inviter too) can't add
+ * someone's account to a workspace. 403, not 401: the web sends every API 401 to the login page and would drop the
+ * invite page. New accounts prove the address with the emailed code instead, signed in or not.
+ */
+export async function acceptInvitation(
+  input: { token: string; name?: string; password?: string; code?: string; signedInUserId?: string | null },
+  request?: Request,
+) {
   const inv = await findOpenInvitation(input.token);
   if (!(await inviterCanStillGive(inv))) throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
   const existing = await findUserByEmail(inv.email);
+  if (existing?.status === "ACTIVE" && input.signedInUserId !== existing.id) {
+    throw input.signedInUserId
+      ? new AccountFlowError(`You're signed in with another account. Sign out, then sign in as ${inv.email}.`, 403, { code: "invitation.wrongAccount" })
+      : new AccountFlowError(`Sign in as ${inv.email} to accept this invitation.`, 403, { code: "invitation.signInRequired" });
+  }
   const needsPassword = existing?.status !== "ACTIVE";
   if (needsPassword) {
     const parsed = Password.safeParse(input.password ?? "");
