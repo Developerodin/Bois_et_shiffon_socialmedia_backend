@@ -264,6 +264,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
       out.days.push(...[...byDay].map(([day, campaigns]) => ({ day, campaigns })));
       i += chunk.length;
       if (read.busy && i < all.length) throw new Stop("rate_limited");
+      if (read.busy) out.busy = true;
     }
     return out;
   } catch (e) {

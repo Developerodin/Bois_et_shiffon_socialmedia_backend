@@ -16,11 +16,12 @@ export const ATTRIBUTION_DAYS = 7;
 /**
  * After a complete daily or manual run: re-reads the account's campaigns (server/data/ad-campaigns.ts; at most every
  * few hours, never throws), then queues the alerts job. A run the insights read stopped (rate limit, permission) is
- * not complete, so it never gets here.
+ * not complete, so it never gets here; one that ended with Meta's usage at USAGE_STOP_PCT or more (`busy`) skips the
+ * campaign read.
  */
 async function afterRun(source: DataSource, outcome: SyncOutcome, syncedThrough: string | null) {
   const currency = adSettingsOf(source).currency;
-  if (currency && source.connectionId) {
+  if (currency && source.connectionId && !outcome.busy) {
     await refreshCampaigns(source, "META", async () => {
       const connection = await prisma.integrationConnection.findFirstOrThrow({ where: { id: source.connectionId!, workspaceId: source.workspaceId, brandId: source.brandId } });
       return fetchMetaCampaigns(await accessToken(connection), source.externalId, currency);

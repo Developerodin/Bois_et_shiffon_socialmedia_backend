@@ -41,7 +41,7 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   await prisma.adCampaign.deleteMany({});
   await prisma.job.deleteMany({});
-  await prisma.dataSource.update({ where: { id: source.id }, data: { syncedThrough: new Date(`${ago(3)}T00:00:00Z`) } });
+  await prisma.dataSource.update({ where: { id: source.id }, data: { syncedThrough: new Date(`${ago(3)}T00:00:00Z`), settings: { currency: "EUR", reportsIn: "UTC" } } });
   meta.fetchAdWindow.mockResolvedValue({ days: [], currency: "EUR", timeZone: "UTC" });
 });
 
@@ -59,11 +59,22 @@ describe("META_ADS afterRun", () => {
     await runDataSync(payload(), lease);
     expect(await alerts()).toBe(1);
     await prisma.job.deleteMany({});
-    await prisma.dataSource.update({ where: { id: source.id }, data: { syncedThrough: new Date(`${ago(3)}T00:00:00Z`) } });
+    await prisma.dataSource.update({ where: { id: source.id }, data: { syncedThrough: new Date(`${ago(3)}T00:00:00Z`), settings: { currency: "EUR", reportsIn: "UTC" } } });
     meta.fetchMetaCampaigns.mockRejectedValueOnce(new Error("boom"));
     await runDataSync(payload(), lease);
     expect(await alerts()).toBe(1);
     expect(await prisma.adCampaign.count({ where: { brandId: "hk-a" } })).toBe(0);
+  });
+
+  it("a complete run that ended with Meta busy skips the campaign read; a second run within 6 hours doesn't read again", async () => {
+    meta.fetchAdWindow.mockResolvedValueOnce({ days: [], currency: "EUR", timeZone: "UTC", busy: true });
+    await runDataSync(payload(), lease);
+    expect(meta.fetchMetaCampaigns).not.toHaveBeenCalled();
+    expect(await alerts()).toBe(1);
+    meta.fetchMetaCampaigns.mockResolvedValue({ campaigns: [] });
+    await runDataSync(payload(), lease);
+    await runDataSync(payload(), lease);
+    expect(meta.fetchMetaCampaigns).toHaveBeenCalledTimes(1);
   });
 
   it("a backfill window never reads campaigns", async () => {

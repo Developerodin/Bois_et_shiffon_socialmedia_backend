@@ -19,7 +19,8 @@ export type CampaignDay = {
   purchaseValue: string;
 };
 export type AdDayResult = { day: string; campaigns: CampaignDay[] };
-export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true };
+/** `busy`: the platform reported high usage on the last page read (Meta, USAGE_STOP_PCT); follow-up reads wait. */
+export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true };
 
 /**
  * One campaign as a platform's campaign read returns it (Meta: fetchMetaCampaigns), written into AdCampaign by

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AdPlatform, DataSource } from "@prisma/client";
+import type { AdSettings } from "./ad-sync";
 import { prisma } from "@/server/db/prisma";
 import type { CampaignRead, CampaignsRead } from "./ad-window";
 
@@ -8,7 +9,8 @@ import type { CampaignRead, CampaignsRead } from "./ad-window";
  * hook (never in a backfill window) and overwritten in place.
  *
  * Rules:
- * - Read at most once per READ_EVERY_MS per account (Sync now presses don't re-read).
+ * - Tried at most once per READ_EVERY_MS per account (Sync now presses don't re-read): the attempt time is kept in the
+ *   source's settings (`campaignsTriedAt`) before the read, so empty, all-removed, stopped and failed reads count too.
  * - A failed or partial read writes nothing and keeps the old rows; it never touches the days' outcome
  *   (syncedThrough, lastResult, alerts). It is only logged.
  * - A complete read upserts every campaign it returned and marks REMOVED those of this account (brandId, platform,
@@ -18,16 +20,6 @@ import type { CampaignRead, CampaignsRead } from "./ad-window";
 export const READ_EVERY_MS = 6 * 60 * 60_000;
 
 type Source = Pick<DataSource, "workspaceId" | "brandId" | "externalId">;
-
-/** True when this account's campaigns were read less than READ_EVERY_MS ago. */
-export async function campaignsFresh(source: Source, platform: AdPlatform, now = new Date()) {
-  const last = await prisma.adCampaign.findFirst({
-    where: { workspaceId: source.workspaceId, brandId: source.brandId, platform, accountId: source.externalId },
-    orderBy: { readAt: "desc" },
-    select: { readAt: true },
-  });
-  return !!last && now.getTime() - last.readAt.getTime() < READ_EVERY_MS;
-}
 
 /**
  * Writes one complete campaign read in one transaction: one INSERT … ON CONFLICT over all rows, then one UPDATE
@@ -75,9 +67,14 @@ export async function writeCampaigns(source: Source, platform: AdPlatform, campa
  * The afterRun step: reads the account's campaigns unless they are fresh, and writes a complete read. Never throws
  * (a failure is logged), so the caller's next step (the alerts job) always runs.
  */
-export async function refreshCampaigns(source: Source & Pick<DataSource, "id">, platform: AdPlatform, read: () => Promise<CampaignsRead>) {
+export async function refreshCampaigns(source: Source & Pick<DataSource, "id" | "settings">, platform: AdPlatform, read: () => Promise<CampaignsRead>, now = new Date()) {
   try {
-    if (await campaignsFresh(source, platform)) return;
+    const tried = Date.parse((source.settings as AdSettings | null)?.campaignsTriedAt ?? "");
+    if (now.getTime() - tried < READ_EVERY_MS) return;
+    // One jsonb merge: the sync's own settings keys are left alone (recordSync merges the same way).
+    await prisma.$executeRaw`
+      UPDATE "DataSource" SET "settings" = COALESCE("settings", '{}'::jsonb) || ${JSON.stringify({ campaignsTriedAt: now.toISOString() })}::jsonb
+      WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`;
     const got = await read();
     if (!got.campaigns) {
       console.warn("[ads] campaign read stopped", platform, source.brandId, source.id, got.stoppedReason ?? null);

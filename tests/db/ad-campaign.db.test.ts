@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
-import { READ_EVERY_MS, refreshCampaigns, writeCampaigns } from "@/server/data/ad-campaigns";
+import { refreshCampaigns, writeCampaigns } from "@/server/data/ad-campaigns";
 import type { CampaignRead } from "@/server/data/ad-window";
 import { adsCampaigns, adsExportRows } from "@/server/data/ads-read";
 
@@ -56,19 +56,25 @@ describe("writeCampaigns", () => {
 });
 
 describe("refreshCampaigns", () => {
-  it("writes nothing on a stopped read, skips fresh accounts and never throws", async () => {
+  it("records every attempt, so a stopped, failed or empty read waits READ_EVERY_MS too; writes only a complete read", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await writeCampaigns(src("act_1"), "META", [camp("1")], new Date(Date.now() - READ_EVERY_MS - 1000));
-    await refreshCampaigns(src("act_1"), "META", async () => ({ campaigns: null, stoppedReason: "rate_limited" }));
-    expect((await rows()).map((r) => r.status)).toEqual(["ACTIVE"]);
+    const s = await prisma.dataSource.create({ data: { workspaceId: ws, brandId: "ac-a", kind: "META_ADS", externalId: "act_1", label: "A", settings: { currency: "EUR" } } });
+    const fresh = () => prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
+    const later = (h: number) => new Date(Date.now() + h * 3_600_000);
+    await writeCampaigns(src("act_1"), "META", [camp("1")]);
 
-    await expect(refreshCampaigns(src("act_1"), "META", async () => { throw new Error("boom"); })).resolves.toBeUndefined();
+    await refreshCampaigns(s, "META", async () => ({ campaigns: null, stoppedReason: "rate_limited" }));
+    expect((await rows()).map((r) => r.status)).toEqual(["ACTIVE"]);
+    expect((await fresh()).settings).toMatchObject({ currency: "EUR", campaignsTriedAt: expect.any(String) });
 
     const read = vi.fn(async () => ({ campaigns: [camp("2")] }));
-    await refreshCampaigns(src("act_1"), "META", read);
-    expect((await rows()).map((r) => [r.campaignId, r.status])).toEqual([["1", "REMOVED"], ["2", "ACTIVE"]]);
-    await refreshCampaigns(src("act_1"), "META", read); // read just now: not again
+    await refreshCampaigns(await fresh(), "META", read); // the stopped read was just tried: not again
+    expect(read).not.toHaveBeenCalled();
+
+    await expect(refreshCampaigns(await fresh(), "META", async () => { throw new Error("boom"); }, later(7))).resolves.toBeUndefined();
+    await refreshCampaigns(await fresh(), "META", read, later(14));
     expect(read).toHaveBeenCalledTimes(1);
+    expect((await rows()).map((r) => [r.campaignId, r.status])).toEqual([["1", "REMOVED"], ["2", "ACTIVE"]]);
   });
 });
 
