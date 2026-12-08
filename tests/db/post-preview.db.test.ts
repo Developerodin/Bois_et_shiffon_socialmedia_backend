@@ -152,4 +152,47 @@ describe("Post Preview read", () => {
     const r = await (await view(new Request("http://x/api", { headers: { "X-Workspace-Id": ws } }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) })).json();
     expect(r.attempts[0]).toMatchObject({ status: "SCHEDULED", contentVersionId: v2.id, version: 2 });
   });
+
+  it("an older version shows the post's date in the brand's zone, not UTC", async () => {
+    who.userId = users.approver!;
+    const id = await carousel();
+    await prisma.brandProfile.updateMany({ where: { brandId: brand }, data: { timeZone: "Europe/Paris" } });
+    try {
+      expect((await (await get(id, "2")).json()).version.timeZone).toBe("Europe/Paris");
+    } finally {
+      await prisma.brandProfile.updateMany({ where: { brandId: brand }, data: { timeZone: null } });
+    }
+  });
+
+  it("a latest version whose approval no longer matches what it sends is 'none', not 'approved earlier'", async () => {
+    who.userId = users.approver!;
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Stale", channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL" } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Hi", photoKeys: [own("s")] }, createdBy: "agent" } });
+    await prisma.approvalDecision.create({ data: { contentItemId: item.id, contentVersionId: v.id, workspaceId: ws, brandId: brand, verdict: "APPROVED", userId: users.approver!, packageHash: "stale" } });
+    const p = await (await get(item.id)).json();
+    expect(p.version.state).toBe("none");
+    expect(p.versions).toEqual([{ version: 1, state: "none" }]);
+  });
+
+  it("the post's account and board go only to people who publish or approve", async () => {
+    const conn = (await prisma.integrationConnection.findFirst({ where: { brandId: brand, provider: "INSTAGRAM" } }))!;
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Booked", channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL", connectionId: conn.id, plannedBoardName: "Tables" } });
+    who.userId = users.approver!;
+    expect((await (await get(item.id)).json()).item).toMatchObject({ connectionId: conn.id, plannedBoardName: "Tables" });
+    who.userId = users.viewer!;
+    expect((await (await get(item.id)).json()).item).toMatchObject({ connectionId: null, plannedBoardName: null });
+  });
+
+  it("an unsaved draft keeps the saved fields the editor doesn't edit (the AI line)", async () => {
+    const role = await prisma.role.create({ data: { workspaceId: ws, slug: "editor2", name: "editor2", permissions: ["brand.read", "content.create"] } });
+    const u = await prisma.user.create({ data: { email: "editor2@post-preview.test", name: "editor2" } });
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: u.id, roleId: role.id } });
+    who.userId = u.id;
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "AI", channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL" } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Old", aiDisclosure: true, language: "fr", photoKeys: [own("ai")] }, createdBy: "agent" } });
+    const res = await unsaved(new Request("http://x/api", { method: "POST", headers: { "X-Workspace-Id": ws, "content-type": "application/json" }, body: JSON.stringify({ body: { caption: "New" } }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: item.id }) });
+    const p = await res.json();
+    expect(p.unsaved.text).toBe(["New", "Créé avec l'IA."].join("\n\n"));
+    expect(p.unsaved.pictures.map((x: { key: string }) => x.key)).toEqual([own("ai")]);
+  });
 });

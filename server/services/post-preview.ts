@@ -17,16 +17,18 @@ const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagr
  */
 export type PreviewVersionState = "approvedCurrent" | "approvedEarlier" | "none";
 
-type Scope = { workspaceId: string; brandId: string };
+type Scope = { workspaceId: string; brandId: string; userId?: string };
 type Body = PublishBody & { frames?: { renderedKey?: string; mediaKind?: "photo" | "video"; headline?: string }[]; cta?: string; link?: string };
 
-async function loadPost(scope: Scope, itemId: string) {
-  const item = await prisma.contentItem.findFirst({
+/** The post. Its account and planned board go only to people who publish or approve (they pick an account). */
+async function loadPost(scope: Scope, itemId: string, perms: ReadonlySet<string>) {
+  const row = await prisma.contentItem.findFirst({
     where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId },
     select: { id: true, title: true, channel: true, status: true, studio: true, scheduledFor: true, plannedBoardName: true, connectionId: true },
   });
-  if (!item) throw new PublishingError("Post not found", 404);
-  return item;
+  if (!row) throw new PublishingError("Post not found", 404);
+  const { connectionId, plannedBoardName, ...item } = row;
+  return perms.has("publish.execute") || perms.has("content.approve") ? { ...item, connectionId, plannedBoardName } : { ...item, connectionId: null, plannedBoardName: null };
 }
 
 /** Destination accounts of the post's own platform, `{ id, displayName, provider }` only, for people who publish or approve. */
@@ -69,7 +71,7 @@ async function rendered(scope: Scope, item: { channel: string; title: string }, 
  * older one isn't what publishes.
  */
 export async function previewState(scope: Scope, itemId: string, perms: ReadonlySet<string>, version?: number) {
-  const item = await loadPost(scope, itemId);
+  const item = await loadPost(scope, itemId, perms);
   const versions = await prisma.contentVersion.findMany({ where: { contentItemId: item.id }, orderBy: { version: "desc" }, take: VERSIONS, select: { id: true, version: true } });
   const latest = versions[0] ?? null;
   const pick = version === undefined ? latest : versions.find((v) => v.version === version) ?? (await prisma.contentVersion.findFirst({ where: { contentItemId: item.id, version }, select: { id: true, version: true } }));
@@ -78,14 +80,15 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const [approval, decisions, profile, brand, accounts] = await Promise.all([
     currentApproval(item.id, latestFull, item.channel),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { contentVersionId: true, verdict: true } }),
-    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true } }),
+    prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
     prisma.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId }, select: { displayName: true } }),
     destinations(scope, item.channel, perms),
   ]);
   // The last decision per version (decisions are newest first).
   const last = new Map<string, string>();
   for (const d of decisions) if (!last.has(d.contentVersionId)) last.set(d.contentVersionId, d.verdict);
-  const stateOf = (id: string): PreviewVersionState => (approval?.contentVersionId === id ? "approvedCurrent" : last.get(id) === "APPROVED" ? "approvedEarlier" : "none");
+  // The latest version is never "earlier": its approval either holds (current) or no longer matches what it would send.
+  const stateOf = (id: string): PreviewVersionState => (approval?.contentVersionId === id ? "approvedCurrent" : id !== latest?.id && last.get(id) === "APPROVED" ? "approvedEarlier" : "none");
   // Scheduled, going-out or published attempts and the version each carries (normally the latest: editing a booked
   // post means cancelling it first). Status, time and version only.
   const live = await prisma.publicationAttempt.findMany({
@@ -107,7 +110,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const [row, check, release] = await Promise.all([
     prisma.contentVersion.findFirst({ where: { id: pick.id }, select: { body: true } }),
     prisma.qualityCheck.findFirst({ where: { contentVersionId: pick.id }, orderBy: { createdAt: "desc" }, select: { overall: true } }),
-    isLatest ? releaseState(scope, item.id, perms) : null,
+    isLatest ? releaseState(scope, item.id, perms, scope.userId) : null,
   ]);
   return {
     ...base,
@@ -117,7 +120,8 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
       latest: isLatest,
       quality: check?.overall ?? null,
       readiness: release?.readiness ?? null,
-      timeZone: release?.date.timeZone ?? null,
+      // The brand's zone for any version (an older one has no releaseState): the date and attempts are the post's.
+      timeZone: release?.date.timeZone ?? resolveBrandZone(profile?.timeZone).timeZone,
       ...(await rendered(scope, item, (row?.body ?? {}) as Body, profile?.websiteUrl)),
     },
   };
@@ -128,13 +132,18 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
  * media signed as a saved version's are (own keys only), and readiness judged on it as if saved and waiting for
  * approval. No version list, no approval: it isn't a version yet.
  */
-export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, body: Body) {
-  const item = await loadPost(scope, itemId);
-  const [profile, brand, accounts] = await Promise.all([
+export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, edits: Body) {
+  const item = await loadPost(scope, itemId, perms);
+  const [profile, brand, accounts, saved] = await Promise.all([
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
     prisma.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId }, select: { displayName: true } }),
     destinations(scope, item.channel, perms),
+    prisma.contentVersion.findFirst({ where: { contentItemId: item.id }, orderBy: { version: "desc" }, select: { body: true } }),
   ]);
+  // The edits over the latest saved body, as saveDraft merges them: fields the editor doesn't edit (the AI line,
+  // presenter, language) stay; an emptied link field takes the link off.
+  const body: Body = { ...((saved?.body as Body | undefined) ?? {}), ...edits };
+  if (edits.pinLink !== undefined && !edits.pinLink) delete body.pinLink;
   const view = await rendered(scope, item, body, profile?.websiteUrl);
   const spec = CHANNEL_SPEC[item.channel as SpecChannel];
   const req = publishRequirements(item.channel);

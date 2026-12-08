@@ -498,7 +498,6 @@ export const EDITABLE = EDITABLE_STATUSES;
 // cleanPinLink lives in shared/ (New post checks a pin link with it too).
 export { cleanPinLink };
 
-
 /**
  * Slide notes as stored, each trimmed. A carousel's notes pair with its pictures by position, so a blank note between
  * others keeps its picture's place (only trailing blanks go); elsewhere blank lines are dropped.

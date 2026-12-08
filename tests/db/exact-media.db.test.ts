@@ -130,6 +130,10 @@ describe("scheduling posts exactly the approved pictures", () => {
     // Each carousel child in the approved order.
     const children = sent().filter((c) => c.body.includes("is_carousel_item"));
     expect(children.map((c) => new URLSearchParams(c.body).get("image_url"))).toEqual(keys.map((k) => `https://signed.example/${k}`));
+    // And the words it sends: the caption with its hashtags on the carousel, the alt text on each picture.
+    expect(children.map((c) => new URLSearchParams(c.body).get("alt_text"))).toEqual(keys.map(() => "An oak table"));
+    const parent = sent().filter((c) => new URLSearchParams(c.body).get("media_type") === "CAROUSEL");
+    expect(parent.map((c) => new URLSearchParams(c.body).get("caption"))).toEqual(["Oak table. Comment below.\n\n#oak"]);
 
     const phone = await approved("INSTAGRAM_CAROUSEL", [pic(), pic()]);
     const list = ((await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: phone } })).body as { photoKeys: string[] }).photoKeys;
