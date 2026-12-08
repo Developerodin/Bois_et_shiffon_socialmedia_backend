@@ -1,9 +1,10 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const who = vi.hoisted(() => ({ userId: "" }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
 
 import type { OpportunityStatus } from "@prisma/client";
+import { limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
 import { matchesPlatforms, type PlatformSelection } from "@/server/content/platform-filter";
@@ -62,6 +63,8 @@ beforeAll(async () => {
   await prisma.opportunity.createMany({ data: [1, 2, 3].map((i) => ({ ...base, dedupeKey: `s${i}`, title: `Short ${i}`, score: 10 + i, status: "SHORTLISTED" as const, workflowId: i === 3 ? wf.id : null })) });
   who.userId = users.reader;
 });
+// The paged GET allows 300 reads a minute per person: each test starts with a fresh budget.
+beforeEach(() => resetRateLimit(limitKey("ideas-read", who.userId)));
 
 const get = async (query = "", b = brand) => {
   const res = await GET(new Request(`http://x/api/v1/workspaces/${ws}/brands/${b}/opportunities${query}`), { params: Promise.resolve({ workspaceId: ws, brandId: b }) });

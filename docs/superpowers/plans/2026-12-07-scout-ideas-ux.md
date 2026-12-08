@@ -70,8 +70,9 @@ unmerged branch touching the drawer. Re-check before each phase starts.
     `sort`, so "Clear filters" does NOT recover from a 400 on `sort=fit`: every tab would show `LoadFailed`. The guard:
     on a 400 whose detail starts `sort:` or `cursor:`, the drawer rewrites its stored filter once to `sort: "best"` and
     reloads (Phase 3, Q18).
-  - `signal=` and `kind=` against an older server: 400, the existing `LoadFailed` with the server's detail, and "Clear
-    filters" does recover (it drops them). `cleanIdeasFilter` keeps only values this web knows.
+  - `signal=` and `kind=` against an older server: ignored, not refused (it reads only its own narrowing keys), so the
+    list shows every idea while "Filters (n)" counts them, until the server updates (EC2 deploys first). `cleanIdeasFilter`
+    keeps only values this web knows.
   - `bulk-filter` against an older server: 404, shown in the confirm as an error; nothing changes.
 - Every sort stays on the server; nothing is sorted in memory (2026-12-04 decision M4).
 - Gates unchanged: reading `brand.read`; deciding (incl. review mode and bulk on a filter) `content.create` (Q23); Plan
@@ -355,8 +356,9 @@ the server merge and `sync:shared`.
   - `kind=expired` = `{ OR: [{ status: "EXPIRED" }, expiredWhere(now)] }` AND `notHeld`: `ideaView` returns `held`
     before `expired`, so a held NEW idea past its window shows "Waiting in a workflow", not "Window passed" (Q25, still open: written at the recommendation).
 - Read limit (Q24): the paged GET `opportunities` gets a per-person limit, `hitRateLimit(limitKey("ideas-read",
-  userId), 120, 60_000)`, answered 429 like the other idea routes. Today it has none (not in the route, not in
-  `middleware.ts`). The drawer's 20 s poll, load on scroll and review's prefetch stay far under it; a 429 on page 1
+  userId), 300, 60_000)` (120 in the first build; raised after the Phase 3 review counted fast keyboard triage at 80
+  to 160 paged reads a minute), answered 429 like the other idea routes. Today it has none (not in the route, not in
+  `middleware.ts`). A 429 on page 1
   shows `LoadFailed` with the server's detail, and the next poll retries.
 - `PAGED_PARAMS` gets `signal` and `kind` through `NARROW_HELP`'s keys (automatic).
 - Facets: unchanged (their URL carries no sort, so `fit` adds nothing there). No counts for product fit or expired in
@@ -892,7 +894,7 @@ Source: `backups/reviews-1207/owner-answers.md`, section "Scout ideas UX plan". 
 - Q21b: the preview gets its own limit, 30 a minute.
 - Q22: a batch id on each audit row, plus the filter stored once in the audit.
 - Q23: keep `content.create`.
-- Q24: 120 a minute per person on the paged ideas GET.
+- Q24: 120 a minute per person on the paged ideas GET; raised to 300 after the Phase 3 review (owner, M2).
 - Q25: not answered; still open. The plan excludes held ideas from "Window passed" (the recommendation) until the owner
   says otherwise.
 - Q26: `SegmentedRadios size="sm"` for Cards/Lines.

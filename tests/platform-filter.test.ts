@@ -82,7 +82,7 @@ describe("ideas query", () => {
     expect(q("q=%20%20")).toMatchObject({ narrow: { q: undefined } });
   });
   it("refuses bad filter values, naming the parameter and what it takes", () => {
-    expect(q("sort=worst")).toBe("sort: best, recent, overlooked");
+    expect(q("sort=worst")).toBe("sort: best, recent, overlooked, fit");
     expect(q("fresh=old")).toBe("fresh: new, recent, stale");
     expect(q("timing=timely")).toBe("timing: evergreen");
     expect(q("format=post,gif")).toMatch(/^format: one or more of post, carousel/);
