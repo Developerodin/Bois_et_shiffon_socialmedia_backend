@@ -250,8 +250,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
     branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
     " OR ",
   )})`;
-  const [rows, read] = await Promise.all([
-    prisma.$queryRaw<CampaignRow[]>`
+  const rows = await prisma.$queryRaw<CampaignRow[]>`
       SELECT "platform", "accountId", "campaignId", "currency",
              (array_agg("campaignName" ORDER BY "day" DESC))[1] AS "campaignName",
              SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
@@ -260,18 +259,20 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(platforms.map((p) => Prisma.sql`${p}::"AdPlatform"`))})
         AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
       GROUP BY "platform", "accountId", "campaignId", "currency"
-      ORDER BY SUM("spend") DESC, "accountId", "campaignId"`,
-    // The live accounts' campaigns only: an old account's stay in the table but never show as ongoing. At hundreds of
-    // campaigns no paging is needed; the reader caps an account at a few thousand (meta-ads.ts CAMPAIGN_MAX_MS).
-    prisma.adCampaign.findMany({
-      where: {
-        workspaceId: scope.workspaceId,
-        brandId: scope.brandId,
-        platform: { in: platforms },
-        OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })),
-      },
-      orderBy: [{ accountId: "asc" }, { name: "asc" }],
-    }),
+      ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
+  // The live accounts' campaigns only: an old account's stay in the table but never show as ongoing. Only the rows the
+  // answer needs: the campaigns that spent (their status, budget and name), plus for "all" the ones not removed and
+  // for "active" the ongoing ones (REMOVED rows only pile up, never deleted). At hundreds of campaigns no paging is
+  // needed; the reader caps an account at a few thousand (meta-ads.ts CAMPAIGN_MAX_MS).
+  const inLive = { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: { in: platforms }, OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })) };
+  const spentIds = { campaignId: { in: [...new Set(rows.map((r) => r.campaignId))] } };
+  const wanted = !filter ? [spentIds]
+    : filter === "all" ? [spentIds, { status: { not: "REMOVED" as const } }]
+    : [spentIds, { status: "ACTIVE" as const, OR: [{ endAt: null }, { endAt: { gt: now } }] }];
+  const [read, readAccountRows] = await Promise.all([
+    prisma.adCampaign.findMany({ where: { ...inLive, AND: [{ OR: wanted }] }, orderBy: [{ accountId: "asc" }, { name: "asc" }] }),
+    // "active" keeps an unread account's spend rows: which accounts have any campaign read.
+    filter === "active" ? prisma.adCampaign.findMany({ where: inLive, distinct: ["platform", "accountId"], select: { platform: true, accountId: true } }) : [],
   ]);
   const key = campaignKey;
   const info = new Map(read.map((c) => [key(c), c]));
@@ -303,7 +304,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   // An account with no campaign read yet (just after deploy, or a platform whose read isn't built) keeps its spend
   // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
   const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
-  const readAccounts = new Set(read.map((c) => `${c.platform}|${c.accountId}`));
+  const readAccounts = new Set(readAccountRows.map((c) => `${c.platform}|${c.accountId}`));
   const spent = new Set(rows.map(key));
   const kept = filter === "active"
     ? rows.filter((r) => { const c = info.get(key(r)); return c ? ongoing(c) : !readAccounts.has(`${r.platform}|${r.accountId}`); })
