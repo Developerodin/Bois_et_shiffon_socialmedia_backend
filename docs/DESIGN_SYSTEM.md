@@ -201,15 +201,15 @@ and keyboard, and a table as the chart's table view. One y-axis per plot, never 
 where a day has no ROAS; lone points 8 px with a 2 px surface ring, the focus dot 10 px) below, one shared
 crosshair and readout. Focus the chart, then ←/→ move a day (the first press lands on the last day with data),
 Home/End jump, Esc clears; the readout is also `aria-live`. Only the peak spend and the last ROAS are labelled, the
-last ROAS in the right margin past its point, never on the line.
+last ROAS in the right margin past its point, never on the line; both step aside while a day is read.
 
 Tooltip rules:
 - It never covers the hovered column, the y-ticks or the axis labels. On desktop it floats beside the crosshair
   (right of it in the plot's left 55 %, else left of it), starting below the "Spend" label and clamped to the plot's
   left edge.
-- Where the plot is too narrow for its 11rem card on either side of the crosshair (a phone), it doesn't float: a
+- Where the plot is too narrow for its 12rem card on either side of the crosshair (a phone), it doesn't float: a
   fixed one-line readout (`h-5`, `text-xs`, always reserved, so nothing moves on a tap) sits above the plot, e.g.
-  "Sun 6 Dec · €76.58 · 2.21× · Partial: Google Ads not synced" (owner).
+  "Sun 6 Dec · €76.58 · 2.21× · No Google Ads" (owner).
 - It leads with the values (semibold), then the series with its key: a small column for spend, a short line for
   ROAS ("ROAS (Meta Ads only)" on a partial day). Days carry the weekday, as the table does ("Sun 22 Nov").
 - On touch, a tap shows that day and it stays until the next tap.
