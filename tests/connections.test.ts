@@ -13,7 +13,7 @@ const db = vi.hoisted(() => {
 });
 const refresh = vi.hoisted(() => vi.fn());
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
-vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old", refreshToken: "r" }) }));
+vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, heldKeyVersions: () => "all" as const, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old", refreshToken: "r" }) }));
 vi.mock("@/server/integrations/providers", () => ({
   PROVIDERS: { INSTAGRAM: { refresh, label: "Instagram" }, THREADS: { refresh, label: "Threads" }, META_ADS: { noRefresh: true, label: "Meta Ads" } },
   providerConfig: () => ({ clientId: "id", secret: "s" }),

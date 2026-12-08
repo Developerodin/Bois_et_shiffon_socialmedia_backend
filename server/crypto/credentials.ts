@@ -8,11 +8,32 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
  */
 export const currentKeyVersion = () => Number(process.env.CREDENTIALS_KEY_VERSION ?? 1);
 
+/** This server has no usable key for an envelope's version: its setup, not the account's fault. */
+export class CredentialKeyMissing extends Error {
+  constructor(version: number) {
+    super(`Credential key v${version} missing or not 32 bytes (base64)`);
+    this.name = "CredentialKeyMissing";
+  }
+}
+
+const usable = (raw: string | undefined) => Buffer.from(raw ?? "", "base64").length === 32;
+
 function key(version: number) {
   const raw = process.env[`CREDENTIALS_ENCRYPTION_KEY_${version}`] ?? process.env.CREDENTIALS_ENCRYPTION_KEY;
-  const buf = Buffer.from(raw ?? "", "base64");
-  if (buf.length !== 32) throw new Error(`Credential key v${version} missing or not 32 bytes (base64)`);
-  return buf;
+  if (!usable(raw)) throw new CredentialKeyMissing(version);
+  return Buffer.from(raw!, "base64");
+}
+
+/**
+ * The key versions this server can open: "all" when the unversioned CREDENTIALS_ENCRYPTION_KEY is set (key() falls back
+ * to it for any version), else the versions with their own CREDENTIALS_ENCRYPTION_KEY_<N>.
+ */
+export function heldKeyVersions(): number[] | "all" {
+  if (usable(process.env.CREDENTIALS_ENCRYPTION_KEY)) return "all";
+  return Object.keys(process.env)
+    .map((k) => /^CREDENTIALS_ENCRYPTION_KEY_(\d+)$/.exec(k))
+    .filter((m): m is RegExpExecArray => !!m && usable(process.env[m[0]]))
+    .map((m) => Number(m[1]));
 }
 
 /**
@@ -29,9 +50,9 @@ export function encryptCredentials(data: unknown, version = currentKeyVersion())
 }
 
 /**
- * A stored envelope that can't be read: malformed, damaged, or sealed with a key this server doesn't hold. Its message
- * is fixed (never the envelope); `cause` is the underlying error. A missing or malformed key is not this: that is the
- * server's setup, thrown as a plain Error, so it never passes for one account's lost access.
+ * A stored envelope that can't be read with the key this server holds for its version: malformed, damaged or tampered
+ * (or sealed with a different key under the same version number). Its message is fixed (never the envelope); `cause` is
+ * the underlying error. No key for the version is CredentialKeyMissing instead: the server's setup, not the account.
  */
 export class UnreadableCredentials extends Error {
   constructor(cause: unknown) {
