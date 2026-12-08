@@ -2,6 +2,32 @@
 
 Owner brief: `backups/sma-preview/owner-brief.md`. Today's cut: shell, Instagram (feed, carousel, Reels, Stories), Facebook Pages, Pinterest. Threads, LinkedIn, X and YouTube come in a later branch.
 
+## As built (supersedes the sections below where they differ)
+
+The sections below are the plan as first written. After the plan review and the pre-merge review it was built as
+follows:
+
+- **Text on the server only.** `shared/publish-content.ts` holds `publishContent` (`{ channel, text, title, altText,
+  link, mediaKeys, videoKey }`: no `provider`, no `frames`), `platformFields` and `payloadText`.
+  `executePublication` sends `payloadText(publishContent(...))`. The web never builds the text: the server returns
+  `text` and `fields` (`PlatformFields`) for a saved version (GET) and for an unsaved draft (POST, merged over the
+  latest saved body as saving would merge it).
+- **No `channel=` parameter.** The page is `/calendar/[postId]/preview?v=&account=&device=`; the account switcher lists
+  only the post's own platform's active accounts, and only to people who publish or approve.
+- **Version states** are `approvedCurrent`, `approvedEarlier` and `none` (no `latest` state; `latest` is a flag on the
+  chosen version). The latest version is never `approvedEarlier`.
+- **Unsaved draft:** the editor's button stores the draft in `sessionStorage` under a one-shot key and opens the
+  preview in a new tab (opener cleared); the page POSTs it. A blocked pop-up says so under the button.
+- **Media:** `PictureStage` (shared with the drawer's MediaStage) keys each picture on its media key; after a failed
+  load the preview re-fetches once and bumps `nonce` so the picture takes the fresh link; a second failure shows the
+  placeholder. A reel shows its own video (`#t=0.1`), never the cover.
+- **Attempts:** the preview and the drawer say which version a scheduled or published attempt carries.
+- **Entry points:** the drawer link above Approve and Schedule, the editor, and an eye link per post in the calendar
+  day popover (all behind `posteditor`).
+- **Story:** no Copy text (a story posts frames only).
+- API: `docs/API_CONTRACTS.md` "Post Preview". Components: `docs/DESIGN_SYSTEM.md` (`PictureStage`,
+  `StoryFrameStrip`, the Post Preview registry).
+
 ## What exists (and is reused)
 
 - `shared/channel-spec.ts` `CHANNEL_SPEC`: limits, media kinds, alt text, notPosted. `shared/post-text.ts` `postText`: the posted text.

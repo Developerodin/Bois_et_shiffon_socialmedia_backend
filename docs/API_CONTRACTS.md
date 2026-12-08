@@ -473,3 +473,27 @@ Owner column, `content/owners`, decision and attempt `by`, `members` for non-man
 - Ads DTO fields added: `AdsSummaryDto.byPlatform` (`{ platform, totals, previous }[]`), `AdsCampaignDto.platform`,
   the export's last column `Platform` ("Meta Ads" / "Google Ads"; Google ids hyphenated), pacing per platform
   (`google_later` removed), the digest ads section's `google` block and `hasMeta: false`.
+
+## Post Preview (2026-12-08; the page is behind WEB_FEATURES=posteditor, the routes are not)
+
+Under `/api/v1/workspaces/:w/brands/:b/`. Read only: nothing is saved, nothing is sent to a platform.
+
+| Method | Path | Permission | Notes |
+|--------|------|------------|-------|
+| GET | `content/:id/preview` | `brand.read` | One saved version. `?v=` a positive integer (`^[1-9]\d{0,5}$`, else 400); left out, the latest. An unknown version is 404 `preview.noVersion`; another brand's post 404. |
+| POST | `content/:id/preview` | `content.create` | The editor's unsaved draft, body `{ body: <the edit schema's post fields, keys only> }`. Merged over the latest saved body as saving would merge it, then rendered. |
+
+Response (GET):
+
+- `item`: `{ id, title, channel, status, studio, scheduledFor, connectionId, plannedBoardName }`; `connectionId` and `plannedBoardName` are null unless the caller has `publish.execute` or `content.approve`.
+- `brandName`; `accounts`: `{ id, displayName, provider }[]`, the active accounts of the post's own platform, empty without `publish.execute` or `content.approve`.
+- `versions`: `{ version, state }[]`, newest first, up to 50. `state`: `approvedCurrent` (the approval that publishes; latest version only), `approvedEarlier` (an older version whose last decision was an approval), `none`.
+- `attempts`: `{ status, at, version }[]`, the scheduled, going-out or published attempts (up to 10) and the version each carries.
+- `version`: `{ version, state, latest, quality, readiness, timeZone, text, fields, pictures, video, frames, story }` or null when the post has no draft. `readiness` (the drawer's own) only for the latest version, else null; `timeZone` is the brand's.
+  - `text`: the posted text (`postText`). `fields`: `PlatformFields` (`shared/publish-content.ts`), what the platform receives, cut where the publisher cuts it (Pinterest).
+  - `pictures`: `{ key, url }[]`, `url` signed for an hour, null for a key that isn't this brand's. `video`: `{ url }` or null. `frames` (a story): `{ n, url, kind, headline }[]` from that version's rendered frames. `story`: `{ cta, link }` or null.
+  - Never the raw body: no hook, slide or script notes.
+
+Response (POST): the same `item`, `brandName`, `accounts`; `versions: []`; `unsaved: { readiness, timeZone, text, fields, pictures, video, frames, story }`, readiness judged as if saved and waiting for approval.
+
+The post view (`GET content/:id`) attempts now carry `contentVersionId` and `version` (that version's number, or null).
