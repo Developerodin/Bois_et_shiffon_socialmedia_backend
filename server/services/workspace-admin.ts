@@ -1,10 +1,10 @@
-import type { Prisma } from "@prisma/client";
+import type { EmailStatus, Prisma } from "@prisma/client";
 import { archiveMemberClones } from "@/server/reels/clones";
 import { z } from "zod";
 import { isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { isClientGrant, memberRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
-import { AccountFlowError, assertCanGive } from "@/server/services/accounts";
+import { AccountFlowError, assertCanGive, inviteEmailStatuses } from "@/server/services/accounts";
 import { OPEN_TASK_STATUSES } from "@/shared";
 
 /** Members + roles administration (Cad roles/members services, simplified). */
@@ -239,30 +239,159 @@ export async function transferPrimaryOwnership(workspaceId: string, actorUserId:
   });
 }
 
-export async function listInvitations(workspaceId: string) {
-  const rows = await prisma.invitation.findMany({
-    where: { workspaceId },
-    include: { role: true, brand: { select: { displayName: true } } },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
-  const inviterIds = [...new Set(rows.map((r) => r.invitedByUserId).filter(Boolean))] as string[];
-  const inviters = await prisma.user.findMany({ where: { id: { in: inviterIds } }, select: { id: true, name: true, email: true } });
-  const now = new Date();
-  return rows.map((r) => ({
+export const INVITATION_STATUSES = ["PENDING", "ACCEPTED", "EXPIRED", "REVOKED", "REPLACED"] as const;
+export type InvitationStatus = (typeof INVITATION_STATUSES)[number];
+export const INVITATION_PAGE_SIZE = 50;
+
+type StatusFields = { acceptedAt: Date | null; revokedAt: Date | null; replacedById: string | null; expiresAt: Date };
+
+/** The one status rule. Accept and revoke exclude each other through their own claims (acceptedAt/revokedAt null). */
+export function invitationStatus(r: StatusFields, now: Date): InvitationStatus {
+  if (r.acceptedAt) return "ACCEPTED";
+  if (r.replacedById) return "REPLACED";
+  if (r.revokedAt) return "REVOKED";
+  if (r.expiresAt < now) return "EXPIRED";
+  return "PENDING";
+}
+
+/** invitationStatus as Prisma filters: each row matches exactly one (tests/db/invitations-pages.db.test.ts). */
+export function invitationStatusWhere(now: Date): Record<InvitationStatus, Prisma.InvitationWhereInput> {
+  return {
+    PENDING: { acceptedAt: null, revokedAt: null, expiresAt: { gte: now } },
+    EXPIRED: { acceptedAt: null, revokedAt: null, expiresAt: { lt: now } },
+    ACCEPTED: { acceptedAt: { not: null } },
+    REVOKED: { acceptedAt: null, revokedAt: { not: null }, replacedById: null },
+    REPLACED: { acceptedAt: null, replacedById: { not: null } },
+  };
+}
+
+/** A LIKE pattern that matches `q` literally (Prisma's `contains` doesn't escape % and _). */
+const likeEscape = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const invitationInclude = { role: { select: { id: true, name: true } }, brand: { select: { displayName: true } } } as const;
+type InvitationRow = Prisma.InvitationGetPayload<{ include: typeof invitationInclude }>;
+
+async function inviterNames(rows: { invitedByUserId: string | null }[]) {
+  const ids = [...new Set(rows.map((r) => r.invitedByUserId).filter(Boolean))] as string[];
+  const users = ids.length ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, email: true } }) : [];
+  return new Map(users.map((u) => [u.id, u.name ?? u.email]));
+}
+
+/** The invitation as the API gives it: an explicit field map, never the row (it holds tokenHash). */
+function invitationDto(r: InvitationRow, now: Date, inviters: Map<string, string>, emailStatus: EmailStatus | null) {
+  return {
     id: r.id,
     email: r.email,
     role: { id: r.role.id, name: r.role.name },
     project: r.brand?.displayName ?? null,
-    status: r.acceptedAt ? "ACCEPTED" : r.revokedAt ? "REVOKED" : r.expiresAt < now ? "EXPIRED" : "PENDING",
-    expiresAt: r.expiresAt.toISOString(),
+    status: invitationStatus(r, now),
     createdAt: r.createdAt.toISOString(),
-    invitedBy: (() => {
-      const u = inviters.find((i) => i.id === r.invitedByUserId);
-      return u ? (u.name ?? u.email) : null;
-    })(),
-  }));
+    expiresAt: r.expiresAt.toISOString(),
+    acceptedAt: r.acceptedAt?.toISOString() ?? null,
+    revokedAt: r.revokedAt?.toISOString() ?? null,
+    invitedBy: (r.invitedByUserId && inviters.get(r.invitedByUserId)) || null,
+    emailStatus,
+  };
 }
+export type InvitationDto = ReturnType<typeof invitationDto>;
+
+/** One invitation of the workspace as the API gives it, with its email's status. */
+export async function invitationById(workspaceId: string, id: string) {
+  const row = await prisma.invitation.findFirstOrThrow({ where: { id, workspaceId }, include: invitationInclude });
+  const now = new Date();
+  const emails = await inviteEmailStatuses([{ id: row.id, email: row.email, createdAt: row.createdAt.toISOString() }]);
+  return invitationDto(row, now, await inviterNames([row]), emails.get(row.id) ?? null);
+}
+
+/**
+ * Without `opts` (EC2's web and the mobile app): today's list, newest first, up to 200, Replaced shown as Revoked.
+ * With `opts`: one page of 50 for a status (or all) and an email search, plus every status's count for the same search.
+ * Ceiling: offset pages are fine to ~10,000 invitations per workspace; past that, keyset on (createdAt, id) (the
+ * [workspaceId, createdAt] index serves both).
+ */
+export function listInvitations(workspaceId: string): Promise<LegacyInvitation[]>;
+export function listInvitations(workspaceId: string, opts: { page: number; status?: InvitationStatus; q?: string }): Promise<InvitationPage>;
+export async function listInvitations(workspaceId: string, opts?: { page: number; status?: InvitationStatus; q?: string }) {
+  const now = new Date();
+  if (!opts) {
+    const rows = await prisma.invitation.findMany({ where: { workspaceId }, include: invitationInclude, orderBy: { createdAt: "desc" }, take: 200 });
+    const inviters = await inviterNames(rows);
+    return rows.map((r) => {
+      const status = invitationStatus(r, now);
+      return {
+        id: r.id,
+        email: r.email,
+        role: { id: r.role.id, name: r.role.name },
+        project: r.brand?.displayName ?? null,
+        // Older clients know no Replaced: to them it is the revocation it also is.
+        status: status === "REPLACED" ? "REVOKED" : status,
+        expiresAt: r.expiresAt.toISOString(),
+        createdAt: r.createdAt.toISOString(),
+        invitedBy: (r.invitedByUserId && inviters.get(r.invitedByUserId)) || null,
+      };
+    }) satisfies LegacyInvitation[];
+  }
+
+  const q = opts.q?.trim().toLowerCase() || null;
+  const like = q && `%${likeEscape(q)}%`;
+  const where: Prisma.InvitationWhereInput = {
+    workspaceId,
+    ...(opts.status && invitationStatusWhere(now)[opts.status]),
+    // Emails are stored lower-case (normEmail); the pattern is escaped, so ILIKE's wildcards are only ours.
+    ...(q && { email: { contains: likeEscape(q), mode: "insensitive" } }),
+  };
+  const [rows, [c]] = await Promise.all([
+    prisma.invitation.findMany({
+      where,
+      include: invitationInclude,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (opts.page - 1) * INVITATION_PAGE_SIZE,
+      take: INVITATION_PAGE_SIZE,
+    }),
+    // One query for every count, with the same `now` as the list: a row can't be counted Pending and listed Expired.
+    prisma.$queryRaw<Record<"ALL" | InvitationStatus, number>[]>`
+      SELECT
+        COUNT(*)::int AS "ALL",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" >= ${now})::int AS "PENDING",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" < ${now})::int AS "EXPIRED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NOT NULL)::int AS "ACCEPTED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "revokedAt" IS NOT NULL AND "replacedById" IS NULL)::int AS "REVOKED",
+        COUNT(*) FILTER (WHERE "acceptedAt" IS NULL AND "replacedById" IS NOT NULL)::int AS "REPLACED"
+      FROM "Invitation"
+      WHERE "workspaceId" = ${workspaceId} AND (${like}::text IS NULL OR "email" ILIKE ${like})`,
+  ]);
+  const counts = { ALL: c!.ALL, PENDING: c!.PENDING, ACCEPTED: c!.ACCEPTED, EXPIRED: c!.EXPIRED, REVOKED: c!.REVOKED, REPLACED: c!.REPLACED };
+  const [inviters, emails] = await Promise.all([
+    inviterNames(rows),
+    // Only the page's Pending rows show a delivery line.
+    inviteEmailStatuses(rows.filter((r) => invitationStatus(r, now) === "PENDING").map((r) => ({ id: r.id, email: r.email, createdAt: r.createdAt.toISOString() }))),
+  ]);
+  return {
+    invitations: rows.map((r) => invitationDto(r, now, inviters, emails.get(r.id) ?? null)),
+    page: opts.page,
+    pageSize: INVITATION_PAGE_SIZE,
+    total: counts[opts.status ?? "ALL"],
+    counts,
+  } satisfies InvitationPage;
+}
+
+export type LegacyInvitation = {
+  id: string;
+  email: string;
+  role: { id: string; name: string };
+  project: string | null;
+  status: Exclude<InvitationStatus, "REPLACED">;
+  expiresAt: string;
+  createdAt: string;
+  invitedBy: string | null;
+};
+export type InvitationPage = {
+  invitations: InvitationDto[];
+  page: number;
+  pageSize: number;
+  total: number;
+  counts: Record<"ALL" | InvitationStatus, number>;
+};
 
 export async function revokeInvitation(workspaceId: string, actorUserId: string, id: string) {
   const res = await prisma.invitation.updateMany({
