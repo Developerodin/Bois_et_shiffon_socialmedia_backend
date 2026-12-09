@@ -126,6 +126,8 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   lastError: c.lastError === null ? null : scrubRefusal(c.provider, c.lastError),
   tokenExpiresAt: c.tokenExpiresAt?.toISOString() ?? null,
   connectedAt: c.createdAt.toISOString(),
+  // Moves on status changes and token refreshes too, so it means "the last time anything changed on this connection".
+  updatedAt: c.updatedAt.toISOString(),
   // A Shopify store read through the Catalog MCP: products only, no orders.
   ...(c.provider === "SHOPIFY" && isShopifyMcp(c) && { via: "mcp" as const }),
 });

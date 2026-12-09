@@ -9,8 +9,9 @@
  *   E2E_READONLY_EMAIL=… E2E_READONLY_PASSWORD=… [E2E_VIEWER_EMAIL=… E2E_VIEWER_PASSWORD=…] \
  *     npx tsx --conditions=react-server scripts/settings-fixture.ts
  * Adds to the seed's workspace: five more members (a second Owner, an Admin, a DISABLED one), a custom PROJECT role
- * "Content lead" and two project grants, invitations in all four states (two of them to the project), three connections
- * (Instagram ACTIVE, Facebook Page ERROR, Pinterest ACTIVE), a custom WORKSPACE role "Read only" and the read-only e2e
+ * "Content lead" and two project grants, invitations in all four states (two of them to the project), six connections
+ * (Instagram ACTIVE, Facebook Page ERROR, Pinterest ACTIVE, Google ACTIVE, a Shopify store ACTIVE with a product sync two
+ * hours ago and an older Shopify store in ERROR), a custom WORKSPACE role "Read only" and the read-only e2e
  * user holding it, and, when E2E_VIEWER_* are set, the viewer e2e user (Member, Viewer on the project).
  */
 import { PrismaClient, type UserStatus } from "@prisma/client";
@@ -106,16 +107,25 @@ async function main() {
   await invite("sofia.martins@example.com", memberR.id, { acceptedAt: new Date(now - 9 * DAY) }, 11);
 
   // Connections: two healthy, one needing a reconnect. No credentials stored.
-  const connect = (provider: "INSTAGRAM" | "META" | "PINTEREST", displayName: string, status: "ACTIVE" | "ERROR", lastError: string | null, ago: number) =>
+  const connect = (provider: "INSTAGRAM" | "META" | "PINTEREST" | "GOOGLE" | "SHOPIFY", displayName: string, status: "ACTIVE" | "ERROR", lastError: string | null, ago: number) =>
     prisma.integrationConnection.create({
       data: {
-        workspaceId: ws.id, brandId: brand.id, provider, externalAccountId: `fixture-${provider}`, displayName, scopes: [],
+        workspaceId: ws.id, brandId: brand.id, provider, externalAccountId: `fixture-${provider}-${displayName}`, displayName, scopes: [],
         encryptedCredentials: null, credentialKeyVersion: 1, status, lastError, connectedByUserId: owner.id, createdAt: new Date(now - ago * DAY),
       },
     });
   await connect("INSTAGRAM", "@boisetchiffons", "ACTIVE", null, 30);
   await connect("META", "Bois & Chiffons (Page)", "ERROR", "Facebook ended this login. Reconnect to keep posting.", 50);
   await connect("PINTEREST", "boisetchiffons", "ACTIVE", null, 12);
+  // Search and Commerce (Settings Phase 4): a Google login; the store products are read from, with its last product
+  // sync; and an older store whose access stopped, which carries no sync line. No sync job is queued: nothing here runs
+  // one, so "Product sync running" would never end (a check that wants it inserts and removes a `catalog.sync` job).
+  await connect("GOOGLE", "boisetchiffons.example", "ACTIVE", null, 25);
+  await connect("SHOPIFY", "bois-chiffons-old.myshopify.com", "ERROR", "Shopify no longer accepts this store's access. Reconnect it.", 90);
+  const shop = await connect("SHOPIFY", "bois-chiffons.myshopify.com", "ACTIVE", null, 8);
+  // connectionId: the store the sync read, as a real Shopify sync records it; the sync line shows on that store only.
+  const catalogSync = { at: new Date(now - 2 * 3_600_000).toISOString(), source: "SHOPIFY", count: 48, error: null, reason: null, connectionId: shop.id };
+  await prisma.brandProfile.upsert({ where: { brandId: brand.id }, update: { catalogSync }, create: { workspaceId: ws.id, brandId: brand.id, catalogSync } });
 
   // The read-only e2e user: sees the settings tabs, may change nothing.
   const readOnly = await prisma.role.create({

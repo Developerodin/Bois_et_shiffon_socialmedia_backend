@@ -370,13 +370,14 @@ describe("INTERIM single-store mode", () => {
     vi.stubGlobal("fetch", f);
     await runCatalogSync({ workspaceId: ws, brandId: "ac-a" });
     expect(new URL((f.mock.calls[0] as unknown as [string])[0]).searchParams.get("cursor")).toBeNull();
-    expect(await lastSync("ac-a")).toMatchObject({ walk: { cursor: "c1", connectionId: c.id } });
+    expect(await lastSync("ac-a")).toMatchObject({ connectionId: c.id, walk: { cursor: "c1", connectionId: c.id } });
 
     auth.perms = new Set(["integrations.manage", "brand.read"]);
     try {
       const body = (await (await products(new Request("http://x?status=1"), { params })).json()) as { catalogSync: Record<string, unknown> };
       expect(body.catalogSync).toMatchObject({ source: "SHOPIFY" });
       expect(body.catalogSync.walk).toBeUndefined();
+      expect(body.catalogSync.connectionId).toBeUndefined();
     } finally {
       auth.perms = new Set(["integrations.manage"]);
     }
