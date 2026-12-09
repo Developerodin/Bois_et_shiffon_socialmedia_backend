@@ -1,8 +1,8 @@
 import { type EmailStatus, Prisma } from "@prisma/client";
 import { archiveMemberClones } from "@/server/reels/clones";
 import { z } from "zod";
-import { isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
-import { isClientGrant, memberRole } from "@/server/auth/permissions";
+import { CLIENT_KEY, isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
+import { isBuiltInClientRole, isClientGrant, memberRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
 import { AccountFlowError, assertCanGive, inviteEmailStatuses } from "@/server/services/accounts";
 import { OPEN_TASK_STATUSES } from "@/shared";
@@ -25,6 +25,19 @@ function assertFitsScope(scope: "WORKSPACE" | "PROJECT", permissions: string[] |
     throw new AccountFlowError("A project role can only hold project permissions", 409);
   }
 }
+
+/** A client sees only what they review or what is shared with them, never every task: no role holds both keys. */
+function assertClientSeesNotAll(role: { isSystem: boolean; slug: string }, permissions: string[]) {
+  if (permissions.includes("tasks.all") && isClientGrant({ ...role, permissions })) {
+    throw new AccountFlowError("A role that approves as the client can't see every task", 409);
+  }
+}
+
+/**
+ * Keys a save never takes off a role, and the editor shows no checkbox for: the built-in Client reviewer's client key
+ * (owner's answer, 12-08: until the slug fallback of isClientGrant goes, unticking it would change nothing).
+ */
+const fixedPermissions = (role: { isSystem: boolean; slug: string }) => (isBuiltInClientRole(role) ? [CLIENT_KEY] : []);
 
 /**
  * The workspace's roles (or one, `id`), each with `peopleCount`: distinct people holding it (workspace roles on
@@ -54,6 +67,7 @@ export async function listRoles(workspaceId: string, viewerUserId?: string, opts
     updatedAt: r.updatedAt.toISOString(),
     peopleCount: r.scope === "PROJECT" ? (projectPeople.get(r.id) ?? 0) : r._count.members,
     heldByMe: held.has(r.id),
+    fixedPermissions: fixedPermissions(r),
   }));
 }
 
@@ -89,6 +103,9 @@ async function assertCanShapeRole(workspaceId: string, actorUserId: string, perm
   if (heldRoleId && (actor?.role?.id === heldRoleId || (await prisma.brandMember.findFirst({ where: { workspaceId, userId: actorUserId, roleId: heldRoleId }, select: { id: true } })))) {
     throw new AccountFlowError("You can't change a role you hold", 403);
   }
+  // assertCanGive leaves the client key out (giving a client role to a person); putting the key on a role stays with
+  // workspace.manage holders, as before it was left out: nobody else holds it.
+  if (permissions?.includes(CLIENT_KEY)) throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
   if (permissions) await assertCanGive(workspaceId, actorUserId, { isSystem: false, slug: "", permissions });
 }
 
@@ -96,6 +113,7 @@ export async function createRole(workspaceId: string, actorUserId: string, input
   await assertCanGrant(workspaceId, actorUserId, input.permissions);
   await assertCanShapeRole(workspaceId, actorUserId, input.permissions);
   assertFitsScope(input.scope, input.permissions);
+  assertClientSeesNotAll({ isSystem: false, slug: "" }, input.permissions);
   const base = slugify(input.name);
   const taken = await prisma.role.count({ where: { workspaceId, slug: { startsWith: base } } });
   const role = await prisma.role.create({
@@ -138,17 +156,16 @@ export async function updateRole(
   await assertCanGrant(workspaceId, actorUserId, added);
   await assertCanShapeRole(workspaceId, actorUserId, added, role.id);
   assertFitsScope(role.scope, input.permissions);
-  // A client sees only what they review or what is shared with them: never every task.
-  if (isClientGrant(role) && input.permissions?.includes("tasks.all")) {
-    throw new AccountFlowError("The Client reviewer role can't see every task", 409);
-  }
+  // What the save writes: what was sent, plus the fixed keys the row holds (a row that lacks one isn't given it here).
+  const permissions = input.permissions && [...input.permissions, ...fixedPermissions(role).filter((k) => current.includes(k) && !input.permissions!.includes(k))];
+  if (permissions) assertClientSeesNotAll(role, permissions);
   // Stale check after every existing check, so their refusals still win. Prisma sets @updatedAt on updateMany too.
   const { count } = await prisma.role.updateMany({
     where: { id: role.id, workspaceId, ...(expectedUpdatedAt && { updatedAt: new Date(expectedUpdatedAt) }) },
     data: role.isSystem
-      ? { permissions: input.permissions }
+      ? { permissions }
       : // "" clears the description (stored as null); undefined leaves it.
-        { name: input.name, description: input.description === undefined ? undefined : input.description || null, permissions: input.permissions },
+        { name: input.name, description: input.description === undefined ? undefined : input.description || null, permissions },
   });
   if (count === 0) {
     const [current] = await listRoles(workspaceId, actorUserId, { id: role.id });

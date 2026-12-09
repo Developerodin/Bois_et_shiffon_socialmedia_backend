@@ -49,6 +49,12 @@ export const PERMISSIONS = [
 export type PermissionKey = (typeof PERMISSIONS)[number][0];
 
 /**
+ * The key that makes a project grant a client grant. It restricts and gives nothing, so the "do you hold what you
+ * give" rules leave it out (server assertCanGive and assertOutranks; the web's projectRoleRefusal).
+ */
+export const CLIENT_KEY = "content.approveAsClient" satisfies PermissionKey;
+
+/**
  * Reading a business's connected accounts: people who answer customers, publish (they pick the account) or manage
  * the accounts. Any one of these is enough; a client reviewer holds none.
  */

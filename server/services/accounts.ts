@@ -3,7 +3,7 @@ import type { EmailStatus, Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { effectivePermissions, memberRole } from "@/server/auth/permissions";
-import { rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { appUrl, hashToken, MIN_PASSWORD_LENGTH, newToken } from "@/server/auth/tokens";
 import { findUserByEmail } from "@/server/auth/user-by-email";
@@ -28,13 +28,14 @@ export class AccountFlowError extends Error {
  * No handing out more than you hold: giving someone `role` (a grant, a role change or an invitation) needs every one of
  * its permissions (rolePermissions) among the actor's own, on that project (`brandId`) or in the workspace. Holders of
  * workspace.manage (Owners, or any role given it) are never blocked: the matrix decides, not the role's name. Also covers raising your own role. Invitations are checked when made and again when accepted
- * (inviterCanStillGive).
+ * (inviterCanStillGive). CLIENT_KEY is left out: it restricts its holder and gives nothing, and nobody holds it
+ * themselves, so Admins and Project admins give client roles all the same.
  */
 export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string) {
   const actor = await memberRole(workspaceId, actorUserId);
   if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
   const held = await effectivePermissions(workspaceId, actorUserId, brandId);
-  if (rolePermissions(role).some((p) => !held.has(p as never))) {
+  if (rolePermissions(role).some((p) => p !== CLIENT_KEY && !held.has(p as never))) {
     throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
   }
 }

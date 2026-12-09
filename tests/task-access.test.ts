@@ -124,7 +124,7 @@ describe("isClientOn", () => {
   it("a client grant without content.approve from the workspace role is a client", async () => {
     people({ clients: ["u5"] });
     expect(await isClientOn(tx, scope, "u5")).toBe(true);
-    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ workspaceId: "w1", brandId: "b1", userId: "u5", role: { isSystem: true, slug: "client-reviewer" } });
+    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ workspaceId: "w1", brandId: "b1", userId: "u5", role: { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] } });
   });
 
   it("a client grant held by someone whose workspace role approves is staff; no client grant is no client", async () => {

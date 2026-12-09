@@ -2,17 +2,16 @@
  * Permission catalog — single source of truth for permission keys (ported from
  * Cad `permissions.catalog.ts`). Keys are `resource.action`. Roles store keys.
  */
-import { PERMISSIONS, type PermissionKey } from "@/shared";
+import { CLIENT_KEY, PERMISSIONS, type PermissionKey } from "@/shared";
 
-export { PERMISSIONS, type PermissionKey };
+export { CLIENT_KEY, PERMISSIONS, type PermissionKey };
 export const PERMISSION_KEYS = PERMISSIONS.map(([key]) => key) as PermissionKey[];
 
 export function isPermissionKey(key: string): key is PermissionKey {
   return (PERMISSION_KEYS as string[]).includes(key);
 }
 
-/** The key that makes a project grant a client grant (isClientGrant). Left out of ALL, so of Owner, Admin and PROJECT_KEYS. */
-export const CLIENT_KEY: PermissionKey = "content.approveAsClient";
+/** CLIENT_KEY (what makes a project grant a client grant, isClientGrant) is left out of ALL, so of Owner, Admin and PROJECT_KEYS. */
 const ALL = PERMISSION_KEYS.filter((k) => k !== CLIENT_KEY);
 const WORKSPACE_ONLY: PermissionKey[] = [
   "workspace.manage", "members.read", "members.manage", "invitations.manage",

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { effectivePermissions, isClientGrant, memberRole } from "@/server/auth/permissions";
-import { permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { AccountFlowError, assertCanGive, createInvitation } from "@/server/services/accounts";
@@ -42,7 +42,7 @@ export async function listProjectPeople(workspaceId: string, brandId: string) {
   return {
     // ponytail: legacy members with roleId null are left out here; none exist since the role migration.
     viaWorkspace: members.map((m) => ({ userId: m.userId, name: m.user.name, email: m.user.email, role: m.roleRef!.name, active: isActive(m.user) })),
-    // client: the grant is the system client-reviewer role (brandOwners leaves those out).
+    // client: the grant is a client grant (brandOwners leaves those out).
     people: grants.map((g) => ({
       id: g.id,
       userId: g.userId,
@@ -116,13 +116,14 @@ async function projectGrant(input: { workspaceId: string; brandId: string; grant
  * Someone who manages the project only through a project grant may change or remove only people whose project role
  * is a strict subset of their own project permissions (owner's answer, Q3): not an equal role, not a stronger one,
  * and not one that holds a key they lack. Workspace Owners, and any workspace role holding project.members.manage
- * (Admins), manage every project through the workspace and are never blocked here.
+ * (Admins), manage every project through the workspace and are never blocked here. CLIENT_KEY counts on neither side
+ * (as assertCanGive): a Project admin, who never holds it, still outranks a Client reviewer.
  */
 async function assertOutranks(scope: { workspaceId: string; brandId: string }, actorUserId: string, targetRole: { isSystem: boolean; slug: string; permissions: string[] }) {
   const wsRole = (await memberRole(scope.workspaceId, actorUserId))?.role;
   if (wsRole && ((wsRole.isSystem && wsRole.slug === "owner") || rolePermissions(wsRole).includes("project.members.manage"))) return;
-  const held = [...(await effectivePermissions(scope.workspaceId, actorUserId, scope.brandId))].filter((k) => permissionScope(k) === "PROJECT");
-  const target = new Set(rolePermissions(targetRole));
+  const held = [...(await effectivePermissions(scope.workspaceId, actorUserId, scope.brandId))].filter((k) => permissionScope(k) === "PROJECT" && k !== CLIENT_KEY);
+  const target = new Set(rolePermissions(targetRole).filter((k) => k !== CLIENT_KEY));
   if ([...target].every((k) => held.includes(k as never)) && held.some((k) => !target.has(k))) return;
   throw new AccountFlowError("You can't change or remove someone whose project role is equal to or stronger than yours.", 403, { code: "project.peerRole" });
 }

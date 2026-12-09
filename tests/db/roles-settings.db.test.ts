@@ -19,7 +19,7 @@ const customRole = (name: string, scope: "WORKSPACE" | "PROJECT" = "WORKSPACE", 
   createRole(w.ws, w.owner.id, { name, scope, permissions });
 
 describe("listRoles", () => {
-  it("adds updatedAt, peopleCount and heldByMe, keeping memberCount", async () => {
+  it("adds updatedAt, peopleCount, heldByMe and fixedPermissions, keeping memberCount", async () => {
     const proj = await customRole("Proj lead", "PROJECT");
     const other = await prisma.brand.create({ data: { workspaceId: w.ws, slug: "w-roles-c", displayName: "Project C" } });
     const { user: ann } = await addMember(w.ws, w.roles, "ann@roles.test", "member", "Ann");
@@ -41,7 +41,7 @@ describe("listRoles", () => {
     expect(member).toMatchObject({ peopleCount: memberHolders, heldByMe: true });
     expect(roles.find((r) => r.slug === "owner")!.heldByMe).toBe(false);
     expect(Object.keys(p).sort()).toEqual(
-      ["description", "heldByMe", "id", "isSystem", "memberCount", "name", "peopleCount", "permissions", "scope", "slug", "updatedAt"].sort(),
+      ["description", "fixedPermissions", "heldByMe", "id", "isSystem", "memberCount", "name", "peopleCount", "permissions", "scope", "slug", "updatedAt"].sort(),
     );
     // A role no one holds; no viewer → heldByMe false everywhere.
     const fresh = await customRole("Nobody", "PROJECT");

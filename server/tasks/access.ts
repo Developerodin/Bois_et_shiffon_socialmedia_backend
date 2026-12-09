@@ -2,7 +2,7 @@ import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { AD_ALERT_KEYS, SEO_ALERT_KEYS, WORKFLOW_NOTICE_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
-import { CLIENT_REVIEWER, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, CLIENT_REVIEWER, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { CRM_TASK_KEYS } from "@/shared";
 import { lockRow } from "@/server/services/publishing";
 import { TaskError } from "@/server/tasks/errors";
@@ -88,7 +88,7 @@ export async function isClientOn(db: Db, scope: BrandScope, userId: string): Pro
 /** isClientMember in SQL, for user/brand/workspace id expressions (the notification actor). */
 export const clientMemberSql = (user: Prisma.Sql, brand: Prisma.Sql, workspace: Prisma.Sql) => Prisma.sql`(EXISTS (
     SELECT 1 FROM "BrandMember" cm JOIN "Role" cr ON cr.id = cm."roleId"
-    WHERE cm."brandId" = ${brand} AND cm."userId" = ${user} AND cr."isSystem" AND cr.slug = ${CLIENT_REVIEWER})
+    WHERE cm."brandId" = ${brand} AND cm."userId" = ${user} AND (${CLIENT_KEY} = ANY(cr.permissions) OR (cr."isSystem" AND cr.slug = ${CLIENT_REVIEWER})))
   AND NOT EXISTS (
     SELECT 1 FROM "WorkspaceMember" cw JOIN "Role" cwr ON cwr.id = cw."roleId"
     WHERE cw."workspaceId" = ${workspace} AND cw."userId" = ${user} AND 'content.approve' = ANY(cwr.permissions)))`; // ponytail: stored copy, as isClientMember
