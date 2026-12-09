@@ -403,16 +403,25 @@ export const AD_CAMPAIGN_FILTERS = ["active", "all"] as const;
 export type AdCampaignFilter = (typeof AD_CAMPAIGN_FILTERS)[number];
 
 /**
+ * Google's own word for whether a campaign can serve (its primary status), from the last campaign read. "UNKNOWN": a
+ * value this list doesn't hold. Google only: Meta has no such word for a campaign.
+ */
+export const GOOGLE_DELIVERY_STATUSES = ["ELIGIBLE", "LIMITED", "LEARNING", "PENDING", "NOT_ELIGIBLE", "MISCONFIGURED", "PAUSED", "ENDED", "REMOVED", "UNKNOWN"] as const;
+export type GoogleDeliveryStatus = (typeof GOOGLE_DELIVERY_STATUSES)[number];
+
+/**
  * One campaign over the range in one currency. `campaignName` is cleaned on the server (one line, no control or bidi
  * characters). `ctr` clicks ÷ impressions as a ratio (4 places), `cpc` spend ÷ clicks (2 places); null on a zero divisor.
  * `status` and `budget` come from the last campaign read (null before one). `budget` is in the account currency
  * (`currency`), daily or lifetime; null when the campaign has none of its own (Meta: set per ad set). `shared`: a
- * Google shared budget, shown on every campaign using it; never add budgets up.
+ * Google shared budget, shown on every campaign using it; never add budgets up. `deliveryStatus`: set on every Google
+ * campaign that was read (a removed one says REMOVED), null for Meta and before a read.
  */
 export type AdsCampaignDto = AdsTotals & {
   platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number;
   ctr: number | null; cpc: string | null;
   status: AdCampaignState | null;
+  deliveryStatus: GoogleDeliveryStatus | null;
   budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean } | null;
 };
 

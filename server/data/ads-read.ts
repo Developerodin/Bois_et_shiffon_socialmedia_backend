@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
-  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
+  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
@@ -278,6 +278,12 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const info = new Map(read.map((c) => [key(c), c]));
   const state = (c: (typeof read)[number] | undefined) =>
     !c ? null : c.status === "ACTIVE" && c.endAt && c.endAt <= now ? ("ENDED" as const) : c.status;
+  // Google's delivery word, as a value the web has a label for. A campaign marked removed here (missing from the
+  // last read) still holds the word it had while live, so it says REMOVED.
+  const delivery = (c: (typeof read)[number] | undefined): GoogleDeliveryStatus | null =>
+    !c || c.platform !== "GOOGLE" ? null
+      : c.status === "REMOVED" ? "REMOVED"
+      : GOOGLE_DELIVERY_STATUSES.find((s) => s === c.deliveryStatus) ?? "UNKNOWN";
   const budget = (c: (typeof read)[number] | undefined) =>
     c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared } : null;
   const dto = (r: CampaignRow): AdsCampaignDto => {
@@ -294,6 +300,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       ctr,
       cpc,
       status: state(c),
+      deliveryStatus: delivery(c),
       budget: budget(c),
     };
   };
