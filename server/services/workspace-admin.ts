@@ -34,8 +34,39 @@ function assertClientSeesNotAll(role: { isSystem: boolean; slug: string }, permi
 }
 
 /**
+ * Rollout switch for client roles: "true" lets a save ADD the client key to a role. Off (the default), adding is
+ * refused and everything else works: keeping the key, removing it, the built-in Client reviewer (a client by its slug).
+ * Keep it off on every stack whose database a server on older code also uses: there, Admins and Project admins can't
+ * give a role that holds the key, and people on a custom role holding it are plain staff. Turn it on when production
+ * is deployed with this code.
+ * ponytail: remove the switch together with the slug fallback of isClientGrant (server/auth/permissions.ts).
+ */
+export const clientRolesEnabled = () => process.env.CLIENT_ROLES_ENABLED === "true";
+
+/** The role's open tasks: it can't be deleted, or made a client role (clients own no tasks), while it owns one. */
+const ownsOpenTasks = (workspaceId: string, roleId: string) =>
+  prisma.task.findFirst({ where: { workspaceId, ownerRoleId: roleId, status: { in: [...OPEN_TASK_STATUSES] } }, select: { id: true } });
+
+/**
+ * A save that ADDS the client key (`added`: the keys the role doesn't hold yet). Anyone who may shape the role may add
+ * it (assertCanGive leaves it out: nobody holds it); this only holds it back while the rollout switch is off, and
+ * while the role (`roleId`, none for a new one) owns open tasks, which its people would stop seeing as clients.
+ */
+async function assertCanAddClientKey(workspaceId: string, roleId: string | null, added: string[] | undefined) {
+  if (!added?.includes(CLIENT_KEY)) return;
+  if (!clientRolesEnabled()) {
+    throw new AccountFlowError("Client roles can't be set up yet. They open with the next update.", 409, { code: "role.clientRolesOff" });
+  }
+  if (roleId && (await ownsOpenTasks(workspaceId, roleId))) {
+    throw new AccountFlowError("This role owns open tasks. Give them to someone else before making it a client role.", 409, { code: "role.ownsOpenTasks" });
+  }
+}
+
+/**
  * Keys a save never takes off a role, and the editor shows no checkbox for: the built-in Client reviewer's client key
- * (owner's answer, 12-08: until the slug fallback of isClientGrant goes, unticking it would change nothing).
+ * (owner's answer, 12-08: until the slug fallback of isClientGrant goes, unticking it would change nothing). Named for
+ * that role also while its row doesn't hold the key yet (before its migration): then the checkbox stays hidden and a
+ * save adds nothing.
  */
 const fixedPermissions = (role: { isSystem: boolean; slug: string }) => (isBuiltInClientRole(role) ? [CLIENT_KEY] : []);
 
@@ -103,9 +134,6 @@ async function assertCanShapeRole(workspaceId: string, actorUserId: string, perm
   if (heldRoleId && (actor?.role?.id === heldRoleId || (await prisma.brandMember.findFirst({ where: { workspaceId, userId: actorUserId, roleId: heldRoleId }, select: { id: true } })))) {
     throw new AccountFlowError("You can't change a role you hold", 403);
   }
-  // assertCanGive leaves the client key out (giving a client role to a person); putting the key on a role stays with
-  // workspace.manage holders, as before it was left out: nobody else holds it.
-  if (permissions?.includes(CLIENT_KEY)) throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
   if (permissions) await assertCanGive(workspaceId, actorUserId, { isSystem: false, slug: "", permissions });
 }
 
@@ -114,6 +142,7 @@ export async function createRole(workspaceId: string, actorUserId: string, input
   await assertCanShapeRole(workspaceId, actorUserId, input.permissions);
   assertFitsScope(input.scope, input.permissions);
   assertClientSeesNotAll({ isSystem: false, slug: "" }, input.permissions);
+  await assertCanAddClientKey(workspaceId, null, input.permissions);
   const base = slugify(input.name);
   const taken = await prisma.role.count({ where: { workspaceId, slug: { startsWith: base } } });
   const role = await prisma.role.create({
@@ -159,6 +188,7 @@ export async function updateRole(
   // What the save writes: what was sent, plus the fixed keys the row holds (a row that lacks one isn't given it here).
   const permissions = input.permissions && [...input.permissions, ...fixedPermissions(role).filter((k) => current.includes(k) && !input.permissions!.includes(k))];
   if (permissions) assertClientSeesNotAll(role, permissions);
+  await assertCanAddClientKey(workspaceId, role.id, added);
   // Stale check after every existing check, so their refusals still win. Prisma sets @updatedAt on updateMany too.
   const { count } = await prisma.role.updateMany({
     where: { id: role.id, workspaceId, ...(expectedUpdatedAt && { updatedAt: new Date(expectedUpdatedAt) }) },
@@ -197,7 +227,7 @@ export async function deleteRole(workspaceId: string, actorUserId: string, roleI
     throw new AccountFlowError(PENDING_INVITES_ON_ROLE, 409, { code: "role.pendingInvitations" });
   }
   // Deleting it would leave its open tasks with no owner (the column is SET NULL).
-  if (await prisma.task.findFirst({ where: { workspaceId, ownerRoleId: role.id, status: { in: [...OPEN_TASK_STATUSES] } }, select: { id: true } })) {
+  if (await ownsOpenTasks(workspaceId, role.id)) {
     throw new AccountFlowError("Give this role's open tasks to someone else first", 409);
   }
   try {
