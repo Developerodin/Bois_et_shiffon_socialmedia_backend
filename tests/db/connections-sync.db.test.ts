@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({ perms: new Set<string>() }));
+vi.mock("@/server/jobs/runner", () => ({ kickIfDue: vi.fn(async () => {}), kickRunner: vi.fn() }));
 vi.mock("@/server/api/brand-route", () => ({
   authorizeBrandRoute: vi.fn(async () => ({ userId: "u1", workspaceId: ws, brandId: B, perms: auth.perms, clientReviewer: false })),
 }));
@@ -57,7 +58,7 @@ describe("GET connections: the product sync status", () => {
     let rows = (await get()).connections;
     for (const id of [old.id, fresh.id]) for (const k of SYNC_KEYS) expect(rows.find((r) => r.id === id)).not.toHaveProperty(k);
 
-    await synced(0.5, { error: "Only part of the catalogue could be read, so no products were archived.", reason: "partial" });
+    await synced(0.5, { connectionId: fresh.id, error: "Only part of the catalogue could be read, so no products were archived.", reason: "partial" });
     rows = (await get()).connections;
     expect(rows.find((r) => r.id === fresh.id)).toMatchObject({ lastSyncState: "incomplete" });
     for (const k of SYNC_KEYS) expect(rows.find((r) => r.id === old.id)).not.toHaveProperty(k);
@@ -66,11 +67,28 @@ describe("GET connections: the product sync status", () => {
   it("two working stores: the row is the one the sync reads (catalogSource)", async () => {
     await connect("SHOPIFY", "a.myshopify.com", "ACTIVE", 20);
     await connect("SHOPIFY", "b.myshopify.com", "ACTIVE", 10);
-    await synced(1);
     const picked = await catalogSource({ workspaceId: ws, brandId: B });
+    await synced(1, { connectionId: picked.source === "SHOPIFY" ? picked.shop.id : "none" });
     const withSync = (await get()).connections.filter((r) => r.lastSyncAt);
     expect(withSync.map((r) => r.id)).toEqual([picked.source === "SHOPIFY" ? picked.shop.id : "none"]);
     expect(withSync[0].lastSyncState).toBe("ok");
+  });
+
+  it("two working stores, the sync reads the newer one and is refused: the older one never says failed", async () => {
+    const a = await connect("SHOPIFY", "a.myshopify.com", "ACTIVE", 20);
+    const b = await connect("SHOPIFY", "b.myshopify.com", "ACTIVE", 10);
+    expect(((await catalogSource({ workspaceId: ws, brandId: B })) as { shop: { id: string } }).shop.id).toBe(b.id);
+    // What a refused run leaves: the record names the store it read, and that store needs a reconnect.
+    await synced(0, { connectionId: b.id, count: 0, error: "Shopify refused the request.", reason: "shopify-refused" });
+    await prisma.integrationConnection.update({ where: { id: b.id }, data: { status: "ERROR", lastError: "Shopify refused the request." } });
+    expect(((await catalogSource({ workspaceId: ws, brandId: B })) as { shop: { id: string } }).shop.id).toBe(a.id);
+    const rows = (await get()).connections;
+    for (const k of ["lastSyncAt", "lastSyncState"]) expect(rows.find((r) => r.id === a.id)).not.toHaveProperty(k);
+    expect(JSON.stringify(rows)).not.toContain("failed");
+
+    // The same with a record from before the store was kept in it: several stores, so no line rather than a guess.
+    await synced(0, { count: 0, error: "Shopify refused the request.", reason: "shopify-refused" });
+    expect(JSON.stringify((await get()).connections)).not.toContain("lastSyncState");
   });
 
   it("a queued sync reads running on a store with no sync on record yet, and stops when the job is done", async () => {

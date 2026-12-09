@@ -25,7 +25,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize }));
 vi.mock("@/server/services/automations", () => ({ autoPublish: m.autoPublish }));
-vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn() }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: vi.fn(async () => null), NothingToDoError: class extends Error {} }));
 vi.mock("@/server/services/project-members", () => ({ listProjectPeople: m.people }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => "u1") }));

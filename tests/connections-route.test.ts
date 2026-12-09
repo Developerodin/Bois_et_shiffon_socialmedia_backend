@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({ authorize: vi.fn() }));
 
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize }));
+vi.mock("@/server/jobs/runner", () => ({ kickIfDue: vi.fn(async () => {}), kickRunner: vi.fn() }));
 
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route";
 
@@ -100,10 +101,34 @@ describe("GET connections", () => {
     db.integrationConnection.findMany.mockResolvedValue([row("c2", "SHOPIFY"), row("c3", "SHOPIFY")]);
     db.integrationConnection.findFirst.mockResolvedValue(row("c3", "SHOPIFY"));
     db.job.findFirst.mockResolvedValue({ id: "j1" });
-    synced({});
+    synced({ connectionId: "c3" });
     const body = await get();
     expect(shopOf(body, "c3")).toMatchObject({ lastSyncState: "ok", syncRunning: true });
     for (const k of ["lastSyncAt", "lastSyncState", "syncRunning"]) expect(shopOf(body, "c2")).not.toHaveProperty(k);
+    expect(JSON.stringify(body)).not.toContain("connectionId");
+  });
+
+  it("a sync that read another store is not this row's status, whatever its time", async () => {
+    as(MANAGER);
+    db.integrationConnection.findMany.mockResolvedValue([row("c2", "SHOPIFY"), row("c3", "SHOPIFY")]);
+    synced({ connectionId: "c3", error: "Shopify refused", reason: "shopify-refused" }); // products are now read from c2
+    const body = await get();
+    for (const id of ["c2", "c3"]) for (const k of ["lastSyncAt", "lastSyncState"]) expect(shopOf(body, id)).not.toHaveProperty(k);
+  });
+
+  it("the store the sync names carries it, also when the record is older than the row", async () => {
+    as(MANAGER);
+    synced({ connectionId: "c2", at: "2026-11-30T08:00:00.000Z" });
+    expect(shopOf(await get())).toMatchObject({ lastSyncAt: "2026-11-30T08:00:00.000Z", lastSyncState: "ok" });
+  });
+
+  it("a record that names no store: shown for an only store, not when there are several", async () => {
+    as(MANAGER);
+    synced({});
+    expect(shopOf(await get()).lastSyncState).toBe("ok");
+    db.integrationConnection.findMany.mockResolvedValue([row("c2", "SHOPIFY"), row("c3", "SHOPIFY")]);
+    const body = await get();
+    for (const id of ["c2", "c3"]) expect(shopOf(body, id)).not.toHaveProperty("lastSyncAt");
   });
 
   it("a sync from before the store was connected is not its status", async () => {

@@ -561,7 +561,11 @@ const archiveShopifyRows = (scope: Scope) =>
 const lastSync = async (scope: Scope) =>
   ((await prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { catalogSync: true } }))?.catalogSync ?? null) as CatalogSync | null;
 
-export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number }, note: Note | null, db: Db = prisma) =>
+/**
+ * `connectionId` (Shopify syncs): the store this run read, so a screen can tell whose result it is. The sync's own
+ * bookkeeping, like `walk` and `emptyRuns`: kept out of the shared CatalogSync type and never sent to the apps.
+ */
+export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number; connectionId?: string }, note: Note | null, db: Db = prisma) =>
   db.brandProfile.updateMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId },
     data: { catalogSync: { ...sync, error: note?.error ?? null, reason: note?.reason ?? null } },
@@ -583,11 +587,12 @@ export async function runCatalogSync(payload: unknown) {
   }
   if (found.source === "SHOPIFY" && found.shop.status !== "ACTIVE") {
     // The connection's own lastError (e.g. set by a refused sync) is the message; the app says "reconnect".
-    return void (await record(scope, { at, source: "SHOPIFY", count: 0 }, { ...REFUSED, error: found.shop.lastError ?? SHOPIFY_REFUSED }));
+    return void (await record(scope, { at, source: "SHOPIFY", count: 0, connectionId: found.shop.id }, { ...REFUSED, error: found.shop.lastError ?? SHOPIFY_REFUSED }));
   }
   const signal = AbortSignal.timeout(DEADLINE_MS);
   const shopLast = found.source === "SHOPIFY" && (isAskCart(found.shop) || isShopifyMcp(found.shop)) ? await lastSync(scope) : null;
   const walk = found.source === "SHOPIFY" ? walkOf(shopLast, found.shop.id) : undefined;
+  const store = found.source === "SHOPIFY" ? { connectionId: found.shop.id } : null;
   try {
     // A SITE brand's feed is checked every day too: once the site has one, the feed takes over (and archives SITE rows).
     const fetched = found.source === "SHOPIFY" ? await shopifyFeed(found.shop, signal, walk, at, shopLast) : await websiteFeed(found.websiteUrl, signal);
@@ -614,7 +619,7 @@ export async function runCatalogSync(payload: unknown) {
       const count = walk || fetched.walk || fetched.seenSince || fetched.emptyRuns ? await tx.product.count({ where: { ...scope, source, archivedAt: null } }) : seen;
       // A complete save archived any SITE rows: forget what the site reader read, so a switch back reads every page again.
       if (fetched.complete) await tx.catalogPage.updateMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, data: { readAt: null, etag: null, modifiedAt: null } });
-      await record(scope, { at, source, count, ...(fetched.walk && { walk: fetched.walk }), ...(fetched.emptyRuns && { emptyRuns: fetched.emptyRuns }) }, fetched.note ?? null, tx);
+      await record(scope, { at, source, count, ...store, ...(fetched.walk && { walk: fetched.walk }), ...(fetched.emptyRuns && { emptyRuns: fetched.emptyRuns }) }, fetched.note ?? null, tx);
     });
   } catch (error) {
     if (error instanceof CatalogBusy) throw error;
@@ -629,7 +634,7 @@ export async function runCatalogSync(payload: unknown) {
     // invalid_cursor): resuming it would fail forever, so the next run starts over.
     const keepWalk = walk && !(error instanceof AskCartError && error.status === 400);
     const note = refused ? { ...REFUSED, error: refusal } : isAskCartStoreLapsed(error) ? { ...FAILED, error: ASKCART_STORE_LAPSED } : FAILED;
-    await record(scope, { at, source: found.source, ...kept, ...(keepWalk && { walk }) }, note);
+    await record(scope, { at, source: found.source, ...kept, ...store, ...(keepWalk && { walk }) }, note);
     throw error;
   }
 }

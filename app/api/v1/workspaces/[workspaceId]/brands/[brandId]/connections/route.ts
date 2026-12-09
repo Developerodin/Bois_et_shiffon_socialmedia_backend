@@ -4,6 +4,7 @@ import { AccessDeniedError } from "@/server/auth/errors";
 import { prisma } from "@/server/db/prisma";
 import { CONNECTIONS_READ, type CatalogSync } from "@/shared";
 import { catalogSource, catalogSyncRunning, syncState } from "@/server/catalog/sync";
+import { kickIfDue } from "@/server/jobs/runner";
 import { listConnections, listProviders, toConnectionDto } from "@/server/services/connections";
 
 /**
@@ -19,6 +20,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     if (!CONNECTIONS_READ.some((k) => scope.perms.has(k))) throw new AccessDeniedError(`Missing one of ${CONNECTIONS_READ.join(", ")}`);
+    // Connections polls this while a product sync runs: start the queue if it stalled (as the other polled routes do).
+    await kickIfDue().catch(() => {});
     const manage = scope.perms.has("integrations.manage");
     const rows = (await listConnections(scope.workspaceId, scope.brandId)).filter((r) => manage || !MANAGE_ONLY.has(r.provider));
     const connections = rows.map(toConnectionDto);
@@ -35,11 +38,14 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       catalogSyncRunning(scope),
     ]);
     const shop = picked.source === "SHOPIFY" ? picked.shop : null;
-    const sync = (profile?.catalogSync ?? null) as CatalogSync | null;
-    // A sync from before this store was connected read another store (or the website): not this row's status.
-    // ponytail: a sync is tied to its store by time only; if stores are swapped back and forth, the first sync after
-    // the swap settles it. Upgrade path: keep the connection id in catalogSync.
-    const last = shop && sync?.source === "SHOPIFY" && new Date(sync.at) >= shop.createdAt ? { lastSyncAt: sync.at, lastSyncState: syncState(sync) } : null;
+    const sync = (profile?.catalogSync ?? null) as (CatalogSync & { connectionId?: string }) | null;
+    // The result is this row's only when the sync read this store: a Shopify sync records the connection it read
+    // (connectionId). A record from before that was kept has only its time: it counts when it is no older than the
+    // connection and this is the business's only Shopify row; with several stores nobody can tell whose it was, so no
+    // line shows until the next sync (at most a day).
+    const read = (store: { id: string; createdAt: Date }, s: NonNullable<typeof sync>) =>
+      s.connectionId ? s.connectionId === store.id : new Date(s.at) >= store.createdAt && connections.filter((c) => c.provider === "SHOPIFY").length === 1;
+    const last = shop && sync?.source === "SHOPIFY" && read(shop, sync) ? { lastSyncAt: sync.at, lastSyncState: syncState(sync) } : null;
     return Response.json({
       providers,
       // "Running" doesn't wait for a first sync: a store connected a minute ago has no Shopify sync on record yet.
