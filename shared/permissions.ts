@@ -22,6 +22,8 @@ export const PERMISSIONS = [
   ["rules.approve", "context", "Approve brand rules and product claims"],
   ["content.create", "content", "Create and edit briefs and drafts"],
   ["content.approve", "content", "Approve content for publishing (your own only when nobody else can approve)"],
+  // Makes its holder a client on the project (isClientGrant): never in Owner, Admin or Project admin (permissions.catalog.ts).
+  ["content.approveAsClient", "content", "Approves as the client: their approval is marked as the client's and never counts as the team's review; sees only tasks shared with the client; can't erase CRM data. The role may hold other permissions, but not \"See and assign every task\""],
   ["content.download", "content", "Download post packages and exports"],
   // Override on the refusal "the date changed while you were reviewing" (decide's dateOverride).
   ["content.approveDateChange", "content", "Approve a post anyway when its date changed during review (confirms the new date)"],
@@ -45,6 +47,12 @@ export const PERMISSIONS = [
 ] as const;
 
 export type PermissionKey = (typeof PERMISSIONS)[number][0];
+
+/**
+ * The key that makes a project grant a client grant. It restricts and gives nothing, so the "do you hold what you
+ * give" rules leave it out (server assertCanGive and assertOutranks; the web's projectRoleRefusal).
+ */
+export const CLIENT_KEY = "content.approveAsClient" satisfies PermissionKey;
 
 /**
  * Reading a business's connected accounts: people who answer customers, publish (they pick the account) or manage

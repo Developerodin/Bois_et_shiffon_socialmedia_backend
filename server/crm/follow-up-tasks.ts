@@ -1,7 +1,7 @@
 import type { Conversation, Prisma } from "@prisma/client";
 import { brandTimeZone, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { canBeAssigned } from "@/server/tasks/access";
+import { canBeAssigned, clientRoleSql } from "@/server/tasks/access";
 import { closeTasks, createKeyedTask } from "@/server/tasks/system-tasks";
 
 /**
@@ -57,7 +57,7 @@ export class FollowUpOwners {
         JOIN "BrandMember" bm ON bm."roleId" = r.id AND bm."brandId" = ${this.s.brandId}
         JOIN "User" u ON u.id = bm."userId" AND u.status = 'ACTIVE' AND u."deletedAt" IS NULL
         WHERE r."workspaceId" = ${this.s.workspaceId} AND r.scope = 'PROJECT' AND 'inbox.read' = ANY(r.permissions) AND 'tasks.read' = ANY(r.permissions)
-          AND NOT (r."isSystem" AND r.slug = 'client-reviewer')
+          AND NOT ${clientRoleSql("r")}
         GROUP BY r.id, r."createdAt" ORDER BY count(*) DESC, r."createdAt" ASC LIMIT 1`
       .then((rows) => rows[0]?.id ?? null);
     return this.role;

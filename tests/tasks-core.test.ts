@@ -152,7 +152,7 @@ describe("createTask", () => {
     db.task.create.mockResolvedValue({ id: "t1", title: "Fix menu", ownerId: null, ownerRoleId: "r1" });
     db.brandMember.findMany.mockResolvedValueOnce([{ userId: "u3" }, { userId: "u1" }]);
     await createTask(scope, taskViewer(scope), input({ ownerRoleId: "r1" }));
-    expect(db.role.findFirst.mock.calls[0]![0].where).toEqual({ id: "r1", workspaceId: "w1", scope: "PROJECT", permissions: { has: "tasks.read" }, NOT: { isSystem: true, slug: "client-reviewer" } });
+    expect(db.role.findFirst.mock.calls[0]![0].where).toEqual({ id: "r1", workspaceId: "w1", scope: "PROJECT", permissions: { has: "tasks.read" }, NOT: { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] } });
     expect(db.task.create.mock.calls[0]![0].data).toMatchObject({ ownerId: null, ownerRoleId: "r1" });
     expect(db.brandMember.findMany.mock.calls.map((c) => (c as unknown as [{ where: unknown }])[0].where)).toContainEqual({ workspaceId: "w1", brandId: "b1", roleId: "r1", user: { status: "ACTIVE", deletedAt: null } });
     // Everyone holding the role but the actor.
@@ -244,7 +244,7 @@ describe("getTask", () => {
     db.brandMember.findFirst.mockImplementation(async ({ where }: Where) => ((where.role as { NOT?: unknown }).NOT ? null : { id: "g2" }));
     const dto = await getTask(scope, v, "t1");
     expect(dto.clientVisible).toBe(true);
-    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ userId: "u5", brandId: "b1", role: { isSystem: true, slug: "client-reviewer" } });
+    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ userId: "u5", brandId: "b1", role: { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] } });
   });
 
   it("clientVisible true when the project is shared", async () => {

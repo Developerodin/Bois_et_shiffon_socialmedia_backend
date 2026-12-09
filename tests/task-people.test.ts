@@ -63,7 +63,7 @@ describe("GET tasks/people", () => {
     db.role.findMany.mockResolvedValue([{ id: "r", name: "Creator" }]);
     const body = await (await get()).json();
     expect(body.roles).toEqual([{ id: "r", name: "Creator" }]);
-    expect(db.role.findMany.mock.calls[0]![0].where).toEqual({ workspaceId: "w1", scope: "PROJECT", permissions: { has: "tasks.read" }, NOT: { isSystem: true, slug: "client-reviewer" } });
+    expect(db.role.findMany.mock.calls[0]![0].where).toEqual({ workspaceId: "w1", scope: "PROJECT", permissions: { has: "tasks.read" }, NOT: { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] } });
   });
 
   it("no tasks.read → 403", async () => {

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { AccessDeniedError } from "@/server/auth/errors";
 import {
+  CLIENT_KEY,
   CLIENT_REVIEWER,
   LEGACY_ROLE_SLUG,
   rolePermissions,
@@ -74,10 +75,17 @@ export function brandGrant(workspaceId: string, brandId: string, userId: string)
   return prisma.brandMember.findFirst({ where: { brandId, workspaceId, userId }, include: { role: true } });
 }
 
-/** A project grant through the built-in Client reviewer role (a custom role that happens to use the slug isn't one). */
-export const isClientGrant = (role: { isSystem: boolean; slug: string }) => role.isSystem && role.slug === CLIENT_REVIEWER;
+/** The built-in Client reviewer role (a custom role that happens to use the slug isn't one). */
+export const isBuiltInClientRole = (role: { isSystem: boolean; slug: string }) => role.isSystem && role.slug === CLIENT_REVIEWER;
+/**
+ * A client grant: a project grant whose role holds CLIENT_KEY.
+ * ponytail: the built-in Client reviewer also counts by its slug, because a workspace's row may not hold the key yet
+ * (the migration that adds it runs after the deploy). Remove the slug branch here, in CLIENT_GRANT_WHERE and in
+ * clientRoleSql (server/tasks/access.ts) together, once no built-in row lacks the key.
+ */
+export const isClientGrant = (role: { isSystem: boolean; slug: string; permissions: string[] }) => role.permissions.includes(CLIENT_KEY) || isBuiltInClientRole(role);
 /** The same rule as a Prisma filter on Role (`NOT: CLIENT_GRANT_WHERE` leaves client grants out). It and isClientGrant must change together. */
-export const CLIENT_GRANT_WHERE = { isSystem: true, slug: CLIENT_REVIEWER } as const;
+export const CLIENT_GRANT_WHERE = { OR: [{ permissions: { has: CLIENT_KEY } }, { isSystem: true, slug: CLIENT_REVIEWER }] } satisfies Prisma.RoleWhereInput;
 /**
  * THE client rule: someone is a client on a brand when their grant there is a client grant and their workspace role
  * doesn't approve content (else they approve as staff). brandAccess, the task reads and the people lists all use it;

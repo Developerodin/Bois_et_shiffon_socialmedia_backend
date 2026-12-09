@@ -1,19 +1,25 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isPermissionKey, PERMISSION_KEYS, permissionScope, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, isPermissionKey, PERMISSION_KEYS, permissionScope, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { backoffMs } from "@/server/jobs/queue";
 
 describe("permission catalog + system roles", () => {
   const role = (slug: string) => new Set(SYSTEM_ROLES.find((r) => r.slug === slug)!.permissions);
+
+  it("content.approveAsClient is a project key only the built-in Client reviewer holds by default", () => {
+    expect(isPermissionKey("content.approveAsClient")).toBe(true);
+    expect(permissionScope("content.approveAsClient")).toBe("PROJECT");
+    for (const r of SYSTEM_ROLES) expect(role(r.slug).has("content.approveAsClient")).toBe(r.slug === "client-reviewer");
+  });
 
   it("keys are unique and every system role uses known keys", () => {
     expect(new Set(PERMISSION_KEYS).size).toBe(PERMISSION_KEYS.length);
     for (const r of SYSTEM_ROLES) for (const p of r.permissions) expect(isPermissionKey(p)).toBe(true);
   });
 
-  it("owner has everything; admin everything but ownership", () => {
-    expect(role("owner").size).toBe(PERMISSION_KEYS.length);
+  it("owner has everything but the client key; admin everything but ownership", () => {
+    expect(role("owner").size).toBe(PERMISSION_KEYS.length - 1);
     expect(role("admin").has("workspace.manage")).toBe(false);
     expect(role("admin").has("members.manage")).toBe(true);
   });
@@ -86,7 +92,8 @@ describe("rolePermissions", () => {
       migrated = migrated.map((r) => ({ ...r, permissions: addedTo.includes(r.slug) ? [...r.permissions, ...addedKeys] : r.permissions }));
     }
     migrated = migrated.map((r) => ({ ...r, permissions: [...r.permissions].sort() }));
-    expect(migrated).toEqual(SYSTEM_ROLES.map((r) => ({ slug: r.slug, name: r.name, description: r.description, scope: r.scope, permissions: [...r.permissions].sort() })));
+    // The client key reaches the built-in rows with its own migration, which ships after the deploy (isClientGrant's fallback covers the gap).
+    expect(migrated).toEqual(SYSTEM_ROLES.map((r) => ({ slug: r.slug, name: r.name, description: r.description, scope: r.scope, permissions: r.permissions.filter((k) => k !== CLIENT_KEY).sort() })));
     for (const table of ["BrandMember", "WorkspaceMember", "Invitation"]) expect(sql).toContain(`UPDATE "${table}"`);
     expect(sql).toMatch(/DELETE FROM "Role" co\s+WHERE co."isSystem" AND co.slug = 'commercial-owner'/);
   });
