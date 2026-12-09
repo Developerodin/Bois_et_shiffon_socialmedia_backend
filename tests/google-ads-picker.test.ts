@@ -72,7 +72,9 @@ describe("Google Ads picker", () => {
     const [a, b] = await Promise.all([listGoogleAdAccountsFor(scope, "c1"), listGoogleAdAccountsFor({ ...scope, userId: "u2" }, "c1")]);
     expect(a).toEqual(b);
     expect(fetch).toHaveBeenCalledTimes(4);
-    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 2000, 86_400_000, 31);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 300, 86_400_000, 31);
+    // …and then to the count every brand shares, within the picker's part of it (2,880 less the syncs' 1,500).
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:ops-day", 1380, 86_400_000, 31, undefined, true);
   });
 
   it("a refusal is cached for 2 minutes (no second Google call); a reconnect isn't", async () => {
@@ -90,6 +92,20 @@ describe("Google Ads picker", () => {
     cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
     await expect(chooseGoogleAdAccount(scope, { connectionId: "c1", customerId: "1234567890" })).rejects.toMatchObject({ status: 429 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("over the count every brand shares: 429 before any Google call, list or choose", async () => {
+    limits.hit.mockImplementation(async (key: string) => ({ allowed: key !== "google-ads:ops-day" }));
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 429, message: "Google Ads has been asked too often today. Try again tomorrow." });
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
+    await expect(chooseGoogleAdAccount(scope, { connectionId: "c1", customerId: "1234567890" })).rejects.toMatchObject({ status: 429 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("a brand over its own budget adds nothing to the shared count", async () => {
+    limits.hit.mockImplementation(async (key: string) => ({ allowed: !key.startsWith("google-ads:picker-day:") }));
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 429 });
+    expect(limits.hit.mock.calls.map((c) => c[0])).not.toContain("google-ads:ops-day");
   });
 
   it("choosing from the cached list is one customer call; the manager comes from the list", async () => {

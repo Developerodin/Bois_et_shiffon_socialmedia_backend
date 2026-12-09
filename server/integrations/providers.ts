@@ -1,6 +1,7 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
+import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
@@ -164,6 +165,8 @@ const googleAds: Adapter = {
     });
     // A fresh token: nothing to renew (a second 401 is "failed").
     const token = async () => tok.credentials.accessToken;
+    // One Google Ads call, counted with the picker's in the count every brand shares (google-ads-budget.ts).
+    if (!(await chargeGoogleAds("picker", 1))) throw new ProviderError("Google Ads has been asked too often today. Try again tomorrow.");
     let accounts: string[];
     try {
       accounts = await listAccessibleCustomers({ current: token, renew: token });

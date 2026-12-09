@@ -7,6 +7,7 @@ import { getTransient, putTransient } from "@/server/db/transient";
 import { prisma } from "@/server/db/prisma";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
+import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
@@ -23,8 +24,10 @@ import { AD_PLATFORMS, type GoogleAdAccountDto, type GoogleAdAccountsDto } from 
  * - `?refresh=1` reads it again only once the cached list is REFRESH_AFTER_MS old;
  * - concurrent misses on one connection share one read (per API instance: two instances may each read once);
  * - requests are limited to PICKS_PER_MIN a minute per brand and person, and Google calls to PICKER_CALLS_PER_DAY a day
- *   per brand: a list read is charged its worst case (LIST_CALLS) before it starts, a choose its one call.
- * Worst case per brand a day: PICKER_CALLS_PER_DAY (2,000; owner chose loose for one brand, 2026-12-07) of Explorer's 2,880 operations, if someone refreshes all day.
+ *   per brand: a list read is charged its worst case (LIST_CALLS) before it starts, a choose its one call;
+ * - the same calls are then charged to the count every brand shares (google-ads-budget.ts), which refuses the picker
+ *   before it can use the syncs' share.
+ * Worst case per brand a day: PICKER_CALLS_PER_DAY (300, owner answer 11: 9 list reads), if someone refreshes all day.
  * Choosing reads the cached list (the account and its manager come from it, never from the request), then one
  * `customer` call on the account for its current currency, zone, status and test flag.
  */
@@ -37,14 +40,21 @@ const PICKS_PER_MIN = 3;
 const ACCOUNTS_TTL_MS = 10 * 60_000;
 const REFUSED_TTL_MS = 2 * 60_000;
 const REFRESH_AFTER_MS = 60_000;
-export const PICKER_CALLS_PER_DAY = 2000;
+export const PICKER_CALLS_PER_DAY = 300;
 const LIST_CALLS = 1 + MAX_SEEDS + MAX_SUB_MANAGERS;
 const limit = (scope: Scope) => adsPickerLimit(`google-ads:accounts:${scope.brandId}:${scope.userId}`, PICKS_PER_MIN, "Google");
 
-/** Charges `calls` Google calls to the brand's daily picker budget; over it, a 429 until the day's window ends. */
+/**
+ * Charges `calls` Google calls to the brand's daily picker budget, then to the count every brand shares; over
+ * either, a 429 until that day's window ends. The brand's own is checked first, so one brand over its cap adds
+ * nothing to the shared count.
+ */
 async function dailyBudget(scope: Scope, calls: number) {
   if (!(await hitRateLimit(`google-ads:picker-day:${scope.brandId}`, PICKER_CALLS_PER_DAY, 24 * 60 * 60_000, calls)).allowed) {
     throw new AdsPickerError("Google Ads has been asked too often for this business today. Try again tomorrow.", 429);
+  }
+  if (!(await chargeGoogleAds("picker", calls))) {
+    throw new AdsPickerError("Google Ads has been asked too often today. Try again tomorrow.", 429);
   }
 }
 

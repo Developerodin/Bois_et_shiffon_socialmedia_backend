@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 
 /**
@@ -8,17 +8,23 @@ import { prisma } from "@/server/db/prisma";
  * ponytail: fixed window allows a 2x burst at window edges; switch to sliding
  * window if that matters. Old rows are harmless; prune in the daily sweep later.
  */
-/** `by`: how much this hit counts (default 1), e.g. one per AI call a request makes. `db`: a transaction to run in. */
-export async function hitRateLimit(key: string, limit: number, windowMs: number, by = 1, db: Prisma.TransactionClient = prisma) {
+/**
+ * `by`: how much this hit counts (default 1), e.g. one per AI call a request makes. `db`: a transaction to run in.
+ * `whole`: a hit that would pass `limit` is refused and adds nothing (by default a refused hit is still counted), so
+ * several callers can share one count under different limits without a refused one using up another's share.
+ */
+export async function hitRateLimit(key: string, limit: number, windowMs: number, by = 1, db: Prisma.TransactionClient = prisma, whole = false) {
+  const expired = Prisma.sql`"RateLimitBucket"."windowStart" < now() - ${`${windowMs} milliseconds`}::interval`;
   const rows = await db.$queryRaw<{ count: number }[]>`
     INSERT INTO "RateLimitBucket" (key, count, "windowStart")
     VALUES (${key}, ${by}, now())
     ON CONFLICT (key) DO UPDATE SET
-      count = CASE WHEN "RateLimitBucket"."windowStart" < now() - ${`${windowMs} milliseconds`}::interval
-                   THEN ${by} ELSE "RateLimitBucket".count + ${by} END,
-      "windowStart" = CASE WHEN "RateLimitBucket"."windowStart" < now() - ${`${windowMs} milliseconds`}::interval
-                   THEN now() ELSE "RateLimitBucket"."windowStart" END
+      count = CASE WHEN ${expired} THEN ${by} ELSE "RateLimitBucket".count + ${by} END,
+      "windowStart" = CASE WHEN ${expired} THEN now() ELSE "RateLimitBucket"."windowStart" END
+    ${whole ? Prisma.sql`WHERE ${expired} OR "RateLimitBucket".count + ${by} <= ${limit}` : Prisma.empty}
     RETURNING count`;
+  // No row back: the `whole` hit didn't fit, and the count stayed as it was (somewhere above limit - by).
+  if (!rows.length) return { allowed: false, count: limit };
   return { allowed: rows[0].count <= limit, count: rows[0].count };
 }
 

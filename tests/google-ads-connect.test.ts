@@ -12,7 +12,9 @@ const db = vi.hoisted(() => ({
     findUniqueOrThrow: vi.fn(async () => ({ workspaceId: "w1", brandId: "b1" })),
   },
 }));
+const budget = vi.hoisted(() => ({ charge: vi.fn(async (): Promise<boolean> => true) }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
+vi.mock("@/server/integrations/google-ads-budget", () => ({ chargeGoogleAds: budget.charge }));
 vi.mock("@/server/auth/access", () => ({ requireBrandAccess: vi.fn(async () => ({})) }));
 vi.mock("@/server/auth/permissions", () => ({ requirePermission: vi.fn(async () => ({})) }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old-at", refreshToken: "rt" }) }));
@@ -77,6 +79,14 @@ describe("Google Ads connect", () => {
     const h = new Headers(list.init?.headers);
     expect(h.get("authorization")).toBe("Bearer ya29.secret");
     expect(h.get("developer-token")).toBeNull();
+    expect(budget.charge).toHaveBeenCalledWith("picker", 1);
+  });
+
+  it("with the day's shared count used up, refuses with fixed text and no Google Ads call", async () => {
+    budget.charge.mockResolvedValueOnce(false);
+    const calls = google(`openid email ${ADWORDS}`);
+    await expect(exchange()).rejects.toThrow(new ProviderError("Google Ads has been asked too often today. Try again tomorrow."));
+    expect(calls.some((c) => c.url.includes("googleads"))).toBe(false);
   });
 
   it("refuses a consent without adwords, with fixed text and no Google Ads call", async () => {
