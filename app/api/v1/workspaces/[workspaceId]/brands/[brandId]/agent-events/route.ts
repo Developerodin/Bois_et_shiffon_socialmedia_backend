@@ -10,11 +10,15 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "agents.read");
     if (scope instanceof Response) return scope;
     const url = new URL(request.url);
-    const after = Number.parseInt(url.searchParams.get("after") ?? "", 10);
+    // ?after= is an AgentEvent id (Int32): digits only, else 400, so a bad cursor never silently rereads the log.
+    const afterParam = url.searchParams.get("after");
+    if (afterParam !== null && (!/^\d+$/.test(afterParam) || Number(afterParam) > 2147483647)) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: "after: an event id" });
+    const after = afterParam === null ? Number.NaN : Number(afterParam);
     const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get("limit") ?? "100", 10) || 100, 1), 200);
 
     const where = { workspaceId: scope.workspaceId, brandId: scope.brandId };
-    // ?runId= reads one run's events, oldest first (a run's log is short; no cursor). ?agentKey= is read only with
+    // ?runId= reads one run's events, oldest first: without ?after= its newest 200, with it those after the cursor
+    // (at most 200; ordered by id, so events sharing a createdAt are never skipped). ?agentKey= is read only with
     // runId (ignored without it); it must be a known agent key (else 400) and narrows that run's events to that
     // agent's, so a run id from another agent's page shows nothing.
     const runId = url.searchParams.get("runId");
@@ -22,9 +26,11 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const agentKey = url.searchParams.get("agentKey");
     if (agentKey !== null && !AGENTS.some((a) => a.key === agentKey)) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: "agentKey: not an agent" });
     // First load: latest `limit` events; later polls: everything after the cursor.
-    const rows = runId !== null
-      // ponytail: the first 200 events of a run; a longer run is cut. Upgrade: page by ?after= like the unscoped feed.
-      ? await prisma.agentEvent.findMany({ where: { ...where, runId, ...(agentKey !== null ? { agentKey } : {}) }, orderBy: { id: "asc" }, take: 200 })
+    const runWhere = runId !== null ? { ...where, runId, ...(agentKey !== null ? { agentKey } : {}) } : null;
+    const rows = runWhere !== null
+      ? Number.isFinite(after)
+        ? await prisma.agentEvent.findMany({ where: { ...runWhere, id: { gt: after } }, orderBy: { id: "asc" }, take: 200 })
+        : (await prisma.agentEvent.findMany({ where: runWhere, orderBy: { id: "desc" }, take: 200 })).reverse()
       : Number.isFinite(after)
       ? await prisma.agentEvent.findMany({ where: { ...where, id: { gt: after } }, orderBy: { id: "asc" }, take: limit })
       : (await prisma.agentEvent.findMany({ where, orderBy: { id: "desc" }, take: limit })).reverse();

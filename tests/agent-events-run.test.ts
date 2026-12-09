@@ -12,11 +12,11 @@ const call = (qs: string) => GET(new Request(`http://x/agent-events${qs}`), { pa
 beforeEach(() => vi.clearAllMocks());
 
 describe("GET /agent-events?runId", () => {
-  it("reads one run's events, oldest first, up to 200, scoped to the brand, ignoring a cursor", async () => {
+  it("reads one run's events after the cursor, oldest first, up to 200, scoped to the brand, ignoring limit", async () => {
     db.agentEvent.findMany.mockResolvedValue([{ id: 5, runId: "run_1-a", agentKey: "creator", createdAt: new Date("2026-11-20T10:00:00Z"), level: "INFO", message: "m", entityType: "ContentItem", entityId: "c1" }]);
     const res = await call("?runId=run_1-a&after=3&limit=5");
     expect(db.agentEvent.findMany).toHaveBeenCalledTimes(1);
-    expect(db.agentEvent.findMany).toHaveBeenCalledWith({ where: { workspaceId: "w1", brandId: "b1", runId: "run_1-a" }, orderBy: { id: "asc" }, take: 200 });
+    expect(db.agentEvent.findMany).toHaveBeenCalledWith({ where: { workspaceId: "w1", brandId: "b1", runId: "run_1-a", id: { gt: 3 } }, orderBy: { id: "asc" }, take: 200 });
     expect((await res.json()).events[0]).toEqual({ id: "5", runId: "run_1-a", agentKey: "creator", createdAt: "2026-11-20T10:00:00.000Z", level: "INFO", message: "m", entityType: "ContentItem", entityId: "c1" });
   });
 
@@ -36,7 +36,7 @@ describe("GET /agent-events?runId", () => {
 
   it("with agentKey, only that agent's events of the run; an unknown agent is a 400", async () => {
     await call("?runId=run_1&agentKey=quality");
-    expect(db.agentEvent.findMany).toHaveBeenCalledWith({ where: { workspaceId: "w1", brandId: "b1", runId: "run_1", agentKey: "quality" }, orderBy: { id: "asc" }, take: 200 });
+    expect(db.agentEvent.findMany).toHaveBeenCalledWith({ where: { workspaceId: "w1", brandId: "b1", runId: "run_1", agentKey: "quality" }, orderBy: { id: "desc" }, take: 200 });
     db.agentEvent.findMany.mockClear();
     expect((await call("?runId=run_1&agentKey=nope")).status).toBe(400);
     expect(db.agentEvent.findMany).not.toHaveBeenCalled();
