@@ -122,8 +122,9 @@ async function main() {
   // one, so "Product sync running" would never end (a check that wants it inserts and removes a `catalog.sync` job).
   await connect("GOOGLE", "boisetchiffons.example", "ACTIVE", null, 25);
   await connect("SHOPIFY", "bois-chiffons-old.myshopify.com", "ERROR", "Shopify no longer accepts this store's access. Reconnect it.", 90);
-  await connect("SHOPIFY", "bois-chiffons.myshopify.com", "ACTIVE", null, 8);
-  const catalogSync = { at: new Date(now - 2 * 3_600_000).toISOString(), source: "SHOPIFY", count: 48, error: null, reason: null };
+  const shop = await connect("SHOPIFY", "bois-chiffons.myshopify.com", "ACTIVE", null, 8);
+  // connectionId: the store the sync read, as a real Shopify sync records it; the sync line shows on that store only.
+  const catalogSync = { at: new Date(now - 2 * 3_600_000).toISOString(), source: "SHOPIFY", count: 48, error: null, reason: null, connectionId: shop.id };
   await prisma.brandProfile.upsert({ where: { brandId: brand.id }, update: { catalogSync }, create: { workspaceId: ws.id, brandId: brand.id, catalogSync } });
 
   // The read-only e2e user: sees the settings tabs, may change nothing.
