@@ -55,7 +55,7 @@ const ownsOpenTasks = (workspaceId: string, roleId: string) =>
 async function assertCanAddClientKey(workspaceId: string, roleId: string | null, added: string[] | undefined) {
   if (!added?.includes(CLIENT_KEY)) return;
   if (!clientRolesEnabled()) {
-    throw new AccountFlowError("Client roles can't be set up yet. They open with the next update.", 409, { code: "role.clientRolesOff" });
+    throw new AccountFlowError("Client roles can't be set up yet.", 409, { code: "role.clientRolesOff" });
   }
   if (roleId && (await ownsOpenTasks(workspaceId, roleId))) {
     throw new AccountFlowError("This role owns open tasks. Give them to someone else before making it a client role.", 409, { code: "role.ownsOpenTasks" });

@@ -292,7 +292,7 @@ describe("who may put the key on a role, and take it off", () => {
 });
 
 describe("the rollout switch (CLIENT_ROLES_ENABLED)", () => {
-  const refused = { status: 409, message: "Client roles can't be set up yet. They open with the next update.", extra: { code: "role.clientRolesOff" } };
+  const refused = { status: 409, message: "Client roles can't be set up yet.", extra: { code: "role.clientRolesOff" } };
   const off = async <T>(run: () => Promise<T>) => {
     const was = process.env.CLIENT_ROLES_ENABLED;
     delete process.env.CLIENT_ROLES_ENABLED;
