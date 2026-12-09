@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
-  integrationConnection: { findMany: vi.fn() },
+  integrationConnection: { findMany: vi.fn(), findFirst: vi.fn() },
   brandProfile: { findFirst: vi.fn() },
+  job: { findFirst: vi.fn() },
 }));
 const m = vi.hoisted(() => ({ authorize: vi.fn() }));
 
@@ -25,8 +26,13 @@ const MANAGER = ["brand.read", "integrations.manage"];
 beforeEach(() => {
   vi.clearAllMocks();
   db.integrationConnection.findMany.mockResolvedValue([row("c1", "INSTAGRAM"), row("c2", "SHOPIFY")]);
+  // catalogSource's pick: the store products are read from.
+  db.integrationConnection.findFirst.mockResolvedValue(row("c2", "SHOPIFY"));
   db.brandProfile.findFirst.mockResolvedValue(null);
+  db.job.findFirst.mockResolvedValue(null);
 });
+const shopOf = (body: { connections: { id: string }[] }, id = "c2") => body.connections.find((c) => c.id === id) as Record<string, unknown>;
+const synced = (extra: object) => db.brandProfile.findFirst.mockResolvedValue({ catalogSync: { at: "2026-12-08T08:00:00.000Z", source: "SHOPIFY", count: 40, error: null, ...extra } });
 
 describe("GET connections", () => {
   it("each connection carries only the whitelisted keys, with updatedAt", async () => {
@@ -55,30 +61,85 @@ describe("GET connections", () => {
     expect(db.brandProfile.findFirst).not.toHaveBeenCalled();
   });
 
-  it("Shopify rows get the last product sync time and outcome when the sync read Shopify, and nothing else of it", async () => {
+  it("the Shopify row gets the last product sync's time and state when the sync read Shopify, and nothing else of it", async () => {
     as(MANAGER);
-    db.brandProfile.findFirst.mockResolvedValue({ catalogSync: { at: "2026-12-08T08:00:00.000Z", source: "SHOPIFY", count: 40, error: null, walk: { cursor: "x" } } });
+    synced({ walk: { cursor: "x" } });
     const body = await get();
     expect(db.brandProfile.findFirst).toHaveBeenCalledWith({ where: { workspaceId: "w1", brandId: "b1" }, select: { catalogSync: true } });
-    const shop = body.connections.find((c: { provider: string }) => c.provider === "SHOPIFY");
-    expect(shop).toMatchObject({ lastSyncAt: "2026-12-08T08:00:00.000Z", lastSyncOk: true });
-    expect(shop).not.toHaveProperty("count");
+    const shop = shopOf(body);
+    expect(shop).toMatchObject({ lastSyncAt: "2026-12-08T08:00:00.000Z", lastSyncState: "ok" });
+    for (const k of ["count", "lastSyncOk", "syncRunning", "error", "reason"]) expect(shop).not.toHaveProperty(k);
     expect(JSON.stringify(body)).not.toContain("cursor");
     expect(body.connections.find((c: { provider: string }) => c.provider === "INSTAGRAM")).not.toHaveProperty("lastSyncAt");
   });
 
-  it("a failed Shopify sync: lastSyncOk false", async () => {
+  it.each([
+    ["partial", "Only part of the catalogue could be read, so no products were archived.", "incomplete"],
+    ["partial", "Your store listed no products. We'll check again before removing any.", "incomplete"],
+    ["shopify-refused", "Shopify refused", "failed"],
+    ["failed", "The last sync couldn't read the products.", "failed"],
+    [undefined, "An error stored before reasons were kept", "failed"],
+  ])("a sync that ended %s (%s) reads %s, and the message is never sent", async (reason, error, state) => {
     as(MANAGER);
-    db.brandProfile.findFirst.mockResolvedValue({ catalogSync: { at: "2026-12-08T08:00:00.000Z", source: "SHOPIFY", count: 0, error: "Shopify refused" } });
-    const shop = (await get()).connections.find((c: { provider: string }) => c.provider === "SHOPIFY");
-    expect(shop.lastSyncOk).toBe(false);
+    synced({ error, reason });
+    const body = await get();
+    expect(shopOf(body).lastSyncState).toBe(state);
+    expect(JSON.stringify(body)).not.toContain(error);
   });
 
   it("a sync from the website, not Shopify: no sync fields on the Shopify row", async () => {
     as(MANAGER);
-    db.brandProfile.findFirst.mockResolvedValue({ catalogSync: { at: "2026-12-08T08:00:00.000Z", source: "WEBSITE", count: 3, error: null } });
-    const shop = (await get()).connections.find((c: { provider: string }) => c.provider === "SHOPIFY");
+    synced({ source: "WEBSITE" });
+    const shop = shopOf(await get());
     expect(shop).not.toHaveProperty("lastSyncAt");
-    expect(shop).not.toHaveProperty("lastSyncOk");
+    expect(shop).not.toHaveProperty("lastSyncState");
+  });
+
+  it("only the store products are read from carries the status; another Shopify row shows none", async () => {
+    as(MANAGER);
+    db.integrationConnection.findMany.mockResolvedValue([row("c2", "SHOPIFY"), row("c3", "SHOPIFY")]);
+    db.integrationConnection.findFirst.mockResolvedValue(row("c3", "SHOPIFY"));
+    db.job.findFirst.mockResolvedValue({ id: "j1" });
+    synced({});
+    const body = await get();
+    expect(shopOf(body, "c3")).toMatchObject({ lastSyncState: "ok", syncRunning: true });
+    for (const k of ["lastSyncAt", "lastSyncState", "syncRunning"]) expect(shopOf(body, "c2")).not.toHaveProperty(k);
+  });
+
+  it("a sync from before the store was connected is not its status", async () => {
+    as(MANAGER);
+    synced({ at: "2026-11-30T08:00:00.000Z" }); // the row was created on 2026-12-01
+    const shop = shopOf(await get());
+    expect(shop).not.toHaveProperty("lastSyncAt");
+    expect(shop).not.toHaveProperty("lastSyncState");
+  });
+
+  it("a queued or running sync says so, also before any Shopify sync is on record", async () => {
+    as(MANAGER);
+    db.job.findFirst.mockResolvedValue({ id: "j1" });
+    expect(shopOf(await get())).toMatchObject({ syncRunning: true });
+    synced({ source: "WEBSITE" });
+    expect(shopOf(await get()).syncRunning).toBe(true);
+    synced({ at: "2026-11-30T08:00:00.000Z" });
+    const shop = shopOf(await get());
+    expect(shop.syncRunning).toBe(true);
+    expect(shop).not.toHaveProperty("lastSyncAt");
+  });
+
+  it("someone who can't manage connections gets neither the Shopify and ad providers nor their rows", async () => {
+    as(["brand.read", "inbox.read"]);
+    db.integrationConnection.findMany.mockResolvedValue([row("c1", "INSTAGRAM"), row("c2", "SHOPIFY"), row("c4", "META_ADS"), row("c5", "GOOGLE_ADS")]);
+    const body = await get();
+    const listed = body.providers.map((p: { provider: string }) => p.provider);
+    for (const p of ["SHOPIFY", "META_ADS", "GOOGLE_ADS"]) expect(listed).not.toContain(p);
+    expect(listed).toContain("INSTAGRAM");
+    expect(body.connections.map((c: { provider: string }) => c.provider)).toEqual(["INSTAGRAM"]);
+    expect(db.job.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("a manager gets every provider", async () => {
+    as(MANAGER);
+    const listed = (await get()).providers.map((p: { provider: string }) => p.provider);
+    for (const p of ["SHOPIFY", "META_ADS", "GOOGLE_ADS", "INSTAGRAM"]) expect(listed).toContain(p);
   });
 });

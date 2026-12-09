@@ -654,6 +654,13 @@ export async function catalogSyncRunning(scope: Scope) {
   return job !== null;
 }
 
+/**
+ * How the last sync went, as a small state for a one-line status (Connections). "incomplete": only part of the
+ * catalogue was read, or the store listed nothing once (both `partial`); any other error is "failed".
+ */
+export const syncState = (sync: Pick<CatalogSync, "error" | "reason">): "ok" | "incomplete" | "failed" =>
+  sync.error === null ? "ok" : sync.reason === "partial" ? "incomplete" : "failed";
+
 /** The site reader's job key: one per step of a day's chain; a chain started again by hand that day is `manual:<n>`. */
 export const pagesKey = (brandId: string, day: string, step: number, manual?: number) =>
   `catalog-pages:${brandId}:${day}:${manual ? `manual:${manual}:` : ""}${step}`;
