@@ -85,10 +85,13 @@ export async function isClientOn(db: Db, scope: BrandScope, userId: string): Pro
   return !!(await clientGrantOn(db, scope, userId));
 }
 
+/** isClientGrant in SQL, for a Role alias: the key, or the built-in role by its slug (the same fallback; they change together). */
+export const clientRoleSql = (role: string) => Prisma.sql`(${CLIENT_KEY} = ANY(${ref(role)}.permissions) OR (${ref(role)}."isSystem" AND ${ref(role)}.slug = ${CLIENT_REVIEWER}))`;
+
 /** isClientMember in SQL, for user/brand/workspace id expressions (the notification actor). */
 export const clientMemberSql = (user: Prisma.Sql, brand: Prisma.Sql, workspace: Prisma.Sql) => Prisma.sql`(EXISTS (
     SELECT 1 FROM "BrandMember" cm JOIN "Role" cr ON cr.id = cm."roleId"
-    WHERE cm."brandId" = ${brand} AND cm."userId" = ${user} AND (${CLIENT_KEY} = ANY(cr.permissions) OR (cr."isSystem" AND cr.slug = ${CLIENT_REVIEWER})))
+    WHERE cm."brandId" = ${brand} AND cm."userId" = ${user} AND ${clientRoleSql("cr")})
   AND NOT EXISTS (
     SELECT 1 FROM "WorkspaceMember" cw JOIN "Role" cwr ON cwr.id = cw."roleId"
     WHERE cw."workspaceId" = ${workspace} AND cw."userId" = ${user} AND 'content.approve' = ANY(cwr.permissions)))`; // ponytail: stored copy, as isClientMember

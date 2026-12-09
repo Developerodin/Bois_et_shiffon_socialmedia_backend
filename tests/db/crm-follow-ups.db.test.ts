@@ -105,6 +105,20 @@ describe("follow-up tasks", () => {
     expect((await tasksOf(c.id))[0]).toMatchObject({ ownerId: null, ownerRoleId: null });
   });
 
+  it("a client role is never the inbox role, the built-in one or a custom role holding the client key", async () => {
+    const s2 = await brandWith("client-roles");
+    const keys = ["brand.read", "inbox.read", "tasks.read"];
+    const builtIn = await prisma.role.create({ data: { workspaceId: ws, slug: "client-reviewer", name: "Client reviewer", scope: "PROJECT", isSystem: true, permissions: keys } });
+    const custom = await prisma.role.create({ data: { workspaceId: ws, slug: "their-client", name: "Their client", scope: "PROJECT", permissions: [...keys, "content.approveAsClient"] } });
+    for (const [i, roleId] of [builtIn.id, custom.id].entries()) {
+      const user = (await prisma.user.create({ data: { email: `c${i}@crm-fu.test` } })).id;
+      await prisma.brandMember.create({ data: { workspaceId: ws, brandId: s2.brandId, userId: user, roleId } });
+    }
+    const cust = (await createCustomer(s2, CustomerCreate.parse({ displayName: "Y" }))).id;
+    const c = await start(s2, cust, true, ago(30));
+    expect((await tasksOf(c.id))[0]).toMatchObject({ ownerId: null, ownerRoleId: null });
+  });
+
   it(`at most ${TASKS_PER_BRAND} new tasks per brand per sweep`, async () => {
     const s3 = await brandWith("many");
     const cust = (await createCustomer(s3, CustomerCreate.parse({ displayName: "Y" }))).id;

@@ -81,7 +81,7 @@ export const isBuiltInClientRole = (role: { isSystem: boolean; slug: string }) =
  * A client grant: a project grant whose role holds CLIENT_KEY.
  * ponytail: the built-in Client reviewer also counts by its slug, because a workspace's row may not hold the key yet
  * (the migration that adds it runs after the deploy). Remove the slug branch here, in CLIENT_GRANT_WHERE and in
- * clientMemberSql (server/tasks/access.ts) together, once no built-in row lacks the key.
+ * clientRoleSql (server/tasks/access.ts) together, once no built-in row lacks the key.
  */
 export const isClientGrant = (role: { isSystem: boolean; slug: string; permissions: string[] }) => role.permissions.includes(CLIENT_KEY) || isBuiltInClientRole(role);
 /** The same rule as a Prisma filter on Role (`NOT: CLIENT_GRANT_WHERE` leaves client grants out). It and isClientGrant must change together. */
