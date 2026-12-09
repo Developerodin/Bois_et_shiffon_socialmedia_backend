@@ -24,7 +24,10 @@ type Source = Pick<DataSource, "workspaceId" | "brandId" | "externalId">;
 /**
  * Writes one complete campaign read in one transaction: one INSERT … ON CONFLICT over all rows, then one UPDATE
  * marking the account's missing campaigns REMOVED. Returns the rows upserted.
- * Ceiling: one statement per account, fine at hundreds to a few thousand campaigns (the reader's cap).
+ * Ceiling: one statement per account, fine at hundreds to a few thousand campaigns (the reader's cap). The REMOVED
+ * step binds one parameter per campaign id, so past about 32,700 campaigns in one read the transaction fails and
+ * nothing is written (Google allows 10,000 an account; Meta's reader stops on time first). Upgrade: one array
+ * parameter, `NOT ("campaignId" = ANY(…))`.
  */
 export async function writeCampaigns(source: Source, platform: AdPlatform, campaigns: CampaignRead[], now = new Date()) {
   const rows = [...new Map(campaigns.map((c) => [c.campaignId, c])).values()];
@@ -71,10 +74,11 @@ export async function refreshCampaigns(source: Source & Pick<DataSource, "id" | 
   try {
     const tried = Date.parse((source.settings as AdSettings | null)?.campaignsTriedAt ?? "");
     if (now.getTime() - tried < READ_EVERY_MS) return;
-    // One jsonb merge: the sync's own settings keys are left alone (recordSync merges the same way).
+    // One jsonb merge: the sync's own settings keys are left alone (recordSync merges the same way). Only while the
+    // source is still this account: one switched meanwhile keeps its fresh settings, so its first read isn't put off.
     await prisma.$executeRaw`
       UPDATE "DataSource" SET "settings" = COALESCE("settings", '{}'::jsonb) || ${JSON.stringify({ campaignsTriedAt: now.toISOString() })}::jsonb
-      WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`;
+      WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "externalId" = ${source.externalId}`;
     const got = await read();
     if (!got.campaigns) {
       console.warn("[ads] campaign read stopped", platform, source.brandId, source.id, got.stoppedReason ?? null);
