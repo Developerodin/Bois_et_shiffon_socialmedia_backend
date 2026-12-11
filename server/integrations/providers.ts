@@ -215,8 +215,17 @@ const pinterest: Adapter = {
   },
 };
 
-/** A Meta ad account as /me/adaccounts lists it. account_status 1 = active. */
+/** A Meta ad account as /me/adaccounts lists it. account_status: see readableAdAccount. */
 export type MetaAdAccount = { id: string; name: string; currency: string; timezone_name: string; account_status: number };
+const GRACE_PERIOD = 9;
+/**
+ * The ad accounts we list, connect and sync: 1 (active) and 9 (in grace period: a payment is due, but Meta still runs
+ * the ads and answers their numbers; checked live 2026-12-11). Every other status (2 disabled, 3 unsettled, 7 in review,
+ * 101 closed, …) is left out of the lists and stops a sync as "disabled".
+ */
+export const readableAdAccount = (status: unknown) => status === 1 || status === GRACE_PERIOD;
+/** What people are told about an account in its grace period. */
+export const adAccountNote = (status: unknown) => (status === GRACE_PERIOD ? "Payment due in Meta" : null);
 const AD_ACCOUNT_PAGES = 20; // ponytail: 20 × 100 accounts; an agency login with more sees the first 2,000
 /**
  * The most ad accounts one Meta login or system token may connect. Each is its own connection, saved one by one in a
@@ -229,7 +238,7 @@ export const tooManyAdAccounts = (count: number) =>
   `This Meta login can see ${count} ad accounts; at most ${MAX_AD_ACCOUNTS} can be connected. Use a login or system user that has only this business's ad accounts.`;
 
 /**
- * The active ad accounts this Meta login can read. The token rides in a header and each page is built from the
+ * The running ad accounts (readableAdAccount) this Meta login can read. The token rides in a header and each page is built from the
  * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it.
  */
 export async function metaAdAccounts(token: string): Promise<MetaAdAccount[]> {
@@ -240,7 +249,7 @@ export async function metaAdAccounts(token: string): Promise<MetaAdAccount[]> {
       `${GRAPH}/me/adaccounts?${qs({ fields: "id,name,currency,timezone_name,account_status", limit: "100", ...(after ? { after } : {}) })}`,
       { headers: { authorization: `Bearer ${token}` } },
     );
-    out.push(...(page.data ?? []).filter((a) => a.account_status === 1));
+    out.push(...(page.data ?? []).filter((a) => readableAdAccount(a.account_status)));
     after = page.paging?.cursors?.after;
     if (!page.paging?.next || !after) break; // `next` only says another page exists; it is never fetched
   }
@@ -265,7 +274,7 @@ export function metaAccountsToConnections(accounts: Pick<MetaAdAccount, "id" | "
 }
 
 /**
- * A Meta Ads login's code swapped for its 60-day token, and the active ad accounts it can see (at least one). What is
+ * A Meta Ads login's code swapped for its 60-day token, and the running ad accounts it can see (at least one). What is
  * connected is up to the caller: the website lets the person choose, the adapter's `exchange` takes them all.
  */
 export async function metaAdsLogin({ code, clientId, secret, redirectUri }: { code: string; clientId: string; secret: string; redirectUri: string }) {

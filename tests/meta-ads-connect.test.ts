@@ -21,7 +21,7 @@ vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encr
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { chooseMetaAdAccount, listMetaAdAccounts } from "@/server/integrations/meta-ads";
-import { PROVIDER_SLUGS, PROVIDERS, ProviderError } from "@/server/integrations/providers";
+import { metaAdAccounts, PROVIDER_SLUGS, PROVIDERS, ProviderError } from "@/server/integrations/providers";
 import { PUBLISHERS } from "@/server/integrations/publishers";
 import { startConnect, toConnectionDto } from "@/server/services/connections";
 import { publishRequirements } from "@/server/services/publishing";
@@ -94,6 +94,22 @@ describe("Meta Ads login", () => {
     for (const p of [...pages, ...calls.filter((c) => c.url.includes("/me/permissions"))]) {
       expect(p.url).not.toContain(TOKEN);
       expect(new Headers(p.init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    }
+  });
+
+  it("an account in its grace period (status 9) is listed and can be chosen; disabled (2) and unsettled (3) ones aren't", async () => {
+    const statuses = () => ({ "/me/adaccounts": [{ data: [account("act_1"), account("act_2", 2), account("act_3", 3), account("act_9", 9)] }] });
+    graph(statuses());
+    expect((await metaAdAccounts(TOKEN)).map((a) => a.id)).toEqual(["act_1", "act_9"]);
+    const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
+    const conn = (id: string) => ({ id: "c1", provider: "META_ADS", status: "ACTIVE", displayName: id, externalAccountId: id, encryptedCredentials: "x", tokenExpiresAt: new Date(Date.now() + 86_400_000) });
+    graph(statuses());
+    db.integrationConnection.findFirst.mockResolvedValue(conn("act_9"));
+    expect(await chooseMetaAdAccount(scope, "c1")).toBe("ds1");
+    for (const id of ["act_2", "act_3"]) {
+      graph(statuses());
+      db.integrationConnection.findFirst.mockResolvedValue(conn(id));
+      await expect(chooseMetaAdAccount(scope, "c1")).rejects.toMatchObject({ status: 409 });
     }
   });
 

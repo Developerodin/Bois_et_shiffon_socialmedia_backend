@@ -126,8 +126,15 @@ describe("fetchAdWindow", () => {
     expect(w).toEqual({ days: [], currency: null, timeZone: null, stoppedReason: "reconnect" });
   });
 
-  it("marks a disabled account as permission + disabled", async () => {
-    stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status: 2 }]]);
+  it("reads an account in its grace period (status 9) like an active one", async () => {
+    stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status: 9 }], page([row("2026-11-01", "c1")])]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+    expect(w.stoppedReason).toBeUndefined();
+    expect(w.days).toHaveLength(2);
+  });
+
+  it.each([2, 3])("marks a disabled (2) or unsettled (3) account as permission + disabled: %s", async (account_status) => {
+    stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status }]]);
     const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
     expect(w).toMatchObject({ stoppedReason: "permission", disabled: true, days: [] });
   });

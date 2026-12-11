@@ -3,7 +3,7 @@ import { z } from "zod";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
-import { MAX_AD_ACCOUNTS, metaAccountsToConnections, metaAdsLogin, PROVIDERS, providerConfig } from "@/server/integrations/providers";
+import { adAccountNote, MAX_AD_ACCOUNTS, metaAccountsToConnections, metaAdsLogin, PROVIDERS, providerConfig } from "@/server/integrations/providers";
 import { enqueueJob } from "@/server/jobs/queue";
 import { claimConnectState, ConnectionError, disconnectIn, saveConnections } from "@/server/services/connections";
 
@@ -21,7 +21,7 @@ const CHOOSE_MS = 10 * 60_000;
 export const CLEAR_LOGIN_JOB = "integrations.clear-login";
 
 type Scope = { workspaceId: string; brandId: string; userId: string };
-type Login = { token: string; tokenExpiresAt: string; accounts: { id: string; name: string; currency: string }[] };
+type Login = { token: string; tokenExpiresAt: string; accounts: { id: string; name: string; currency: string; note: string | null }[] };
 
 /** The login expired, was used or cancelled, or isn't this person's on this brand. */
 export class LoginGone extends Error {}
@@ -61,7 +61,7 @@ export async function receiveMetaAdsLogin(input: { state: string; code: string; 
   const cfg = providerConfig("META_ADS");
   if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
   const { token, tokenExpiresAt, accounts } = await metaAdsLogin({ code: input.code, ...cfg });
-  const login: Login = { token, tokenExpiresAt: tokenExpiresAt.toISOString(), accounts: accounts.map(({ id, name, currency }) => ({ id, name, currency })) };
+  const login: Login = { token, tokenExpiresAt: tokenExpiresAt.toISOString(), accounts: accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, note: adAccountNote(a.account_status) })) };
   const expiresAt = new Date(Date.now() + CHOOSE_MS);
   await prisma.$transaction(async (tx) => {
     await tx.oAuthStateTransaction.update({ where: { id: st.id }, data: { codeVerifier: encryptCredentials(login), expiresAt } });

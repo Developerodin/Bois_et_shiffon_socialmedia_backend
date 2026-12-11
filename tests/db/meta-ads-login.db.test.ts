@@ -128,11 +128,16 @@ describe("after the login", () => {
       expect(body).toEqual({
         max: 50,
         accounts: [
-          { id: "act_1", name: "Shop", currency: "EUR", connection: null },
-          { id: "act_2", name: "Shop", currency: "EUR", connection: { updatedAt: expect.any(String) } },
+          { id: "act_1", name: "Shop", currency: "EUR", note: null, connection: null },
+          { id: "act_2", name: "Shop", currency: "EUR", note: null, connection: { updatedAt: expect.any(String) } },
         ],
       });
     }
+  });
+
+  it("an account Meta keeps running with a payment due is listed and says so", async () => {
+    const s = await pending([account("act_1"), { ...account("act_2"), account_status: 9 }, { ...account("act_3"), account_status: 3 }]);
+    expect((await list(s)).body.accounts.map((a: { id: string; note: string | null }) => [a.id, a.note])).toEqual([["act_1", null], ["act_2", "Payment due in Meta"]]);
   });
 
   it("a repeated callback lands on the same chooser, also long after the first", async () => {
