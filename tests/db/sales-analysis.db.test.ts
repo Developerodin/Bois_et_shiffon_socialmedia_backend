@@ -362,6 +362,13 @@ describe("sales summary: days not surely read", () => {
     expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-08", "2026-11-09"]);
   });
 
+  it("the period before is compared only when every day of it is read", async () => {
+    await store("a", span);
+    const compared = async (from: string, to: string) => (await salesSummary(brandScope(), { from, to })).previousCovered;
+    expect(await compared("2026-11-08", "2026-11-09")).toBe(true); // 6 and 7 Nov
+    expect(await compared("2026-11-07", "2026-11-08")).toBe(false); // 5 Nov is read only from 11:00
+  });
+
   it("a disconnected store counts up to the day it ended; after it, only while another store holds the days", async () => {
     const conn = await prisma.integrationConnection.create({ data: { ...brandScope(), provider: "SHOPIFY", externalAccountId: "old.myshopify.com", displayName: "Old", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u", updatedAt: new Date("2026-11-08T10:00:00Z") } });
     const old = await store("old", { ...span, ordersTo: "2026-11-07T10:00:00.000Z" });

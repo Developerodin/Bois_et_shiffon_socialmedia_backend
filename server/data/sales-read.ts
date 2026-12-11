@@ -148,7 +148,8 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
     // Nothing writes a disconnected connection again, so its updatedAt is when it ended.
     prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "REVOKED" }, select: { id: true, updatedAt: true } }),
   ]);
-  const both = { from: previousRange(range).from, to: range.to };
+  const before = previousRange(range);
+  const both = { from: before.from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
   const [rows, vat] = await Promise.all([prisma.$queryRaw<Row[]>`
     WITH ${brandBounds(timeZone, both)}, o AS (
@@ -174,5 +175,10 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
     } else if (r.is_total) c.totals = totals(r);
     else c.days.push({ day: r.day!.toISOString().slice(0, 10), ...totals(r) });
   }
-  return { currencies: [...byCurrency.values()], unread: unreadDays(sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt })), range, timeZone) };
+  const stores = sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt }));
+  return {
+    currencies: [...byCurrency.values()],
+    unread: unreadDays(stores, range, timeZone),
+    previousCovered: !unreadDays(stores, before, timeZone).length,
+  };
 }
