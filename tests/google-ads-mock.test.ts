@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createServer, type AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { fetchGoogleAdWindow, fetchGoogleCampaigns } from "@/server/data/google-ads";
 
@@ -12,18 +11,12 @@ const TARGET = { customerId: "1234567890", loginCustomerId: null };
 let mock: ChildProcess;
 
 beforeAll(async () => {
-  const port = await new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const { port } = s.address() as AddressInfo;
-      s.close(() => resolve(port));
-    });
-  });
-  mock = spawn(process.execPath, ["scripts/mock-google-ads.mjs", String(port)], { stdio: ["ignore", "pipe", "inherit"] });
-  await new Promise<void>((resolve, reject) => {
-    mock.stdout!.once("data", () => resolve());
+  mock = spawn(process.execPath, ["scripts/mock-google-ads.mjs", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+  const line = await new Promise<string>((resolve, reject) => {
+    mock.stdout!.once("data", (d) => resolve(String(d)));
     mock.once("exit", (code) => reject(new Error(`the mock exited with ${code}`)));
   });
-  vi.stubEnv("GOOGLE_ADS_API_BASE", `http://127.0.0.1:${port}`);
+  vi.stubEnv("GOOGLE_ADS_API_BASE", /http:\S+/.exec(line)![0]);
 });
 afterAll(() => {
   mock?.kill();

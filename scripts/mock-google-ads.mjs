@@ -1,7 +1,7 @@
 // A local stand-in for the Google Ads REST API, for running the server and worker without calling Google.
 // Shapes come from Google's docs and tests/fixtures/google-ads (built from the docs, not recorded from a live account).
 //
-//   node scripts/mock-google-ads.mjs [port]        (default 4510, or MOCK_GOOGLE_ADS_PORT)
+//   node scripts/mock-google-ads.mjs [port]        (default 4510, or MOCK_GOOGLE_ADS_PORT; 0: any free one, printed)
 //   GOOGLE_ADS_API_BASE=http://127.0.0.1:4510      (on the local server and worker; never in production)
 //
 // Answers:
@@ -103,7 +103,7 @@ const send = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   if (url.pathname === "/__calls") return send(res, 200, { calls });
   if (url.pathname === "/__fail" && req.method === "POST") {
@@ -136,4 +136,4 @@ createServer((req, res) => {
     const [status, body] = searchStream(m[1], query, req.headers["login-customer-id"]);
     send(res, status, body);
   });
-}).listen(port, "127.0.0.1", () => console.log(`mock Google Ads on http://127.0.0.1:${port}`));
+}).listen(port, "127.0.0.1", () => console.log(`mock Google Ads on http://127.0.0.1:${server.address().port}`));
