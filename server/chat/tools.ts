@@ -74,7 +74,7 @@ const RATIO_WHY: Record<string, string> = {
 const POST_METRICS = ["reach", "views", "likes", "comments", "shares", "saves", "interactions"] as const;
 const POST_NOTES = [
   "Numbers are each post's latest read; posts under 30 days old can still grow (final: false).",
-  "Facebook doesn't give us comment counts: its comments and interactions are not known, also where a total shows 0.",
+  "null: not known. The platform doesn't give us that number (Facebook: comments, saves and interactions).",
   "Story reach is the highest frame's reach.",
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
 ];
@@ -742,14 +742,17 @@ export function chatTools(scope: ChatScope) {
         if (!("from" in range)) return range;
         const read = await postsWithMetrics(scope, range, new Date(), { stories: true });
         const all = channel ? read.filter((p) => p.channel === channel) : read;
-        // Totals from every row read, before any cap.
-        const totals = new Map<string, { posts: number; read: number } & Record<(typeof POST_METRICS)[number], number>>();
+        // Totals from every row read, before any cap; null while no post gave that number, so unknown never reads as 0.
+        const totals = new Map<string, { posts: number; read: number } & Record<(typeof POST_METRICS)[number], number | null>>();
         for (const p of all) {
-          const t = totals.get(p.channel) ?? { posts: 0, read: 0, reach: 0, views: 0, likes: 0, comments: 0, shares: 0, saves: 0, interactions: 0 };
+          const t = totals.get(p.channel) ?? { posts: 0, read: 0, reach: null, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null };
           t.posts++;
           if (p.metrics) {
             t.read++;
-            for (const m of POST_METRICS) t[m] += p.metrics[m] ?? 0;
+            for (const m of POST_METRICS) {
+              const v = p.metrics[m];
+              if (v != null) t[m] = (t[m] ?? 0) + v;
+            }
           }
           totals.set(p.channel, t);
         }

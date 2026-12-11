@@ -76,7 +76,7 @@ describe("postPerformance", () => {
     });
   });
 
-  it("caps posts and stories at the limit, with per-channel totals over every row", async () => {
+  it("caps posts and stories at the limit, with per-channel totals over every row, null where no post gave the number", async () => {
     data.postsWithMetrics.mockResolvedValue([
       ...Array.from({ length: 4 }, (_, i) => post(`S${i}`, "INSTAGRAM_STORY", { reach: 10 })),
       ...Array.from({ length: 3 }, (_, i) => post(`P${i}`, "INSTAGRAM_POST", { reach: 1, likes: 2 })),
@@ -87,8 +87,8 @@ describe("postPerformance", () => {
     expect(out.moreStories).toBe(2);
     expect(out.morePosts).toBe(2);
     expect(out.totals).toEqual([
-      { channel: "INSTAGRAM_STORY", posts: 4, read: 4, reach: 40, views: 0, likes: 0, comments: 0, shares: 0, saves: 0, interactions: 0 },
-      { channel: "INSTAGRAM_POST", posts: 4, read: 3, reach: 3, views: 0, likes: 6, comments: 0, shares: 0, saves: 0, interactions: 0 },
+      { channel: "INSTAGRAM_STORY", posts: 4, read: 4, reach: 40, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null },
+      { channel: "INSTAGRAM_POST", posts: 4, read: 3, reach: 3, views: null, likes: 6, comments: null, shares: null, saves: null, interactions: null },
     ]);
   });
 

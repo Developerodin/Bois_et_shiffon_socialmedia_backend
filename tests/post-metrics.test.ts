@@ -73,18 +73,31 @@ describe("readPostMetrics", () => {
       json(200, [
         item(200, { id: "1_2", insights: fb({ like: 4, love: 1 }), shares: { count: 3 } }),
         item(200, { id: "1_3", insights: fb([]) }), // no reactions: Graph answers [] or {}
+        item(200, { id: "1_5", insights: fb({}) }),
         item(200, { id: "1_4", insights: { data: [] } }),
       ]),
     );
-    const [r] = await readPostMetrics([conn({ provider: "META" })], { fetch: f as unknown as typeof fetch });
+    const [r] = await readPostMetrics([conn({ provider: "META", posts: posts(4) })], { fetch: f as unknown as typeof fetch });
     expect(r.posts.map((p) => (p.ok ? p.metrics : null))).toEqual([
       { views: 40, reach: 30, likes: 5, comments: null, shares: 3, saves: null, interactions: null },
+      { views: 40, reach: 30, likes: 0, comments: null, shares: 0, saves: null, interactions: null },
       { views: 40, reach: 30, likes: 0, comments: null, shares: 0, saves: null, interactions: null },
       { views: null, reach: null, likes: null, comments: null, shares: 0, saves: null, interactions: null },
     ]);
     // Either field needs a permission we don't have, and asking for one loses the post's other numbers.
     const [sent] = JSON.parse(new URLSearchParams(String(f.mock.calls[0][1]!.body)).get("batch")!);
     expect(sent.relative_url).toMatch(/\?fields=insights\.metric\([a-z_,]+\)\.period\(lifetime\),shares$/);
+  });
+
+  it("Facebook refusing the reactions metric keeps views and reach", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refused = { error: { message: "(#100) metric[2] must be one of the following values: post_media_view", code: 100 } };
+    const rest = { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }] };
+    const replies = [json(200, [item(400, refused)]), json(200, [item(200, { id: "1_2", insights: rest })])];
+    const f = vi.fn(async () => replies.shift()!);
+    const [r] = await readPostMetrics([conn({ provider: "META", posts: posts(1) })], { fetch: f as unknown as typeof fetch });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(r.posts[0]).toMatchObject({ ok: true, metrics: { views: 40, reach: 30, likes: null } });
   });
 
   it("reads a Threads post with one GET, the token in the header, reposts + quotes + shares as shares", async () => {
