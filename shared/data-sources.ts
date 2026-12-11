@@ -254,7 +254,8 @@ export function parseRange(from: string | null | undefined, to: string | null | 
 }
 
 /** GET meta-ads/accounts?connectionId (integrations.manage): the login's live ad accounts. */
-export type MetaAdAccountDto = { id: string; name: string; currency: string; timeZone: string };
+/** `note`: what to know about a readable account ("Payment due in Meta"). */
+export type MetaAdAccountDto = { id: string; name: string; currency: string; timeZone: string; note?: string };
 /** `connectionAccountId`: the connection's own account ("act_…"), the one PUT data-sources/meta-ads chooses. */
 export type MetaAdAccountsDto = { accounts: MetaAdAccountDto[]; connectionAccountId: string };
 /** PUT data-sources/meta-ads */
