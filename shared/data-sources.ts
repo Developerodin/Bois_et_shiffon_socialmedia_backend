@@ -415,7 +415,7 @@ export type GoogleDeliveryStatus = (typeof GOOGLE_DELIVERY_STATUSES)[number];
  * `status` and `budget` come from the last campaign read (null before one). `budget` is in the account currency
  * (`currency`), daily or lifetime; null when the campaign has none of its own (Meta: set per ad set). `shared`: a
  * Google shared budget, shown on every campaign using it; never add budgets up. `deliveryStatus`: set on every Google
- * campaign that was read (a removed one says REMOVED), null for Meta and before a read.
+ * campaign that was read (a removed one says REMOVED, one past its end ENDED), null for Meta and before a read.
  */
 export type AdsCampaignDto = AdsTotals & {
   platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number;

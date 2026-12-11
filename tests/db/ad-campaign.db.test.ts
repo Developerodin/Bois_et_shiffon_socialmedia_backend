@@ -194,6 +194,8 @@ describe("adsCampaigns with a Google account beside a Meta one", () => {
     r = await byId("active", END);
     expect(r.has("GOOGLE:lastday")).toBe(false);
     expect([...r.keys()].sort()).toEqual(["GOOGLE:eligible", "GOOGLE:gone", "GOOGLE:limited", "GOOGLE:newword", "GOOGLE:noword", "META:m1"]);
-    expect((await byId("all", END)).get("GOOGLE:lastday")!.status).toBe("ENDED");
+    // Its stored word is still ELIGIBLE: past the end it says ENDED with the status, not before.
+    expect((await byId("all", new Date(END.getTime() - 1000))).get("GOOGLE:lastday")).toMatchObject({ status: "ACTIVE", deliveryStatus: "ELIGIBLE" });
+    expect((await byId("all", END)).get("GOOGLE:lastday")).toMatchObject({ status: "ENDED", deliveryStatus: "ENDED" });
   });
 });
