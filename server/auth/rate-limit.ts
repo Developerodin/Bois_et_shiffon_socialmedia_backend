@@ -14,6 +14,7 @@ import { prisma } from "@/server/db/prisma";
  * several callers can share one count under different limits without a refused one using up another's share.
  */
 export async function hitRateLimit(key: string, limit: number, windowMs: number, by = 1, db: Prisma.TransactionClient = prisma, whole = false) {
+  if (whole && by > limit) return { allowed: false, count: limit }; // never fits: the INSERT below would still store it
   const expired = Prisma.sql`"RateLimitBucket"."windowStart" < now() - ${`${windowMs} milliseconds`}::interval`;
   const rows = await db.$queryRaw<{ count: number }[]>`
     INSERT INTO "RateLimitBucket" (key, count, "windowStart")

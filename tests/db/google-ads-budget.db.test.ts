@@ -22,8 +22,12 @@ describe("hitRateLimit, whole", () => {
     expect(await hitRateLimit("k", 10, 60_000, 1)).toEqual({ allowed: false, count: 11 });
   });
 
-  it("a first hit larger than the limit is refused", async () => {
+  it("a hit larger than the limit is refused and adds nothing, on a new key and on an ended window", async () => {
     expect((await hitRateLimit("big", 10, 60_000, 11, undefined, true)).allowed).toBe(false);
+    expect(await prisma.rateLimitBucket.findUnique({ where: { key: "big" } })).toBeNull();
+    await prisma.rateLimitBucket.create({ data: { key: "big", count: 4, windowStart: new Date(Date.now() - 120_000) } });
+    expect((await hitRateLimit("big", 10, 60_000, 11, undefined, true)).allowed).toBe(false);
+    expect((await prisma.rateLimitBucket.findUniqueOrThrow({ where: { key: "big" } })).count).toBe(4);
   });
 });
 
