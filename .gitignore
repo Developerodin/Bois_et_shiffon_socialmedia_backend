@@ -58,3 +58,9 @@ next-env.d.ts
 
 # Docs (plans, handover, design notes) stay local, not in git
 docs/
+
+# AI tools' skills and settings stay local, not in git
+/.agents/
+/.claude/
+/.cursor/
+/.devin/
