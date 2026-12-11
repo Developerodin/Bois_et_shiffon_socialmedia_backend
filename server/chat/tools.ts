@@ -444,11 +444,13 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
-        const { currencies, previousCovered } = await salesSummary(scope, range);
+        const { currencies, unread, previousCovered } = await salesSummary(scope, range);
         if (!currencies.length) return { ...range, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
         const withDays = rangeDays(range) <= 31;
         return {
           ...range,
+          // Also when the model reads an earlier period by itself to compare: its total may be only a part.
+          ...(unread.length && { unreadNote: `Orders may be missing for ${unread.length} of these days, between ${unread[0]} and ${unread.at(-1)} (today is never complete): these totals may be too low. Say so, and don't report a rise or fall against another period from them.` }),
           ...(!previousCovered && { previousNote: "Some orders of the period before may not have been read, so there's no comparison with it." }),
           currencies: currencies.map((c) => ({
             currency: c.currency,
