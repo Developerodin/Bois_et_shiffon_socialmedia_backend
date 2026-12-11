@@ -120,7 +120,7 @@ describe("META_ADS sync", () => {
     const noId = (list: typeof first) => list.map((r) => ({ ...r, id: undefined }));
     expect(noId(second)).toEqual(noId(first));
     expect(second.find((r) => r.campaignId === "c1" && r.day.toISOString().startsWith("2026-11-01"))?.spend.toString()).toBe("12.3");
-    expect(meta.fetchAdWindow).toHaveBeenCalledWith("EAAB-secret", "1", "2026-11-01", "2026-11-02");
+    expect(meta.fetchAdWindow).toHaveBeenCalledWith("EAAB-secret", "act_1", "2026-11-01", "2026-11-02");
 
     meta.fetchAdWindow.mockResolvedValue(window([{ day: "2026-11-01", campaigns: [camp("c1", "12.30", 2, "40.00")] }, { day: "2026-11-02", campaigns: [] }]));
     await runSync("META_ADS", ctx(s, { from: "2026-11-01", to: "2026-11-02" }));
