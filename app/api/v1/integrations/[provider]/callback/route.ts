@@ -4,6 +4,7 @@ import { appUrl, hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { completeConnect, ConnectionError } from "@/server/services/connections";
+import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
 
 /** Where the in-app browser hands a connect back to the app (scheme in apps/mobile/app.json). */
 const MOBILE_RETURN = "espanda://connect";
@@ -39,20 +40,24 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   if (!session?.user?.id) return Response.redirect(appUrl(`/login?next=${encodeURIComponent("/settings?tab=connections")}`), 303);
 
   try {
-    const done = await completeConnect({ provider, state, code, userId: session.user.id });
-    const { connections } = done;
-    // A repeated callback (replay) reports the connections only.
-    const kept = "kept" in done ? done.kept : [];
-    // One Meta Ads login saves a connection per ad account: listing every name would put them all in the URL
-    // (history, logs) and can overflow it, so say how many instead.
-    if (provider === "META_ADS") {
-      const n = connections.length;
-      // Accounts running on a working system user token keep it (saveConnections' keep rule).
-      const k = kept.length ? `; ${kept.length} kept the system user token` : "";
-      return back({ connected: `${PROVIDERS.META_ADS.label} (${n} account${n === 1 ? "" : "s"}${k})` });
-    }
+    const login = { provider, state, code, userId: session.user.id };
+    const done = CHOOSES[provider] ? await receiveLogin(login) : await completeConnect(login);
+    // Nothing is connected yet: Connections opens the list to choose from. The state says which login; it is worth
+    // nothing without this person's session.
+    if ("choose" in done) return back({ connectLogin: state, provider });
+    const { connections, workspaceId, brandId } = done;
+    // An ad account's name can be another company's: kept out of the URL (history, logs), the label alone.
+    if (provider === "META_ADS") return back({ connected: PROVIDERS.META_ADS.label });
+    // Google Ads' ad account and Search Console's site are chosen after the login, in Performance's own pickers, which
+    // Connections opens (`pick`) while the brand has none that a connected login reads.
+    const pick = async (kind: "GOOGLE_ADS" | "SEARCH_CONSOLE"): Promise<Record<string, string>> => {
+      const sources = await prisma.dataSource.findMany({ where: { workspaceId, brandId, kind, status: { not: "OFF" } }, select: { connectionId: true } });
+      const read = sources.flatMap((s) => s.connectionId ?? []);
+      return (await prisma.integrationConnection.count({ where: { id: { in: read }, workspaceId, brandId, status: { not: "REVOKED" } } })) ? {} : { pick: provider };
+    };
     // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
-    if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label });
+    if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label, ...(await pick("GOOGLE_ADS")) });
+    if (provider === "GOOGLE") return back({ connected: connections.map((c) => c.displayName).join(", "), ...(await pick("SEARCH_CONSOLE")) });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     if (error instanceof ConnectionError) return back({ connectError: error.message });
