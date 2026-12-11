@@ -45,11 +45,16 @@ export async function GET(request: Request, context: { params: Promise<{ provide
     // Nothing is connected yet: Connections opens the list to choose from. The state says which login; it is worth
     // nothing without this person's session.
     if ("choose" in done) return back({ connectLogin: state, provider });
-    const { connections } = done;
+    const { connections, workspaceId, brandId } = done;
     // An ad account's name can be another company's: kept out of the URL (history, logs), the label alone.
     if (provider === "META_ADS") return back({ connected: PROVIDERS.META_ADS.label });
+    // Google Ads' ad account and Search Console's site are chosen after the login, in Performance's own pickers, which
+    // Connections opens (`pick`) while the brand has none.
+    const pick = async (kind: "GOOGLE_ADS" | "SEARCH_CONSOLE"): Promise<Record<string, string>> =>
+      (await prisma.dataSource.count({ where: { workspaceId, brandId, kind, status: { not: "OFF" } } })) ? {} : { pick: provider };
     // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
-    if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label });
+    if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label, ...(await pick("GOOGLE_ADS")) });
+    if (provider === "GOOGLE") return back({ connected: connections.map((c) => c.displayName).join(", "), ...(await pick("SEARCH_CONSOLE")) });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     if (error instanceof ConnectionError) return back({ connectError: error.message });

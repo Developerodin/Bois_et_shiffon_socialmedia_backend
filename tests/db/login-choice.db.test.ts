@@ -527,3 +527,22 @@ describe("the other providers", () => {
     expect(Object.keys(await state())).toEqual(all);
   });
 });
+
+describe("Google Ads and Search Console: what is still to pick", () => {
+  it.each([["GOOGLE_ADS", "google_ads", "GOOGLE_ADS", "Google Ads"], ["GOOGLE", "google", "SEARCH_CONSOLE", "ads@shop.test"]] as const)("%s says so only while the brand has none", async (provider, slug, kind, connected) => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("oauth2.googleapis.com")) return json({ access_token: TOKEN, refresh_token: "REFRESHTOKEN", expires_in: 3600, scope: "https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/webmasters.readonly" });
+      if (url.includes("userinfo")) return json({ sub: "1", email: "ads@shop.test" });
+      if (url.includes("listAccessibleCustomers")) return json({ resourceNames: ["customers/1234567890"] });
+      throw new Error(`unexpected ${new URL(url).host}`);
+    }));
+    const q = await arrive(await start({ provider }), slug);
+    expect([q.get("connected"), q.get("pick"), q.get("connectLogin")]).toEqual([connected, provider, null]);
+    const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { provider } });
+    const source = await prisma.dataSource.create({ data: { workspaceId: w.ws, brandId: w.brandId, kind, connectionId: conn.id, externalId: "x", label: "X", settings: {} } });
+    expect((await arrive(await start({ provider }), slug)).get("pick")).toBeNull();
+    await prisma.dataSource.update({ where: { id: source.id }, data: { status: "OFF" } });
+    expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+  });
+});
