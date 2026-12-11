@@ -67,20 +67,37 @@ describe("readPostMetrics", () => {
     expect(r.posts[0]).toMatchObject({ ok: true, metrics: { views: 10, reach: null } });
   });
 
-  it("maps Facebook: missing shares → 0, interactions summed, missing numbers → null", async () => {
-    const f = vi.fn(async () =>
+  it("maps Facebook: reactions of every type added up, missing shares → 0, missing numbers → null, comments never known", async () => {
+    const fb = (reactions: unknown) => ({ data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }, { name: "post_reactions_by_type_total", values: [{ value: reactions }] }] });
+    const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () =>
       json(200, [
-        item(200, { id: "1_2", insights: { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }] }, reactions: { summary: { total_count: 5 } }, comments: { summary: { total_count: 2 } }, shares: { count: 3 } }),
-        item(200, { id: "1_3", reactions: { summary: { total_count: 1 } }, comments: { summary: { total_count: 0 } } }),
-        item(200, { id: "1_4", insights: { data: [] }, comments: { summary: { total_count: 4 } } }),
+        item(200, { id: "1_2", insights: fb({ like: 4, love: 1 }), shares: { count: 3 } }),
+        item(200, { id: "1_3", insights: fb([]) }), // no reactions: Graph answers [] or {}
+        item(200, { id: "1_5", insights: fb({}) }),
+        item(200, { id: "1_4", insights: { data: [] } }),
       ]),
     );
-    const [r] = await readPostMetrics([conn({ provider: "META" })], { fetch: f as unknown as typeof fetch });
+    const [r] = await readPostMetrics([conn({ provider: "META", posts: posts(4) })], { fetch: f as unknown as typeof fetch });
     expect(r.posts.map((p) => (p.ok ? p.metrics : null))).toEqual([
-      { views: 40, reach: 30, likes: 5, comments: 2, shares: 3, saves: null, interactions: 10 },
-      { views: null, reach: null, likes: 1, comments: 0, shares: 0, saves: null, interactions: 1 },
-      { views: null, reach: null, likes: null, comments: 4, shares: 0, saves: null, interactions: null },
+      { views: 40, reach: 30, likes: 5, comments: null, shares: 3, saves: null, interactions: null },
+      { views: 40, reach: 30, likes: 0, comments: null, shares: 0, saves: null, interactions: null },
+      { views: 40, reach: 30, likes: 0, comments: null, shares: 0, saves: null, interactions: null },
+      { views: null, reach: null, likes: null, comments: null, shares: 0, saves: null, interactions: null },
     ]);
+    // Either field needs a permission we don't have, and asking for one loses the post's other numbers.
+    const [sent] = JSON.parse(new URLSearchParams(String(f.mock.calls[0][1]!.body)).get("batch")!);
+    expect(sent.relative_url).toMatch(/\?fields=insights\.metric\([a-z_,]+\)\.period\(lifetime\),shares$/);
+  });
+
+  it("Facebook refusing the reactions metric keeps views and reach", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refused = { error: { message: "(#100) metric[2] must be one of the following values: post_media_view", code: 100 } };
+    const rest = { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }] };
+    const replies = [json(200, [item(400, refused)]), json(200, [item(200, { id: "1_2", insights: rest })])];
+    const f = vi.fn(async () => replies.shift()!);
+    const [r] = await readPostMetrics([conn({ provider: "META", posts: posts(1) })], { fetch: f as unknown as typeof fetch });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(r.posts[0]).toMatchObject({ ok: true, metrics: { views: 40, reach: 30, likes: null } });
   });
 
   it("reads a Threads post with one GET, the token in the header, reposts + quotes + shares as shares", async () => {
@@ -104,7 +121,7 @@ describe("readPostMetrics", () => {
     const f = vi.fn(async (url: string) =>
       url.startsWith("https://graph.instagram.com")
         ? json(400, { error: { message: "Error validating access token", type: "OAuthException", code: 190 } })
-        : json(200, [item(200, { id: "p1", insights: { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }] }, reactions: { data: [], summary: { total_count: 5 } }, comments: { data: [], summary: { total_count: 2 } } })]),
+        : json(200, [item(200, { id: "p1", insights: { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_total_media_view_unique", values: [{ value: 30 }] }, { name: "post_reactions_by_type_total", values: [{ value: { like: 5 } }] }] } })]),
     );
     const out = await readPostMetrics(
       [conn({ posts: posts(60) }), conn({ connectionId: "c2", provider: "META", posts: [{ attemptId: "f1", postId: "123_456" }] })],
@@ -115,7 +132,7 @@ describe("readPostMetrics", () => {
     expect(f).toHaveBeenCalledTimes(2); // no IG post after the refused one was read
     expect(out[1].stoppedReason).toBeUndefined();
     // No `shares` field means no shares on Facebook.
-    expect(out[1].posts[0]).toEqual({ attemptId: "f1", ok: true, metrics: { views: 40, reach: 30, likes: 5, comments: 2, shares: 0, saves: null, interactions: 7 } });
+    expect(out[1].posts[0]).toEqual({ attemptId: "f1", ok: true, metrics: { views: 40, reach: 30, likes: 5, comments: null, shares: 0, saves: null, interactions: null } });
   });
 
   it("a rate limit stops the connection part way and lists the rest as unread", async () => {

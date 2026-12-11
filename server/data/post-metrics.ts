@@ -59,9 +59,14 @@ export type ConnectionRead = {
 // Checked against the Graph v23 / Threads v1.0 docs on 2026-11-23. Facebook's post_impressions* were retired in
 // 2025; post_media_view / post_total_media_view_unique replace them.
 export const IG_METRICS = ["views", "reach", "likes", "comments", "shares", "saved", "total_interactions"] as const;
-export const FB_METRICS = ["post_media_view", "post_total_media_view_unique"] as const;
-const fbFields = (metrics: readonly string[]) =>
-  `insights.metric(${metrics.join(",")}),reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),shares`;
+export const FB_METRICS = ["post_media_view", "post_total_media_view_unique", "post_reactions_by_type_total"] as const;
+/**
+ * Never `reactions` or `comments` here: both need pages_read_user_content, which our login doesn't ask for (app
+ * review), and Graph then refuses the whole post, views included (checked live 2026-12-11). Reactions come from
+ * insights instead; Facebook comment counts stay null. `period(lifetime)`: without it Graph also sends daily rows of
+ * the same metric, whose 0 would replace the lifetime figure.
+ */
+const fbFields = (metrics: readonly string[]) => `insights.metric(${metrics.join(",")}).period(lifetime),shares`;
 export const FB_FIELDS = fbFields(FB_METRICS);
 export const THREADS_METRICS = ["views", "likes", "replies", "reposts", "quotes", "shares"] as const;
 /**
@@ -95,6 +100,12 @@ export function insights(data: unknown): Map<string, number | null> {
   return out;
 }
 
+/** Every reaction type added up (Like, Love, …), as { like: 3, love: 1 }; a post with none answers {} or []. */
+function reactionTotal(data: unknown): number | null {
+  const value = ((Array.isArray(data) ? data : []) as Insight[]).find((i) => i.name === "post_reactions_by_type_total")?.values?.[0]?.value;
+  return value && typeof value === "object" ? sum(...Object.values(value).map(num)) : null;
+}
+
 const metricsFrom: Record<MetricsProvider, (body: Record<string, unknown>) => PostMetrics> = {
   INSTAGRAM(body) {
     const m = insights(body.data);
@@ -106,13 +117,11 @@ const metricsFrom: Record<MetricsProvider, (body: Record<string, unknown>) => Po
     };
   },
   META(body) {
-    const m = insights((body.insights as { data?: unknown } | undefined)?.data);
-    const summary = (k: string) => num((body[k] as { summary?: { total_count?: unknown } } | undefined)?.summary?.total_count);
-    const likes = summary("reactions");
-    const comments = summary("comments");
+    const data = (body.insights as { data?: unknown } | undefined)?.data;
+    const m = insights(data);
     // Facebook leaves `shares` out when a post has none.
     const shares = body.shares === undefined ? 0 : num((body.shares as { count?: unknown }).count);
-    return { views: m.get("post_media_view") ?? null, reach: m.get("post_total_media_view_unique") ?? null, likes, comments, shares, saves: null, interactions: sum(likes, comments, shares) };
+    return { views: m.get("post_media_view") ?? null, reach: m.get("post_total_media_view_unique") ?? null, likes: reactionTotal(data), comments: null, shares, saves: null, interactions: null }; // no total without the comments
   },
   THREADS(body) {
     const m = insights(body.data);
