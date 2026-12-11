@@ -88,7 +88,7 @@ async function main() {
     const ownerRole = ws.roles.find((r) => r.slug === "owner")!;
     await assert.rejects(changeMemberRole(ws.id, user.id, member.id, ownerRole.id), AccountFlowError);
     // A non-owner can't reach ownership by invitation, or remove an owner.
-    await assert.rejects(createInvitation({ workspaceId: ws.id, email: `takeover-${Date.now()}@example.com`, roleId: ownerRole.id, invitedByUserId: user.id }), /Only owners/);
+    await assert.rejects(createInvitation({ workspaceId: ws.id, email: `takeover-${Date.now()}@example.com`, roleId: ownerRole.id, invitedByUserId: user.id }), /Only someone who manages the workspace/);
     // The seeded owner is also the primary owner, so either guard may refuse first.
     await assert.rejects(removeMember(ws.id, user.id, owner.id), /Only owners|primary owner/);
     const owners = (await listMembers(ws.id)).filter((m) => m.role?.slug === "owner");

@@ -127,6 +127,8 @@ async function main() {
   const catalogSync = { at: new Date(now - 2 * 3_600_000).toISOString(), source: "SHOPIFY", count: 48, error: null, reason: null, connectionId: shop.id };
   await prisma.brandProfile.upsert({ where: { brandId: brand.id }, update: { catalogSync }, create: { workspaceId: ws.id, brandId: brand.id, catalogSync } });
 
+  // The business's languages stay unset on purpose: the web's settings-layout spec checks a business that never chose.
+
   // The read-only e2e user: sees the settings tabs, may change nothing.
   const readOnly = await prisma.role.create({
     data: {

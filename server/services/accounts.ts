@@ -81,10 +81,14 @@ export async function createInvitation(input: {
     ? await prisma.brand.findFirst({ where: { id: input.brandId, workspaceId: input.workspaceId } })
     : null;
   if (input.brandId && !brand) throw new AccountFlowError("Project not found in this workspace", 404);
-  // Same rule as changing roles: only an owner can make someone an owner (else an admin could invite
-  // their own second address as owner and take over the workspace).
-  if (role.slug === "owner" && (await memberRole(input.workspaceId, input.invitedByUserId))?.role?.slug !== "owner") {
-    throw new AccountFlowError("Only owners can invite another owner", 409);
+  // Only a holder of workspace.manage can invite into a role that holds it (else an admin could invite their own second
+  // address as owner and take over the workspace). assertCanGive refuses that too, here and when the invitation is
+  // accepted; this check comes first for its clearer sentence.
+  if (rolePermissions(role).includes("workspace.manage")) {
+    const inviter = (await memberRole(input.workspaceId, input.invitedByUserId))?.role;
+    if (!inviter || !rolePermissions(inviter).includes("workspace.manage")) {
+      throw new AccountFlowError("Only someone who manages the workspace can invite another owner", 409);
+    }
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
   // Found whatever case the account's email is stored in.
@@ -152,7 +156,7 @@ const notResendable = () =>
 /**
  * Sends a pending or expired invitation again: a new link (7 days) to the same person, role and scope, from the person
  * resending; the old link stops working and the old row shows Replaced. Every check of a new invitation runs again
- * (role still there, only owners invite owners, the resender can give the role, not already a member).
+ * (role still there, only workspace.manage invites owners, the resender can give the role, not already a member).
  * No rate limit: the owner's choice (A16); only people who manage invitations can resend.
  */
 export async function resendInvitation(input: { workspaceId: string; brandId?: string; invitationId: string; actorUserId: string }) {

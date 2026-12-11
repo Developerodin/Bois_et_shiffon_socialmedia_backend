@@ -44,6 +44,22 @@ describe("project peer rule: change and remove", () => {
     await remove(admin, await grantFor(leadRole));
   });
 
+  it("a custom workspace role is exempt by what it holds: workspace.manage or project.members.manage, not its name", async () => {
+    const actor = async (slug: string, permissions: string[]) => {
+      const role = await prisma.role.create({ data: { workspaceId: w.ws, slug, name: slug, scope: "WORKSPACE", permissions } });
+      return (await addMember(w.ws, { [slug]: role.id }, `${slug}@x.test`, slug)).user.id;
+    };
+    const manages = await actor("ws-manager", ["workspace.manage"]);
+    await change(manages, await grantFor("project-admin"));
+    await remove(manages, await grantFor(leadRole));
+    const people = await actor("ws-people", ["project.members.manage"]);
+    await remove(people, await grantFor("project-admin"));
+    // Neither key: the peer rule holds, whatever the role is called.
+    const neither = await actor("owner-2", ["members.manage", "roles.manage"]);
+    await expect(change(neither, await grantFor("project-admin"))).rejects.toMatchObject(peer);
+    await expect(remove(neither, await grantFor("project-admin"))).rejects.toMatchObject(peer);
+  });
+
   it("a weaker role (strict subset of the actor's) can be changed and removed", async () => {
     await change(lead, await grantFor("creator"));
     await remove(lead, await grantFor("creator"));

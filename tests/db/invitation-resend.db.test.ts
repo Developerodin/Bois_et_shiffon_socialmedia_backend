@@ -120,7 +120,7 @@ describe("resend an invitation", () => {
     expect((await row(inv.id)).revokedAt).toBeNull();
   });
 
-  it("an admin can't resend an owner invitation (only owners invite owners)", async () => {
+  it("an admin can't resend an owner invitation (only workspace.manage invites owners)", async () => {
     const { row: inv } = await invitationRow(w.ws, w.roles.owner!, "own@x.test", w.owner.id);
     who.userId = admin;
     expect((await wsCall(inv.id)).status).toBe(409);
