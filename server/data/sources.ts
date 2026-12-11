@@ -521,6 +521,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
   });
   const manage = perms.has("integrations.manage");
   const runs = await syncRuns(scope);
+  const revoked = await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } });
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);
@@ -530,6 +531,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       kind: r.kind,
       ...(manage ? { label: r.label } : {}),
       status: r.status,
+      ...(revoked.some((c) => c.id === r.connectionId) ? { disconnected: true as const } : {}),
       // No `at` yet (a first run's start stamp alone): no result to show.
       lastResult: last?.at ? { at: last.at, startedAt: last.startedAt ?? null, okAt: last.okAt ?? null, reason: last.reason ?? null, count: last.count ?? 0, error: last.reason ? (DATA_SYNC_ERRORS[last.reason] ?? null) : null } : null,
       sync: job ? { state: job.state, since: job.state === "running" ? (last?.runningSince ?? null) : job.runAt.toISOString(), backfill: job.backfill } : null,

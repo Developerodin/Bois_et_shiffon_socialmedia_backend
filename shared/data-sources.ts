@@ -75,6 +75,8 @@ export type DataSourceDto = {
   kind: DataSourceKind;
   label?: string | null;
   status: DataSourceStatus;
+  /** The connection it reads through was disconnected: nothing new arrives until another is chosen or it is reconnected. */
+  disconnected?: true;
   lastResult: DataSyncResult | null;
   /** A run queued or running now (the job table's word, so a run that died never shows as running). */
   sync: DataSyncRun;
