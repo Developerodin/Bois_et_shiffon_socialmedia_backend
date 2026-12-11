@@ -4,7 +4,7 @@ import type { IntegrationConnection } from "@prisma/client";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
-import { call, ProviderError } from "@/server/integrations/providers";
+import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { ownMediaKey, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
@@ -24,7 +24,8 @@ const WRITES_PER_HOUR = 30;
 
 const businessConnection = (scope: Scope) =>
   prisma.integrationConnection.findFirst({
-    // ponytail: the first connected location; add a picker when someone manages two.
+    // The first connected location. The website connects one (services/login-choice.ts); the phone app's connect, and
+    // brands from before that, can have several.
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "GOOGLE_BUSINESS", status: "ACTIVE" },
     orderBy: { createdAt: "asc" },
   });
@@ -82,7 +83,7 @@ async function location(conn: IntegrationConnection) {
   return google<{
     title?: string;
     websiteUri?: string;
-    storefrontAddress?: { addressLines?: string[]; locality?: string; postalCode?: string };
+    storefrontAddress?: StorefrontAddress;
     regularHours?: { periods?: unknown[] };
     metadata?: { newReviewUri?: string; hasVoiceOfMerchant?: boolean };
   }>(conn, `${INFO}/${locationId(conn)}?readMask=title,websiteUri,storefrontAddress,regularHours,metadata`);
@@ -94,11 +95,10 @@ export async function businessProfile(scope: Scope) {
   if (!conn) return { connected: false as const };
   await limit(scope, "read");
   const loc = await location(conn);
-  const a = loc.storefrontAddress;
   return {
     connected: true as const,
     name: loc.title ?? conn.displayName,
-    address: a ? [...(a.addressLines ?? []), [a.postalCode, a.locality].filter(Boolean).join(" ")].filter(Boolean).join(", ") : null,
+    address: addressLine(loc.storefrontAddress),
     website: loc.websiteUri ?? null,
     hasHours: !!loc.regularHours?.periods?.length,
     /** The link to send customers so they land on "Write a review". Null until Google verifies the profile. */

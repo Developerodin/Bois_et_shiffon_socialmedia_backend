@@ -5,17 +5,19 @@ vi.mock("@/auth", () => ({ auth: async () => (session.userId ? { user: { id: ses
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { POST as complete } from "@/app/api/v1/integrations/[provider]/complete/route";
-import { DELETE, GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/integrations/meta-ads/login/route";
+import { DELETE, GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/login/route";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import type { OAuthProvider } from "@/server/integrations/providers";
 import { createConnectState, saveConnections } from "@/server/services/connections";
-import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/meta-ads-login";
+import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/login-choice";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 /**
- * Choosing ad accounts after a Meta Ads login, against Postgres and through the real routes and permissions: only Meta
- * (fetch) and the signed-in user are stubbed. The login's token is checked to be in no answer and no redirect.
+ * Choosing the accounts of a login (Meta Ads for the common rules, then each other provider), against Postgres and
+ * through the real routes and permissions: only the providers (fetch) and the signed-in user are stubbed. The logins'
+ * tokens are checked to be in no answer and no redirect.
  */
 const TOKEN = "EAABpersonaltoken0123456789abcdef";
 const OLD = "EAABoldtoken0123456789abcdef";
@@ -51,10 +53,10 @@ const read = async (res: Response) => {
   answers.push(text, res.headers.get("location") ?? "");
   return { status: res.status, body: text ? JSON.parse(text) : null };
 };
-const start = (over: { userId?: string; client?: "web" | "mobile" } = {}) =>
-  createConnectState({ workspaceId: w.ws, brandId: w.brandId, userId: over.userId ?? w.owner.id, provider: "META_ADS", client: over.client });
-const arrive = async (state: string) => {
-  const res = await callback(new Request(`http://x/api/v1/integrations/meta_ads/callback?state=${state}&code=c`), { params: Promise.resolve({ provider: "meta_ads" }) });
+const start = (over: { userId?: string; client?: "web" | "mobile"; provider?: OAuthProvider } = {}) =>
+  createConnectState({ workspaceId: w.ws, brandId: w.brandId, userId: over.userId ?? w.owner.id, provider: over.provider ?? "META_ADS", client: over.client });
+const arrive = async (state: string, slug = "meta_ads") => {
+  const res = await callback(new Request(`http://x/api/v1/integrations/${slug}/callback?state=${state}&code=c`), { params: Promise.resolve({ provider: slug }) });
   answers.push(res.headers.get("location")!);
   return new URL(res.headers.get("location")!).searchParams;
 };
@@ -69,7 +71,7 @@ const save = async (state: string, accountIds: string[], disconnect: Off[] = [],
 const pending = async (accounts: Account[], over: { userId?: string } = {}) => {
   meta(accounts);
   const state = await start(over);
-  expect((await arrive(state)).get("metaLogin")).toBe(state);
+  expect((await arrive(state)).get("connectLogin")).toBe(state);
   return state;
 };
 const row = (state: string) => prisma.oAuthStateTransaction.findUniqueOrThrow({ where: { stateHash: hashToken(state) } });
@@ -92,6 +94,8 @@ const ids = (n: number) => Array.from({ length: n }, (_, i) => `act_${i + 1}`);
 beforeAll(async () => {
   vi.stubEnv("META_APP_ID", "app");
   vi.stubEnv("META_APP_SECRET", "shh");
+  vi.stubEnv("GOOGLE_CLIENT_ID", "g");
+  vi.stubEnv("GOOGLE_CLIENT_SECRET", "shh");
   w = await settingsWorkspace("w-meta-login");
   other = (await addMember(w.ws, w.roles, "other@x.test", "admin")).user.id;
   brand2 = (await prisma.brand.create({ data: { workspaceId: w.ws, slug: "second", displayName: "Second" } })).id;
@@ -99,16 +103,16 @@ beforeAll(async () => {
 beforeEach(async () => {
   session.userId = w.owner.id;
   answers.length = 0;
-  for (const t of [prisma.integrationConnection, prisma.oAuthStateTransaction, prisma.auditEvent, prisma.rateLimitBucket, prisma.job]) await (t as typeof prisma.job).deleteMany({});
+  for (const t of [prisma.integrationConnection, prisma.oAuthStateTransaction, prisma.auditEvent, prisma.contentItem, prisma.dataSource, prisma.rateLimitBucket, prisma.job]) await (t as typeof prisma.job).deleteMany({});
 });
 afterEach(() => {
-  for (const a of answers) for (const t of [TOKEN, OLD, SYSTEM]) expect(a).not.toContain(t);
+  for (const a of answers) for (const t of [TOKEN, OLD, SYSTEM, "PAGETOKEN", "REFRESHTOKEN"]) expect(a).not.toContain(t);
   vi.unstubAllGlobals();
 });
 
 describe("after the login", () => {
   it("connects nothing, keeps the login encrypted and opens the chooser; names stay out of the URL", async () => {
-    const s = await pending([account("act_1", "Secret Client")]);
+    const s = await pending([account("act_1", "Secret Client"), account("act_2")]);
     expect(await state()).toEqual({});
     const r = await row(s);
     expect(r.codeVerifier).toMatch(/^v1:/);
@@ -127,9 +131,10 @@ describe("after the login", () => {
       expect(status).toBe(200);
       expect(body).toEqual({
         max: 50,
+        others: [],
         accounts: [
-          { id: "act_1", name: "Shop", currency: "EUR", note: null, connection: null },
-          { id: "act_2", name: "Shop", currency: "EUR", note: null, connection: { updatedAt: expect.any(String) } },
+          { id: "act_1", name: "Shop", detail: "EUR", group: null, note: null, selected: false, connection: null },
+          { id: "act_2", name: "Shop", detail: "EUR", group: null, note: null, selected: true, connection: { updatedAt: expect.any(String), scheduled: 0 } },
         ],
       });
     }
@@ -141,33 +146,33 @@ describe("after the login", () => {
   });
 
   it("a repeated callback lands on the same chooser, also long after the first", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     await prisma.oAuthStateTransaction.update({ where: { stateHash: hashToken(s) }, data: { consumedAt: new Date(Date.now() - 5 * 60_000) } });
     const f = meta([]);
-    expect((await arrive(s)).get("metaLogin")).toBe(s);
+    expect((await arrive(s)).get("connectLogin")).toBe(s);
     expect(f).not.toHaveBeenCalled();
-    expect((await list(s)).body.accounts).toHaveLength(1);
+    expect((await list(s)).body.accounts).toHaveLength(2);
   });
 
   it("a repeat while the first callback is still exchanging waits for it; the code is exchanged once", async () => {
     let open!: () => void;
-    const f = meta([account("act_1")], new Promise<void>((r) => (open = r)));
+    const f = meta([account("act_1"), account("act_2")], new Promise<void>((r) => (open = r)));
     const s = await start();
     const first = arrive(s);
     await vi.waitFor(() => expect(f).toHaveBeenCalled());
     const second = arrive(s);
     await new Promise((r) => setTimeout(r, 200));
     open();
-    expect((await first).get("metaLogin")).toBe(s);
-    expect((await second).get("metaLogin")).toBe(s);
+    expect((await first).get("connectLogin")).toBe(s);
+    expect((await second).get("connectLogin")).toBe(s);
     expect(f.mock.calls.filter(([u]) => u.includes("/me/adaccounts"))).toHaveLength(1);
   });
 
   it("someone else's callback with this state is refused", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     session.userId = other;
     const q = await arrive(s);
-    expect(q.get("metaLogin")).toBeNull();
+    expect(q.get("connectLogin")).toBeNull();
     expect(q.get("connectError")).toContain("expired or was already used");
   });
 
@@ -185,7 +190,7 @@ describe("after the login", () => {
 describe("saving the choice", () => {
   it("connects only the ticked accounts, with the login's token and expiry, and writes the audit event", async () => {
     const s = await pending(ids(16).map((i) => account(i)));
-    expect(await save(s, ["act_3", "act_7"])).toEqual({ status: 200, body: { connected: 2, kept: 0, disconnected: 0 } });
+    expect(await save(s, ["act_3", "act_7"])).toEqual({ status: 200, body: { connected: 2, kept: 0, disconnected: 0, cancelledPosts: 0 } });
     expect(await state()).toEqual({ act_3: TOKEN, act_7: TOKEN });
     const [c] = await prisma.integrationConnection.findMany({ where: { brandId: w.brandId } });
     expect(Math.round((c.tokenExpiresAt!.getTime() - Date.now()) / DAY)).toBe(60);
@@ -200,7 +205,7 @@ describe("saving the choice", () => {
     await connect(["act_1", "act_2", "act_3", "act_unseen"]);
     const s = await pending(["act_1", "act_2", "act_3", "act_4"].map((i) => account(i)));
     const { body } = await list(s);
-    expect((await save(s, ["act_1", "act_4"], unticked(body, ["act_2", "act_3"]))).body).toEqual({ connected: 2, kept: 0, disconnected: 2 });
+    expect((await save(s, ["act_1", "act_4"], unticked(body, ["act_2", "act_3"]))).body).toEqual({ connected: 2, kept: 0, disconnected: 2, cancelledPosts: 0 });
     expect(await state()).toEqual({ act_1: TOKEN, act_2: null, act_3: null, act_4: TOKEN, act_unseen: OLD });
     expect(await prisma.integrationConnection.count({ where: { status: "REVOKED", encryptedCredentials: { not: null } } })).toBe(0);
     expect(await prisma.auditEvent.count({ where: { action: "integration.disconnected", actorUserId: w.owner.id } })).toBe(2);
@@ -234,13 +239,13 @@ describe("saving the choice", () => {
     const s = await pending([account("act_1"), account("act_2")]);
     const { body } = await list(s);
     await prisma.integrationConnection.updateMany({ where: { externalAccountId: "act_2" }, data: { status: "REVOKED", encryptedCredentials: null } });
-    expect((await save(s, ["act_1"], unticked(body, ["act_2"]))).body).toEqual({ connected: 1, kept: 0, disconnected: 0 });
+    expect((await save(s, ["act_1"], unticked(body, ["act_2"]))).body).toEqual({ connected: 1, kept: 0, disconnected: 0, cancelledPosts: 0 });
   });
 
   it("an account on a working system user token keeps it when ticked", async () => {
     await connect(["act_1"], SYSTEM, null);
     const s = await pending([account("act_1"), account("act_2")]);
-    expect((await save(s, ["act_1", "act_2"])).body).toEqual({ connected: 1, kept: 1, disconnected: 0 });
+    expect((await save(s, ["act_1", "act_2"])).body).toEqual({ connected: 1, kept: 1, disconnected: 0, cancelledPosts: 0 });
     expect(await state()).toEqual({ act_1: SYSTEM, act_2: TOKEN });
   });
 
@@ -299,7 +304,7 @@ describe("who may use the login, and for how long", () => {
   };
 
   it("another person, even one who manages connections, can't read, save or cancel it", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     session.userId = other;
     await refusedEverywhere(s, 410);
     await cancel(s);
@@ -308,28 +313,33 @@ describe("who may use the login, and for how long", () => {
   });
 
   it("another brand is refused", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     await refusedEverywhere(s, 410, brand2);
     await cancel(s, brand2);
     expect((await list(s)).status).toBe(200);
   });
 
   it("signed out → 401; an unknown login → 410", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     await refusedEverywhere("nope", 410);
     session.userId = "";
     await refusedEverywhere(s, 401);
   });
 
   it("expired and used logins are refused with what to do next", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     await prisma.oAuthStateTransaction.update({ where: { stateHash: hashToken(s) }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await refusedEverywhere(s, 410);
     expect((await list(s)).body.detail).toContain("Connect again");
-    const used = await pending([account("act_1")]);
+    const used = await pending([account("act_1"), account("act_2")]);
     await save(used, ["act_1"]);
     await refusedEverywhere(used, 410);
-    expect((await arrive(used)).get("connectError")).toContain("already used");
+    // Its callback again (the back button): what it connected, or that it was used.
+    expect((await arrive(used)).get("connected")).toBe("Meta Ads");
+    const cancelled = await pending([account("act_5"), account("act_6")]);
+    await cancel(cancelled);
+    await prisma.integrationConnection.deleteMany({});
+    expect((await arrive(cancelled)).get("connectError")).toContain("already used");
   });
 
   it("a login before its callback (a PKCE verifier on the row) is never read as one", async () => {
@@ -341,7 +351,7 @@ describe("who may use the login, and for how long", () => {
   it("permission removed after the login → 403 and nothing is saved", async () => {
     const person = await addMember(w.ws, w.roles, `mid${Date.now()}@x.test`, "admin");
     session.userId = person.user.id;
-    const s = await pending([account("act_1")], { userId: person.user.id });
+    const s = await pending([account("act_1"), account("act_2")], { userId: person.user.id });
     await prisma.workspaceMember.update({ where: { workspaceId_userId: { workspaceId: w.ws, userId: person.user.id } }, data: { roleId: w.roles.viewer } });
     await refusedEverywhere(s, 403);
     expect(await state()).toEqual({});
@@ -358,7 +368,7 @@ describe("who may use the login, and for how long", () => {
   });
 
   it("an abandoned login's token is cleared by its job once it expired, not before", async () => {
-    const s = await pending([account("act_1")]);
+    const s = await pending([account("act_1"), account("act_2")]);
     const job = await prisma.job.findFirstOrThrow({ where: { type: CLEAR_LOGIN_JOB } });
     expect(job.runAt.getTime()).toBeGreaterThan((await row(s)).expiresAt.getTime());
     expect(JSON.stringify(job.payload)).not.toContain(s);
@@ -367,5 +377,153 @@ describe("who may use the login, and for how long", () => {
     await prisma.oAuthStateTransaction.update({ where: { stateHash: hashToken(s) }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await clearLogin(job.payload);
     expect((await row(s)).codeVerifier).toBeNull();
+  });
+});
+
+describe("one account and nothing else connected: nothing to choose", () => {
+  it("is connected at once, its name out of the URL, and its token isn't kept on the login", async () => {
+    meta([account("act_1", "Secret Client")]);
+    const s = await start();
+    const q = await arrive(s);
+    expect([q.get("connected"), q.get("connectLogin")]).toEqual(["Meta Ads", null]);
+    expect(answers.join()).not.toContain("Secret");
+    expect(await state()).toEqual({ act_1: TOKEN });
+    expect((await row(s)).codeVerifier).toBeNull();
+    expect((await list(s)).status).toBe(410);
+    // The same callback again says the same.
+    expect((await arrive(s)).get("connected")).toBe("Meta Ads");
+    expect(await prisma.integrationConnection.count()).toBe(1);
+  });
+
+  it("the same account again refreshes its login; a system user token is still kept", async () => {
+    await connect(["act_1"]);
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("connected")).toBe("Meta Ads");
+    expect(await state()).toEqual({ act_1: TOKEN });
+    await connect(["act_1"], SYSTEM, null);
+    await arrive(await start());
+    expect(await state()).toEqual({ act_1: SYSTEM });
+  });
+
+  it("opens the list when another account is connected, and once that one is disconnected it doesn't", async () => {
+    await connect(["act_2"]);
+    const s = await pending([account("act_1")]);
+    expect((await list(s)).body).toMatchObject({ others: ["Ads act_2"], accounts: [{ id: "act_1", selected: false }] });
+    await prisma.integrationConnection.updateMany({ data: { status: "REVOKED", encryptedCredentials: null } });
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("connected")).toBe("Meta Ads");
+  });
+});
+
+describe("the other providers", () => {
+  /** Google's and Facebook's answers by host and path. */
+  const answer = (routes: Record<string, unknown>) =>
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const u = new URL(url);
+      const key = u.host + u.pathname;
+      if (!(key in routes)) throw new Error(`unexpected ${key}`);
+      return json(routes[key]);
+    }));
+  const google = (scope: string) => ({ "oauth2.googleapis.com/token": { access_token: TOKEN, refresh_token: "REFRESHTOKEN", expires_in: 3600, scope } });
+  const pages = (n: number) =>
+    answer({
+      "graph.facebook.com/v23.0/oauth/access_token": { access_token: TOKEN },
+      "graph.facebook.com/v23.0/me/accounts": { data: Array.from({ length: n }, (_, i) => ({ id: `p${i + 1}`, name: "Shop", access_token: `PAGETOKEN${i + 1}` })) },
+    });
+  const channels = (n: number) =>
+    answer({
+      ...google("https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"),
+      "www.googleapis.com/youtube/v3/channels": { items: Array.from({ length: n }, (_, i) => ({ id: `UC${i + 1}`, snippet: { title: "Shop" } })) },
+    });
+  const place = (i: number, storefrontAddress?: object) => ({ name: `locations/${i}`, title: "Shop", storefrontAddress });
+  const PARIS = { addressLines: ["1 rue A"], postalCode: "75001", locality: "Paris" };
+  const places = (locations: object[]) =>
+    answer({
+      ...google("https://www.googleapis.com/auth/business.manage"),
+      "mybusinessaccountmanagement.googleapis.com/v1/accounts": { accounts: [{ name: "accounts/1" }] },
+      "mybusinessbusinessinformation.googleapis.com/v1/accounts/1/locations": { locations },
+    });
+  const come = async (provider: OAuthProvider) => {
+    const s = await start({ provider });
+    return { s, q: await arrive(s, provider.toLowerCase()) };
+  };
+  const waits = async (provider: OAuthProvider) => {
+    const { s, q } = await come(provider);
+    expect([q.get("connectLogin"), q.get("provider")]).toEqual([s, provider]);
+    expect(await prisma.integrationConnection.count({ where: { provider, connectedByUserId: "nobody" } })).toBe(0);
+    return s;
+  };
+  const credentials = async (id: string) => decryptCredentials<{ accessToken: string; refreshToken?: string }>((await prisma.integrationConnection.findFirstOrThrow({ where: { externalAccountId: id } })).encryptedCredentials!);
+  const had = (provider: OAuthProvider, accounts: string[]) =>
+    saveConnections({ workspaceId: w.ws, brandId: w.brandId, provider, userId: w.owner.id, accounts: accounts.map((id) => ({ externalAccountId: id, displayName: `Old ${id}`, credentials: { accessToken: OLD }, tokenExpiresAt: null, scopes: [] })) });
+  /** A post scheduled to the connection of `account`. */
+  const schedule = async (account: string, provider: OAuthProvider) => {
+    const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { externalAccountId: account } });
+    const item = await prisma.contentItem.create({ data: { workspaceId: w.ws, brandId: w.brandId, channel: "FACEBOOK_POST", title: "Post", status: "SCHEDULED" } });
+    await prisma.publicationAttempt.create({ data: { workspaceId: w.ws, brandId: w.brandId, contentItemId: item.id, contentVersionId: "v", packageHash: "h", connectionId: conn.id, provider, target: {}, runAt: new Date(Date.now() + DAY), createdByUserId: w.owner.id } });
+    return item.id;
+  };
+
+  it("Facebook Pages: only the ticked Pages, each with its own token; the list says what a disconnect cancels", async () => {
+    await had("META", ["p1", "p2"]);
+    const post = await schedule("p2", "META");
+    pages(3);
+    const s = await waits("META");
+    const { body } = await list(s);
+    expect(body.max).toBe(50);
+    expect(body.accounts.map((a: { id: string; selected: boolean; connection: { scheduled: number } | null }) => [a.id, a.selected, a.connection?.scheduled])).toEqual([["p1", true, 0], ["p2", true, 1], ["p3", false, undefined]]);
+    expect((await save(s, ["p1", "p3"], unticked(body, ["p2"]))).body).toEqual({ connected: 2, kept: 0, disconnected: 1, cancelledPosts: 1 });
+    expect([(await credentials("p1")).accessToken, (await credentials("p3")).accessToken]).toEqual(["PAGETOKEN1", "PAGETOKEN3"]);
+    expect((await prisma.integrationConnection.findFirstOrThrow({ where: { externalAccountId: "p3" } })).tokenExpiresAt).toBeNull();
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: post } })).status).toBe("APPROVED");
+  });
+
+  it("YouTube: only the ticked channels, with the refresh token and expiry", async () => {
+    channels(3);
+    const s = await waits("YOUTUBE");
+    expect((await save(s, ["UC1", "UC3"])).body).toMatchObject({ connected: 2 });
+    expect(await state()).toEqual({ UC1: TOKEN, UC3: TOKEN });
+    expect((await credentials("UC3")).refreshToken).toBe("REFRESHTOKEN");
+    const { tokenExpiresAt } = await prisma.integrationConnection.findFirstOrThrow({ where: { externalAccountId: "UC3" } });
+    expect(tokenExpiresAt!.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
+  });
+
+  it("Google Business: one location, told apart by address; the other connected one is disconnected", async () => {
+    const [one, two] = ["accounts/1/locations/1", "accounts/1/locations/2"];
+    await had("GOOGLE_BUSINESS", [one]);
+    places([place(1, PARIS), place(2)]);
+    const s = await waits("GOOGLE_BUSINESS");
+    const { body } = await list(s);
+    expect(body).toMatchObject({ max: 1, others: [], accounts: [{ id: one, name: "Shop", detail: "1 rue A, 75001 Paris", selected: true }, { id: two, detail: null, selected: false }] });
+    expect(await save(s, [one, two])).toMatchObject({ status: 422, body: { detail: "At most 1 can be connected." } });
+    expect((await save(s, [two], unticked(body, [one]))).body).toMatchObject({ connected: 1, disconnected: 1 });
+    expect(await state()).toEqual({ [one]: null, [two]: TOKEN });
+  });
+
+  it("Google Business: of several connected before, the one in use opens picked", async () => {
+    const at = (i: number) => `accounts/1/locations/${i}`;
+    await had("GOOGLE_BUSINESS", [at(1)]);
+    await new Promise((r) => setTimeout(r, 5));
+    await had("GOOGLE_BUSINESS", [at(2), at(9)]);
+    places([place(2), place(1)]);
+    const s = await waits("GOOGLE_BUSINESS");
+    const { body } = await list(s);
+    expect(body.accounts.map((a: { id: string; selected: boolean }) => [a.id, a.selected])).toEqual([[at(2), false], [at(1), true]]);
+    expect(body.others).toEqual([`Old ${at(9)}`]);
+  });
+
+  it.each([["META", () => pages(1), "p1", "PAGETOKEN1"], ["YOUTUBE", () => channels(1), "UC1", TOKEN], ["GOOGLE_BUSINESS", () => places([place(1, PARIS)]), "accounts/1/locations/1", TOKEN]] as const)("%s with one account connects it at once", async (provider, stub, id, token) => {
+    stub();
+    const { q } = await come(provider);
+    expect([q.get("connected"), q.get("connectLogin")]).toEqual(["Shop", null]);
+    expect(await state()).toEqual({ [id]: token });
+  });
+
+  it.each([["META", () => pages(2), ["p1", "p2"]], ["GOOGLE_BUSINESS", () => places([place(1), place(2)]), ["accounts/1/locations/1", "accounts/1/locations/2"]]] as const)("%s from the phone app still connects everything", async (provider, stub, all) => {
+    stub();
+    const s = await start({ provider, client: "mobile" });
+    const res = await read(await complete(new Request("http://x", { method: "POST", body: JSON.stringify({ state: s, code: "c" }) }), { params: Promise.resolve({ provider: provider.toLowerCase() }) }));
+    expect(res.status).toBe(200);
+    expect(Object.keys(await state())).toEqual(all);
   });
 });

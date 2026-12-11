@@ -16,7 +16,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));
 const receive = vi.hoisted(() => vi.fn());
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: "u1" } }) }));
-vi.mock("@/server/services/meta-ads-login", () => ({ receiveMetaAdsLogin: receive }));
+vi.mock("@/server/services/login-choice", () => ({ CHOOSES: { META_ADS: 50 }, receiveLogin: receive }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
@@ -134,10 +134,11 @@ describe("Meta Ads login", () => {
 
 describe("callback redirect", () => {
   it("goes to Connections with the login to choose from, nothing connected yet", async () => {
+    receive.mockResolvedValueOnce({ choose: true });
     const res = await callback(new Request("https://x/api/v1/integrations/meta_ads/callback?state=s&code=c"), { params: Promise.resolve({ provider: "meta_ads" }) });
-    expect(receive).toHaveBeenCalledWith({ state: "s", code: "c", userId: "u1" });
+    expect(receive).toHaveBeenCalledWith({ provider: "META_ADS", state: "s", code: "c", userId: "u1" });
     const to = new URL(res.headers.get("location")!);
-    expect(to.pathname + to.search).toBe("/settings?tab=connections&metaLogin=s");
+    expect(to.pathname + to.search).toBe("/settings?tab=connections&connectLogin=s&provider=META_ADS");
   });
 
   it("a login that couldn't be read says why, and opens nothing", async () => {
@@ -145,7 +146,7 @@ describe("callback redirect", () => {
     const res = await callback(new Request("https://x/api/v1/integrations/meta_ads/callback?state=s&code=c"), { params: Promise.resolve({ provider: "meta_ads" }) });
     const to = new URL(res.headers.get("location")!);
     expect(to.searchParams.get("connectError")).toBe("This Meta login has no active ad accounts.");
-    expect(to.searchParams.get("metaLogin")).toBeNull();
+    expect(to.searchParams.get("connectLogin")).toBeNull();
   });
 });
 

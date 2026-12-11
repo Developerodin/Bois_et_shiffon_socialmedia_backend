@@ -8,7 +8,7 @@ import { wallTime } from "@/server/content/offer-checks";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
-import { PROVIDERS, ProviderError, providerConfig, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
+import { MAX_AD_ACCOUNTS, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
@@ -226,6 +226,7 @@ export async function completeConnect(input: {
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
   const accounts = await PROVIDERS[input.provider].exchange({ code: input.code, ...cfg });
+  if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
 
   // A personal Meta Ads login never replaces a working system user token (saveConnections' `keep`).
   const saved = await saveConnections({

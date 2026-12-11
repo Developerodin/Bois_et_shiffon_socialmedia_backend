@@ -4,7 +4,7 @@ import { appUrl, hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { completeConnect, ConnectionError } from "@/server/services/connections";
-import { receiveMetaAdsLogin } from "@/server/services/meta-ads-login";
+import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
 
 /** Where the in-app browser hands a connect back to the app (scheme in apps/mobile/app.json). */
 const MOBILE_RETURN = "espanda://connect";
@@ -40,13 +40,14 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   if (!session?.user?.id) return Response.redirect(appUrl(`/login?next=${encodeURIComponent("/settings?tab=connections")}`), 303);
 
   try {
+    const login = { provider, state, code, userId: session.user.id };
+    const done = CHOOSES[provider] ? await receiveLogin(login) : await completeConnect(login);
     // Nothing is connected yet: Connections opens the list to choose from. The state says which login; it is worth
-    // nothing without this person's session. No account names in the URL (history, logs).
-    if (provider === "META_ADS") {
-      await receiveMetaAdsLogin({ state, code, userId: session.user.id });
-      return back({ metaLogin: state });
-    }
-    const { connections } = await completeConnect({ provider, state, code, userId: session.user.id });
+    // nothing without this person's session.
+    if ("choose" in done) return back({ connectLogin: state, provider });
+    const { connections } = done;
+    // An ad account's name can be another company's: kept out of the URL (history, logs), the label alone.
+    if (provider === "META_ADS") return back({ connected: PROVIDERS.META_ADS.label });
     // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
     if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });

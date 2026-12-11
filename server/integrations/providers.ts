@@ -13,6 +13,13 @@ export type ConnectedAccount = {
   credentials: { accessToken: string; refreshToken?: string };
   tokenExpiresAt: Date | null;
   scopes: string[];
+  // Only to choose between a login's accounts (services/login-choice.ts); never saved on the connection.
+  /** Tells same-named accounts apart: an address, a currency. */
+  detail?: string;
+  /** The company that owns it, when the platform says. */
+  group?: string;
+  /** Something to know before choosing it. */
+  note?: string;
 };
 
 type Adapter = {
@@ -87,6 +94,11 @@ async function googleRefresh({ credentials, clientId, secret }: { credentials: C
   );
   return { credentials: { ...credentials, accessToken: t.access_token }, tokenExpiresAt: expiry(t.expires_in) };
 }
+
+export type StorefrontAddress = { addressLines?: string[]; locality?: string; postalCode?: string };
+/** A Business Profile address on one line ("12 rue X, 75011 Paris"), or null: some locations have none. */
+export const addressLine = (a?: StorefrontAddress) =>
+  a ? [...(a.addressLines ?? []), [a.postalCode, a.locality].filter(Boolean).join(" ")].filter(Boolean).join(", ") : null;
 
 const YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload";
 const YOUTUBE_READ = "https://www.googleapis.com/auth/youtube.readonly";
@@ -225,12 +237,12 @@ const GRACE_PERIOD = 9;
  */
 export const readableAdAccount = (status: unknown) => status === 1 || status === GRACE_PERIOD;
 /** What people are told about an account in its grace period. */
-export const adAccountNote = (status: unknown) => (status === GRACE_PERIOD ? "Payment due in Meta" : null);
+export const adAccountNote = (status: unknown) => (status === GRACE_PERIOD ? "Payment due in Meta" : undefined);
 const AD_ACCOUNT_PAGES = 20; // ponytail: 20 × 100 accounts; an agency login with more sees the first 2,000
 /**
  * The most ad accounts one Meta login or system token may connect. Each is its own connection, saved one by one in a
  * single transaction, and a business runs a few. On the website the person chooses, so it bounds what they tick
- * (services/meta-ads-login.ts); where every account is saved at once (a system token, the phone app's connect) more
+ * (services/login-choice.ts); where every account is saved at once (a system token, the phone app's connect) more
  * means an agency login that should be narrowed in Business Manager, refused with tooManyAdAccounts' message.
  */
 export const MAX_AD_ACCOUNTS = 50;
@@ -263,38 +275,16 @@ const SIXTY_DAYS_S = 60 * 86_400;
  * One connection per ad account, all sharing the token: the personal login (60-day expiry) and the pasted system user
  * token (tokenExpiresAt null: it never expires, which is how a system token is told apart).
  */
-export function metaAccountsToConnections(accounts: Pick<MetaAdAccount, "id" | "name">[], token: string, tokenExpiresAt: Date | null, scopes: string[]): ConnectedAccount[] {
+export function metaAccountsToConnections(accounts: MetaAdAccount[], token: string, tokenExpiresAt: Date | null, scopes: string[]): ConnectedAccount[] {
   return accounts.map((a) => ({
     externalAccountId: a.id, // "act_123"
     displayName: a.name,
     credentials: { accessToken: token },
     tokenExpiresAt,
     scopes,
+    detail: a.currency,
+    note: adAccountNote(a.account_status),
   }));
-}
-
-/**
- * A Meta Ads login's code swapped for its 60-day token, and the running ad accounts it can see (at least one). What is
- * connected is up to the caller: the website lets the person choose, the adapter's `exchange` takes them all.
- */
-export async function metaAdsLogin({ code, clientId, secret, redirectUri }: { code: string; clientId: string; secret: string; redirectUri: string }) {
-  const short = await call<{ access_token: string }>(
-    `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
-  );
-  const long = await call<{ access_token: string; expires_in?: number }>(
-    `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
-  );
-  const auth = { headers: { authorization: `Bearer ${long.access_token}` } };
-  // The dialog lets people untick ads_read and still come back with a code.
-  const perms = await call<{ data?: { permission: string; status: string }[] }>(`${GRAPH}/me/permissions`, auth);
-  if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
-    throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
-  }
-  const accounts = await metaAdAccounts(long.access_token);
-  if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
-  // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
-  // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
-  return { token: long.access_token, tokenExpiresAt: new Date(Date.now() + (long.expires_in || SIXTY_DAYS_S) * 1000), accounts };
 }
 
 /**
@@ -309,10 +299,25 @@ const metaAds: Adapter = {
   noRefresh: true,
   authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
     `https://www.facebook.com/v23.0/dialog/oauth?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
-  async exchange(input) {
-    const { token, tokenExpiresAt, accounts } = await metaAdsLogin(input);
-    if (accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
-    return metaAccountsToConnections(accounts, token, tokenExpiresAt, META_ADS_SCOPES);
+  async exchange({ code, clientId, secret, redirectUri }) {
+    const short = await call<{ access_token: string }>(
+      `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
+    );
+    const long = await call<{ access_token: string; expires_in?: number }>(
+      `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
+    );
+    const auth = { headers: { authorization: `Bearer ${long.access_token}` } };
+    // The dialog lets people untick ads_read and still come back with a code.
+    const perms = await call<{ data?: { permission: string; status: string }[] }>(`${GRAPH}/me/permissions`, auth);
+    if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
+      throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
+    }
+    const accounts = await metaAdAccounts(long.access_token);
+    if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
+    // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
+    // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
+    const tokenExpiresAt = expiry(long.expires_in || SIXTY_DAYS_S);
+    return metaAccountsToConnections(accounts, long.access_token, tokenExpiresAt, META_ADS_SCOPES);
   },
 };
 
@@ -333,9 +338,9 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
         `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
       );
       // Page tokens derived from a long-lived user token don't expire. The consent dialog lets
-      // the user pick which Pages to grant, so every returned Page is one they chose.
+      // the user pick which Pages to grant, but earlier grants come back too (services/login-choice.ts). Graph's default page is 25.
       const pages = await call<{ data: { id: string; name: string; access_token: string }[] }>(
-        `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", access_token: long.access_token })}`,
+        `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", limit: "100", access_token: long.access_token })}`,
       );
       if (!pages.data.length) throw new ProviderError("No Facebook Pages were granted");
       return pages.data.map((p) => ({
@@ -453,11 +458,11 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
       // ponytail: first page of accounts and of each account's locations (100); paginate if someone manages more.
       for (const a of accounts.accounts ?? []) {
         // One account Google refuses (a personal account, a location group, quota) mustn't lose the others.
-        const locs = await call<{ locations?: { name: string; title: string }[] }>(
-          `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?${qs({ readMask: "name,title", pageSize: "100" })}`,
+        const locs = await call<{ locations?: { name: string; title: string; storefrontAddress?: StorefrontAddress }[] }>(
+          `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?${qs({ readMask: "name,title,storefrontAddress", pageSize: "100" })}`,
           auth,
         ).catch((e: unknown) => (console.warn("[integrations] google_business locations", a.name, e), {} as { locations?: undefined }));
-        for (const l of locs.locations ?? []) out.push({ ...tok, externalAccountId: `${a.name}/${l.name}`, displayName: l.title }); // accounts/1/locations/2: the v4 path
+        for (const l of locs.locations ?? []) out.push({ ...tok, externalAccountId: `${a.name}/${l.name}`, displayName: l.title, detail: addressLine(l.storefrontAddress) ?? undefined }); // accounts/1/locations/2: the v4 path
       }
       // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
       if (!out.length) throw new ProviderError("This Google account doesn't manage a Business Profile. Sign in with the account that does.");
