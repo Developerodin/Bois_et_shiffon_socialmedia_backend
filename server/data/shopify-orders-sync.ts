@@ -286,7 +286,10 @@ async function historySignal(ctx: OrdersContext, conn: IntegrationConnection, re
 async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationConnection; window: { from: string; to: string } }): Promise<SyncOutcome> {
   const conn = ctx.connection;
   if (!isAskCart(conn)) {
-    const { scopes } = await grantedScopes(conn.externalAccountId, await accessToken(conn), ctx.signal);
+    const { scopes } = await grantedScopes(conn.externalAccountId, await accessToken(conn), ctx.signal).catch(async (e) => {
+      if (e instanceof ReconnectNeeded) await markReconnect(conn.id, SHOPIFY_REFUSED);
+      throw e;
+    });
     if (!scopes.includes(SHOPIFY_HISTORY_SCOPE)) return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } };
   }
   const read = await readOrders(conn, { createdFrom: ctx.window.from, createdTo: ctx.window.to }, ctx.signal);

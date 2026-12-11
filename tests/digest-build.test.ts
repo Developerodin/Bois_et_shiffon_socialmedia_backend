@@ -35,7 +35,7 @@ beforeEach(() => {
   db.$queryRaw.mockResolvedValue([{ published: 2, scheduled: 1, awaitingApproval: 0 }]);
   db.dataSource.findFirst.mockResolvedValue({ syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null });
   db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
-  vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)] } as never);
+  vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)], unread: [] } as never);
   vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [], previousCovered: true });
   vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-01-01", previousCovered: true });
   vi.mocked(postsWithMetrics).mockResolvedValue([]);
@@ -95,6 +95,11 @@ describe("brandSections", () => {
     expect(salesSummary).not.toHaveBeenCalled();
   });
 
+  it.each([[["2026-11-20"], null], [[], []]])("a week without orders, unread days %j: sales data %j", async (unread, data) => {
+    vi.mocked(salesSummary).mockResolvedValueOnce({ currencies: [], unread } as never);
+    expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "sales")).toEqual({ kind: "sales", key: "crm.read", data });
+  });
+
   it("two currencies stay apart", async () => {
     const sales = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "sales");
     expect(sales).toMatchObject({ data: [{ currency: "EUR", orders: 3, netExVat: "30.00" }, { currency: "USD", orders: 1, netExVat: "10.00" }] });
@@ -104,7 +109,7 @@ describe("brandSections", () => {
     vi.mocked(salesSummary).mockResolvedValueOnce({ currencies: [
       { ...totals("EUR", 3), netExVat: "25.00", exVatFrom: "2026-11-18" },
       { ...totals("USD", 1), netExVat: null, exVatFrom: "2026-11-23" },
-    ] } as never);
+    ], unread: [] } as never);
     const sales = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "sales");
     expect(sales).toEqual({ kind: "sales", key: "crm.read", data: [
       { currency: "EUR", orders: 3, netExVat: "25.00", exVatFrom: "2026-11-18", exVatMissing: 0 },

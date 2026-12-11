@@ -146,7 +146,13 @@ describe("salesSummary", () => {
     expect((await run(chatTools(scope).salesBreakdown, { ...range, by: "month" })).unreadNote).toBe(unreadNote);
   });
 
-  it("doesn't warn, and compares, when only today is unread", async () => {
+  it.each(SALES)("%s warns even when it found nothing: a period nobody read is not one without sales", async (name) => {
+    data.salesSummary.mockResolvedValue({ currencies: [], unread: ["2026-11-04"], comparable: false });
+    data.missedDays.mockResolvedValue(["2026-11-04"]);
+    expect((await run(chatTools(scope)[name], inputFor(name, range))).unreadNote).toMatch(/may be missing/);
+  });
+
+  it("compares without a warning when no day is missed", async () => {
     data.salesSummary.mockResolvedValue({ currencies, unread: ["2026-11-30"], comparable: true });
     const out = await run(chatTools(scope).salesSummary, range);
     expect(out).not.toHaveProperty("unreadNote");
