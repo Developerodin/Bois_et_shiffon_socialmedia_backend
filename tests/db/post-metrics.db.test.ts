@@ -177,7 +177,9 @@ describe("GET insights/posts", () => {
     const unread = await post("pm-a", new Date("2026-11-20T10:00:00Z"));
     await post("pm-a", new Date("2026-10-01T10:00:00Z")); // out of range
     await post("pm-b", new Date("2026-11-15T10:00:00Z"));
-    const res = await get("from=2026-11-01&to=2026-11-23");
+    // The route reads the clock for `final` (30 days after publishing), so it is held at this file's `now`.
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    const res = await get("from=2026-11-01&to=2026-11-23").finally(() => vi.useRealTimers());
     expect(res.status).toBe(200);
     const { posts } = await res.json();
     expect(posts.map((p: { attemptId: string }) => p.attemptId)).toEqual([high, low, unread]);
