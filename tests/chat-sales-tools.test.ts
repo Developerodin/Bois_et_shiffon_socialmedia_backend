@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const perms = vi.hoisted(() => ({ set: new Set(["crm.read"]) }));
 const data = vi.hoisted(() => ({
   salesSummary: vi.fn(),
+  missedDays: vi.fn(async (): Promise<string[]> => []),
   brandTimeZone: vi.fn(async () => "Europe/Paris"),
   salesBreakdown: vi.fn(),
   topProducts: vi.fn(),
@@ -19,7 +20,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, salesSummary: data.salesSummary }));
+vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: data.missedDays, salesSummary: data.salesSummary }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), brandTimeZone: data.brandTimeZone }));
 vi.mock("@/server/data/sales-analysis", async (orig) => ({
   ...(await orig<object>()),
@@ -52,6 +53,7 @@ beforeEach(() => {
   perms.set = new Set(["crm.read"]);
   data.hasOrderLines.mockResolvedValue(true);
   data.truncatedOrders.mockResolvedValue(0);
+  data.missedDays.mockResolvedValue([]);
   data.salesBreakdown.mockResolvedValue({ columns: [], rows: [], moreGroups: 0 });
   data.topProducts.mockResolvedValue({ rows: [], moreGroups: 0 });
   data.productSales.mockResolvedValue({ variants: [], weeks: [] });
@@ -127,7 +129,7 @@ describe("salesSummary", () => {
   const currencies = [{ currency: "EUR", totals, previous: totals, days: [{ day: "2026-11-02", ...totals }], netExVat: "8.50", exVatFrom: null, exVatMissing: 0 }];
 
   it("includes days as columns + rows for a month, not for a longer period", async () => {
-    data.salesSummary.mockResolvedValue({ currencies, unread: [], previousCovered: true });
+    data.salesSummary.mockResolvedValue({ currencies, unread: [], comparable: true });
     const month = await run(chatTools(scope).salesSummary, { from: "2026-11-01", to: "2026-12-01" });
     expect(month.currencies).toEqual([{ currency: "EUR", totals, previous: totals, netExVat: "8.50", exVatFrom: null, exVatMissing: 0, days: { columns: ["day", "orders", "netSales", "total"], rows: [["2026-11-02", 2, "10.00", "12.00"]] } }]);
     const longer = await run(chatTools(scope).salesSummary, { from: "2026-11-01", to: "2026-12-02" });
@@ -136,13 +138,24 @@ describe("salesSummary", () => {
     expect(longer).not.toHaveProperty("unreadNote");
   });
 
-  it("says when days of the period itself may miss orders", async () => {
-    data.salesSummary.mockResolvedValue({ currencies, unread: ["2026-11-01", "2026-11-04"], previousCovered: true });
-    expect((await run(chatTools(scope).salesSummary, range)).unreadNote).toMatch(/2 of these days, between 2026-11-01 and 2026-11-04/);
+  it("says when days of the period itself may miss orders, as salesBreakdown does in the same words", async () => {
+    data.salesSummary.mockResolvedValue({ currencies, unread: ["2026-11-01", "2026-11-04"], comparable: false });
+    data.missedDays.mockResolvedValue(["2026-11-01", "2026-11-04"]);
+    const { unreadNote } = await run(chatTools(scope).salesSummary, range);
+    expect(unreadNote).toMatch(/2 of these days, between 2026-11-01 and 2026-11-04/);
+    expect((await run(chatTools(scope).salesBreakdown, { ...range, by: "month" })).unreadNote).toBe(unreadNote);
   });
 
-  it("gives no previous figures, and says why, when the period before may not be all read", async () => {
-    data.salesSummary.mockResolvedValue({ currencies, unread: [], previousCovered: false });
+  it("doesn't warn, and compares, when only today is unread", async () => {
+    data.salesSummary.mockResolvedValue({ currencies, unread: ["2026-11-30"], comparable: true });
+    const out = await run(chatTools(scope).salesSummary, range);
+    expect(out).not.toHaveProperty("unreadNote");
+    expect(out.currencies).toMatchObject([{ previous: totals }]);
+    expect(await run(chatTools(scope).salesBreakdown, { ...range, by: "month" })).not.toHaveProperty("unreadNote");
+  });
+
+  it("gives no previous figures, and says why, when either period may not be all read", async () => {
+    data.salesSummary.mockResolvedValue({ currencies, unread: [], comparable: false });
     const out = await run(chatTools(scope).salesSummary, range);
     expect(out.currencies).toMatchObject([{ totals, previous: null }]);
     expect(out.previousNote).toMatch(/no comparison/);
@@ -152,7 +165,7 @@ describe("salesSummary", () => {
 describe("salesSummary without VAT", () => {
   it("salesSummary tool returns netExVat, exVatFrom and exVatMissing per currency", async () => {
     const totals = { orders: 2, gross: "10.00", discounts: "0.00", netSales: "10.00", total: "12.00", refunded: "0.00" };
-    data.salesSummary.mockResolvedValue({ currencies: [{ currency: "EUR", totals, previous: totals, days: [], netExVat: "8.33", exVatFrom: "2026-11-10", exVatMissing: 1 }], unread: [], previousCovered: true });
+    data.salesSummary.mockResolvedValue({ currencies: [{ currency: "EUR", totals, previous: totals, days: [], netExVat: "8.33", exVatFrom: "2026-11-10", exVatMissing: 1 }], unread: [], comparable: true });
     const out = await run(chatTools(scope).salesSummary, range);
     expect((out.currencies as object[])[0]).toMatchObject({ netExVat: "8.33", exVatFrom: "2026-11-10", exVatMissing: 1 });
   });

@@ -134,6 +134,26 @@ function unreadDays(sources: { settings: unknown; syncedThrough: Date | null; en
   );
 }
 
+/** The brand's zone and its order sources, as unreadDays takes them. */
+async function orderStores(scope: Scope) {
+  const [{ timeZone }, sources, gone] = await Promise.all([
+    brandZone(scope),
+    prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true, connectionId: true } }),
+    // Nothing writes a disconnected connection again, so its updatedAt is when it ended.
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "REVOKED" }, select: { id: true, updatedAt: true } }),
+  ]);
+  return { timeZone, stores: sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt })) };
+}
+
+/** The unread days worth a warning: none when the only one is the brand's today, which is never complete. */
+const missed = (unread: string[], timeZone: string) => (unread.length === 1 && unread[0] === zoneToday(timeZone) ? [] : unread);
+
+/** The days of `range` to warn about beside its figures (the chat's sales tools), without reading the orders. */
+export async function missedDays(scope: Scope, range: DateRange): Promise<string[]> {
+  const { timeZone, stores } = await orderStores(scope);
+  return missed(unreadDays(stores, range, timeZone), timeZone);
+}
+
 /**
  * Sales tab numbers from ShopOrder, per currency (never added across currencies): totals for from..to, the same-length
  * previous period, and the days with orders. Reads the previous period and the range in one pass of countedOrders and
@@ -142,12 +162,7 @@ function unreadDays(sources: { settings: unknown; syncedThrough: Date | null; en
  */
 export async function salesSummary(scope: Scope, range: DateRange): Promise<SalesSummaryDto> {
   // The sources before the orders: a run finishing in between then leaves a day listed, never a false 0.
-  const [{ timeZone }, sources, gone] = await Promise.all([
-    brandZone(scope),
-    prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true, connectionId: true } }),
-    // Nothing writes a disconnected connection again, so its updatedAt is when it ended.
-    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "REVOKED" }, select: { id: true, updatedAt: true } }),
-  ]);
+  const { timeZone, stores } = await orderStores(scope);
   const before = previousRange(range);
   const both = { from: before.from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
@@ -175,10 +190,10 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
     } else if (r.is_total) c.totals = totals(r);
     else c.days.push({ day: r.day!.toISOString().slice(0, 10), ...totals(r) });
   }
-  const stores = sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt }));
+  const unread = unreadDays(stores, range, timeZone);
   return {
     currencies: [...byCurrency.values()],
-    unread: unreadDays(stores, range, timeZone),
-    previousCovered: !unreadDays(stores, before, timeZone).length,
+    unread,
+    comparable: !missed(unread, timeZone).length && !unreadDays(stores, before, timeZone).length,
   };
 }
