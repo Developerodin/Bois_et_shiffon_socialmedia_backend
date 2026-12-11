@@ -35,6 +35,8 @@ const order = (i: number): ShopOrderRow => ({
 // Scopes checked today: the token path's once-a-day read_all_orders check stays out of these tests.
 const ctx = (cursor: string | null) => ({ source: { workspaceId: "w", brandId: "b", cursor, settings: { scopesCheckedAt: now.toISOString() } }, connection: conn, signal: new AbortController().signal });
 const cursorEnd = new Date("2026-11-23T11:00:00Z");
+/** What a run that read to its end records as held: Shopify's 60 days up to the run's start. */
+const held = { ordersFrom: "2026-09-24T12:00:00.000Z", ordersTo: now.toISOString() };
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -50,7 +52,7 @@ describe("syncShopifyOrders", () => {
 
   it("writes one statement per 100 orders and moves the cursor", async () => {
     m.fetchOrders.mockResolvedValue({ orders: Array.from({ length: 250 }, (_, i) => order(i)), cursorEnd });
-    expect(await syncShopifyOrders(ctx(null), now)).toEqual({ count: 250, reason: null, cursor: cursorEnd.toISOString() });
+    expect(await syncShopifyOrders(ctx(null), now)).toEqual({ count: 250, reason: null, cursor: cursorEnd.toISOString(), settings: { set: held } });
     expect(m.executeRaw).toHaveBeenCalledTimes(3);
   });
 
@@ -62,6 +64,18 @@ describe("syncShopifyOrders", () => {
     expect(await syncShopifyOrders(ctx(null), now)).toEqual({ count: 1, reason, cursor: cursorEnd.toISOString() });
     expect(m.executeRaw).toHaveBeenCalledTimes(1);
     m.queryRaw.mockReset();
+  });
+
+  it("the orders held: a full run moves their end and keeps their start, unless the last one is older than 60 days; a stopped run moves neither", async () => {
+    const after = async (settings: object, stoppedReason?: string) => {
+      m.fetchOrders.mockResolvedValueOnce({ orders: [], cursorEnd, stoppedReason });
+      const base = ctx("2026-11-20T00:00:00.000Z");
+      return (await syncShopifyOrders({ ...base, source: { ...base.source, settings: { ...base.source.settings, ...settings } } }, now)).settings;
+    };
+    expect(await after({ ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: "2026-11-20T00:00:00.000Z" })).toEqual({ set: { ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: now.toISOString() } });
+    expect(await after({ ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: "2026-09-01T00:00:00.000Z" })).toEqual({ set: held });
+    expect(await after({})).toEqual({ set: held });
+    expect(await after({ ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: "2026-11-20T00:00:00.000Z" }, "capped")).toBeUndefined();
   });
 
   it("a refused token marks the connection, writes nothing and throws ReconnectNeeded", async () => {
@@ -243,17 +257,17 @@ describe("syncShopifyOrders: order history past 60 days", () => {
   it("AskCart warning → allOrders false and visibleSince saved, no plan", async () => {
     m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd, allOrders: false, visibleSince: "2026-09-25T00:00:00Z" });
     const out = await syncShopifyOrders(daily(askCart), now);
-    expect(out.settings).toEqual({ set: { allOrders: false, visibleSince: "2026-09-25T00:00:00Z" } });
+    expect(out.settings).toEqual({ set: { allOrders: false, visibleSince: "2026-09-25T00:00:00Z", ...held, ordersFrom: "2026-09-25T00:00:00.000Z" } });
   });
 
   it("no warning → allOrders true and a 24-month plan of 14-day windows; an existing plan is left alone", async () => {
     m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd, allOrders: true });
     expect((await syncShopifyOrders(daily(askCart), now)).settings).toEqual({
-      set: { allOrders: true, backfill: { start: "2024-11-23", end: "2026-11-22", days: 14 } }, unset: ["visibleSince"],
+      set: { allOrders: true, backfill: { start: "2024-11-23", end: "2026-11-22", days: 14 }, ...held }, unset: ["visibleSince"],
     });
     m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd, allOrders: true });
     const plan = { start: "2024-11-23", end: "2026-11-22", days: 14 };
-    expect((await syncShopifyOrders(daily(askCart, { backfill: plan }), now)).settings).toEqual({ set: { allOrders: true }, unset: ["visibleSince"] });
+    expect((await syncShopifyOrders(daily(askCart, { backfill: plan }), now)).settings).toEqual({ set: { allOrders: true, ...held }, unset: ["visibleSince"] });
   });
 
   it("a read that says nothing (rate limited and empty) saves nothing", async () => {
@@ -270,13 +284,13 @@ describe("syncShopifyOrders: order history past 60 days", () => {
   it("token path: plan only with read_all_orders, its scopes asked once a day", async () => {
     m.fetchOrders.mockResolvedValue({ orders: [], cursorEnd });
     m.grantedScopes.mockResolvedValueOnce({ name: "Shop", scopes: ["read_orders"] });
-    expect((await syncShopifyOrders(daily(conn), now)).settings).toEqual({ set: { scopesCheckedAt: now.toISOString(), allOrders: false } });
+    expect((await syncShopifyOrders(daily(conn), now)).settings).toEqual({ set: { scopesCheckedAt: now.toISOString(), allOrders: false, ...held } });
     m.grantedScopes.mockResolvedValueOnce({ name: "Shop", scopes: ["read_orders", "read_all_orders"] });
     expect((await syncShopifyOrders(daily(conn), now)).settings).toEqual({
-      set: { scopesCheckedAt: now.toISOString(), allOrders: true, backfill: { start: "2024-11-23", end: "2026-11-22", days: 14 } },
+      set: { scopesCheckedAt: now.toISOString(), allOrders: true, backfill: { start: "2024-11-23", end: "2026-11-22", days: 14 }, ...held },
     });
     m.grantedScopes.mockClear();
-    expect(await syncShopifyOrders(daily(conn, { scopesCheckedAt: new Date(now.getTime() - 3_600_000).toISOString() }), now)).not.toHaveProperty("settings");
+    expect((await syncShopifyOrders(daily(conn, { scopesCheckedAt: new Date(now.getTime() - 3_600_000).toISOString() }), now)).settings).toEqual({ set: held });
     expect(m.grantedScopes).not.toHaveBeenCalled();
   });
 

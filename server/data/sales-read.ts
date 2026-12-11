@@ -2,7 +2,8 @@ import { Prisma } from "@prisma/client";
 import type { DateRange, SalesCurrency, SalesSummaryDto, SalesTotals } from "@/shared";
 import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
-import { addDays, previousRange } from "./sources";
+import type { OrdersRead } from "./shopify-orders-sync";
+import { addDays, dayOf, planOf, previousRange, rangeDays, zoneToday } from "./sources";
 
 /** Longest range a summary reads (and the previous period is as long again). */
 export const MAX_SALES_DAYS = 366;
@@ -109,13 +110,36 @@ export async function exVat(scope: Scope, range: DateRange, zone?: string) {
 }
 
 /**
+ * The days of `range` whose orders may not all be stored: without any, such a day isn't a day without sales. Sure are
+ * the whole brand-local days inside the span the daily runs hold (settings.ordersFrom..ordersTo) and inside the history
+ * read so far (its plan's start..syncedThrough). Both lose their first and last day: they can be cut mid-day, and the
+ * history's days are UTC. With several stores every one must hold the day. In doubt a day is listed: a source not
+ * synced since ordersTo was added lists its recent days until its next full run.
+ */
+function unreadDays(sources: { settings: unknown; syncedThrough: Date | null }[], range: DateRange, timeZone: string): string[] {
+  const spans = sources.map((s) => {
+    const { ordersFrom, ordersTo } = (s.settings ?? {}) as OrdersRead;
+    const [start, through] = [planOf(s.settings)?.start, dayOf(s.syncedThrough)];
+    return [
+      ...(ordersFrom && ordersTo ? [[zoneToday(timeZone, new Date(ordersFrom)), zoneToday(timeZone, new Date(ordersTo))]] : []),
+      ...(start && through ? [[start, through]] : []),
+    ];
+  });
+  return Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).filter((day) => !spans.length || !spans.every((of) => of.some(([first, last]) => day > first && day < last)));
+}
+
+/**
  * Sales tab numbers from ShopOrder, per currency (never added across currencies): totals for from..to, the same-length
  * previous period, and the days with orders. Reads the previous period and the range in one pass of countedOrders and
  * buckets each order on its brand-local date. One query (GROUPING SETS for the totals).
  * ponytail: sums raw rows; past ~100k orders in a range add a per-day rollup written by the sync.
  */
 export async function salesSummary(scope: Scope, range: DateRange): Promise<SalesSummaryDto> {
-  const { timeZone } = await brandZone(scope);
+  // The sources before the orders: a run finishing in between then leaves a day listed, never a false 0.
+  const [{ timeZone }, sources] = await Promise.all([
+    brandZone(scope),
+    prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true } }),
+  ]);
   const both = { from: previousRange(range).from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
   const [rows, vat] = await Promise.all([prisma.$queryRaw<Row[]>`
@@ -142,5 +166,5 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
     } else if (r.is_total) c.totals = totals(r);
     else c.days.push({ day: r.day!.toISOString().slice(0, 10), ...totals(r) });
   }
-  return { currencies: [...byCurrency.values()] };
+  return { currencies: [...byCurrency.values()], unread: unreadDays(sources, range, timeZone) };
 }

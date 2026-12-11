@@ -202,9 +202,27 @@ export async function syncShopifyOrders(ctx: OrdersContext, now = new Date()): P
   // ages past REFETCH_HOURS; every run still moves new orders in.
   const held = isAskCart(conn) && !reason ? await refetchFrom(scope, now) : null;
   const cursor = held && held < cursorEnd ? held : cursorEnd;
-  const settings = await historySignal(ctx, conn, read, now);
+  const history = await historySignal(ctx, conn, read, now);
+  const settings = reason ? history : { ...history, set: { ...history?.set, ...ordersRead(ctx.source.settings, read.visibleSince, now) } };
   return { count: Math.min(written, read.orders.length), reason, cursor: cursor.toISOString(), ...(settings ? { settings } : {}) };
 }
+
+/**
+ * The orders held without a hole, as of a run that read to its end (settings.ordersFrom..ordersTo, creation instants):
+ * sales-read.ts tells a day without orders from a day not read by it. A run that stopped short moves neither: it reads
+ * oldest update first, so any day may still miss an order changed lately. Each run carries on from the cursor, so the
+ * start stays, unless the last full run is older than Shopify's 60 days (or none is recorded: a source from before this
+ * was kept): orders created in between may never have been visible, and only the last 60 days are sure.
+ */
+function ordersRead(settings: unknown, visibleSince: string | undefined, now: Date) {
+  const before = (settings ?? {}) as OrdersRead;
+  const reach = new Date(now.getTime() - FIRST_RUN_DAYS * 86_400_000).toISOString();
+  const sure = before.ordersFrom && before.ordersTo && before.ordersTo >= reach ? before.ordersFrom
+    : visibleSince && Date.parse(visibleSince) > Date.parse(reach) ? new Date(visibleSince).toISOString() : reach;
+  return { ordersFrom: sure, ordersTo: now.toISOString() } satisfies OrdersRead;
+}
+/** In DataSource.settings (ISO instants, UTC). */
+export type OrdersRead = { ordersFrom?: string; ordersTo?: string };
 
 /** One read through AskCart or the pasted token; an AskCart refusal marks the connection (its fault, like a token's). */
 async function readOrders(conn: IntegrationConnection, read: Date | { createdFrom: string; createdTo: string }, signal: AbortSignal): Promise<FetchOrdersResult> {
