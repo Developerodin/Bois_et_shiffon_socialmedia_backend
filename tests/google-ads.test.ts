@@ -12,7 +12,7 @@ import campaigns from "./fixtures/google-ads/campaigns.json";
 import errors from "./fixtures/google-ads/errors.json";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import {
-  fetchGoogleAdWindow, fetchGoogleCampaigns, googleAdsCall, GoogleAdsStop, listGoogleAdAccounts, RETRY_WAITS_MS, search, TooManyGoogleAdAccounts, type GoogleAccess,
+  assertReadUrl, fetchGoogleAdWindow, fetchGoogleCampaigns, googleAdsCall, GoogleAdsStop, listGoogleAdAccounts, RETRY_WAITS_MS, search, TooManyGoogleAdAccounts, type GoogleAccess,
 } from "@/server/data/google-ads";
 
 type Reply = [number, unknown];
@@ -61,10 +61,20 @@ describe("read-only", () => {
     calls = [];
     for (const base of ["https://googleads.googleapis.com/v26/customers/1234567890/googleAds:mutate?x=", "https://googleads.googleapis.com/x"]) {
       vi.stubEnv("GOOGLE_ADS_API_BASE", base);
-      await expect(search(access(), TARGET, "SELECT customer.id FROM customer"), base).rejects.toThrow();
+      await expect(search(access(), TARGET, "SELECT customer.id FROM customer"), base).rejects.toThrow("GOOGLE_ADS_API_BASE must be");
     }
     vi.unstubAllEnvs();
     expect(calls).toEqual([]);
+  });
+
+  it("the guard refuses a mutate URL and any other one", () => {
+    const base = "https://googleads.googleapis.com/v26/customers";
+    for (const ok of [`${base}:listAccessibleCustomers`, `${base}/1234567890/googleAds:searchStream`]) expect(() => assertReadUrl(ok), ok).not.toThrow();
+    for (const bad of [
+      `${base}/1234567890/googleAds:mutate`, `${base}/1234567890/campaigns:mutate`, `${base}/1234567890/campaignBudgets:mutate`, `${base}/1234567890/googleAds:search`,
+      `${base}/1234567890:uploadClickConversions`, `${base}/1234567890/googleAds:mutate?x=/customers/1234567890/googleAds:searchStream`,
+      `${base}/1234567890/googleAds:mutate/customers/1234567890/googleAds:searchStream`, `${base}/123/googleAds:searchStream`,
+    ]) expect(() => assertReadUrl(bad), bad).toThrow("only read calls are allowed");
   });
 });
 
@@ -92,11 +102,12 @@ describe("fetchGoogleCampaigns", () => {
     ]);
   });
 
-  it("the last day ends when the account's day does: west and east of UTC", async () => {
-    one({ endDateTime: "2026-12-09 23:59:59" });
-    expect((await read("America/Los_Angeles")).campaigns![0].endAt).toEqual(new Date("2026-12-10T07:59:59Z"));
-    one({ endDateTime: "2026-12-09 23:59:59" });
-    expect((await read("Australia/Sydney")).campaigns![0].endAt).toEqual(new Date("2026-12-09T12:59:59Z"));
+  it("the first day starts and the last day ends when the account's day does: west and east of UTC", async () => {
+    const days = { startDateTime: "2026-12-01 00:00:00", endDateTime: "2026-12-09 23:59:59" };
+    one(days);
+    expect((await read("America/Los_Angeles")).campaigns![0]).toMatchObject({ startAt: new Date("2026-12-01T08:00:00Z"), endAt: new Date("2026-12-10T07:59:59Z") });
+    one(days);
+    expect((await read("Australia/Sydney")).campaigns![0]).toMatchObject({ startAt: new Date("2026-11-30T13:00:00Z"), endAt: new Date("2026-12-09T12:59:59Z") });
   });
 
   it("a midnight start the zone skips is the day's first real instant; another missing time or an unreadable one fails the read", async () => {

@@ -91,6 +91,12 @@ function urlOf(req: Request): string {
   return `${base}/customers/${req.customerId}/googleAds:searchStream`;
 }
 
+/** Throws unless `url` is exactly one of the two read calls: the path as a whole, and nothing after it. */
+export function assertReadUrl(url: string) {
+  const { pathname, search: query } = new URL(url);
+  if (query || !/^\/v\d+\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(pathname)) throw new Error("google ads: only read calls are allowed");
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -103,7 +109,7 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
     if (req.loginCustomerId != null && !CUSTOMER_ID.test(req.loginCustomerId)) throw new Error("loginCustomerId must be 10 digits");
   }
   const url = urlOf(req);
-  if (!/\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(url)) throw new Error("google ads: only read calls are allowed");
+  assertReadUrl(url);
   let token: string;
   try {
     token = await access.current();
