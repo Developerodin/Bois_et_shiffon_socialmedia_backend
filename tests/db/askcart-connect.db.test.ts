@@ -304,6 +304,32 @@ describe("INTERIM single-store mode", () => {
     expect(await prisma.job.count({ where: { type: "catalog.sync", brandId: "ac-a" } })).toBe(1);
   });
 
+  it("a reconnect clears the stop it answers on the store's sources and queues their sync; other stops and OFF sources stay", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ name: "B&C", currencyCode: "INR" })));
+    await connect("ac-a");
+    const { id: connectionId } = await conn("ac-a");
+    const source = (externalId: string, reason: string, status: "ERROR" | "ACTIVE" | "OFF") =>
+      prisma.dataSource.create({ data: { workspaceId: ws, brandId: "ac-a", kind: "SHOPIFY_ORDERS", externalId, connectionId, label: "B&C", status, lastResult: { at: "2026-12-11T10:00:00.000Z", okAt: "2026-12-10T10:00:00.000Z", reason, count: 0, error: "x" } } });
+    const stopped = await source("askcart", "reconnect", "ERROR");
+    const limited = await source("other", "rate_limited", "ACTIVE");
+    const off = await source("off", "reconnect", "OFF");
+    const brandWide = (kind: "SHOPIFY_QUOTES" | "POST_METRICS") =>
+      prisma.dataSource.create({ data: { workspaceId: ws, brandId: "ac-a", kind, externalId: "", status: "ERROR", lastResult: { at: "2026-12-11T10:00:00.000Z", reason: "permission", count: 0, error: "x" } } });
+    const quotes = await brandWide("SHOPIFY_QUOTES");
+    const posts = await brandWide("POST_METRICS");
+
+    expect((await connect("ac-a")).status).toBe(201);
+    const after = async (id: string) => prisma.dataSource.findUniqueOrThrow({ where: { id } });
+    expect(await after(stopped.id)).toMatchObject({ status: "ACTIVE", lastResult: { reason: null, error: null, okAt: "2026-12-10T10:00:00.000Z" } });
+    expect(await after(limited.id)).toMatchObject({ lastResult: { reason: "rate_limited" } });
+    expect(await after(off.id)).toMatchObject({ status: "OFF", lastResult: { reason: "reconnect" } });
+    expect(await after(quotes.id)).toMatchObject({ status: "ACTIVE", lastResult: { reason: null } });
+    expect(await after(posts.id)).toMatchObject({ status: "ERROR", lastResult: { reason: "permission" } }); // another network's
+    const jobs = await prisma.job.findMany({ where: { type: "data.sync", brandId: "ac-a" } });
+    expect(jobs.map((j) => (j.payload as { dataSourceId: string }).dataSourceId).sort()).toEqual([stopped.id, quotes.id].sort());
+    await prisma.dataSource.deleteMany({ where: { brandId: "ac-a" } });
+  });
+
   it("only one brand per deployment: a second brand gets 409 until the first disconnects; the first can reconnect", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ name: "B&C", currencyCode: "INR" })));
     expect((await connect("ac-a")).status).toBe(201);

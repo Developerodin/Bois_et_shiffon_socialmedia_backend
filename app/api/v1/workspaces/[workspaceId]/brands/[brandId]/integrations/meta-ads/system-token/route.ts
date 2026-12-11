@@ -3,6 +3,7 @@ import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
+import { kickRunner } from "@/server/jobs/runner";
 import { checkSystemToken, SystemTokenRefused } from "@/server/integrations/meta-ads-token";
 import { metaAccountsToConnections } from "@/server/integrations/providers";
 import { saveConnections, toConnectionDto } from "@/server/services/connections";
@@ -61,6 +62,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
             AND "connectionId" = ANY(${saved.map((r) => r.id)}::text[])`;
       },
     });
+    kickRunner();
     return Response.json({ connections: rows.map(toConnectionDto) }, { status: 201 });
   } catch (error) {
     return fromAccessError(error);
