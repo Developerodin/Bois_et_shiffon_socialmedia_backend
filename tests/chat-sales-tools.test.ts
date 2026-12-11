@@ -127,11 +127,19 @@ describe("salesSummary", () => {
   const currencies = [{ currency: "EUR", totals, previous: totals, days: [{ day: "2026-11-02", ...totals }], netExVat: "8.50", exVatFrom: null, exVatMissing: 0 }];
 
   it("includes days as columns + rows for a month, not for a longer period", async () => {
-    data.salesSummary.mockResolvedValue({ currencies });
+    data.salesSummary.mockResolvedValue({ currencies, previousCovered: true });
     const month = await run(chatTools(scope).salesSummary, { from: "2026-11-01", to: "2026-12-01" });
     expect(month.currencies).toEqual([{ currency: "EUR", totals, previous: totals, netExVat: "8.50", exVatFrom: null, exVatMissing: 0, days: { columns: ["day", "orders", "netSales", "total"], rows: [["2026-11-02", 2, "10.00", "12.00"]] } }]);
     const longer = await run(chatTools(scope).salesSummary, { from: "2026-11-01", to: "2026-12-02" });
     expect((longer.currencies as object[])[0]).not.toHaveProperty("days");
+    expect(longer).not.toHaveProperty("previousNote");
+  });
+
+  it("gives no previous figures, and says why, when the period before may not be all read", async () => {
+    data.salesSummary.mockResolvedValue({ currencies, previousCovered: false });
+    const out = await run(chatTools(scope).salesSummary, range);
+    expect(out.currencies).toMatchObject([{ totals, previous: null }]);
+    expect(out.previousNote).toMatch(/no comparison/);
   });
 });
 

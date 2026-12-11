@@ -444,15 +444,16 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
-        const { currencies } = await salesSummary(scope, range);
+        const { currencies, previousCovered } = await salesSummary(scope, range);
         if (!currencies.length) return { ...range, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
         const withDays = rangeDays(range) <= 31;
         return {
           ...range,
+          ...(!previousCovered && { previousNote: "Some orders of the period before may not have been read, so there's no comparison with it." }),
           currencies: currencies.map((c) => ({
             currency: c.currency,
             totals: c.totals,
-            previous: c.previous,
+            previous: previousCovered ? c.previous : null,
             netExVat: c.netExVat,
             exVatFrom: c.exVatFrom,
             exVatMissing: c.exVatMissing,

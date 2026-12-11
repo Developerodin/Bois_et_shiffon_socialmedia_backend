@@ -173,6 +173,8 @@ export type SalesSummaryDto = {
   currencies: SalesCurrency[];
   /** Days of the range whose orders may not all be read yet (today always): without orders here, not a day without sales. */
   unread: string[];
+  /** False when a day of the previous period may not be all read: its "was" figures could be too low, so they are hidden. */
+  previousCovered: boolean;
 };
 
 // ---- Search Console ----------------------------------------------------------------------------------------------
