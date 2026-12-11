@@ -4,12 +4,12 @@ import { badExport, csvResponse, exportAllowed, tooManyExports } from "@/server/
 import { toXlsx, xlsxResponse } from "@/server/api/xlsx";
 import { ADS_MAX_DAYS, adsDaysExportRows, adsExportRows, DAYS_EXPORT_COLUMNS, EXPORT_COLUMNS } from "@/server/data/ads-read";
 import { prisma } from "@/server/db/prisma";
-import { badRange, liveAds, parseDayRange } from "@/server/data/sources";
+import { askedAds, badRange, liveAds, parseDayRange } from "@/server/data/sources";
 import { toCsv } from "@/shared";
 
 /**
  * The ads table for `?from&to` as `?format=xlsx|csv`: one row per campaign day, numbers as numbers; `view=days` the
- * Days table instead (one row per day and currency, ads-read adsDaysExportRows). Connected ad accounts only (ads-read
+ * Days table instead (one row per day and currency, ads-read adsDaysExportRows); `platform` for one platform's. Connected ad accounts only (ads-read
  * header). Excel cells carry number and date formats; CSV has ISO days and plain numbers. Shares the 20-an-hour export
  * allowance. The filename is built only from the validated days.
  */
@@ -25,7 +25,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const range = parseDayRange(q, ADS_MAX_DAYS);
     if (!range) return badRange(ADS_MAX_DAYS);
     if (!(await exportAllowed(scope.userId))) return tooManyExports();
-    const live = await liveAds(scope);
+    const live = askedAds(await liveAds(scope), q);
     const days = view === "days";
     const rows = days ? await adsDaysExportRows(scope, range, live) : await adsExportRows(scope, range, live);
     const columns = days ? DAYS_EXPORT_COLUMNS : EXPORT_COLUMNS;

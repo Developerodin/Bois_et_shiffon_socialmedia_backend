@@ -3,7 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import { adsCampaigns, adsDays, adsExportRows, adsSummary, EXPORT_COLUMNS, shopRevenueOverSpend } from "@/server/data/ads-read";
 import { listBudgets } from "@/server/data/budgets";
 import { saveRates } from "@/server/data/fx";
-import { listDataSources, liveAds } from "@/server/data/sources";
+import { askedAds, listDataSources, liveAds } from "@/server/data/sources";
 
 /** Meta and Google Ads side by side in AdDay: per-platform reads, export, budgets and pacing (Google Ads plan, Task 6). */
 let ws: string;
@@ -48,6 +48,31 @@ beforeEach(async () => {
 });
 
 describe("ads reads over both platforms", () => {
+  it("one platform asked for: its figures only, both without one, none for an unknown one", async () => {
+    await day("META", "2026-11-01", "10.00");
+    await day("GOOGLE", "2026-11-01", "5.50");
+    await source("META_ADS", "act_1", "2026-11-30");
+    await source("GOOGLE_ADS", GOOGLE_ID, "2026-11-30");
+    const all = await liveAds(scope());
+    const spend = async (q: string) => (await adsSummary(scope(), { from: "2026-11-01", to: "2026-11-01" }, { live: askedAds(all, new URLSearchParams(q)), ratioLive: all })).totals[0]?.spend;
+    expect([await spend("platform=META"), await spend("platform=GOOGLE"), await spend(""), await spend("platform=TIKTOK")]).toEqual(["10.00", "5.50", "15.50", undefined]);
+  });
+
+  it("euros: each day at its own rate, left out when a rate is missing, absent for euro accounts and unless asked", async () => {
+    const range = { from: "2026-11-02", to: "2026-11-03" };
+    await saveRates("INR", [{ day: "2026-11-02", perEur: "100" }, { day: "2026-11-03", perEur: "50" }] as never);
+    await day("META", "2026-11-02", "1000.00", { currency: "INR", purchases: "1", value: "5000" });
+    await day("META", "2026-11-03", "1000.00", { currency: "INR", purchases: "1", value: "5000" });
+    await source("META_ADS", "act_1", "2026-11-30", "INR");
+    const live = await liveAds(scope());
+    expect((await adsSummary(scope(), range, { live, euros: true })).euros).toEqual([{ currency: "INR", spend: "30.00", purchaseValue: "150.00", costPerPurchase: "15.00", staleRateFrom: null }]);
+    expect(await adsSummary(scope(), range, { live })).not.toHaveProperty("euros");
+    await prisma.fxRate.deleteMany({});
+    expect((await adsSummary(scope(), range, { live, euros: true })).euros).toEqual([]);
+    await prisma.adDay.updateMany({ data: { currency: "EUR" } });
+    expect(await adsSummary(scope(), range, { live, euros: true })).not.toHaveProperty("euros");
+  });
+
   it("summary: totals add the platforms within a currency, byPlatform splits them, two currencies never added, other brands never", async () => {
     await day("META", "2026-11-01", "10.00", { purchases: "2", value: "40" });
     await day("GOOGLE", "2026-11-01", "5.50", { purchases: "1.50", value: "20" });

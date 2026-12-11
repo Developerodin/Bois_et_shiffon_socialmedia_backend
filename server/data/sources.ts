@@ -1,7 +1,7 @@
 import type { SyncStop } from "./sync-stop";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
@@ -658,6 +658,14 @@ export async function liveAds(scope: { workspaceId: string; brandId: string }): 
   const byKind = await liveAdSources(scope, shownAdKinds());
   const none: LiveSources = { externalIds: [], syncedThrough: null, offCount: 0 };
   return Object.fromEntries(AD_SOURCE_KINDS.map((k) => [AD_PLATFORM_OF[k], (byKind as Partial<Record<string, LiveSources>>)[k] ?? none])) as LiveAds;
+}
+
+/** `live` narrowed to the platform a report asks for (`?platform=META|GOOGLE`, the Meta and Google tabs); all of it without one, nothing for an unknown one. */
+export function askedAds(live: LiveAds, params: URLSearchParams): Partial<LiveAds> {
+  const asked = params.get("platform");
+  if (asked === null) return live;
+  const p = AD_BUDGET_PLATFORMS.find((x) => x === asked);
+  return p ? { [p]: live[p] } : {};
 }
 
 /**

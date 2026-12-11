@@ -310,12 +310,16 @@ export type AdsSummaryDto = {
   /** The same totals split per platform (Meta first), for each platform with rows in either period. */
   byPlatform: AdsPlatformTotals[];
   shopRevenueOverSpend?: ShopRevenueOverSpend;
+  /** The range's totals of each currency but the euro, in euros at each day's ECB rate; a currency without rates is absent. */
+  euros?: AdsEuros[];
   /**
    * False when the previous period starts before a synced platform's history (or none is synced): "Before" and its
    * "was" figures are hidden (owner). A platform in its first sync doesn't count.
    */
   previousCovered: boolean;
 };
+/** `currency`: the one converted from. `staleRateFrom`: the oldest rate used when one was old. */
+export type AdsEuros = { currency: string; spend: string; purchaseValue: string; costPerPurchase: string | null; staleRateFrom: string | null };
 /** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
 export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[]; previousCovered: boolean };
 
@@ -527,3 +531,26 @@ export type SitePropertyDto = { id: string; name: string; account: string };
 export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null };
 /** PUT google/analytics */
 export type ChooseSitePropertyBody = { connectionId: string; propertyId: string };
+
+/**
+ * GET ads/breakdown?from&to (ads.read): where the Meta ad account's results came from, read live from Meta and kept 15
+ * minutes. Money is a decimal string in `currency`, days are the ad account's. `account` null: none chosen.
+ */
+export type AdsSlice = { spend: string; impressions: number; linkClicks: number; purchases: number; purchaseValue: string };
+export type AdsStep = "link_click" | "landing_page_view" | "add_to_cart" | "initiate_checkout" | "purchase";
+export type AdsBreakdown = {
+  currency: string | null;
+  range: DateRange;
+  /** Unique people, not a sum of days; null when Meta gave none (no ads shown). */
+  reach: number | null;
+  frequency: number | null;
+  /** Actions, not people: one person may add to cart twice. */
+  steps: { step: AdsStep; count: number }[];
+  /** Highest spend first. platform/position, age and gender are Meta's own words ("instagram", "instagram_reels", "25-34", "female"). */
+  placements: (AdsSlice & { platform: string; position: string })[];
+  people: (AdsSlice & { age: string; gender: string })[];
+  /** ISO country codes. */
+  countries: (AdsSlice & { country: string })[];
+  readAt: string;
+};
+export type AdsBreakdownDto = { account: { label: string | null } | null; breakdown: AdsBreakdown | null };

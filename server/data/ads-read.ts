@@ -2,13 +2,14 @@ import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, adAccountShown, type AdBudgetPlatform, type AdsCampaignDto, type AdsDaysDto,
-  type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend,
+  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
 import type { XlsxColumn } from "@/server/api/xlsx";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
+import { rateTable } from "./fx";
 
 /**
  * Ads numbers for the Ads tab and its export, read only from AdDay (never from Meta or Google). Callers have checked ads.read.
@@ -112,17 +113,19 @@ async function totals(scope: Scope, range: DateRange, live: Partial<LiveAds>) {
  * Totals per currency for the range and for the same length before it, all platforms added and per platform
  * (`byPlatform`: Meta first, each platform with rows in either period), over the `live` accounts (see the header).
  * `crmRead` (the ads/summary route passes the person's crm.read) adds shop revenue ÷ ad spend over the same accounts
- * and days; it defaults to false, so the weekly digest never carries it.
+ * and days (`ratioLive`: over these instead, when `live` is one platform of several); it defaults to false, so the
+ * weekly digest never carries it. `euros` adds each other currency's totals in euros.
  */
-export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds> }): Promise<AdsSummaryDto> {
+export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; euros?: boolean }): Promise<AdsSummaryDto> {
   const prev = previousRange(range);
   const [now, before, ratio, windows] = await Promise.all([
     totals(scope, range, opts.live),
     totals(scope, prev, opts.live),
-    opts.crmRead ? shopRevenueOverSpend(scope, range, opts.live, true) : null,
+    opts.crmRead ? shopRevenueOverSpend(scope, range, opts.ratioLive ?? opts.live, true) : null,
     syncedWindows(scope, opts.live),
   ]);
   const { covers, all } = previousCoverage(windows, prev);
+  const euros = opts.euros && now.all.some((t) => t.currency !== "EUR") ? await inEuros(scope, range, opts.live) : null;
   const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
     platform,
     totals: now.per.get(platform) ?? [],
@@ -130,9 +133,27 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
     previousCovered: covers(platform),
   }));
   return {
-    totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}),
+    totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}), ...(euros ? { euros } : {}),
     previousCovered: all,
   };
+}
+
+/** The totals of every currency but the euro, each day at its ECB rate; a currency missing a rate is left out, never guessed. */
+async function inEuros(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<AdsEuros[]> {
+  const rows = (await adsDays(scope, range, live)).filter((r) => r.currency !== "EUR");
+  const table = await rateTable(rows.map((r) => r.currency), range.from, range.to);
+  return [...new Set(rows.map((r) => r.currency))].flatMap((currency) => {
+    let [spend, value, purchases] = [D(0), D(0), D(0)];
+    let staleRateFrom: string | null = null;
+    for (const r of rows.filter((x) => x.currency === currency)) {
+      const s = table.convert(r.spend, currency, "EUR", r.day);
+      const v = table.convert(r.purchaseValue, currency, "EUR", r.day);
+      if (!s || !v) return [];
+      [spend, value, purchases] = [spend.plus(s.amount), value.plus(v.amount), purchases.plus(r.purchases)];
+      if (s.stale && s.rateDay && (staleRateFrom === null || s.rateDay < staleRateFrom)) staleRateFrom = s.rateDay;
+    }
+    return [{ currency, spend: spend.toFixed(2), purchaseValue: value.toFixed(2), costPerPurchase: purchases.gt(0) ? spend.div(purchases).toFixed(2) : null, staleRateFrom }];
+  });
 }
 
 /**

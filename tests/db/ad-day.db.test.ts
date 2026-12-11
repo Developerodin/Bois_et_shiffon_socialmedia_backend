@@ -204,6 +204,7 @@ describe("ads routes", () => {
         },
       ],
       previousCovered: false,
+      euros: [], // no exchange rate held: no guess
     });
   });
 
