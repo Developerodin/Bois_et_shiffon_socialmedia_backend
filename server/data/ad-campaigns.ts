@@ -24,9 +24,9 @@ type Source = Pick<DataSource, "workspaceId" | "brandId" | "externalId">;
 /**
  * Writes one complete campaign read in one transaction: one INSERT … ON CONFLICT over all rows, then one UPDATE
  * marking the account's missing campaigns REMOVED. Returns the rows upserted.
- * Ceiling: one statement per account, fine at hundreds to a few thousand campaigns (the reader's cap). The REMOVED
+ * Ceiling: one statement per account, fine up to the 10,000 campaigns Google allows an account. The REMOVED
  * step binds one parameter per campaign id, so past about 32,700 campaigns in one read the transaction fails and
- * nothing is written (Google allows 10,000 an account; Meta's reader stops on time first). Upgrade: one array
+ * nothing is written (Meta's reader stops on time at a few thousand). Upgrade: one array
  * parameter, `NOT ("campaignId" = ANY(…))`.
  */
 export async function writeCampaigns(source: Source, platform: AdPlatform, campaigns: CampaignRead[], now = new Date()) {
