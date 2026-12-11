@@ -382,6 +382,7 @@ describe("sales summary: days not surely read", () => {
     // Sure: 6 to 9 Nov. 23:30 UTC on 9 Nov is already 10 Nov in Paris.
     expect(await at("2026-11-09T23:30:00Z", "2026-11-09", "2026-11-10")).toEqual([true, []]);
     expect(await at("2026-11-11T10:00:00Z", "2026-11-09", "2026-11-10")).toEqual([false, ["2026-11-10"]]); // syncing stopped
+    expect(await at("2026-11-09T23:30:00Z", "2026-11-10", "2026-11-10")).toEqual([false, ["2026-11-10"]]); // only today, half done
     expect(await at("2026-11-11T10:00:00Z", "2026-11-09", "2026-11-11")).toEqual([false, ["2026-11-10", "2026-11-11"]]);
   });
 

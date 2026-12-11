@@ -30,7 +30,7 @@ beforeAll(async () => {
   await prisma.dataSource.createMany({
     data: [
       { workspaceId: ws, brandId: brand, kind: "SEARCH_CONSOLE", externalId: "sc-domain:b.test", ...synced },
-      { workspaceId: ws, brandId: brand, kind: "SHOPIFY_ORDERS", externalId: "b.myshopify.com", ...synced },
+      { workspaceId: ws, brandId: brand, kind: "SHOPIFY_ORDERS", externalId: "b.myshopify.com", settings: { ordersFrom: "2026-11-01T00:00:00.000Z", ordersTo: "2026-11-24T00:00:00.000Z" }, ...synced },
       { workspaceId: ws, brandId: brand, kind: "META_ADS", externalId: "act_1", ...synced },
     ],
   });

@@ -313,6 +313,13 @@ describe("syncShopifyOrders: order history past 60 days", () => {
     expect(m.fetchOrders).not.toHaveBeenCalled();
   });
 
+  it("a token refused at the history's scope check marks the connection", async () => {
+    m.grantedScopes.mockRejectedValueOnce(new ReconnectNeeded("Shopify 401"));
+    await expect(syncShopifyOrders(history(conn), now)).rejects.toBeInstanceOf(ReconnectNeeded);
+    expect(m.markReconnect).toHaveBeenCalledWith("c1", expect.any(String));
+    expect(m.fetchOrders).not.toHaveBeenCalled();
+  });
+
   it("the orders held start again when the last full run is before what AskCart can still see", async () => {
     m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd, allOrders: false, visibleSince: "2026-09-25T00:00:00Z" });
     const out = await syncShopifyOrders(daily(askCart, { ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: "2026-09-24T18:00:00.000Z" }), now);

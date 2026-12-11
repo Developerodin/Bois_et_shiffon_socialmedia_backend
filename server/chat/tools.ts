@@ -453,7 +453,7 @@ export function chatTools(scope: ChatScope) {
         if (!("from" in range)) return range;
         const unread = await unreadNote(range);
         const { currencies, comparable } = await salesSummary(scope, range);
-        if (!currencies.length) return { ...range, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
+        if (!currencies.length) return { ...range, ...unread, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
         const withDays = rangeDays(range) <= 31;
         return {
           ...range,
@@ -516,10 +516,12 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
+        const unread = await unreadNote(range);
         const [{ rows, moreGroups }, truncated] = await Promise.all([topProducts(scope, range, rankBy, group, limit), truncatedNote(range)]);
-        if (!rows.length) return { ...range, rankBy, group, note: (await hasOrderLines(scope)) ? "No products sold in this period." : NEEDS_LINES };
+        if (!rows.length) return { ...range, ...unread, rankBy, group, note: (await hasOrderLines(scope)) ? "No products sold in this period." : NEEDS_LINES };
         return {
           ...range,
+          ...unread,
           rankBy,
           group,
           columns: [group, "currency", "units", "revenue", "orders"],
@@ -538,13 +540,15 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
+        const unread = await unreadNote(range);
         const [{ variants, weeks }, truncated] = await Promise.all([productSales(scope, range, q.trim()), truncatedNote(range)]);
         if (!variants.length) {
-          if (!(await hasOrderLines(scope))) return { ...range, q, note: NEEDS_LINES };
-          return { ...range, q, note: "Nothing matching sold in this period. findProducts shows whether it is in the catalogue." };
+          if (!(await hasOrderLines(scope))) return { ...range, ...unread, q, note: NEEDS_LINES };
+          return { ...range, ...unread, q, note: "Nothing matching sold in this period. findProducts shows whether it is in the catalogue." };
         }
         return {
           ...range,
+          ...unread,
           q,
           variants: {
             columns: ["variant", "sku", "currency", "units", "revenue", "orders", "price", "stock"],
@@ -568,8 +572,9 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
+        const unread = await unreadNote(range);
         const [{ sellers, slow }, truncated] = await Promise.all([stockRisk(scope, range, limit), truncatedNote(range)]);
-        if (!sellers.length) return { ...range, note: (await hasOrderLines(scope)) ? "No products sold in this period." : NEEDS_LINES };
+        if (!sellers.length) return { ...range, ...unread, note: (await hasOrderLines(scope)) ? "No products sold in this period." : NEEDS_LINES };
         const n = rangeDays(range);
         const rows = sellers.map((s) => {
           const perDay = s.units / n;
@@ -581,6 +586,7 @@ export function chatTools(scope: ChatScope) {
         rows.sort((a, b) => (a.cover ?? Infinity) - (b.cover ?? Infinity));
         return {
           ...range,
+          ...unread,
           bestSellers: { columns: ["variant", "sku", "units", "unitsPerDay", "stock", "daysOfCover", "flag"], rows: rows.map((r) => r.row) },
           slowMovers: {
             columns: ["variant", "sku", "stock", "unitsSold", "daysOfCover"],

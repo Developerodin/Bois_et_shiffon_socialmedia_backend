@@ -145,13 +145,13 @@ async function orderStores(scope: Scope) {
   return { timeZone, stores: sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt })) };
 }
 
-/** The unread days worth a warning: none when the only one is the brand's today, which is never complete. */
-const missed = (unread: string[], timeZone: string) => (unread.length === 1 && unread[0] === zoneToday(timeZone) ? [] : unread);
+/** The unread days worth a warning: none when the only one is the brand's today, which is never complete, unless today is all that was asked for. */
+const missed = (unread: string[], range: DateRange, timeZone: string) => (rangeDays(range) > 1 && unread.length === 1 && unread[0] === zoneToday(timeZone) ? [] : unread);
 
 /** The days of `range` to warn about beside its figures (the chat's sales tools), without reading the orders. */
 export async function missedDays(scope: Scope, range: DateRange): Promise<string[]> {
   const { timeZone, stores } = await orderStores(scope);
-  return missed(unreadDays(stores, range, timeZone), timeZone);
+  return missed(unreadDays(stores, range, timeZone), range, timeZone);
 }
 
 /**
@@ -194,6 +194,6 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
   return {
     currencies: [...byCurrency.values()],
     unread,
-    comparable: !missed(unread, timeZone).length && !unreadDays(stores, before, timeZone).length,
+    comparable: !missed(unread, range, timeZone).length && !unreadDays(stores, before, timeZone).length,
   };
 }

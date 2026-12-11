@@ -114,6 +114,8 @@ async function postsSection(scope: Scope, week: DateRange, now: Date): Promise<D
 async function salesSection(scope: Scope, week: DateRange): Promise<DigestSection> {
   if (!(await synced(scope, "SHOPIFY_ORDERS"))) return { kind: "sales", key: "crm.read", data: null };
   const sum = await salesSummary(scope, week);
+  // Nothing sold, but some of the week's orders weren't read: "no data yet", never "no orders".
+  if (sum.unread.length && !sum.currencies.some((c) => c.totals.orders)) return { kind: "sales", key: "crm.read", data: null };
   // Revenue is net of VAT (decision 2); a currency without it gets no revenue figure, never the VAT-included one.
   return {
     kind: "sales",

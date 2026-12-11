@@ -45,7 +45,7 @@ beforeAll(async () => {
     await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: user[name]!, roleId: roles[name === "admin" ? "admin" : "member"]! } });
   }
   for (const name of ["member", "quiet"]) await prisma.brandMember.create({ data: { workspaceId: ws, brandId: brand, userId: user[name]!, roleId: memberRole } });
-  await prisma.dataSource.create({ data: { workspaceId: ws, brandId: brand, kind: "SHOPIFY_ORDERS", externalId: "b.myshopify.com", syncedThrough: new Date("2026-11-22T00:00:00Z") } });
+  await prisma.dataSource.create({ data: { workspaceId: ws, brandId: brand, kind: "SHOPIFY_ORDERS", externalId: "b.myshopify.com", settings: { ordersFrom: "2026-11-01T00:00:00.000Z", ordersTo: "2026-11-24T00:00:00.000Z" }, syncedThrough: new Date("2026-11-22T00:00:00Z") } });
   await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Post", channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL" } });
 });
 
