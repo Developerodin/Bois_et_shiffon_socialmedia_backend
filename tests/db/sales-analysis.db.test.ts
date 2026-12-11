@@ -328,6 +328,51 @@ describe("syncShopifyOrders: re-reading orders AskCart sent incomplete", () => {
   });
 });
 
+describe("sales summary: days not surely read", () => {
+  const plan = (start: string) => ({ backfill: { start, end: "2026-11-19", days: 14 } });
+  const store = (externalId: string, settings: object, syncedThrough: string | null = null, status: "ACTIVE" | "OFF" = "ACTIVE") =>
+    prisma.dataSource.create({ data: { ...brandScope(), kind: "SHOPIFY_ORDERS", externalId, status, settings, syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null } });
+  const unread = async (from: string, to: string) => (await salesSummary(brandScope(), { from, to })).unread;
+  const span = { ordersFrom: "2026-11-05T10:00:00.000Z", ordersTo: "2026-11-09T23:30:00.000Z" }; // 10 Nov 00:30 in Paris
+  beforeEach(() => prisma.dataSource.deleteMany({ where: brandScope() }));
+
+  it("a range no run has read is unread, as is a source never read since this was kept", async () => {
+    expect(await unread("2026-11-01", "2026-11-02")).toEqual(["2026-11-01", "2026-11-02"]);
+    await store("a", {});
+    expect(await unread("2026-11-01", "2026-11-02")).toEqual(["2026-11-01", "2026-11-02"]);
+  });
+
+  it("only whole brand-local days inside the daily runs' span are sure", async () => {
+    await store("a", span);
+    expect(await unread("2026-11-04", "2026-11-11")).toEqual(["2026-11-04", "2026-11-05", "2026-11-10", "2026-11-11"]);
+  });
+
+  it("a history window doesn't vouch for the recent days it didn't read, and joins them once it reaches them", async () => {
+    const { id } = await store("a", { ...span, ...plan("2026-10-30") }, "2026-11-03");
+    expect(await unread("2026-10-29", "2026-11-11")).toEqual(["2026-10-29", "2026-10-30", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-10", "2026-11-11"]);
+    await prisma.dataSource.update({ where: { id }, data: { syncedThrough: new Date("2026-11-07T00:00:00Z") } });
+    expect(await unread("2026-10-29", "2026-11-11")).toEqual(["2026-10-29", "2026-10-30", "2026-11-10", "2026-11-11"]);
+  });
+
+  it("every store that is on must hold the day", async () => {
+    await store("a", span);
+    await store("off", {}, null, "OFF");
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual([]);
+    await store("b", { ...span, ordersTo: "2026-11-08T10:00:00.000Z" });
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-08", "2026-11-09"]);
+  });
+
+  it("a disconnected store counts up to the day it ended; after it, only while another store holds the days", async () => {
+    const conn = await prisma.integrationConnection.create({ data: { ...brandScope(), provider: "SHOPIFY", externalAccountId: "old.myshopify.com", displayName: "Old", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u", updatedAt: new Date("2026-11-08T10:00:00Z") } });
+    const old = await store("old", { ...span, ordersTo: "2026-11-07T10:00:00.000Z" });
+    await prisma.dataSource.update({ where: { id: old.id }, data: { connectionId: conn.id } });
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08", "2026-11-09"]);
+    await store("new", span);
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08"]);
+    await prisma.integrationConnection.delete({ where: { id: conn.id } });
+  });
+});
+
 describe("catalogue: AskCart's vendor, tags and collections", () => {
   const product = (extra: object) => ({
     id: "gid://shopify/Product/1", title: "Oak table", handle: "oak", onlineStoreUrl: null, productType: "Tables", description: "", status: "ACTIVE", featuredImageUrl: null,

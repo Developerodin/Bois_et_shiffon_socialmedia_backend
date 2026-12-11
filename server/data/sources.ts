@@ -249,7 +249,7 @@ export function backfillPlan(today: string, total: number, windowDays: number): 
   const end = addDays(today, -1);
   return { start: addDays(end, -(total - 1)), end, days: windowDays };
 }
-const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
+export const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
 
 /** Drops the source's queued backfill windows (a running one finishes; its source is then OFF or restarted). */
 export const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>

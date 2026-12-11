@@ -169,7 +169,11 @@ export type SalesCurrency = {
   exVatMissing: number;
 };
 /** GET sales/summary?from&to (brand-local "YYYY-MM-DD", inclusive). Needs crm.read. */
-export type SalesSummaryDto = { currencies: SalesCurrency[] };
+export type SalesSummaryDto = {
+  currencies: SalesCurrency[];
+  /** Days of the range whose orders may not all be read yet (today always): without orders here, not a day without sales. */
+  unread: string[];
+};
 
 // ---- Search Console ----------------------------------------------------------------------------------------------
 
