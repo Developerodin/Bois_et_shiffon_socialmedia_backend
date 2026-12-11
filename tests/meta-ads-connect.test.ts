@@ -16,6 +16,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));
 const receive = vi.hoisted(() => vi.fn());
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: "u1" } }) }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 vi.mock("@/server/services/login-choice", () => ({ CHOOSES: { META_ADS: 50 }, receiveLogin: receive }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
 

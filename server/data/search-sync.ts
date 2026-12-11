@@ -140,14 +140,15 @@ async function liveSites(scope: Scope, connectionId: string) {
   }
 }
 
-/** GET google/sites: the verified sites of this Google connection, and the brand's chosen site if any. */
+/** GET google/sites: the verified sites of this Google connection, and the brand's chosen site if any (none once its login was disconnected: choosing it again reads it through this one). */
 export async function listSearchSites(scope: Scope, connectionId: string): Promise<SearchSitesDto> {
   const { sites } = await liveSites(scope, connectionId);
   const chosen = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
-    select: { externalId: true },
+    select: { externalId: true, connectionId: true },
   });
-  return { sites: sites.map((s) => ({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel })), chosen: chosen?.externalId ?? null };
+  const read = chosen?.connectionId ? await prisma.integrationConnection.count({ where: { id: chosen.connectionId, brandId: scope.brandId, status: { not: "REVOKED" } } }) : 0;
+  return { sites: sites.map((s) => ({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel })), chosen: read ? chosen!.externalId : null };
 }
 
 /**

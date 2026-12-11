@@ -31,6 +31,12 @@ async function connection(scope: Scope, id: string) {
   });
 }
 
+/** The brand has a website chosen that a connected Google login reads. */
+export async function siteConnected(brandId: string) {
+  const choice = await getTransient<Choice>(choiceKey(brandId));
+  return !!choice && (await prisma.integrationConnection.count({ where: { id: choice.connectionId, brandId, status: { not: "REVOKED" } } })) > 0;
+}
+
 /** `read` with the connection's token, Google's refusals turned into our own words. */
 async function live<T>(scope: Scope, conn: IntegrationConnection, read: (token: string) => Promise<T>): Promise<T> {
   await adsPickerLimit(`site-analytics:${scope.brandId}:${scope.userId}`, READS_PER_MIN, SITE_ANALYTICS.label);

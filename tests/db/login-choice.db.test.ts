@@ -1,14 +1,17 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => ({ userId: "" }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: async () => {} }));
 vi.mock("@/auth", () => ({ auth: async () => (session.userId ? { user: { id: session.userId } } : null) }));
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { POST as complete } from "@/app/api/v1/integrations/[provider]/complete/route";
+import { GET as connections } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route";
 import { DELETE, GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/login/route";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { putTransient } from "@/server/db/transient";
 import type { OAuthProvider } from "@/server/integrations/providers";
 import { createConnectState, saveConnections } from "@/server/services/connections";
 import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/login-choice";
@@ -65,8 +68,8 @@ const url = (state: string) => `http://x/login?state=${state}`;
 const list = async (state: string, brandId?: string) => read(await GET(new Request(url(state)), params(brandId)));
 const cancel = async (state: string, brandId?: string) => read(await DELETE(new Request(url(state), { method: "DELETE" }), params(brandId)));
 type Off = { id: string; updatedAt: string };
-const save = async (state: string, accountIds: string[], disconnect: Off[] = [], brandId?: string) =>
-  read(await POST(new Request("http://x/login", { method: "POST", body: JSON.stringify({ state, accountIds, disconnect }) }), params(brandId)));
+const save = async (state: string, accountIds: string[], disconnect: Off[] = [], brandId?: string, analytics?: string) =>
+  read(await POST(new Request("http://x/login", { method: "POST", body: JSON.stringify({ state, accountIds, disconnect, analytics }) }), params(brandId)));
 /** A login that has come back from Meta and waits for its choice. */
 const pending = async (accounts: Account[], over: { userId?: string } = {}) => {
   meta(accounts);
@@ -131,6 +134,7 @@ describe("after the login", () => {
       expect(status).toBe(200);
       expect(body).toEqual({
         max: 50,
+        analytics: null,
         others: [],
         accounts: [
           { id: "act_1", name: "Shop", detail: "EUR", group: null, note: null, selected: false, connection: null },
@@ -295,6 +299,71 @@ describe("saving the choice", () => {
     logged.mockRestore();
     expect((await save(s, ["act_1"], unticked(body, ["act_2"]))).status).toBe(200);
     expect(await state()).toEqual({ act_1: TOKEN, act_2: null });
+  });
+});
+
+describe("which account Analytics shows", () => {
+  const sources = async () => (await prisma.dataSource.findMany({ where: { brandId: w.brandId, kind: "META_ADS" }, orderBy: { externalId: "asc" } })).map((s) => [s.externalId, s.status]);
+
+  it("is the one marked among the ticked, and the list says it next time; another one later switches it", async () => {
+    const all = [account("act_1"), account("act_2"), account("act_3")];
+    const s = await pending(all);
+    expect((await save(s, ["act_1", "act_2"], [], undefined, "act_2")).body).toEqual({ connected: 2, kept: 0, disconnected: 0, cancelledPosts: 0, analytics: true });
+    expect(await sources()).toEqual([["act_2", "ACTIVE"]]);
+    const again = await pending(all);
+    expect((await list(again)).body.analytics).toBe("act_2");
+    await save(again, ["act_1", "act_2"], [], undefined, "act_1");
+    expect(await sources()).toEqual([["act_1", "ACTIVE"], ["act_2", "OFF"]]);
+  });
+
+  it("the same one again keeps its history and queues nothing more", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_1");
+    await prisma.dataSource.updateMany({ data: { syncedThrough: new Date("2026-12-01") } });
+    const jobs = await prisma.job.count({ where: { type: "data.sync" } });
+    expect(jobs).toBe(1);
+    expect((await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_1")).body.analytics).toBe(true);
+    expect((await prisma.dataSource.findFirstOrThrow()).syncedThrough).toEqual(new Date("2026-12-01"));
+    expect(await prisma.job.count({ where: { type: "data.sync" } })).toBe(jobs);
+  });
+
+  it("not sent (an older page): nothing is set; one that isn't ticked is refused and nothing is saved", async () => {
+    const s = await pending([account("act_1"), account("act_2")]);
+    expect((await save(s, ["act_1"], [], undefined, "act_2")).status).toBe(422);
+    expect(await state()).toEqual({});
+    expect((await save(s, ["act_1"])).body).toEqual({ connected: 1, kept: 0, disconnected: 0, cancelledPosts: 0 });
+    expect(await sources()).toEqual([]);
+  });
+
+  it("Meta doesn't answer after the save: the accounts stay connected and the answer says Analytics isn't set", async () => {
+    const s = await pending([account("act_1"), account("act_2")]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    expect(await save(s, ["act_1", "act_2"], [], undefined, "act_1")).toMatchObject({ status: 200, body: { connected: 2, analytics: false } });
+    expect(await state()).toEqual({ act_1: TOKEN, act_2: TOKEN });
+    expect(await sources()).toEqual([]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN);
+    warn.mockRestore();
+  });
+
+  it("a login with one account and no other connected sets it at once; if that fails, Connections asks which one", async () => {
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("pick")).toBeNull();
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    await prisma.dataSource.deleteMany({});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = meta([account("act_1")]);
+    const real = f.getMockImplementation()!;
+    let reads = 0;
+    f.mockImplementation(async (url: string) => (url.includes("/me/adaccounts") && ++reads > 1 ? new Response("{}", { status: 500 }) : real(url)));
+    const q = await arrive(await start());
+    expect([q.get("connected"), q.get("pick")]).toEqual(["Meta Ads", "META_ADS"]);
+    warn.mockRestore();
+  });
+
+  it("only Meta Ads lists have it, and the Connections list marks the account", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_2");
+    const { body } = await read(await connections(new Request("http://x/connections"), params()));
+    expect(body.connections.map((c: { accountId: string; inAnalytics?: true }) => [c.accountId, c.inAnalytics])).toEqual(expect.arrayContaining([["act_1", undefined], ["act_2", true]]));
   });
 });
 
@@ -556,6 +625,11 @@ describe("Google Ads and Search Console: what is still to pick", () => {
     expect([q.get("connected"), q.get("pick"), q.get("connectLogin")]).toEqual([connected, provider, null]);
     const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { provider } });
     const source = await prisma.dataSource.create({ data: { workspaceId: w.ws, brandId: w.brandId, kind, connectionId: conn.id, externalId: "x", label: "X", settings: {} } });
+    // Google also has a website to choose: one of the two missing still asks.
+    if (provider === "GOOGLE") {
+      expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+      await putTransient(`site-analytics:property:${w.brandId}`, { connectionId: conn.id, propertyId: "properties/1", name: "Site" }, DAY);
+    }
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBeNull();
     // Its login is disconnected: nothing reads it any more.
     const gone = await prisma.integrationConnection.create({ data: { workspaceId: w.ws, brandId: w.brandId, provider, externalAccountId: "old", displayName: "old@shop.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: w.owner.id } });

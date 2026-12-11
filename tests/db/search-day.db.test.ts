@@ -245,6 +245,12 @@ describe("site picker", () => {
     const res = await sites(conn.id);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ sites: [{ siteUrl: SITE, permissionLevel: "siteOwner" }], chosen: null });
+    await prisma.dataSource.create({ data: { workspaceId: ws, brandId: "sc-a", kind: "SEARCH_CONSOLE", externalId: SITE, connectionId: conn.id, label: SITE, settings: {} } });
+    expect((await (await sites(conn.id)).json()).chosen).toBe(SITE);
+    // Chosen through a login that was disconnected since: to be chosen again through this one.
+    const gone = await prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: "sc-a", provider: "GOOGLE", externalAccountId: "gone", displayName: "gone@x.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: conn.connectedByUserId } });
+    await prisma.dataSource.updateMany({ data: { connectionId: gone.id } });
+    expect((await (await sites(conn.id)).json()).chosen).toBeNull();
   });
 
   it("another brand's connection, or this brand's non-Google one, is 404 on GET and PUT", async () => {

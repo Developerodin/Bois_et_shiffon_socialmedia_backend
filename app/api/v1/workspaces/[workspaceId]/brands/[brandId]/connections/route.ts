@@ -24,7 +24,11 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     await kickIfDue().catch(() => {});
     const manage = scope.perms.has("integrations.manage");
     const rows = (await listConnections(scope.workspaceId, scope.brandId)).filter((r) => manage || !MANAGE_ONLY.has(r.provider));
-    const connections = rows.map(toConnectionDto);
+    // Which of the Meta ad accounts Analytics shows (one per brand).
+    const shown = rows.some((r) => r.provider === "META_ADS")
+      ? await prisma.dataSource.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } }, select: { connectionId: true } })
+      : null;
+    const connections = rows.map((r) => ({ ...toConnectionDto(r), ...(shown?.connectionId === r.id && { inAnalytics: true as const }) }));
     // The same set for the providers list: someone who can't manage connections isn't told Shopify or an ad platform
     // "isn't connected" when its accounts are only hidden from them.
     const providers = listProviders().filter((p) => manage || !MANAGE_ONLY.has(p.provider));
