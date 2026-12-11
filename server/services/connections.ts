@@ -324,13 +324,14 @@ export async function saveConnections(input: {
 /**
  * A reconnect answers the stop the old login left on the accounts' data sources ("needs reconnecting", a missing
  * permission): cleared with the save, so Analytics doesn't ask again for what was just done. If the new login is
- * refused too, the sync queued for them says so. Returns the sources cleared.
+ * refused too, the sync queued for them says so. `updatedAt` moves, so a run still going on the old login can't write
+ * its stop back. Returns the sources cleared.
  */
 async function clearStops(tx: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string; provider: IntegrationProvider }, rows: IntegrationConnection[]) {
   // One source per brand that reads every account of these networks, so it names no connection.
   const brandWide: DataSourceKind[] = scope.provider === "SHOPIFY" ? ["SHOPIFY_QUOTES"] : ["INSTAGRAM", "META", "THREADS"].includes(scope.provider) ? ["POST_METRICS"] : [];
   const cleared = await tx.$queryRaw<{ id: string }[]>`
-    UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "lastResult" = "lastResult" || '{"reason": null, "error": null}'::jsonb
+    UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "updatedAt" = now(), "lastResult" = "lastResult" || '{"reason": null, "error": null}'::jsonb
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF'
       AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND "lastResult"->>'reason' IN ('reconnect', 'permission')
     RETURNING "id"`;
