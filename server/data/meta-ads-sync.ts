@@ -10,9 +10,6 @@ import { registerSync } from "./sources";
  */
 export const ATTRIBUTION_DAYS = 7;
 
-/** "act_123" → "123": the client adds the prefix itself. */
-const graphId = (externalId: string) => externalId.replace(/^act_/, "");
-
 registerSync(
   "META_ADS",
   adSyncRunner({
@@ -20,7 +17,7 @@ registerSync(
     attributionDays: ATTRIBUTION_DAYS,
     chunkDays: CHUNK_DAYS,
     label: "Meta",
-    read: async (ctx, _settings, window) => fetchAdWindow(await accessToken(ctx.connection!), graphId(ctx.source.externalId), window.from, window.to),
+    read: async (ctx, _settings, window) => fetchAdWindow(await accessToken(ctx.connection!), ctx.source.externalId, window.from, window.to),
   }),
   { afterRun: enqueueAdAlerts }, // after a complete daily or manual run: the ads.alerts job (server/ads/alerts.ts)
 );

@@ -25,12 +25,12 @@ beforeAll(async () => {
   auth.ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-ads-breakdown" } })).id;
   for (const id of ["ab-a", "ab-b"]) await prisma.brand.create({ data: { id, workspaceId: auth.ws, slug: id, displayName: id } });
   const conn = await prisma.integrationConnection.create({ data: {
-    workspaceId: auth.ws, brandId: "ab-a", provider: "META_ADS", externalAccountId: "111", displayName: "Shop", scopes: ["ads_read"], connectedByUserId: "u1",
+    workspaceId: auth.ws, brandId: "ab-a", provider: "META_ADS", externalAccountId: "act_111", displayName: "Shop", scopes: ["ads_read"], connectedByUserId: "u1",
     encryptedCredentials: encryptCredentials({ accessToken: "EAAB.test" }), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 365 * 86_400_000),
   } });
   const source = { workspaceId: auth.ws, brandId: "ab-a", kind: "META_ADS" as const, connectionId: conn.id, syncedThrough: new Date("2026-12-31"), settings: { currency: "INR" } };
-  await prisma.dataSource.create({ data: { ...source, externalId: "111", label: "Shop" } });
-  await prisma.dataSource.create({ data: { ...source, externalId: "222", label: "Old", status: "OFF" } });
+  await prisma.dataSource.create({ data: { ...source, externalId: "act_111", label: "Shop" } });
+  await prisma.dataSource.create({ data: { ...source, externalId: "act_222", label: "Old", status: "OFF" } });
 });
 beforeEach(async () => {
   Object.assign(auth, { perms: new Set(["ads.read"]), brandId: "ab-a" });
@@ -73,7 +73,7 @@ it("a refusal is our own words and isn't kept", async () => {
 });
 
 it("stops at the last synced day, as the daily figures do, and asks nothing before the first one", async () => {
-  const through = (syncedThrough: Date | null) => prisma.dataSource.updateMany({ where: { externalId: "111" }, data: { syncedThrough } });
+  const through = (syncedThrough: Date | null) => prisma.dataSource.updateMany({ where: { externalId: "act_111" }, data: { syncedThrough } });
   await through(new Date("2026-12-01"));
   const { breakdown } = await (await read()).json();
   expect(JSON.parse(new URL(asked[0]).searchParams.get("time_range")!)).toEqual({ since: "2026-12-01", until: "2026-12-01" });
