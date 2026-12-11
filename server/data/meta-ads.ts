@@ -58,6 +58,9 @@ const FIELDS = "campaign_id,campaign_name,spend,impressions,clicks,actions,actio
 /** Shown instead of the permission message when the account itself is switched off (`disabled: true` on the window). */
 export const DISABLED_MESSAGE = "This ad account is disabled in Meta";
 
+/** "act_123", as accounts are saved → "123", as the reads below take it: they add the prefix themselves. */
+export const graphId = (externalId: string) => externalId.replace(/^act_/, "");
+
 type Action = { action_type?: string; value?: string };
 type Row = {
   campaign_id?: string;

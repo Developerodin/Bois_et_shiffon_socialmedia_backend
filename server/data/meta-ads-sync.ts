@@ -1,7 +1,7 @@
 import { enqueueAdAlerts } from "@/server/ads/alerts";
 import { accessToken } from "@/server/services/connections";
 import { adSyncRunner } from "./ad-sync";
-import { CHUNK_DAYS, fetchAdWindow } from "./meta-ads";
+import { CHUNK_DAYS, fetchAdWindow, graphId } from "./meta-ads";
 import { registerSync } from "./sources";
 
 /**
@@ -9,9 +9,6 @@ import { registerSync } from "./sources";
  * AdDay (see there for windows, writes and stops). Meta keeps attributing purchases to a day for 7 days after it.
  */
 export const ATTRIBUTION_DAYS = 7;
-
-/** "act_123" → "123": the client adds the prefix itself. */
-const graphId = (externalId: string) => externalId.replace(/^act_/, "");
 
 registerSync(
   "META_ADS",

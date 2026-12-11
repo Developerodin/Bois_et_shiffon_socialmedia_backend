@@ -1,4 +1,4 @@
-import { fetchAdBreakdown, MetaReadError } from "@/server/data/meta-ads";
+import { fetchAdBreakdown, graphId, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { AdsPickerError, adsPickerLimit, brandReadLimit } from "@/server/integrations/ads-picker";
@@ -32,7 +32,7 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
     await brandReadLimit(`ads-breakdown:${scope.brandId}`, "Meta");
     const token = await accessToken(conn);
     try {
-      return await fetchAdBreakdown(token, source.externalId, held);
+      return await fetchAdBreakdown(token, graphId(source.externalId), held);
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
       if (e.reason === "reconnect") throw new ReconnectNeeded("Meta's access expired");
