@@ -336,6 +336,7 @@ function campaignStatus(v: unknown): CampaignRead["status"] {
  * unreadable → "failed". A campaign that runs whole days ends at 23:59:59, so its end is stored as the end of that
  * day in the account's zone, and "ended" (ads-read.ts, endAt <= now) turns when the account's day does, not UTC's.
  * Where clocks go back at midnight, 23:59:59 comes twice that night: the `end` is the second one, the day's real end.
+ * Where they go forward at 23:00 (Greenland), 23:59:59 doesn't exist: the `end` is the last second there is.
  * A midnight the zone skips (clocks go forward at 00:00) is that day's first real instant.
  */
 function campaignTime(v: unknown, timeZone: string, end = false): Date | null {
@@ -343,10 +344,11 @@ function campaignTime(v: unknown, timeZone: string, end = false): Date | null {
   const m = typeof v === "string" ? /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):(\d{2})$/.exec(v) : null;
   if (!m) return fail("failed", 200, "bad_time");
   try {
-    const at = new Date(zonedInstant(`${m[1]}T${m[2]}`, timeZone).getTime() + Number(m[3]) * 1000);
-    if (!end || `${m[2]}:${m[3]}` !== "23:59:59") return at;
-    const next = new Date(Date.parse(`${m[1]}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
-    return new Date(dayStart(next, timeZone).getTime() - 1000);
+    if (end && `${m[2]}:${m[3]}` === "23:59:59") {
+      const next = new Date(Date.parse(`${m[1]}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
+      return new Date(dayStart(next, timeZone).getTime() - 1000);
+    }
+    return new Date(zonedInstant(`${m[1]}T${m[2]}`, timeZone).getTime() + Number(m[3]) * 1000);
   } catch (e) {
     if (!(e instanceof WallTimeError)) throw e;
     if (m[2]!.startsWith("00:")) return dayStart(m[1]!, timeZone);

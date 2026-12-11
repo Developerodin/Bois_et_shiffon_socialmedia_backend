@@ -110,11 +110,18 @@ describe("fetchGoogleCampaigns", () => {
     expect((await read("Australia/Sydney")).campaigns![0]).toMatchObject({ startAt: new Date("2026-11-30T13:00:00Z"), endAt: new Date("2026-12-09T12:59:59Z") });
   });
 
-  it("where clocks go back at midnight, the last day ends at the second 23:59:59", async () => {
+  it("the last day ends at its real last second where clocks go back at midnight or skip its last hour", async () => {
     one({ endDateTime: "2026-04-04 23:59:59" }); // Santiago: 24:00 becomes 23:00
     expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-05T03:59:59Z"));
     one({ endDateTime: "2026-10-29 23:59:59" });
     expect((await read("Africa/Cairo")).campaigns![0].endAt).toEqual(new Date("2026-10-29T21:59:59Z"));
+    // Greenland: 23:00 becomes 24:00, so that day ends at 22:59:59 (UTC-2, then -1).
+    for (const zone of ["America/Godthab", "America/Scoresbysund"]) {
+      for (const [day, end] of [["2026-03-28", "2026-03-29T00:59:59Z"], ["2027-03-27", "2027-03-28T00:59:59Z"]]) {
+        one({ endDateTime: `${day} 23:59:59` });
+        expect((await read(zone)).campaigns?.[0].endAt, `${zone} ${day}`).toEqual(new Date(end!));
+      }
+    }
     one({ endDateTime: "2026-04-04 18:30:00" }); // an end with a time of its own is that time
     expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-04T21:30:00Z"));
   });
