@@ -76,6 +76,7 @@ describe("Google Ads picker", () => {
     expect(a).toEqual(b);
     expect(fetch).toHaveBeenCalledTimes(4);
     expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 300, 86_400_000, 31, db, true);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-workspace-day:w1", 600, 86_400_000, 31, db, true);
     // …and then to the count every brand shares, within the picker's part of it (2,880 less the syncs' 1,500).
     expect(limits.hit).toHaveBeenCalledWith("google-ads:ops-day", 1380, 86_400_000, 31, db, true);
   });

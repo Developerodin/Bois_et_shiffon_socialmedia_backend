@@ -13,15 +13,17 @@ import { registerSync, type SyncOutcome } from "./sources";
  * them into AdDay (see there for windows, writes and stops). Daily and Sync now re-read the last 30 days; the backfill
  * is six 30-day windows. A complete daily or manual run then re-reads the account's campaigns (afterRun, 1 call).
  *
- * Ceiling (quota): every call here is charged before it is made to the brand's day and to the count all brands share
- * (server/integrations/google-ads-budget.ts: the limits, how many accounts fit, two processes, the day boundary). A
- * window refused there ends as "rate_limited" without a call to Google, like Google's own refusal. A refused campaign
+ * Ceiling (quota): every call here is charged before it is made to the brand's day, its workspace's and the count
+ * everyone shares (server/integrations/google-ads-budget.ts: the limits, how many accounts fit, two processes, the day
+ * boundary). A window refused there ends as "rate_limited" without a call to Google, like Google's own refusal. A refused campaign
  * read is not queued again: the next complete run at least READ_EVERY_MS later reads it (usually the next day's).
  * An account costs 4 a day (3 for the window, 1 for its campaigns) and 18 once for its backfill.
  * Worst case: a run that fails is tried again by its job, 3 runs in all, each charged again; and the client tries each
  * call up to 3 times, charged once. So a daily or Sync now window is at most 9 charged and 27 requests, a backfill
- * whose six windows each use all three runs 54 and 162. A window stopped by a rate limit is also tried again hourly, 3
- * times; the brand's cap bounds that and Sync now (3 presses an hour per person, none within 5 minutes of a good sync).
+ * whose six windows each use all three runs 54 and 162. A backfill window stopped by a rate
+ * limit is also tried again hourly, 3 times; a refused daily or Sync now run waits for the next one. The caps per brand
+ * and workspace bound all of that, Sync now included (3 presses an hour per person, none within 5 minutes of a good
+ * sync).
  * Ceiling (writes): the daily 30-day re-read rewrites every campaign day of those 30 days (delete then insert):
  * ~100 campaigns is ~3,000 AdDay rows a day per account, ~2.2M at 720 accounts. Upgrade: rewrite only days whose
  * figures changed, or re-read fewer days once the conversion window has closed for them.
@@ -46,7 +48,7 @@ const run = adSyncRunner({
   read: async (ctx, settings, window) => {
     const access = googleAccess(ctx.connection!);
     await access.current(); // a login that needs reconnecting throws here, before anything is charged
-    return (await chargeGoogleAds("sync", WINDOW_CALLS, ctx.source.brandId)).ok
+    return (await chargeGoogleAds("sync", WINDOW_CALLS, ctx.source)).ok
       ? fetchGoogleAdWindow(access, { customerId: ctx.source.externalId, loginCustomerId: settings.loginCustomerId ?? null }, window.from, window.to, ctx.signal)
       : { days: [], currency: null, timeZone: null, stoppedReason: "rate_limited" };
   },
@@ -63,7 +65,7 @@ async function afterRun(source: DataSource, outcome: SyncOutcome, syncedThrough:
   const { reportsIn, loginCustomerId } = adSettingsOf(source);
   if (googleAdsEnabled() && reportsIn && source.connectionId) {
     await refreshCampaigns(source, "GOOGLE", async () =>
-      (await chargeGoogleAds("sync", 1, source.brandId)).ok
+      (await chargeGoogleAds("sync", 1, source)).ok
         ? fetchGoogleCampaigns(
             googleAccess({ id: source.connectionId!, workspaceId: source.workspaceId, brandId: source.brandId }),
             { customerId: source.externalId, loginCustomerId: loginCustomerId ?? null },

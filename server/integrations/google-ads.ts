@@ -23,8 +23,8 @@ import { AD_PLATFORMS, type GoogleAdAccountDto, type GoogleAdAccountsDto } from 
  * - `?refresh=1` reads it again only once the cached list is REFRESH_AFTER_MS old;
  * - concurrent misses on one connection share one read (per API instance: two instances may each read once);
  * - requests are limited to PICKS_PER_MIN a minute per brand and person;
- * - Google calls are charged to the brand's day and to the count every brand shares (google-ads-budget.ts), which
- *   refuses the picker before it can use the syncs' share: a list read is charged its worst case (LIST_CALLS) before it
+ * - Google calls are charged to the brand's day, its workspace's and the count everyone shares
+ *   (google-ads-budget.ts), which refuses the picker before it can use the syncs' share: a list read is charged its worst case (LIST_CALLS) before it
  *   starts, a choose its one call.
  * Worst case per brand a day: BRAND_LIMITS.picker (300, owner answer 11: 9 list reads), if someone refreshes all day.
  * Choosing reads the cached list (the account and its manager come from it, never from the request), then one
@@ -42,9 +42,9 @@ const REFRESH_AFTER_MS = 60_000;
 const LIST_CALLS = 1 + MAX_SEEDS + MAX_SUB_MANAGERS;
 const limit = (scope: Scope) => adsPickerLimit(`google-ads:accounts:${scope.brandId}:${scope.userId}`, PICKS_PER_MIN, "Google");
 
-/** Charges `calls` Google calls to the brand's and the shared daily count; over either, a 429 until that day ends. */
+/** Charges `calls` Google calls to the daily counts (google-ads-budget.ts); over any, a 429 until that day ends. */
 async function dailyBudget(scope: Scope, calls: number) {
-  const charged = await chargeGoogleAds("picker", calls, scope.brandId);
+  const charged = await chargeGoogleAds("picker", calls, scope);
   if (!charged.ok) throw new AdsPickerError(charged.message, 429);
 }
 

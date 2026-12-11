@@ -165,8 +165,8 @@ const googleAds: Adapter = {
     });
     // A fresh token: nothing to renew (a second 401 is "failed").
     const token = async () => tok.credentials.accessToken;
-    // One Google Ads call, counted in the syncs' share and not in a brand's cap, so a reconnect still works when the
-    // picker's share or the brand's own is used up (owner, 2026-12-11; google-ads-budget.ts).
+    // One Google Ads call, counted in the syncs' share and not in a brand's or workspace's cap, so a reconnect still
+    // works when the picker's share or one of those is used up (owner, 2026-12-11; google-ads-budget.ts).
     const charged = await chargeGoogleAds("sync", 1, null);
     if (!charged.ok) throw new ProviderError(charged.message);
     let accounts: string[];
