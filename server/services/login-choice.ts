@@ -4,6 +4,7 @@ import { requireBrandAccess } from "@/server/auth/access";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { chooseMetaAdAccount, shownMetaAdAccount } from "@/server/integrations/meta-ads";
 import { MAX_AD_ACCOUNTS, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { enqueueJob } from "@/server/jobs/queue";
 import { claimConnectState, ConnectionError, disconnectIn, exchangeCode, keepRule, saveConnections } from "@/server/services/connections";
@@ -50,9 +51,30 @@ const waiting = (scope: Scope, state: string) => ({
 const finished = () => ({ codeVerifier: null, expiresAt: new Date() });
 
 /**
+ * Meta Ads: the account Analytics shows, set once the connections are saved (outside their transaction: Meta is asked
+ * about the account again). false: it couldn't be; the accounts stay connected, and Connections offers the choice again.
+ * The account it already shows through this connection is left alone, without asking Meta. Not handled: a crash between the two saves leaves the
+ * accounts connected and Analytics as it was; the same button in Connections settles it.
+ */
+async function showInAnalytics(scope: Scope, accountId: string) {
+  try {
+    const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "META_ADS", externalAccountId: accountId, status: { not: "REVOKED" } }, select: { id: true } });
+    const shown = await shownMetaAdAccount(scope);
+    if (shown?.externalId === accountId && shown.connectionId === conn.id) return true;
+    await chooseMetaAdAccount(scope, conn.id);
+    return true;
+  } catch (e) {
+    console.warn("[connections] Analytics' ad account not set", scope.brandId, e instanceof Error ? e.name : "error"); // by class only, as the login route does
+    return false;
+  }
+}
+
+/**
  * The callback for a CHOOSES provider: exchange the code once, then keep the login for the choice (`choose`) or, with
- * one account and no other connected, save it. A repeat of the callback (back button, a double redirect) answers as
- * the first one did, and waits for a first one still exchanging.
+ * one account and no other connected, save it. A Meta Ads one is then Analytics' account too, unless Analytics shows
+ * another one: `analytics` false, for Connections to ask. A repeat of the callback (back button, a double redirect)
+ * answers as the first one did, and waits for a first one still exchanging; it doesn't say `analytics` again, so a
+ * failed one isn't asked about then (Analytics itself still links to the choice).
  */
 export async function receiveLogin(input: { provider: OAuthProvider; state: string; code: string; userId: string }) {
   const { provider, userId } = input;
@@ -72,7 +94,10 @@ export async function receiveLogin(input: { provider: OAuthProvider; state: stri
       ...scope, provider, userId, accounts, ...keepRule(provider),
       after: async (tx) => void (await tx.oAuthStateTransaction.update({ where: { id: st.id }, data: finished() })),
     });
-    return { ...scope, connections };
+    if (provider !== "META_ADS") return { ...scope, connections };
+    const id = accounts[0].externalAccountId;
+    const shown = await shownMetaAdAccount(scope);
+    return { ...scope, connections, analytics: (!shown || shown.externalId === id) && (await showInAnalytics({ ...scope, userId }, id)) };
   }
 
   const expiresAt = new Date(Date.now() + CHOOSE_MS);
@@ -134,8 +159,13 @@ export async function listLogin(scope: Scope, state: string) {
   const listed = connected.filter((c) => seen.has(c.externalAccountId));
   // One only: the connected one in use now (google/business.ts reads the oldest working one).
   const inUse = listed.find((c) => c.status === "ACTIVE") ?? listed[0];
+  const shown = provider === "META_ADS" ? await shownMetaAdAccount(scope) : null;
+  const keep = shown && connected.find((c) => c.id === shown.connectionId && !seen.has(c.externalAccountId));
   return {
     max,
+    /** Meta Ads: the account Analytics shows now (null: none yet), and the same one as `keep` when this login can't see
+     * it and it is still connected: it can stay the one shown. */
+    ...(provider === "META_ADS" && { analytics: shown?.externalId ?? null, keep: keep ? { id: keep.externalAccountId, name: keep.displayName } : null }),
     /** Connected ones this login can't see: they stay connected. */
     others: connected.filter((c) => !seen.has(c.externalAccountId)).map((c) => c.displayName),
     accounts: accounts.map((a) => {
@@ -163,10 +193,13 @@ export async function listLogin(scope: Scope, state: string) {
  * `disconnect` is what the page said it would disconnect, with the connection as it was shown. One that changed since
  * (someone connected it again) refuses the whole save, to look again; one already disconnected is skipped. Connected
  * accounts this login can't see, or connected since the list was read, aren't in it and stay as they are.
+ * `analytics` (Meta Ads): which of the ticked accounts Analytics shows from now on. Not sent: it stays as it is (the
+ * page keeps the account it shows, or is an older one).
+ * The answer's `analytics` says whether that worked; the connections are saved either way.
  * Not handled: two people saving overlapping lists at the same moment may deadlock; Postgres ends one save, which then
  * answers as a failed one and can be pressed again.
  */
-export async function saveChoice(scope: Scope, state: string, choice: { accountIds: string[]; disconnect: { id: string; updatedAt: Date }[] }) {
+export async function saveChoice(scope: Scope, state: string, choice: { accountIds: string[]; disconnect: { id: string; updatedAt: Date }[]; analytics?: string }) {
   const { provider, max, sealed, accounts } = await open(scope, state);
   const ticked = new Set(choice.accountIds);
   const chosen = accounts.filter((a) => ticked.has(a.externalAccountId));
@@ -175,6 +208,7 @@ export async function saveChoice(scope: Scope, state: string, choice: { accountI
     throw new ChoiceRefused(422, "Some of these accounts aren't in this login's list. Check the list and save again.");
   }
   if (!chosen.length) throw new ChoiceRefused(422, "Choose at least one account.");
+  if (choice.analytics !== undefined && (provider !== "META_ADS" || !ticked.has(choice.analytics))) throw new ChoiceRefused(422, "Choose the account Analytics shows from the ticked ones.");
   if (chosen.length > max) throw new ChoiceRefused(422, `At most ${max} can be connected.`);
 
   let disconnected = 0;
@@ -201,7 +235,8 @@ export async function saveChoice(scope: Scope, state: string, choice: { accountI
       if (max === 1 && (await tx.integrationConnection.count({ where: { ...connected, externalAccountId: { in: [...listed].filter((id) => !ticked.has(id)) } } }))) throw changed();
     },
   });
-  return { connected: saved.length, kept: saved.kept.length, disconnected, cancelledPosts };
+  const analytics = choice.analytics === undefined ? {} : { analytics: await showInAnalytics(scope, choice.analytics) };
+  return { connected: saved.length, kept: saved.kept.length, disconnected, cancelledPosts, ...analytics };
 }
 
 /** Cancel: forget the login. Nothing connected changes; one already gone is fine. */

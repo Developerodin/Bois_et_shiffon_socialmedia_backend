@@ -31,6 +31,12 @@ async function connection(scope: Scope, id: string) {
   });
 }
 
+/** The brand's chosen website while a working Google login reads it; null: none, or to be chosen again through one that works. */
+export async function readSite(brandId: string) {
+  const choice = await getTransient<Choice>(choiceKey(brandId));
+  return choice && (await prisma.integrationConnection.count({ where: { id: choice.connectionId, brandId, status: "ACTIVE" } })) ? choice : null;
+}
+
 /** `read` with the connection's token, Google's refusals turned into our own words. */
 async function live<T>(scope: Scope, conn: IntegrationConnection, read: (token: string) => Promise<T>): Promise<T> {
   await adsPickerLimit(`site-analytics:${scope.brandId}:${scope.userId}`, READS_PER_MIN, SITE_ANALYTICS.label);
@@ -50,8 +56,8 @@ async function live<T>(scope: Scope, conn: IntegrationConnection, read: (token: 
 export async function listSiteProperties(scope: Scope, connectionId: string): Promise<SitePropertiesDto> {
   const conn = await connection(scope, connectionId);
   if (!conn) throw new AdsPickerError("Google connection not found", 404);
-  const [properties, choice] = [await live(scope, conn, listProperties), await getTransient<Choice>(choiceKey(scope.brandId))];
-  return { properties, chosen: choice?.connectionId === conn.id ? choice.propertyId : null };
+  const [properties, choice] = [await live(scope, conn, listProperties), await readSite(scope.brandId)];
+  return { properties, chosen: choice?.propertyId ?? null, chosenName: choice?.name ?? null };
 }
 
 /** The property must be in the login's live list; its name comes from Google, never from the request. */

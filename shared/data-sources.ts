@@ -178,7 +178,7 @@ export const SEARCH_CONSOLE_ZONE = "America/Los_Angeles";
 /** The longest from..to a search read accepts, in days. */
 export const SEARCH_RANGE_MAX_DAYS = 366;
 
-/** GET google/sites?connectionId: the Google account's verified sites, and the brand's chosen one. */
+/** GET google/sites?connectionId: the Google account's verified sites, and the brand's chosen one while a working login reads it (this or another). */
 export type SearchSiteDto = { siteUrl: string; permissionLevel: string };
 export type SearchSitesDto = { sites: SearchSiteDto[]; chosen: string | null };
 /** PUT data-sources/search-console */
@@ -529,9 +529,9 @@ export type SiteAnalytics = {
   readAt: string;
 };
 export type SiteAnalyticsDto = { property: { /** null without integrations.manage */ name: string | null } | null; report: SiteAnalytics | null };
-/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's, when chosen through this login. */
+/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's, with its name, while a working login reads it (this or another). */
 export type SitePropertyDto = { id: string; name: string; account: string };
-export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null };
+export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null; chosenName: string | null };
 /** PUT google/analytics */
 export type ChooseSitePropertyBody = { connectionId: string; propertyId: string };
 

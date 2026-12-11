@@ -251,6 +251,10 @@ export function backfillPlan(today: string, total: number, windowDays: number): 
 }
 const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
 
+/** Drops the source's queued backfill windows (a running one finishes; its source is then OFF or restarted). */
+export const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>
+  tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+
 /** Queues the next window of a source's backfill (the first, when nothing is held yet); null once it's done. */
 export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null }, plan: BackfillPlan, opts: { key?: string; runAt?: Date } = {}) {
   const next = nextBackfillWindow(dayOf(source.syncedThrough), plan.start, plan.end, plan.days);

@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   integrationConnection: { findFirst: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
   dataSource: { upsert: vi.fn(async () => ({ id: "ds1" })), updateMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async (): Promise<unknown[]> => []), findFirst: vi.fn(async (): Promise<unknown> => null) },
   job: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+  auditEvent: { create: vi.fn(async () => ({})) },
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db)),
 }));
 const backfill = vi.hoisted(() => vi.fn(async () => ({})));
@@ -16,6 +17,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));
 const receive = vi.hoisted(() => vi.fn());
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: "u1" } }) }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 vi.mock("@/server/services/login-choice", () => ({ CHOOSES: { META_ADS: 50 }, receiveLogin: receive }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
 

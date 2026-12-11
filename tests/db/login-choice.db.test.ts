@@ -1,14 +1,17 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const session = vi.hoisted(() => ({ userId: "" }));
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: async () => {} }));
 vi.mock("@/auth", () => ({ auth: async () => (session.userId ? { user: { id: session.userId } } : null) }));
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { POST as complete } from "@/app/api/v1/integrations/[provider]/complete/route";
+import { GET as connections } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route";
 import { DELETE, GET, POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/login/route";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { putTransient } from "@/server/db/transient";
 import type { OAuthProvider } from "@/server/integrations/providers";
 import { createConnectState, saveConnections } from "@/server/services/connections";
 import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/login-choice";
@@ -65,8 +68,8 @@ const url = (state: string) => `http://x/login?state=${state}`;
 const list = async (state: string, brandId?: string) => read(await GET(new Request(url(state)), params(brandId)));
 const cancel = async (state: string, brandId?: string) => read(await DELETE(new Request(url(state), { method: "DELETE" }), params(brandId)));
 type Off = { id: string; updatedAt: string };
-const save = async (state: string, accountIds: string[], disconnect: Off[] = [], brandId?: string) =>
-  read(await POST(new Request("http://x/login", { method: "POST", body: JSON.stringify({ state, accountIds, disconnect }) }), params(brandId)));
+const save = async (state: string, accountIds: string[], disconnect: Off[] = [], brandId?: string, analytics?: string) =>
+  read(await POST(new Request("http://x/login", { method: "POST", body: JSON.stringify({ state, accountIds, disconnect, analytics }) }), params(brandId)));
 /** A login that has come back from Meta and waits for its choice. */
 const pending = async (accounts: Account[], over: { userId?: string } = {}) => {
   meta(accounts);
@@ -131,6 +134,8 @@ describe("after the login", () => {
       expect(status).toBe(200);
       expect(body).toEqual({
         max: 50,
+        analytics: null,
+        keep: null,
         others: [],
         accounts: [
           { id: "act_1", name: "Shop", detail: "EUR", group: null, note: null, selected: false, connection: null },
@@ -295,6 +300,116 @@ describe("saving the choice", () => {
     logged.mockRestore();
     expect((await save(s, ["act_1"], unticked(body, ["act_2"]))).status).toBe(200);
     expect(await state()).toEqual({ act_1: TOKEN, act_2: null });
+  });
+});
+
+describe("which account Analytics shows", () => {
+  const sources = async () => (await prisma.dataSource.findMany({ where: { brandId: w.brandId, kind: "META_ADS" }, orderBy: { externalId: "asc" } })).map((s) => [s.externalId, s.status]);
+
+  it("is the one marked among the ticked, and the list says it next time; another one later switches it", async () => {
+    const all = [account("act_1"), account("act_2"), account("act_3")];
+    const s = await pending(all);
+    expect((await save(s, ["act_1", "act_2"], [], undefined, "act_2")).body).toEqual({ connected: 2, kept: 0, disconnected: 0, cancelledPosts: 0, analytics: true });
+    expect(await sources()).toEqual([["act_2", "ACTIVE"]]);
+    const again = await pending(all);
+    expect((await list(again)).body.analytics).toBe("act_2");
+    await save(again, ["act_1", "act_2"], [], undefined, "act_1");
+    expect(await sources()).toEqual([["act_1", "ACTIVE"], ["act_2", "OFF"]]);
+  });
+
+  it("the same one again keeps its history and queues nothing more", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_1");
+    await prisma.dataSource.updateMany({ data: { syncedThrough: new Date("2026-12-01") } });
+    const jobs = await prisma.job.count({ where: { type: "data.sync" } });
+    expect(jobs).toBe(1);
+    expect((await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_1")).body.analytics).toBe(true);
+    expect((await prisma.dataSource.findFirstOrThrow()).syncedThrough).toEqual(new Date("2026-12-01"));
+    expect(await prisma.job.count({ where: { type: "data.sync" } })).toBe(jobs);
+  });
+
+  it("not sent (an older page): nothing is set; one that isn't ticked is refused and nothing is saved", async () => {
+    const s = await pending([account("act_1"), account("act_2")]);
+    expect((await save(s, ["act_1"], [], undefined, "act_2")).status).toBe(422);
+    expect(await state()).toEqual({});
+    expect((await save(s, ["act_1"])).body).toEqual({ connected: 1, kept: 0, disconnected: 0, cancelledPosts: 0 });
+    expect(await sources()).toEqual([]);
+  });
+
+  it("Meta doesn't answer after the save: the accounts stay connected and the answer says Analytics isn't set", async () => {
+    const s = await pending([account("act_1"), account("act_2")]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    expect(await save(s, ["act_1", "act_2"], [], undefined, "act_1")).toMatchObject({ status: 200, body: { connected: 2, analytics: false } });
+    expect(await state()).toEqual({ act_1: TOKEN, act_2: TOKEN });
+    expect(await sources()).toEqual([]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(TOKEN);
+    warn.mockRestore();
+  });
+
+  it("a login with one account and no other connected sets it at once; if that fails, Connections asks which one", async () => {
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("pick")).toBeNull();
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    await prisma.dataSource.deleteMany({});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = meta([account("act_1")]);
+    const real = f.getMockImplementation()!;
+    let reads = 0;
+    f.mockImplementation(async (url: string) => (url.includes("/me/adaccounts") && ++reads > 1 ? new Response("{}", { status: 500 }) : real(url)));
+    const q = await arrive(await start());
+    expect([q.get("connected"), q.get("pick")]).toEqual(["Meta Ads", "META_ADS"]);
+    warn.mockRestore();
+  });
+
+  it("an account this login can't see is offered to keep while it is connected, not once it is disconnected; not sent, it stays", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1"], [], undefined, "act_1");
+    const other = [account("act_5"), account("act_6")];
+    const s = await pending(other);
+    expect((await list(s)).body).toMatchObject({ analytics: "act_1", keep: { id: "act_1", name: "Ads act_1" } });
+    await prisma.dataSource.updateMany({ data: { syncedThrough: new Date("2026-12-01") } });
+    expect((await save(s, ["act_5"])).body).toEqual({ connected: 1, kept: 0, disconnected: 0, cancelledPosts: 0 });
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    expect((await prisma.dataSource.findFirstOrThrow()).syncedThrough).toEqual(new Date("2026-12-01"));
+    await prisma.integrationConnection.updateMany({ where: { externalAccountId: "act_1" }, data: { status: "ERROR" } }); // expired: still connected
+    expect((await list(await pending(other))).body.keep).toMatchObject({ id: "act_1" });
+    await prisma.integrationConnection.updateMany({ where: { externalAccountId: "act_1" }, data: { status: "REVOKED" } });
+    expect((await list(await pending(other))).body).toMatchObject({ analytics: "act_1", keep: null });
+    // In the login's own list there is nothing to keep apart.
+    expect((await list(await pending([account("act_1"), account("act_5")]))).body).toMatchObject({ analytics: "act_1", keep: null });
+  });
+
+  it("a login with one account never replaces another one Analytics shows: Connections asks", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1"], [], undefined, "act_1");
+    await prisma.integrationConnection.updateMany({ data: { status: "REVOKED", encryptedCredentials: null } });
+    meta([account("act_9")]);
+    expect((await arrive(await start())).get("pick")).toBe("META_ADS");
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    // The same account connected again: nothing to ask.
+    await prisma.integrationConnection.updateMany({ data: { status: "REVOKED", encryptedCredentials: null } });
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("pick")).toBeNull();
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+  });
+
+  it("who chose or switched it is recorded once, with the account before; the one already shown isn't asked about or recorded again", async () => {
+    const all = [account("act_1"), account("act_2")];
+    const records = async () => (await prisma.auditEvent.findMany({ where: { action: "analytics.ad_account.chosen" }, orderBy: { createdAt: "asc" } })).map((a) => [a.actorUserId, a.entityType, a.metadata]);
+    const one = { kind: "META_ADS", accountId: "act_1", name: "Ads act_1", previous: null };
+    await save(await pending(all), ["act_1", "act_2"], [], undefined, "act_1");
+    expect(await records()).toEqual([[w.owner.id, "IntegrationConnection", one]]);
+    const same = await pending(all);
+    const f = meta([]);
+    expect((await save(same, ["act_1", "act_2"], [], undefined, "act_1")).body.analytics).toBe(true);
+    expect(f).not.toHaveBeenCalled();
+    expect(await records()).toHaveLength(1);
+    await save(await pending(all), ["act_1", "act_2"], [], undefined, "act_2");
+    expect((await records())[1][2]).toEqual({ kind: "META_ADS", accountId: "act_2", name: "Ads act_2", previous: { accountId: "act_1", name: "Ads act_1" } });
+  });
+
+  it("the Connections list marks the account", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_2");
+    const { body } = await read(await connections(new Request("http://x/connections"), params()));
+    expect(body.connections.map((c: { accountId: string; inAnalytics?: true }) => [c.accountId, c.inAnalytics])).toEqual(expect.arrayContaining([["act_1", undefined], ["act_2", true]]));
   });
 });
 
@@ -474,6 +589,7 @@ describe("the other providers", () => {
     const s = await waits("META");
     const { body } = await list(s);
     expect(body.max).toBe(50);
+    expect([Object.hasOwn(body, "analytics"), Object.hasOwn(body, "keep")]).toEqual([false, false]);
     expect(body.accounts.map((a: { id: string; selected: boolean; connection: { scheduled: number } | null }) => [a.id, a.selected, a.connection?.scheduled])).toEqual([["p1", true, 0], ["p2", true, 1], ["p3", false, undefined]]);
     expect((await save(s, ["p1", "p3"], unticked(body, ["p2"]))).body).toEqual({ connected: 2, kept: 0, disconnected: 1, cancelledPosts: 1 });
     expect([(await credentials("p1")).accessToken, (await credentials("p3")).accessToken]).toEqual(["PAGETOKEN1", "PAGETOKEN3"]);
@@ -544,7 +660,7 @@ describe("the other providers", () => {
 });
 
 describe("Google Ads and Search Console: what is still to pick", () => {
-  it.each([["GOOGLE_ADS", "google_ads", "GOOGLE_ADS", "Google Ads"], ["GOOGLE", "google", "SEARCH_CONSOLE", "ads@shop.test"]] as const)("%s says so only while the brand has none", async (provider, slug, kind, connected) => {
+  it.each([["GOOGLE_ADS", "google_ads", "GOOGLE_ADS", "Google Ads"], ["GOOGLE", "google", "SEARCH_CONSOLE", "Google Analytics & Search Console"]] as const)("%s says so only while the brand has none", async (provider, slug, kind, connected) => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url.includes("oauth2.googleapis.com")) return json({ access_token: TOKEN, refresh_token: "REFRESHTOKEN", expires_in: 3600, scope: "https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/webmasters.readonly" });
@@ -554,12 +670,21 @@ describe("Google Ads and Search Console: what is still to pick", () => {
     }));
     const q = await arrive(await start({ provider }), slug);
     expect([q.get("connected"), q.get("pick"), q.get("connectLogin")]).toEqual([connected, provider, null]);
+    expect(answers.join()).not.toContain("ads@shop.test"); // the login's email stays out of the URL
     const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { provider } });
     const source = await prisma.dataSource.create({ data: { workspaceId: w.ws, brandId: w.brandId, kind, connectionId: conn.id, externalId: "x", label: "X", settings: {} } });
+    // Google also has a website to choose: one of the two missing still asks.
+    if (provider === "GOOGLE") {
+      expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+      await putTransient(`site-analytics:property:${w.brandId}`, { connectionId: conn.id, propertyId: "properties/1", name: "Site" }, DAY);
+    }
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBeNull();
     // Its login is disconnected: nothing reads it any more.
     const gone = await prisma.integrationConnection.create({ data: { workspaceId: w.ws, brandId: w.brandId, provider, externalAccountId: "old", displayName: "old@shop.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: w.owner.id } });
     await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: gone.id } });
+    expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+    // Or it expired: to be chosen again through this one.
+    await prisma.integrationConnection.update({ where: { id: gone.id }, data: { status: "ERROR" } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
     await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: conn.id, status: "OFF" } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);

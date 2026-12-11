@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
   approvalDecision: { findFirst: vi.fn() },
   publicationAttempt: { findMany: vi.fn(async () => []) },
   job: { findMany: vi.fn(async () => []) },
+  dataSource: { findFirst: vi.fn(async () => ({ connectionId: "ads" })) },
   $transaction: vi.fn(async () => ({ id: "d1" })),
 }));
 const m = vi.hoisted(() => ({
@@ -194,7 +195,7 @@ describe("connections list", () => {
     expect((await (await list()).json()).connections).toEqual([{ id: "ig" }]);
     vi.mocked(listConnections).mockResolvedValue(rows as never);
     callerInScope([], { isSystem: false, slug: "custom", permissions: ["brand.read", "integrations.manage"] });
-    expect((await (await list()).json()).connections).toEqual([{ id: "ig" }, { id: "ads" }, { id: "shop" }]);
+    expect((await (await list()).json()).connections).toEqual([{ id: "ig" }, { id: "ads", inAnalytics: true }, { id: "shop" }]);
   });
 });
 

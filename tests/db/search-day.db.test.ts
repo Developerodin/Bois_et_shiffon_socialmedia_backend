@@ -245,6 +245,34 @@ describe("site picker", () => {
     const res = await sites(conn.id);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ sites: [{ siteUrl: SITE, permissionLevel: "siteOwner" }], chosen: null });
+    await prisma.dataSource.create({ data: { workspaceId: ws, brandId: "sc-a", kind: "SEARCH_CONSOLE", externalId: SITE, connectionId: conn.id, label: SITE, settings: {} } });
+    expect((await (await sites(conn.id)).json()).chosen).toBe(SITE);
+    // Chosen through a login that was disconnected since: to be chosen again through this one.
+    const gone = await prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: "sc-a", provider: "GOOGLE", externalAccountId: "gone", displayName: "gone@x.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: conn.connectedByUserId } });
+    await prisma.dataSource.updateMany({ data: { connectionId: gone.id } });
+    expect((await (await sites(conn.id)).json()).chosen).toBeNull();
+    // Or through one that expired.
+    await prisma.integrationConnection.update({ where: { id: gone.id }, data: { status: "ERROR" } });
+    expect((await (await sites(conn.id)).json()).chosen).toBeNull();
+  });
+
+  it("the same site through the same login changes nothing; through another it restarts and drops the old windows; each change is recorded", async () => {
+    const conn = await connection("sc-a");
+    const windows = () => prisma.job.count({ where: { type: DATA_SYNC_JOB, status: "PENDING" } });
+    const records = async () => (await prisma.auditEvent.findMany({ where: { brandId: "sc-a", action: "analytics.search_site.chosen" }, orderBy: { createdAt: "asc" } })).map((a) => [a.entityId, a.metadata]);
+    await prisma.auditEvent.deleteMany({});
+    await put({ connectionId: conn.id, siteUrl: SITE });
+    await prisma.dataSource.updateMany({ data: { syncedThrough: new Date("2026-11-20") } });
+    const before = await prisma.dataSource.findFirstOrThrow();
+    expect((await put({ connectionId: conn.id, siteUrl: SITE })).status).toBe(200);
+    expect(await prisma.dataSource.findFirstOrThrow()).toEqual(before);
+    expect(await windows()).toBe(1);
+    expect(await records()).toEqual([[conn.id, { siteUrl: SITE, previous: null }]]);
+    const second = await prisma.integrationConnection.create({ data: { ...conn, id: undefined, externalAccountId: "second" } as never });
+    expect((await put({ connectionId: second.id, siteUrl: SITE })).status).toBe(200);
+    expect(await prisma.dataSource.findFirstOrThrow()).toMatchObject({ id: before.id, connectionId: second.id, syncedThrough: null });
+    expect(await windows()).toBe(1); // the new chain's, not the old one's too
+    expect((await records())[1]).toEqual([second.id, { siteUrl: SITE, previous: SITE }]);
   });
 
   it("another brand's connection, or this brand's non-Google one, is 404 on GET and PUT", async () => {
