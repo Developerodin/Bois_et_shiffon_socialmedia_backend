@@ -110,6 +110,22 @@ describe("fetchGoogleCampaigns", () => {
     expect((await read("Australia/Sydney")).campaigns![0]).toMatchObject({ startAt: new Date("2026-11-30T13:00:00Z"), endAt: new Date("2026-12-09T12:59:59Z") });
   });
 
+  it("where clocks go back at midnight, the last day ends at the second 23:59:59", async () => {
+    one({ endDateTime: "2026-04-04 23:59:59" }); // Santiago: 24:00 becomes 23:00
+    expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-05T03:59:59Z"));
+    one({ endDateTime: "2026-10-29 23:59:59" });
+    expect((await read("Africa/Cairo")).campaigns![0].endAt).toEqual(new Date("2026-10-29T21:59:59Z"));
+    one({ endDateTime: "2026-04-04 18:30:00" }); // an end with a time of its own is that time
+    expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-04T21:30:00Z"));
+  });
+
+  it("past its deadline the read stops as failed", async () => {
+    seq([200, campaigns]);
+    vi.mocked(fetch).mockRejectedValue(new Error("aborted"));
+    expect(await fetchGoogleCampaigns(access(), TARGET, "Europe/Paris", AbortSignal.abort())).toEqual({ campaigns: null, stoppedReason: "failed" });
+    expect(fetch).toHaveBeenCalledTimes(1); // no retries
+  });
+
   it("a midnight start the zone skips is the day's first real instant; another missing time or an unreadable one fails the read", async () => {
     one({ startDateTime: "2026-09-06 00:00:00" }); // Santiago: clocks go from 00:00 to 01:00
     expect((await read("America/Santiago")).campaigns![0].startAt).toEqual(new Date("2026-09-06T04:00:00Z"));

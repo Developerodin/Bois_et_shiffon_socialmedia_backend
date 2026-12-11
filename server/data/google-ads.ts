@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
-import { dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
+import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 
@@ -306,6 +306,8 @@ export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, 
   }
 }
 
+// Before GOOGLE_ADS_ENABLED goes on, check on a live account that this returns no drafts (campaign.experiment_type
+// DRAFT: a copy that never serves); Google's docs don't say. If it does, add `AND campaign.experiment_type != 'DRAFT'`.
 const CAMPAIGNS_QUERY =
   "SELECT campaign.id, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.start_date_time, campaign.end_date_time, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period, campaign_budget.explicitly_shared FROM campaign WHERE campaign.status != 'REMOVED'";
 
@@ -333,14 +335,18 @@ function campaignStatus(v: unknown): CampaignRead["status"] {
  * Google's campaign time ("yyyy-MM-dd HH:mm:ss", wall time in the account's zone) → the instant; absent → null;
  * unreadable → "failed". A campaign that runs whole days ends at 23:59:59, so its end is stored as the end of that
  * day in the account's zone, and "ended" (ads-read.ts, endAt <= now) turns when the account's day does, not UTC's.
+ * Where clocks go back at midnight, 23:59:59 comes twice that night: the `end` is the second one, the day's real end.
  * A midnight the zone skips (clocks go forward at 00:00) is that day's first real instant.
  */
-function campaignTime(v: unknown, timeZone: string): Date | null {
+function campaignTime(v: unknown, timeZone: string, end = false): Date | null {
   if (v === undefined || v === null || v === "") return null;
   const m = typeof v === "string" ? /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):(\d{2})$/.exec(v) : null;
   if (!m) return fail("failed", 200, "bad_time");
   try {
-    return new Date(zonedInstant(`${m[1]}T${m[2]}`, timeZone).getTime() + Number(m[3]) * 1000);
+    const at = new Date(zonedInstant(`${m[1]}T${m[2]}`, timeZone).getTime() + Number(m[3]) * 1000);
+    if (!end || `${m[2]}:${m[3]}` !== "23:59:59") return at;
+    const next = new Date(Date.parse(`${m[1]}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
+    return new Date(dayStart(next, timeZone).getTime() - 1000);
   } catch (e) {
     if (!(e instanceof WallTimeError)) throw e;
     if (m[2]!.startsWith("00:")) return dayStart(m[1]!, timeZone);
@@ -380,7 +386,7 @@ export async function fetchGoogleCampaigns(access: GoogleAccess, target: Target,
           budgetPeriod: budget ? period : null,
           budgetShared: budget !== null && b?.explicitlyShared === true,
           startAt: campaignTime(c?.startDateTime, timeZone),
-          endAt: campaignTime(c?.endDateTime, timeZone),
+          endAt: campaignTime(c?.endDateTime, timeZone, true),
         };
       }),
     };
