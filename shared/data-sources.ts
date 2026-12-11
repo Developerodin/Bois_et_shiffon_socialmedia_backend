@@ -494,3 +494,36 @@ export type ChannelAnalyticsDto = {
   /** ISO instant the numbers were read */
   readAt: string;
 };
+
+/**
+ * GET google/analytics?from&to (analytics.read): the website's numbers from the brand's chosen Google Analytics
+ * property, read live. Days are the property's (`timeZone`). `property` null: none chosen yet. Purchases and revenue
+ * are null for people without crm.read; revenue is a decimal number in `currency`.
+ */
+export type SiteFigures = { users: number; newUsers: number; sessions: number; engagementRate: number | null; purchases: number | null; revenue: number | null };
+export type SiteRow = { name: string; sessions: number; purchases: number | null; revenue: number | null };
+export type SiteDay = { day: string; sessions: number; purchases: number | null; revenue: number | null };
+export type SiteStep = "view_item" | "add_to_cart" | "begin_checkout" | "purchase";
+export type SiteAnalytics = {
+  currency: string;
+  timeZone: string;
+  range: DateRange;
+  previousRange: DateRange;
+  totals: SiteFigures;
+  previous: SiteFigures;
+  days: SiteDay[];
+  /** Most sessions first: Google's channel groups ("Organic Search", "Unassigned"), landing pages (paths), countries, devices. */
+  channels: SiteRow[];
+  pages: SiteRow[];
+  countries: SiteRow[];
+  devices: SiteRow[];
+  /** People (not events) who did each shop step; a step can be skipped (buy now goes past the cart), so one may exceed the one before. */
+  steps: { step: SiteStep; users: number }[] | null;
+  readAt: string;
+};
+export type SiteAnalyticsDto = { property: { id: string; name: string } | null; report: SiteAnalytics | null };
+/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's. */
+export type SitePropertyDto = { id: string; name: string; account: string };
+export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null };
+/** PUT google/analytics */
+export type ChooseSitePropertyBody = { connectionId: string; propertyId: string };

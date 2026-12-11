@@ -1,0 +1,101 @@
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ perms: new Set<string>(), brandId: "sa-a", userId: "u1", ws: "" }));
+vi.mock("@/server/api/brand-route", async () => {
+  const { AccessDeniedError } = await import("@/server/auth/errors");
+  return {
+    authorizeBrandRoute: vi.fn(async (_r: Request, _p: unknown, key: string) => {
+      if (!auth.perms.has(key)) throw new AccessDeniedError(`Missing permission ${key}`);
+      return { userId: auth.userId, workspaceId: auth.ws, brandId: auth.brandId, perms: auth.perms, clientReviewer: false };
+    }),
+  };
+});
+
+import type { IntegrationConnection } from "@prisma/client";
+import { encryptCredentials } from "@/server/crypto/credentials";
+import { ANALYTICS_SCOPE } from "@/server/data/google-analytics";
+import { prisma } from "@/server/db/prisma";
+import { GET, PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/route";
+import { GET as properties } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/properties/route";
+
+/** Choosing a Google Analytics property and reading its report through the routes, Google a stub. */
+const params = Promise.resolve({ workspaceId: "w", brandId: "b" });
+let conn: IntegrationConnection;
+let other: IntegrationConnection;
+let reports: number;
+const read = (range = "from=2026-12-01&to=2026-12-02") => GET(new Request(`http://x/google/analytics?${range}`), { params });
+const put = (connectionId: string, propertyId: string) => PUT(new Request("http://x/google/analytics", { method: "PUT", body: JSON.stringify({ connectionId, propertyId }) }), { params });
+
+beforeAll(async () => {
+  auth.ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-site-analytics" } })).id;
+  const add = async (id: string) => {
+    await prisma.brand.create({ data: { id, workspaceId: auth.ws, slug: id, displayName: id } });
+    return prisma.integrationConnection.create({ data: {
+      workspaceId: auth.ws, brandId: id, provider: "GOOGLE", externalAccountId: `sub-${id}`, displayName: "x@shop.test", scopes: [ANALYTICS_SCOPE], connectedByUserId: "u1",
+      encryptedCredentials: encryptCredentials({ accessToken: "ya29.test", refreshToken: "rt" }), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 365 * 86_400_000),
+    } });
+  };
+  conn = await add("sa-a");
+  other = await add("sa-b");
+});
+beforeEach(async () => {
+  Object.assign(auth, { perms: new Set(["analytics.read", "crm.read", "integrations.manage"]), brandId: "sa-a" });
+  await prisma.transientEntry.deleteMany();
+  await prisma.rateLimitBucket.deleteMany();
+  await prisma.integrationConnection.updateMany({ data: { status: "ACTIVE" } });
+  reports = 0;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.includes("accountSummaries")) return Response.json({ accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }] });
+    reports++;
+    const metricValues = [10, 8, 12, 0.5, 2, 99.5].map((v) => ({ value: String(v) }));
+    return Response.json({ reports: Array.from({ length: 4 }, () => ({ rows: [{ dimensionValues: [{ value: "x" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it("nothing is read until a property is chosen; then the report comes once and is kept", async () => {
+  expect(await (await read()).json()).toEqual({ property: null, report: null });
+  expect(reports).toBe(0);
+  const list = await (await properties(new Request(`http://x/p?connectionId=${conn.id}`), { params })).json();
+  expect(list).toEqual({ properties: [{ id: "properties/1", name: "Site", account: "Shop" }], chosen: null });
+  expect((await put(conn.id, "properties/1")).status).toBe(200);
+  const body = await (await read()).json();
+  expect(body).toMatchObject({ property: { id: "properties/1", name: "Site" }, report: { totals: { sessions: 12, revenue: 99.5 } } });
+  await read();
+  expect(reports).toBe(2); // the two batches of one read
+  expect(JSON.stringify(body)).not.toContain("ya29");
+});
+
+it("sales figures go only to people with crm.read, also from the kept report", async () => {
+  await put(conn.id, "properties/1");
+  await read();
+  auth.perms.delete("crm.read");
+  const { report } = await (await read()).json();
+  expect(report).toMatchObject({ totals: { sessions: 12, purchases: null, revenue: null }, steps: null });
+  expect(JSON.stringify(report)).not.toContain("99.5");
+});
+
+it("a property outside the login, another brand's login and a missing permission are refused", async () => {
+  expect((await put(conn.id, "properties/2")).status).toBe(400);
+  expect((await put(conn.id, "properties/1/../2")).status).toBe(422);
+  expect((await put(other.id, "properties/1")).status).toBe(404);
+  auth.perms.delete("integrations.manage");
+  expect((await put(conn.id, "properties/1")).status).toBe(403);
+  auth.perms.clear();
+  expect((await read()).status).toBe(403);
+});
+
+it("another brand doesn't see the choice, and a disconnected login asks to reconnect", async () => {
+  await put(conn.id, "properties/1");
+  auth.brandId = "sa-b";
+  expect((await (await read()).json()).property).toBeNull();
+  auth.brandId = "sa-a";
+  await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "REVOKED" } });
+  const gone = await read();
+  expect(gone.status).toBe(409);
+  expect((await gone.json()).detail).toContain("Reconnect");
+});
+
+it("a bad range is 422", async () => {
+  expect((await read("from=2026-12-03&to=2026-12-01")).status).toBe(422);
+});

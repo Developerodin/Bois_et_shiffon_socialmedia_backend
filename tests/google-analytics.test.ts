@@ -1,0 +1,88 @@
+// Shapes recorded 2026-12-11, Analytics Data API v1beta / Admin API v1beta (numbers changed)
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { listProperties, readSiteAnalytics } from "@/server/data/google-analytics";
+import { withoutSales } from "@/server/services/site-analytics";
+
+const TOKEN = "ya29-secret";
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const row = (dims: string[], ...m: (string | number)[]) => ({ dimensionValues: dims.map((value) => ({ value })), metricValues: m.map((v) => ({ value: String(v) })) });
+const metadata = { currencyCode: "EUR", timeZone: "Europe/Paris" };
+const first = { reports: [
+  { rows: [row([], 900, 700, 1200, 0.64486, 4, "199.99999999999997")], metadata },
+  { metadata },
+  { rows: [row(["20261202"], 700, 3, "150.5"), row(["20261201"], 500, 1, "49.5")], metadata },
+  { rows: [row(["Unassigned"], 800, 1, 50), row(["Organic Search"], 400, 3, 150)], metadata },
+] };
+const second = { reports: [
+  { rows: [row(["/"], 600, 2, 100), row([""], 20, 0, 0)], metadata },
+  { rows: [row(["France"], 1100, 4, 200)], metadata },
+  { rows: [row(["mobile"], 1000, 2, 90)], metadata },
+  { rows: [row(["add_to_cart"], 40), row(["begin_checkout"], 45), row(["view_item"], 500)], metadata },
+] };
+const range = { from: "2026-12-01", to: "2026-12-03" };
+const stub = (...answers: Response[]) => {
+  const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => answers.shift()!);
+  vi.stubGlobal("fetch", f);
+  return f;
+};
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("readSiteAnalytics", () => {
+  it("maps two batches: a period without data is 0, days without a row are 0, a step nobody did is 0", async () => {
+    const f = stub(json(200, first), json(200, second));
+    const r = await readSiteAnalytics(TOKEN, "properties/1", range, new Date("2026-12-04T08:00:00Z"));
+    expect(r).toMatchObject({ currency: "EUR", timeZone: "Europe/Paris", previousRange: { from: "2026-11-28", to: "2026-11-30" } });
+    expect(r.totals).toEqual({ users: 900, newUsers: 700, sessions: 1200, engagementRate: 0.64486, purchases: 4, revenue: 200 });
+    expect(r.previous).toEqual({ users: 0, newUsers: 0, sessions: 0, engagementRate: null, purchases: 0, revenue: 0 });
+    expect(r.days).toEqual([
+      { day: "2026-12-01", sessions: 500, purchases: 1, revenue: 49.5 },
+      { day: "2026-12-02", sessions: 700, purchases: 3, revenue: 150.5 },
+      { day: "2026-12-03", sessions: 0, purchases: 0, revenue: 0 },
+    ]);
+    expect(r.channels.map((c) => c.name)).toEqual(["Unassigned", "Organic Search"]);
+    expect(r.pages[1].name).toBe("(not set)");
+    expect(r.steps).toEqual([{ step: "view_item", users: 500 }, { step: "add_to_cart", users: 40 }, { step: "begin_checkout", users: 45 }, { step: "purchase", users: 0 }]);
+    expect(f).toHaveBeenCalledTimes(2);
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("https://analyticsdata.googleapis.com/v1beta/properties/1:batchRunReports");
+    expect((init!.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+    for (const c of f.mock.calls) expect(JSON.parse(String(c[1]!.body)).requests.length).toBeLessThanOrEqual(5);
+  });
+
+  it.each([[401, "reconnect"], [403, "permission"], [429, "rate_limited"], [500, "failed"]])("%i is %s, without Google's text", async (status, reason) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    stub(json(status, { error: { message: `secret detail ${TOKEN}` } }), json(status, { error: { message: "secret detail" } }));
+    await expect(readSiteAnalytics(TOKEN, "properties/1", range)).rejects.toMatchObject({ reason, message: `Google Analytics ${reason}` });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret");
+  });
+
+  it("a short batch is an error, never a half report", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stub(json(200, { reports: first.reports.slice(0, 2) }), json(200, second));
+    await expect(readSiteAnalytics(TOKEN, "properties/1", range)).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("refuses anything but a property id before calling Google", async () => {
+    const f = stub();
+    await expect(readSiteAnalytics(TOKEN, "properties/1/../2", range)).rejects.toThrow("not a Google Analytics property id");
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("without the sales permission no purchase or revenue is left anywhere", async () => {
+    stub(json(200, first), json(200, second));
+    const r = withoutSales(await readSiteAnalytics(TOKEN, "properties/1", range));
+    expect(r.steps).toBeNull();
+    const all = [r.totals, r.previous, ...r.days, ...r.channels, ...r.pages, ...r.countries, ...r.devices];
+    expect(all.every((x) => x.purchases === null && x.revenue === null)).toBe(true);
+    expect(r.totals.sessions).toBe(1200);
+  });
+});
+
+it("listProperties follows the page token and names the account", async () => {
+  const f = stub(
+    json(200, { accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }, { displayName: "Empty" }], nextPageToken: "p2" }),
+    json(200, { accountSummaries: [{ displayName: "Other", propertySummaries: [{ property: "properties/2" }] }] }),
+  );
+  expect(await listProperties(TOKEN)).toEqual([{ id: "properties/1", name: "Site", account: "Shop" }, { id: "properties/2", name: "properties/2", account: "Other" }]);
+  expect(f.mock.calls[1][0]).toContain("pageToken=p2");
+});
