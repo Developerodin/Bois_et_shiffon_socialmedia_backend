@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { GRAPH } from "@/server/integrations/providers";
+import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
 import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
 
 export type { AdDayResult, AdWindow, CampaignDay, StopReason } from "./ad-window";
@@ -23,7 +23,7 @@ export type { AdDayResult, AdWindow, CampaignDay, StopReason } from "./ad-window
  * - 190 / 102 / HTTP 401 → "reconnect" (token expired or revoked; expected once the 60-day token runs out).
  * - 4, 17, 32, 613, 80000–80014, HTTP 429, or `x-business-use-case-usage` / `x-ad-account-usage` above
  *   USAGE_STOP_PCT → "rate_limited" (partial window; the next run picks up the rest).
- * - 10, 200–299, HTTP 403 → "permission". `account_status` ≠ 1 → "permission" too (shown as DISABLED_MESSAGE).
+ * - 10, 200–299, HTTP 403 → "permission". An `account_status` readableAdAccount refuses → "permission" too (shown as DISABLED_MESSAGE).
  * - The walk runs at most MAX_MS; past it, the chunks read so far come back with "capped".
  * - Code 1/2 "reduce the amount of data" → the chunk is halved and retried, down to one day; then "failed".
  * - Network, timeout or 5xx is retried RETRIES times, then "failed"; so is anything else (bad JSON, malformed numbers).
@@ -202,7 +202,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
     if (typeof acct.currency !== "string" || typeof acct.timezone_name !== "string") throw new Stop("failed");
     out.currency = acct.currency;
     out.timeZone = acct.timezone_name;
-    if (acct.account_status !== 1) throw new Stop("disabled");
+    if (!readableAdAccount(acct.account_status)) throw new Stop("disabled");
 
     let size = CHUNK_DAYS;
     for (let i = 0; i < all.length; ) {

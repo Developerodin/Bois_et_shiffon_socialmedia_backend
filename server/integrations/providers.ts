@@ -13,6 +13,13 @@ export type ConnectedAccount = {
   credentials: { accessToken: string; refreshToken?: string };
   tokenExpiresAt: Date | null;
   scopes: string[];
+  // Only to choose between a login's accounts (services/login-choice.ts); never saved on the connection.
+  /** Tells same-named accounts apart: an address, a currency. */
+  detail?: string;
+  /** The company that owns it, when the platform says. */
+  group?: string;
+  /** Something to know before choosing it. */
+  note?: string;
 };
 
 type Adapter = {
@@ -87,6 +94,11 @@ async function googleRefresh({ credentials, clientId, secret }: { credentials: C
   );
   return { credentials: { ...credentials, accessToken: t.access_token }, tokenExpiresAt: expiry(t.expires_in) };
 }
+
+export type StorefrontAddress = { addressLines?: string[]; locality?: string; postalCode?: string };
+/** A Business Profile address on one line ("12 rue X, 75011 Paris"), or null: some locations have none. */
+export const addressLine = (a?: StorefrontAddress) =>
+  a ? [...(a.addressLines ?? []), [a.postalCode, a.locality].filter(Boolean).join(" ")].filter(Boolean).join(", ") : null;
 
 const YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload";
 const YOUTUBE_READ = "https://www.googleapis.com/auth/youtube.readonly";
@@ -215,31 +227,42 @@ const pinterest: Adapter = {
   },
 };
 
-/** A Meta ad account as /me/adaccounts lists it. account_status 1 = active. */
-export type MetaAdAccount = { id: string; name: string; currency: string; timezone_name: string; account_status: number };
+/** A Meta ad account as /me/adaccounts lists it. account_status: see readableAdAccount. */
+export type MetaAdAccount = { id: string; name: string; currency: string; timezone_name: string; account_status: number; business?: { id: string; name: string } };
+const GRACE_PERIOD = 9;
+/**
+ * The ad accounts we list, connect and sync: 1 (active) and 9 (in grace period: a payment is due, but Meta still runs
+ * the ads and answers their numbers; checked live 2026-12-11). Every other status (2 disabled, 3 unsettled, 7 in review,
+ * 101 closed, …) is left out of the lists and stops a sync as "disabled".
+ */
+export const readableAdAccount = (status: unknown) => status === 1 || status === GRACE_PERIOD;
+/** What people are told about an account in its grace period. */
+export const adAccountNote = (status: unknown) => (status === GRACE_PERIOD ? "Payment due in Meta" : undefined);
 const AD_ACCOUNT_PAGES = 20; // ponytail: 20 × 100 accounts; an agency login with more sees the first 2,000
 /**
  * The most ad accounts one Meta login or system token may connect. Each is its own connection, saved one by one in a
- * single transaction, and a business runs a few; more means an agency login that should be narrowed in Business
- * Manager, so it is refused with tooManyAdAccounts' message rather than saving an arbitrary 50.
+ * single transaction, and a business runs a few. On the website the person chooses, so it bounds what they tick
+ * (services/login-choice.ts); where every account is saved at once (a system token, the phone app's connect) more
+ * means an agency login that should be narrowed in Business Manager, refused with tooManyAdAccounts' message.
  */
 export const MAX_AD_ACCOUNTS = 50;
 export const tooManyAdAccounts = (count: number) =>
   `This Meta login can see ${count} ad accounts; at most ${MAX_AD_ACCOUNTS} can be connected. Use a login or system user that has only this business's ad accounts.`;
 
 /**
- * The active ad accounts this Meta login can read. The token rides in a header and each page is built from the
- * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it.
+ * The running ad accounts (readableAdAccount) this Meta login can read. The token rides in a header and each page is built from the
+ * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it. `company`: also ask
+ * which business owns each one; most accounts name none.
  */
-export async function metaAdAccounts(token: string): Promise<MetaAdAccount[]> {
+export async function metaAdAccounts(token: string, { company = false } = {}): Promise<MetaAdAccount[]> {
   const out: MetaAdAccount[] = [];
   let after: string | undefined;
   for (let i = 0; i < AD_ACCOUNT_PAGES; i++) {
     const page = await call<{ data?: MetaAdAccount[]; paging?: { cursors?: { after?: string }; next?: string } }>(
-      `${GRAPH}/me/adaccounts?${qs({ fields: "id,name,currency,timezone_name,account_status", limit: "100", ...(after ? { after } : {}) })}`,
+      `${GRAPH}/me/adaccounts?${qs({ fields: `id,name,currency,timezone_name,account_status${company ? ",business{id,name}" : ""}`, limit: "100", ...(after ? { after } : {}) })}`,
       { headers: { authorization: `Bearer ${token}` } },
     );
-    out.push(...(page.data ?? []).filter((a) => a.account_status === 1));
+    out.push(...(page.data ?? []).filter((a) => readableAdAccount(a.account_status)));
     after = page.paging?.cursors?.after;
     if (!page.paging?.next || !after) break; // `next` only says another page exists; it is never fetched
   }
@@ -260,6 +283,9 @@ export function metaAccountsToConnections(accounts: MetaAdAccount[], token: stri
     credentials: { accessToken: token },
     tokenExpiresAt,
     scopes,
+    detail: a.currency,
+    group: a.business?.name,
+    note: adAccountNote(a.account_status),
   }));
 }
 
@@ -288,9 +314,12 @@ const metaAds: Adapter = {
     if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
       throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
     }
-    const accounts = await metaAdAccounts(long.access_token);
+    // The company is only a heading in the list: refused, the accounts come without it.
+    const accounts = await metaAdAccounts(long.access_token, { company: true }).catch((e: unknown) => {
+      if (!(e instanceof ProviderError)) throw e;
+      return metaAdAccounts(long.access_token);
+    });
     if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
-    if (accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
     // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
     // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
     const tokenExpiresAt = expiry(long.expires_in || SIXTY_DAYS_S);
@@ -315,9 +344,10 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
         `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
       );
       // Page tokens derived from a long-lived user token don't expire. The consent dialog lets
-      // the user pick which Pages to grant, so every returned Page is one they chose.
+      // the user pick which Pages to grant, but earlier grants come back too (services/login-choice.ts). Graph's default page is 25.
+      // ponytail: the first 100 Pages; follow paging.cursors.after if a login ever has more.
       const pages = await call<{ data: { id: string; name: string; access_token: string }[] }>(
-        `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", access_token: long.access_token })}`,
+        `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", limit: "100", access_token: long.access_token })}`,
       );
       if (!pages.data.length) throw new ProviderError("No Facebook Pages were granted");
       return pages.data.map((p) => ({
@@ -435,11 +465,11 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
       // ponytail: first page of accounts and of each account's locations (100); paginate if someone manages more.
       for (const a of accounts.accounts ?? []) {
         // One account Google refuses (a personal account, a location group, quota) mustn't lose the others.
-        const locs = await call<{ locations?: { name: string; title: string }[] }>(
-          `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?${qs({ readMask: "name,title", pageSize: "100" })}`,
+        const locs = await call<{ locations?: { name: string; title: string; storefrontAddress?: StorefrontAddress }[] }>(
+          `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations?${qs({ readMask: "name,title,storefrontAddress", pageSize: "100" })}`,
           auth,
         ).catch((e: unknown) => (console.warn("[integrations] google_business locations", a.name, e), {} as { locations?: undefined }));
-        for (const l of locs.locations ?? []) out.push({ ...tok, externalAccountId: `${a.name}/${l.name}`, displayName: l.title }); // accounts/1/locations/2: the v4 path
+        for (const l of locs.locations ?? []) out.push({ ...tok, externalAccountId: `${a.name}/${l.name}`, displayName: l.title, detail: addressLine(l.storefrontAddress) ?? undefined }); // accounts/1/locations/2: the v4 path
       }
       // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
       if (!out.length) throw new ProviderError("This Google account doesn't manage a Business Profile. Sign in with the account that does.");
