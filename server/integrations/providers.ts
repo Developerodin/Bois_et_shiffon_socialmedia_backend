@@ -228,7 +228,7 @@ const pinterest: Adapter = {
 };
 
 /** A Meta ad account as /me/adaccounts lists it. account_status: see readableAdAccount. */
-export type MetaAdAccount = { id: string; name: string; currency: string; timezone_name: string; account_status: number };
+export type MetaAdAccount = { id: string; name: string; currency: string; timezone_name: string; account_status: number; business?: { id: string; name: string } };
 const GRACE_PERIOD = 9;
 /**
  * The ad accounts we list, connect and sync: 1 (active) and 9 (in grace period: a payment is due, but Meta still runs
@@ -251,14 +251,15 @@ export const tooManyAdAccounts = (count: number) =>
 
 /**
  * The running ad accounts (readableAdAccount) this Meta login can read. The token rides in a header and each page is built from the
- * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it.
+ * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it. `company`: also ask
+ * which business owns each one; most accounts name none.
  */
-export async function metaAdAccounts(token: string): Promise<MetaAdAccount[]> {
+export async function metaAdAccounts(token: string, { company = false } = {}): Promise<MetaAdAccount[]> {
   const out: MetaAdAccount[] = [];
   let after: string | undefined;
   for (let i = 0; i < AD_ACCOUNT_PAGES; i++) {
     const page = await call<{ data?: MetaAdAccount[]; paging?: { cursors?: { after?: string }; next?: string } }>(
-      `${GRAPH}/me/adaccounts?${qs({ fields: "id,name,currency,timezone_name,account_status", limit: "100", ...(after ? { after } : {}) })}`,
+      `${GRAPH}/me/adaccounts?${qs({ fields: `id,name,currency,timezone_name,account_status${company ? ",business{id,name}" : ""}`, limit: "100", ...(after ? { after } : {}) })}`,
       { headers: { authorization: `Bearer ${token}` } },
     );
     out.push(...(page.data ?? []).filter((a) => readableAdAccount(a.account_status)));
@@ -283,6 +284,7 @@ export function metaAccountsToConnections(accounts: MetaAdAccount[], token: stri
     tokenExpiresAt,
     scopes,
     detail: a.currency,
+    group: a.business?.name,
     note: adAccountNote(a.account_status),
   }));
 }
@@ -312,7 +314,11 @@ const metaAds: Adapter = {
     if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
       throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
     }
-    const accounts = await metaAdAccounts(long.access_token);
+    // The company is only a heading in the list: refused, the accounts come without it.
+    const accounts = await metaAdAccounts(long.access_token, { company: true }).catch((e: unknown) => {
+      if (!(e instanceof ProviderError)) throw e;
+      return metaAdAccounts(long.access_token);
+    });
     if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
     // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
     // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).

@@ -113,6 +113,19 @@ describe("Meta Ads login", () => {
     }
   });
 
+  it("asks for each account's company, which most don't name; refused, the accounts come without it", async () => {
+    const login = { "/oauth/access_token": [{ access_token: "short" }, { access_token: TOKEN }], "/me/permissions": [granted] };
+    const asked = graph({ ...login, "/me/adaccounts": [{ data: [{ ...account("act_1"), business: { id: "9", name: "Bois SAS" } }, account("act_2")] }] });
+    expect((await exchange()).map((a) => a.group)).toEqual(["Bois SAS", undefined]);
+    expect(asked.some((c) => new URL(c.url).searchParams.get("fields")?.includes("business{id,name}"))).toBe(true);
+
+    const plain = graph({ ...login, "/oauth/access_token": [{ access_token: "short" }, { access_token: TOKEN }], "/me/permissions": [granted], "/me/adaccounts": [{ data: [account("act_1")] }] });
+    const answered = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (url.includes("business") ? Promise.resolve(json({ error: { message: "(#100) business" } }, 400)) : answered(url, init)));
+    expect((await exchange()).map((a) => [a.externalAccountId, a.group])).toEqual([["act_1", undefined]]);
+    expect(plain.filter((c) => c.url.includes("/me/adaccounts"))).toHaveLength(1);
+  });
+
   it("declined ads_read → a readable error, no accounts read", async () => {
     const calls = graph({
       "/oauth/access_token": [{ access_token: "short" }, { access_token: TOKEN, expires_in: 5_184_000 }],

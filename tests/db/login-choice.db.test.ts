@@ -27,7 +27,7 @@ let other = ""; // another person who manages connections in the same workspace
 let brand2 = "";
 const DAY = 86_400_000;
 
-type Account = { id: string; name: string; currency: string; timezone_name: string; account_status: number };
+type Account = { id: string; name: string; currency: string; timezone_name: string; account_status: number; business?: { id: string; name: string } };
 const account = (id: string, name = `Ads ${id}`): Account => ({ id, name, currency: "EUR", timezone_name: "Europe/Paris", account_status: 1 });
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
@@ -125,7 +125,7 @@ describe("after the login", () => {
 
   it("lists name, id, currency and what is connected, without using the login up", async () => {
     await connect(["act_2"]);
-    const s = await pending([account("act_1", "Shop"), account("act_2", "Shop")]);
+    const s = await pending([account("act_1", "Shop"), { ...account("act_2", "Shop"), business: { id: "9", name: "Bois SAS" } }]);
     for (let i = 0; i < 2; i++) {
       const { status, body } = await list(s);
       expect(status).toBe(200);
@@ -134,7 +134,7 @@ describe("after the login", () => {
         others: [],
         accounts: [
           { id: "act_1", name: "Shop", detail: "EUR", group: null, note: null, selected: false, connection: null },
-          { id: "act_2", name: "Shop", detail: "EUR", group: null, note: null, selected: true, connection: { updatedAt: expect.any(String), scheduled: 0 } },
+          { id: "act_2", name: "Shop", detail: "EUR", group: "Bois SAS", note: null, selected: true, connection: { updatedAt: expect.any(String), scheduled: 0 } },
         ],
       });
     }
