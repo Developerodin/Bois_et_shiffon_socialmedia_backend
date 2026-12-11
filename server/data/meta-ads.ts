@@ -58,8 +58,8 @@ const FIELDS = "campaign_id,campaign_name,spend,impressions,clicks,actions,actio
 /** Shown instead of the permission message when the account itself is switched off (`disabled: true` on the window). */
 export const DISABLED_MESSAGE = "This ad account is disabled in Meta";
 
-/** "act_123", as accounts are saved → "123", as the reads below take it: they add the prefix themselves. */
-export const graphId = (externalId: string) => externalId.replace(/^act_/, "");
+/** An ad account's path. Accounts are saved as "act_123"; a bare "123" reads the same one. */
+const accountPath = (id: string) => `${GRAPH}/act_${encodeURIComponent(id.replace(/^act_/, ""))}`;
 
 type Action = { action_type?: string; value?: string };
 type Row = {
@@ -180,7 +180,7 @@ async function readChunk(token: string, accountId: string, since: string, until:
       limit: String(PAGE_LIMIT),
       ...(after ? { after } : {}),
     });
-    const a = await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}/insights?${q}`);
+    const a = await graph(token, `${accountPath(accountId)}/insights?${q}`);
     const page = (Array.isArray(a.body?.data) ? a.body.data : []) as Row[];
     for (const r of page) if (r.account_currency !== currency) throw new Stop("failed");
     rows.push(...page);
@@ -202,7 +202,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
   const out: AdWindow = { days: [], currency: null, timeZone: null };
   const started = Date.now();
   try {
-    const acct = (await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}?fields=currency,timezone_name,account_status`)).body!;
+    const acct = (await graph(token, `${accountPath(accountId)}?fields=currency,timezone_name,account_status`)).body!;
     if (typeof acct.currency !== "string" || typeof acct.timezone_name !== "string") throw new Stop("failed");
     out.currency = acct.currency;
     out.timeZone = acct.timezone_name;
@@ -284,7 +284,7 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
       limit: String(PAGE_LIMIT),
       ...(breakdowns ? { breakdowns, sort: "spend_descending" } : {}),
     });
-    const a = await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}/insights?${q}`, LIVE);
+    const a = await graph(token, `${accountPath(accountId)}/insights?${q}`, LIVE);
     if (!Array.isArray(a.body?.data)) throw new Stop("failed");
     return a.body.data as SliceRow[];
   };

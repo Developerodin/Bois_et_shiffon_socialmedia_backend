@@ -1,7 +1,7 @@
 import { enqueueAdAlerts } from "@/server/ads/alerts";
 import { accessToken } from "@/server/services/connections";
 import { adSyncRunner } from "./ad-sync";
-import { CHUNK_DAYS, fetchAdWindow, graphId } from "./meta-ads";
+import { CHUNK_DAYS, fetchAdWindow } from "./meta-ads";
 import { registerSync } from "./sources";
 
 /**
@@ -17,7 +17,7 @@ registerSync(
     attributionDays: ATTRIBUTION_DAYS,
     chunkDays: CHUNK_DAYS,
     label: "Meta",
-    read: async (ctx, _settings, window) => fetchAdWindow(await accessToken(ctx.connection!), graphId(ctx.source.externalId), window.from, window.to),
+    read: async (ctx, _settings, window) => fetchAdWindow(await accessToken(ctx.connection!), ctx.source.externalId, window.from, window.to),
   }),
   { afterRun: enqueueAdAlerts }, // after a complete daily or manual run: the ads.alerts job (server/ads/alerts.ts)
 );
