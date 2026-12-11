@@ -302,9 +302,21 @@ describe("syncShopifyOrders: order history past 60 days", () => {
     expect(await syncShopifyOrders(history(askCart), now)).toEqual({ count: 1, reason: "partial", complete: false });
     m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd: new Date(0), stoppedReason: "rate_limited" });
     expect(await syncShopifyOrders(history(askCart), now)).toEqual({ count: 0, reason: "rate_limited", complete: false });
+    m.grantedScopes.mockResolvedValueOnce({ name: "Shop", scopes: ["read_orders", "read_all_orders"] });
     m.fetchOrders.mockResolvedValueOnce({ orders: [order(2)], cursorEnd: new Date(0) });
     expect(await syncShopifyOrders(history(conn), now)).toEqual({ count: 1, reason: null, complete: true });
     expect(m.fetchOrders).toHaveBeenLastCalledWith(expect.anything(), { createdFrom: "2025-01-01", createdTo: "2025-01-14" }, expect.anything());
+  });
+
+  it("a token that can no longer read all orders stops the history quietly, and nothing is read as held", async () => {
+    expect(await syncShopifyOrders(history(conn), now)).toEqual({ count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } });
+    expect(m.fetchOrders).not.toHaveBeenCalled();
+  });
+
+  it("the orders held start again when the last full run is before what AskCart can still see", async () => {
+    m.fetchAskCartOrders.mockResolvedValueOnce({ orders: [], cursorEnd, allOrders: false, visibleSince: "2026-09-25T00:00:00Z" });
+    const out = await syncShopifyOrders(daily(askCart, { ordersFrom: "2026-01-01T00:00:00.000Z", ordersTo: "2026-09-24T18:00:00.000Z" }), now);
+    expect(out.settings?.set).toMatchObject({ ordersFrom: "2026-09-25T00:00:00.000Z", ordersTo: now.toISOString() });
   });
 
   it("403 read_all_orders_pending → quiet stop: plan cleared, allOrders false, no reason", async () => {

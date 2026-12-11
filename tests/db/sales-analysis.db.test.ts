@@ -361,6 +361,16 @@ describe("sales summary: days not surely read", () => {
     await store("b", { ...span, ordersTo: "2026-11-08T10:00:00.000Z" });
     expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-08", "2026-11-09"]);
   });
+
+  it("a disconnected store counts up to the day it ended; after it, only while another store holds the days", async () => {
+    const conn = await prisma.integrationConnection.create({ data: { ...brandScope(), provider: "SHOPIFY", externalAccountId: "old.myshopify.com", displayName: "Old", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u", updatedAt: new Date("2026-11-08T10:00:00Z") } });
+    const old = await store("old", { ...span, ordersTo: "2026-11-07T10:00:00.000Z" });
+    await prisma.dataSource.update({ where: { id: old.id }, data: { connectionId: conn.id } });
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08", "2026-11-09"]);
+    await store("new", span);
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08"]);
+    await prisma.integrationConnection.delete({ where: { id: conn.id } });
+  });
 });
 
 describe("catalogue: AskCart's vendor, tags and collections", () => {

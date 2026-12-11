@@ -113,19 +113,25 @@ export async function exVat(scope: Scope, range: DateRange, zone?: string) {
  * The days of `range` whose orders may not all be stored: without any, such a day isn't a day without sales. Sure are
  * the whole brand-local days inside the span the daily runs hold (settings.ordersFrom..ordersTo) and inside the history
  * read so far (its plan's start..syncedThrough). Both lose their first and last day: they can be cut mid-day, and the
- * history's days are UTC. With several stores every one must hold the day. In doubt a day is listed: a source not
- * synced since ordersTo was added lists its recent days until its next full run.
+ * history's days are UTC. With several stores every one must hold the day, a disconnected one only up to the day it was
+ * disconnected. In doubt a day is listed: a source not synced since ordersTo was added lists its recent days until its
+ * next full run.
+ * ponytail: spans are creation times, days here are processedAt's: an order imported with an older date lands on a day
+ * already sure once the next run reads it.
  */
-function unreadDays(sources: { settings: unknown; syncedThrough: Date | null }[], range: DateRange, timeZone: string): string[] {
-  const spans = sources.map((s) => {
+function unreadDays(sources: { settings: unknown; syncedThrough: Date | null; endedAt?: Date }[], range: DateRange, timeZone: string): string[] {
+  const stores = sources.map((s) => {
     const { ordersFrom, ordersTo } = (s.settings ?? {}) as OrdersRead;
     const [start, through] = [planOf(s.settings)?.start, dayOf(s.syncedThrough)];
-    return [
+    const spans = [
       ...(ordersFrom && ordersTo ? [[zoneToday(timeZone, new Date(ordersFrom)), zoneToday(timeZone, new Date(ordersTo))]] : []),
       ...(start && through ? [[start, through]] : []),
     ];
+    return { ended: s.endedAt && zoneToday(timeZone, s.endedAt), holds: (day: string) => spans.some(([first, last]) => day > first && day < last) };
   });
-  return Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).filter((day) => !spans.length || !spans.every((of) => of.some(([first, last]) => day > first && day < last)));
+  return Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).filter(
+    (day) => !stores.some((s) => s.holds(day)) || !stores.every((s) => s.holds(day) || (s.ended !== undefined && day > s.ended)),
+  );
 }
 
 /**
@@ -136,9 +142,11 @@ function unreadDays(sources: { settings: unknown; syncedThrough: Date | null }[]
  */
 export async function salesSummary(scope: Scope, range: DateRange): Promise<SalesSummaryDto> {
   // The sources before the orders: a run finishing in between then leaves a day listed, never a false 0.
-  const [{ timeZone }, sources] = await Promise.all([
+  const [{ timeZone }, sources, gone] = await Promise.all([
     brandZone(scope),
-    prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true } }),
+    prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true, connectionId: true } }),
+    // Nothing writes a disconnected connection again, so its updatedAt is when it ended.
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "REVOKED" }, select: { id: true, updatedAt: true } }),
   ]);
   const both = { from: previousRange(range).from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
@@ -166,5 +174,5 @@ export async function salesSummary(scope: Scope, range: DateRange): Promise<Sale
     } else if (r.is_total) c.totals = totals(r);
     else c.days.push({ day: r.day!.toISOString().slice(0, 10), ...totals(r) });
   }
-  return { currencies: [...byCurrency.values()], unread: unreadDays(sources, range, timeZone) };
+  return { currencies: [...byCurrency.values()], unread: unreadDays(sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt })), range, timeZone) };
 }

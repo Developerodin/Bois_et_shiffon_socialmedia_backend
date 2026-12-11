@@ -211,15 +211,14 @@ export async function syncShopifyOrders(ctx: OrdersContext, now = new Date()): P
  * The orders held without a hole, as of a run that read to its end (settings.ordersFrom..ordersTo, creation instants):
  * sales-read.ts tells a day without orders from a day not read by it. A run that stopped short moves neither: it reads
  * oldest update first, so any day may still miss an order changed lately. Each run carries on from the cursor, so the
- * start stays, unless the last full run is older than Shopify's 60 days (or none is recorded: a source from before this
- * was kept): orders created in between may never have been visible, and only the last 60 days are sure.
+ * start stays, unless the last full run is older than what Shopify shows (60 days, or AskCart's visibleSince; or none is
+ * recorded: a source from before this was kept): orders created in between may never have been visible, and only what it
+ * shows now is sure.
  */
 function ordersRead(settings: unknown, visibleSince: string | undefined, now: Date) {
   const before = (settings ?? {}) as OrdersRead;
-  const reach = new Date(now.getTime() - FIRST_RUN_DAYS * 86_400_000).toISOString();
-  const sure = before.ordersFrom && before.ordersTo && before.ordersTo >= reach ? before.ordersFrom
-    : visibleSince && Date.parse(visibleSince) > Date.parse(reach) ? new Date(visibleSince).toISOString() : reach;
-  return { ordersFrom: sure, ordersTo: now.toISOString() } satisfies OrdersRead;
+  const reach = new Date(Math.max(now.getTime() - FIRST_RUN_DAYS * 86_400_000, visibleSince ? Date.parse(visibleSince) : 0)).toISOString();
+  return { ordersFrom: before.ordersFrom && before.ordersTo && before.ordersTo >= reach ? before.ordersFrom : reach, ordersTo: now.toISOString() } satisfies OrdersRead;
 }
 /** In DataSource.settings (ISO instants, UTC). */
 export type OrdersRead = { ordersFrom?: string; ordersTo?: string };
@@ -280,10 +279,16 @@ async function historySignal(ctx: OrdersContext, conn: IntegrationConnection, re
  * only when the read reached its end and nothing stopped the writes. Never returns a cursor (the updated_at cursor and
  * the refetch hold belong to the daily read), so it never queues a follow-up. AskCart's pending answer stops the
  * history quietly: the plan is cleared (no sweep restart, no retry), okAt and syncedThrough are kept, and the next
- * daily read re-plans once AskCart can read all orders.
+ * daily read re-plans once AskCart can read all orders. A token is asked for its scopes first and stops the same way:
+ * without read_all_orders (reconnected with another token) Shopify leaves old orders out without an error, and the
+ * window would count as read.
  */
 async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationConnection; window: { from: string; to: string } }): Promise<SyncOutcome> {
   const conn = ctx.connection;
+  if (!isAskCart(conn)) {
+    const { scopes } = await grantedScopes(conn.externalAccountId, await accessToken(conn), ctx.signal);
+    if (!scopes.includes(SHOPIFY_HISTORY_SCOPE)) return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } };
+  }
   const read = await readOrders(conn, { createdFrom: ctx.window.from, createdTo: ctx.window.to }, ctx.signal);
   if (read.historyPending) {
     return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false, ...(read.visibleSince ? { visibleSince: read.visibleSince } : {}) }, unset: ["backfill"] } };
