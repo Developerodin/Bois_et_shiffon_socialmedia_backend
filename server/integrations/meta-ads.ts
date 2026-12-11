@@ -4,7 +4,7 @@ import { adsBackfillPlan } from "@/server/data/ad-sync";
 import { CHUNK_DAYS } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
-import { metaAdAccounts, ProviderError, type MetaAdAccount } from "@/server/integrations/providers";
+import { adAccountNote, metaAdAccounts, ProviderError, type MetaAdAccount } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { AD_PLATFORMS, type MetaAdAccountDto, type MetaAdAccountsDto } from "@/shared";
 
@@ -46,7 +46,7 @@ async function liveAccounts(conn: IntegrationConnection): Promise<MetaAdAccount[
   }
 }
 
-const toDto = (a: MetaAdAccount): MetaAdAccountDto => ({ id: a.id, name: a.name, currency: a.currency, timeZone: a.timezone_name });
+const toDto = (a: MetaAdAccount): MetaAdAccountDto => ({ id: a.id, name: a.name, currency: a.currency, timeZone: a.timezone_name, note: adAccountNote(a.account_status) });
 
 /** The active ad accounts the connection's Meta login can read now, and the connection's own account id. */
 export async function listMetaAdAccounts(scope: Scope, connectionId: string): Promise<MetaAdAccountsDto> {
