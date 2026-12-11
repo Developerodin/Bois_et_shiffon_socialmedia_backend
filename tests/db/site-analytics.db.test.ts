@@ -57,7 +57,7 @@ it("nothing is read until a property is chosen; then the report comes once and i
   expect(await (await read()).json()).toEqual({ property: null, report: null });
   expect(reports).toBe(0);
   const list = await (await properties(new Request(`http://x/p?connectionId=${conn.id}`), { params })).json();
-  expect(list).toEqual({ properties: [{ id: "properties/1", name: "Site", account: "Shop" }], chosen: null });
+  expect(list).toEqual({ properties: [{ id: "properties/1", name: "Site", account: "Shop" }], chosen: null, chosenName: null });
   expect((await put(conn.id, "properties/1")).status).toBe(200);
   const body = await (await read()).json();
   expect(body).toMatchObject({ property: { name: "Site" }, report: { totals: { sessions: 12, revenue: 99.5 } } });
@@ -102,9 +102,16 @@ it("another brand doesn't see the choice, and a disconnected login asks to recon
 it("the same property can be taken over by another login, and who chose is recorded", async () => {
   await put(conn.id, "properties/1");
   const second = await prisma.integrationConnection.create({ data: { ...conn, id: undefined, externalAccountId: "sub-second" } as never });
-  const chosen = async (id: string) => (await (await properties(new Request(`http://x/p?connectionId=${id}`), { params })).json()).chosen;
-  expect([await chosen(conn.id), await chosen(second.id)]).toEqual(["properties/1", null]);
-  await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "REVOKED" } });
+  const chosen = async (id: string) => {
+    const d = await (await properties(new Request(`http://x/p?connectionId=${id}`), { params })).json();
+    return [d.chosen, d.chosenName];
+  };
+  // The brand's choice, whichever login it is read through, while that login works.
+  expect([await chosen(conn.id), await chosen(second.id)]).toEqual([["properties/1", "Site"], ["properties/1", "Site"]]);
+  for (const status of ["ERROR", "REVOKED"] as const) {
+    await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status } });
+    expect(await chosen(second.id)).toEqual([null, null]);
+  }
   expect((await put(second.id, "properties/1")).status).toBe(200);
   expect((await read()).status).toBe(200);
   expect(await prisma.auditEvent.count({ where: { brandId: "sa-a", action: "analytics.property.chosen", entityId: second.id } })).toBe(1);

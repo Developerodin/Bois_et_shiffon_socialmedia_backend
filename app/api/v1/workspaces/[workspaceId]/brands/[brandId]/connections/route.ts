@@ -4,6 +4,7 @@ import { AccessDeniedError } from "@/server/auth/errors";
 import { prisma } from "@/server/db/prisma";
 import { CONNECTIONS_READ, type CatalogSync } from "@/shared";
 import { catalogSource, catalogSyncRunning, syncState } from "@/server/catalog/sync";
+import { shownMetaAdAccount } from "@/server/integrations/meta-ads";
 import { kickIfDue } from "@/server/jobs/runner";
 import { listConnections, listProviders, toConnectionDto } from "@/server/services/connections";
 
@@ -25,9 +26,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const manage = scope.perms.has("integrations.manage");
     const rows = (await listConnections(scope.workspaceId, scope.brandId)).filter((r) => manage || !MANAGE_ONLY.has(r.provider));
     // Which of the Meta ad accounts Analytics shows (one per brand).
-    const shown = rows.some((r) => r.provider === "META_ADS")
-      ? await prisma.dataSource.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } }, select: { connectionId: true } })
-      : null;
+    const shown = rows.some((r) => r.provider === "META_ADS") ? await shownMetaAdAccount(scope) : null;
     const connections = rows.map((r) => ({ ...toConnectionDto(r), ...(shown?.connectionId === r.id && { inAnalytics: true as const }) }));
     // The same set for the providers list: someone who can't manage connections isn't told Shopify or an ad platform
     // "isn't connected" when its accounts are only hidden from them.

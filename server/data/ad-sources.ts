@@ -1,13 +1,9 @@
-import type { DataSourceKind, Prisma } from "@prisma/client";
+import type { DataSourceKind } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { enqueueAdsBackfill, type AdSettings } from "./ad-sync";
-import { DATA_SYNC_JOB } from "./sources";
+import { dropPendingBackfill } from "./sources";
 
-type Scope = { workspaceId: string; brandId: string };
-
-/** Drops the sources' queued backfill windows (a running one finishes; its source is then OFF or restarted). */
-const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>
-  tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+type Scope = { workspaceId: string; brandId: string; userId: string };
 
 /**
  * Saves the ad account a brand's ads of one kind come from (one per brand and kind: its other sources of the kind go
@@ -15,7 +11,8 @@ const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>
  * currency, zone and manager while it's on changes nothing (a double press queues no second chain). Otherwise it
  * switches back on and re-reads the whole backfill: syncedThrough starts over, the old chain's queued windows are
  * dropped in the same transaction (so they can't advance syncedThrough past the new chain), and the backfill key
- * carries the new updatedAt. `settings` must hold the backfill plan. Returns the source's id.
+ * carries the new updatedAt. `settings` must hold the backfill plan. A change is audited with the account before it, in the
+ * same transaction. Returns the source's id.
  */
 export async function saveAdSource(
   scope: Scope,
@@ -25,7 +22,7 @@ export async function saveAdSource(
   const label = input.label.slice(0, 200);
   const { source, restarted } = await prisma.$transaction(async (tx) => {
     const on = { ...where, externalId: { not: input.externalId }, status: { not: "OFF" as const } };
-    const others = await tx.dataSource.findMany({ where: on, select: { id: true } });
+    const others = await tx.dataSource.findMany({ where: on, select: { id: true, externalId: true, label: true } });
     await tx.dataSource.updateMany({ where: on, data: { status: "OFF" } });
     for (const o of others) await dropPendingBackfill(tx, o.id);
     const existing = await tx.dataSource.findFirst({ where: { ...where, externalId: input.externalId } });
@@ -39,6 +36,14 @@ export async function saveAdSource(
       where: { brandId_kind_externalId: { brandId: scope.brandId, kind: input.kind, externalId: input.externalId } },
       create: { ...where, externalId: input.externalId, connectionId: input.connectionId, label, settings: input.settings },
       update: { connectionId: input.connectionId, label, settings: input.settings, status: "ACTIVE", syncedThrough: null },
+    });
+    const before = others[0] ?? (existing && existing.status !== "OFF" ? existing : null);
+    await tx.auditEvent.create({
+      data: {
+        workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId,
+        action: "analytics.ad_account.chosen", entityType: "IntegrationConnection", entityId: input.connectionId,
+        metadata: { kind: input.kind, accountId: input.externalId, name: label, previous: before && { accountId: before.externalId, name: before.label } },
+      },
     });
     return { source, restarted: true };
   });

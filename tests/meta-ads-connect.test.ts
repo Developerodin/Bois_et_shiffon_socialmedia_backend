@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   integrationConnection: { findFirst: vi.fn(), findUnique: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 1 })) },
   dataSource: { upsert: vi.fn(async () => ({ id: "ds1" })), updateMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async (): Promise<unknown[]> => []), findFirst: vi.fn(async (): Promise<unknown> => null) },
   job: { deleteMany: vi.fn(async () => ({ count: 0 })) },
+  auditEvent: { create: vi.fn(async () => ({})) },
   $transaction: vi.fn(async (fn: (tx: unknown) => unknown): Promise<unknown> => fn(db)),
 }));
 const backfill = vi.hoisted(() => vi.fn(async () => ({})));

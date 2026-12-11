@@ -55,6 +55,10 @@ export async function listMetaAdAccounts(scope: Scope, connectionId: string): Pr
   return { accounts: (await liveAccounts(conn)).map(toDto), connectionAccountId: conn.externalAccountId };
 }
 
+/** The ad account Analytics shows for the brand (chosen and on), and the connection it is read through; null: none. */
+export const shownMetaAdAccount = (scope: { workspaceId: string; brandId: string }) =>
+  prisma.dataSource.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } }, select: { externalId: true, connectionId: true } });
+
 /**
  * Choose the connection's ad account as the brand's ad data source (one per brand: its other META_ADS sources go
  * OFF, rows kept). The account must still be in the live list (active and readable by this login). saveAdSource

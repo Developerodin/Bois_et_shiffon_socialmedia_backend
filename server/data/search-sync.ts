@@ -3,7 +3,7 @@ import { SEARCH_CONSOLE_ZONE, type SearchSitesDto } from "@/shared";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult } from "@/server/data/search-console";
-import { backfillPlan, dailyWindow, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
+import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { accessToken } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -140,21 +140,22 @@ async function liveSites(scope: Scope, connectionId: string) {
   }
 }
 
-/** GET google/sites: the verified sites of this Google connection, and the brand's chosen site if any (none once its login was disconnected: choosing it again reads it through this one). */
+/** GET google/sites: the verified sites of this Google connection, and the brand's chosen site if any (none while its login doesn't work: choosing it again reads it through this one). */
 export async function listSearchSites(scope: Scope, connectionId: string): Promise<SearchSitesDto> {
   const { sites } = await liveSites(scope, connectionId);
   const chosen = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
     select: { externalId: true, connectionId: true },
   });
-  const read = chosen?.connectionId ? await prisma.integrationConnection.count({ where: { id: chosen.connectionId, brandId: scope.brandId, status: { not: "REVOKED" } } }) : 0;
+  const read = chosen?.connectionId ? await prisma.integrationConnection.count({ where: { id: chosen.connectionId, brandId: scope.brandId, status: "ACTIVE" } }) : 0;
   return { sites: sites.map((s) => ({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel })), chosen: read ? chosen!.externalId : null };
 }
 
 /**
- * PUT data-sources/search-console: the site must be in the connection's live list. Upserts the brand's source for it
- * (re-picking the same site bumps updatedAt, so its backfill re-runs), switches any other site's source OFF (its rows
- * are kept and read by siteUrl), and queues the first backfill window. The caller kicks the runner.
+ * PUT data-sources/search-console: the site must be in the connection's live list. As saveAdSource does: the same site
+ * through the same login while it's on changes nothing; else the brand's source for it (re)starts, any other site's goes
+ * OFF (its rows are kept and read by siteUrl), their queued backfill windows are dropped, the change is audited with the
+ * site before it, and the first backfill window is queued. The caller kicks the runner.
  * ponytail: two people picking different sites in the same instant can leave both on; the next pick settles it.
  */
 export async function chooseSearchSite(scope: Scope, body: { connectionId: string; siteUrl: string }, now = new Date()) {
@@ -163,14 +164,28 @@ export async function chooseSearchSite(scope: Scope, body: { connectionId: strin
   const where = { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE" as const };
   const plan = backfillPlan(zoneToday(SEARCH_CONSOLE_ZONE, now), BACKFILL_DAYS, BACKFILL_WINDOW_DAYS);
   const fields = { connectionId: conn.id, label: body.siteUrl, settings: { reportsIn: SEARCH_CONSOLE_ZONE, backfill: plan }, status: "ACTIVE" as const, syncedThrough: null };
-  const source = await prisma.$transaction(async (tx) => {
-    await tx.dataSource.updateMany({ where: { ...where, externalId: { not: body.siteUrl }, status: { not: "OFF" } }, data: { status: "OFF" } });
-    return tx.dataSource.upsert({
+  const { source, restarted } = await prisma.$transaction(async (tx) => {
+    const on = await tx.dataSource.findMany({ where: { ...where, status: { not: "OFF" } } });
+    const others = on.filter((s) => s.externalId !== body.siteUrl);
+    const same = on.find((s) => s.externalId === body.siteUrl);
+    await tx.dataSource.updateMany({ where: { id: { in: others.map((s) => s.id) } }, data: { status: "OFF" } });
+    for (const s of others) await dropPendingBackfill(tx, s.id);
+    if (same?.connectionId === conn.id) return { source: same, restarted: false };
+    if (same) await dropPendingBackfill(tx, same.id);
+    const source = await tx.dataSource.upsert({
       where: { brandId_kind_externalId: { brandId: scope.brandId, kind: "SEARCH_CONSOLE", externalId: body.siteUrl } },
       create: { ...where, externalId: body.siteUrl, ...fields },
       update: fields,
     });
+    await tx.auditEvent.create({
+      data: {
+        workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId,
+        action: "analytics.search_site.chosen", entityType: "IntegrationConnection", entityId: conn.id,
+        metadata: { siteUrl: body.siteUrl, previous: (others[0] ?? same)?.externalId ?? null },
+      },
+    });
+    return { source, restarted: true };
   });
-  await enqueueBackfill(source, plan);
+  if (restarted) await enqueueBackfill(source, plan);
   return source;
 }

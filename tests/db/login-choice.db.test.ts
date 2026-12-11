@@ -135,6 +135,7 @@ describe("after the login", () => {
       expect(body).toEqual({
         max: 50,
         analytics: null,
+        keep: null,
         others: [],
         accounts: [
           { id: "act_1", name: "Shop", detail: "EUR", group: null, note: null, selected: false, connection: null },
@@ -360,7 +361,52 @@ describe("which account Analytics shows", () => {
     warn.mockRestore();
   });
 
-  it("only Meta Ads lists have it, and the Connections list marks the account", async () => {
+  it("an account this login can't see is offered to keep while it is connected, not once it is disconnected; not sent, it stays", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1"], [], undefined, "act_1");
+    const other = [account("act_5"), account("act_6")];
+    const s = await pending(other);
+    expect((await list(s)).body).toMatchObject({ analytics: "act_1", keep: { id: "act_1", name: "Ads act_1" } });
+    await prisma.dataSource.updateMany({ data: { syncedThrough: new Date("2026-12-01") } });
+    expect((await save(s, ["act_5"])).body).toEqual({ connected: 1, kept: 0, disconnected: 0, cancelledPosts: 0 });
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    expect((await prisma.dataSource.findFirstOrThrow()).syncedThrough).toEqual(new Date("2026-12-01"));
+    await prisma.integrationConnection.updateMany({ where: { externalAccountId: "act_1" }, data: { status: "ERROR" } }); // expired: still connected
+    expect((await list(await pending(other))).body.keep).toMatchObject({ id: "act_1" });
+    await prisma.integrationConnection.updateMany({ where: { externalAccountId: "act_1" }, data: { status: "REVOKED" } });
+    expect((await list(await pending(other))).body).toMatchObject({ analytics: "act_1", keep: null });
+    // In the login's own list there is nothing to keep apart.
+    expect((await list(await pending([account("act_1"), account("act_5")]))).body).toMatchObject({ analytics: "act_1", keep: null });
+  });
+
+  it("a login with one account never replaces another one Analytics shows: Connections asks", async () => {
+    await save(await pending([account("act_1"), account("act_2")]), ["act_1"], [], undefined, "act_1");
+    await prisma.integrationConnection.updateMany({ data: { status: "REVOKED", encryptedCredentials: null } });
+    meta([account("act_9")]);
+    expect((await arrive(await start())).get("pick")).toBe("META_ADS");
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+    // The same account connected again: nothing to ask.
+    await prisma.integrationConnection.updateMany({ data: { status: "REVOKED", encryptedCredentials: null } });
+    meta([account("act_1")]);
+    expect((await arrive(await start())).get("pick")).toBeNull();
+    expect(await sources()).toEqual([["act_1", "ACTIVE"]]);
+  });
+
+  it("who chose or switched it is recorded once, with the account before; the one already shown isn't asked about or recorded again", async () => {
+    const all = [account("act_1"), account("act_2")];
+    const records = async () => (await prisma.auditEvent.findMany({ where: { action: "analytics.ad_account.chosen" }, orderBy: { createdAt: "asc" } })).map((a) => [a.actorUserId, a.entityType, a.metadata]);
+    const one = { kind: "META_ADS", accountId: "act_1", name: "Ads act_1", previous: null };
+    await save(await pending(all), ["act_1", "act_2"], [], undefined, "act_1");
+    expect(await records()).toEqual([[w.owner.id, "IntegrationConnection", one]]);
+    const same = await pending(all);
+    const f = meta([]);
+    expect((await save(same, ["act_1", "act_2"], [], undefined, "act_1")).body.analytics).toBe(true);
+    expect(f).not.toHaveBeenCalled();
+    expect(await records()).toHaveLength(1);
+    await save(await pending(all), ["act_1", "act_2"], [], undefined, "act_2");
+    expect((await records())[1][2]).toEqual({ kind: "META_ADS", accountId: "act_2", name: "Ads act_2", previous: { accountId: "act_1", name: "Ads act_1" } });
+  });
+
+  it("the Connections list marks the account", async () => {
     await save(await pending([account("act_1"), account("act_2")]), ["act_1", "act_2"], [], undefined, "act_2");
     const { body } = await read(await connections(new Request("http://x/connections"), params()));
     expect(body.connections.map((c: { accountId: string; inAnalytics?: true }) => [c.accountId, c.inAnalytics])).toEqual(expect.arrayContaining([["act_1", undefined], ["act_2", true]]));
@@ -543,6 +589,7 @@ describe("the other providers", () => {
     const s = await waits("META");
     const { body } = await list(s);
     expect(body.max).toBe(50);
+    expect([Object.hasOwn(body, "analytics"), Object.hasOwn(body, "keep")]).toEqual([false, false]);
     expect(body.accounts.map((a: { id: string; selected: boolean; connection: { scheduled: number } | null }) => [a.id, a.selected, a.connection?.scheduled])).toEqual([["p1", true, 0], ["p2", true, 1], ["p3", false, undefined]]);
     expect((await save(s, ["p1", "p3"], unticked(body, ["p2"]))).body).toEqual({ connected: 2, kept: 0, disconnected: 1, cancelledPosts: 1 });
     expect([(await credentials("p1")).accessToken, (await credentials("p3")).accessToken]).toEqual(["PAGETOKEN1", "PAGETOKEN3"]);
@@ -613,7 +660,7 @@ describe("the other providers", () => {
 });
 
 describe("Google Ads and Search Console: what is still to pick", () => {
-  it.each([["GOOGLE_ADS", "google_ads", "GOOGLE_ADS", "Google Ads"], ["GOOGLE", "google", "SEARCH_CONSOLE", "ads@shop.test"]] as const)("%s says so only while the brand has none", async (provider, slug, kind, connected) => {
+  it.each([["GOOGLE_ADS", "google_ads", "GOOGLE_ADS", "Google Ads"], ["GOOGLE", "google", "SEARCH_CONSOLE", "Google Analytics & Search Console"]] as const)("%s says so only while the brand has none", async (provider, slug, kind, connected) => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url.includes("oauth2.googleapis.com")) return json({ access_token: TOKEN, refresh_token: "REFRESHTOKEN", expires_in: 3600, scope: "https://www.googleapis.com/auth/adwords https://www.googleapis.com/auth/webmasters.readonly" });
@@ -623,6 +670,7 @@ describe("Google Ads and Search Console: what is still to pick", () => {
     }));
     const q = await arrive(await start({ provider }), slug);
     expect([q.get("connected"), q.get("pick"), q.get("connectLogin")]).toEqual([connected, provider, null]);
+    expect(answers.join()).not.toContain("ads@shop.test"); // the login's email stays out of the URL
     const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { provider } });
     const source = await prisma.dataSource.create({ data: { workspaceId: w.ws, brandId: w.brandId, kind, connectionId: conn.id, externalId: "x", label: "X", settings: {} } });
     // Google also has a website to choose: one of the two missing still asks.
@@ -634,6 +682,9 @@ describe("Google Ads and Search Console: what is still to pick", () => {
     // Its login is disconnected: nothing reads it any more.
     const gone = await prisma.integrationConnection.create({ data: { workspaceId: w.ws, brandId: w.brandId, provider, externalAccountId: "old", displayName: "old@shop.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: w.owner.id } });
     await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: gone.id } });
+    expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+    // Or it expired: to be chosen again through this one.
+    await prisma.integrationConnection.update({ where: { id: gone.id }, data: { status: "ERROR" } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
     await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: conn.id, status: "OFF" } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);

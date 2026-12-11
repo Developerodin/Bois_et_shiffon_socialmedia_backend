@@ -6,7 +6,7 @@ import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/
 import { kickRunner } from "@/server/jobs/runner";
 import { completeConnect, ConnectionError } from "@/server/services/connections";
 import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
-import { siteConnected } from "@/server/services/site-analytics";
+import { readSite } from "@/server/services/site-analytics";
 
 // The connected ad account's first history window runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -58,15 +58,15 @@ export async function GET(request: Request, context: { params: Promise<{ provide
       return back({ connected: PROVIDERS.META_ADS.label, ...(analytics === false && { pick: provider }) }); // not set: Connections asks which one
     }
     // Google Ads' ad account, and Google's website and search site, are chosen after the login, in Connections, which
-    // opens the choice (`pick`) while the brand has none that a connected login reads.
+    // opens the choice (`pick`) while the brand has none that a working login reads.
     const pick = async (kind: "GOOGLE_ADS" | "SEARCH_CONSOLE"): Promise<Record<string, string>> => {
       const sources = await prisma.dataSource.findMany({ where: { workspaceId, brandId, kind, status: { not: "OFF" } }, select: { connectionId: true } });
       const read = sources.flatMap((s) => s.connectionId ?? []);
-      return (await prisma.integrationConnection.count({ where: { id: { in: read }, workspaceId, brandId, status: { not: "REVOKED" } } })) ? {} : { pick: provider };
+      return (await prisma.integrationConnection.count({ where: { id: { in: read }, workspaceId, brandId, status: "ACTIVE" } })) ? {} : { pick: provider };
     };
-    // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
+    // Google's and Google Ads' connections are named by the login's email: kept out of the URL (history, logs), the label alone.
     if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label, ...(await pick("GOOGLE_ADS")) });
-    if (provider === "GOOGLE") return back({ connected: connections.map((c) => c.displayName).join(", "), ...((await siteConnected(brandId)) ? await pick("SEARCH_CONSOLE") : { pick: provider }) });
+    if (provider === "GOOGLE") return back({ connected: PROVIDERS.GOOGLE.label, ...((await readSite(brandId)) ? await pick("SEARCH_CONSOLE") : { pick: provider }) });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     if (error instanceof ConnectionError) return back({ connectError: error.message });
