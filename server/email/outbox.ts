@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
@@ -45,7 +45,7 @@ export const scrubLinks = (text: string) => text.replace(/https?:\/\/\S*(?:\/inv
 export const scrubSent = (row: { ref: string | null; text: string }) =>
   row.ref?.startsWith("digest:") ? { to: "", text: "[digest]", html: null } : { text: scrubLinks(row.text), html: null };
 
-let transport: nodemailer.Transporter | undefined;
+let transport: Transporter | undefined;
 function smtp() {
   const port = Number(process.env.SMTP_PORT ?? 587);
   const timeoutMs = Number(process.env.SMTP_TIMEOUT ?? 7) * 1000; // SMTP_TIMEOUT is in seconds
