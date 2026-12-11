@@ -1,17 +1,19 @@
 import { randomUUID } from "node:crypto";
-import type { IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
+import type { DataSource, IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
 import { requireBrandAccess } from "@/server/auth/access";
 import { requirePermission } from "@/server/auth/permissions";
 import { hashToken, newToken } from "@/server/auth/tokens";
 import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
+import { enqueueSourceSync } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { MAX_AD_ACCOUNTS, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
+import type { DataSourceKind } from "@/shared";
 import { scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
@@ -261,10 +263,12 @@ export async function saveConnections(input: {
   after?: (tx: Prisma.TransactionClient, rows: IntegrationConnection[]) => Promise<void>;
 }): Promise<IntegrationConnection[] & { kept: string[] }> {
   const keyVersion = currentKeyVersion();
-  return prisma.$transaction(async (tx) => {
+  let resumed: DataSource[] = [];
+  const saved = await prisma.$transaction(async (tx) => {
     await input.guard?.(tx);
     if (input.keep) {
       const kept = await saveKeeping(tx, input, keyVersion);
+      resumed = await clearStops(tx, input, kept);
       await input.after?.(tx, kept);
       return kept;
     }
@@ -305,9 +309,32 @@ export async function saveConnections(input: {
         metadata: { provider: input.provider, accounts: rows.map((r) => r.displayName), ...input.auditMetadata },
       },
     });
+    resumed = await clearStops(tx, input, rows);
     await input.after?.(tx, rows);
     return Object.assign(rows, { kept: [] as string[] });
   }, TX); // a Meta Ads choice can connect and disconnect dozens, one by one: longer than the 5 s default
+  // After the save: the accounts are connected even if this fails, and the next daily run reads them anyway.
+  for (const s of resumed) {
+    await enqueueSourceSync(s, "manual", { key: `data:${s.id}:reconnect:${saved[0].updatedAt.getTime()}` })
+      .catch((e) => console.warn("[connections] sync after reconnect not queued", s.kind, s.brandId, e instanceof Error ? e.name : "error"));
+  }
+  return saved;
+}
+
+/**
+ * A reconnect answers the stop the old login left on the accounts' data sources ("needs reconnecting", a missing
+ * permission): cleared with the save, so Analytics doesn't ask again for what was just done. If the new login is
+ * refused too, the sync queued for them says so. Returns the sources cleared.
+ */
+async function clearStops(tx: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string; provider: IntegrationProvider }, rows: IntegrationConnection[]) {
+  // One source per brand that reads every account of these networks, so it names no connection.
+  const brandWide: DataSourceKind[] = scope.provider === "SHOPIFY" ? ["SHOPIFY_QUOTES"] : ["INSTAGRAM", "META", "THREADS"].includes(scope.provider) ? ["POST_METRICS"] : [];
+  const cleared = await tx.$queryRaw<{ id: string }[]>`
+    UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "lastResult" = "lastResult" || '{"reason": null, "error": null}'::jsonb
+    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF'
+      AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND "lastResult"->>'reason' IN ('reconnect', 'permission')
+    RETURNING "id"`;
+  return cleared.length ? tx.dataSource.findMany({ where: { id: { in: cleared.map((c) => c.id) }, workspaceId: scope.workspaceId, brandId: scope.brandId } }) : [];
 }
 
 /** saveConnections with `keep`: see there. Runs inside its transaction. */
