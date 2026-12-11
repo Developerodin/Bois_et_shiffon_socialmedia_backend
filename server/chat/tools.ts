@@ -8,7 +8,7 @@ import {
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
-import { MAX_SALES_DAYS, salesSummary } from "@/server/data/sales-read";
+import { MAX_SALES_DAYS, missedDays, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
 import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
@@ -203,6 +203,13 @@ export function chatTools(scope: ChatScope) {
       truncated.set(key, note);
     }
     return note;
+  };
+  // Beside sales figures whose orders may not all be read. Awaited before the figures are read: a sync finishing in
+  // between then leaves a warning too many, never one too few.
+  const unreadNote = async (range: DateRange) => {
+    const days = await missedDays(scope, range);
+    // Also when the model reads an earlier period by itself to compare: its total may be only a part.
+    return days.length ? { unreadNote: `Orders may be missing for ${days.length} of these days, between ${days[0]} and ${days.at(-1)} (today is never complete): these figures may be too low. Say so, and don't report a rise or fall from them.` } : {};
   };
   return {
     listDocuments: tool({
@@ -444,18 +451,18 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
-        const { currencies, unread, previousCovered } = await salesSummary(scope, range);
+        const unread = await unreadNote(range);
+        const { currencies, comparable } = await salesSummary(scope, range);
         if (!currencies.length) return { ...range, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
         const withDays = rangeDays(range) <= 31;
         return {
           ...range,
-          // Also when the model reads an earlier period by itself to compare: its total may be only a part.
-          ...(unread.length && { unreadNote: `Orders may be missing for ${unread.length} of these days, between ${unread[0]} and ${unread.at(-1)} (today is never complete): these totals may be too low. Say so, and don't report a rise or fall against another period from them.` }),
-          ...(!previousCovered && { previousNote: "Some orders of the period before may not have been read, so there's no comparison with it." }),
+          ...unread,
+          ...(!comparable && { previousNote: "Some orders of this period or the one before may not have been read, so there's no comparison between them." }),
           currencies: currencies.map((c) => ({
             currency: c.currency,
             totals: c.totals,
-            previous: previousCovered ? c.previous : null,
+            previous: comparable ? c.previous : null,
             netExVat: c.netExVat,
             exVatFrom: c.exVatFrom,
             exVatMissing: c.exVatMissing,
@@ -480,6 +487,7 @@ export function chatTools(scope: ChatScope) {
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
         const lineBased = by === "collection" || by === "vendor";
+        const unread = await unreadNote(range);
         const [{ columns, rows, moreGroups }, truncated] = await Promise.all([
           salesBreakdown(scope, range, by, limit),
           lineBased ? truncatedNote(range) : Promise.resolve([]),
@@ -491,7 +499,7 @@ export function chatTools(scope: ChatScope) {
           ...(by === "fulfillmentStatus" || by === "financialStatus" || by === "discountCode" ? ["Only orders read through AskCart carry statuses and codes; older ones show (not sent) / (none)."] : []),
           ...(lineBased ? [LINE_NOTE, ...truncated] : []),
         ];
-        return { ...range, by, columns, rows: rows.map(([key, ...rest]) => [cleanTitle(String(key)), ...rest]), ...(notes.length && { notes }) };
+        return { ...range, ...unread, by, columns, rows: rows.map(([key, ...rest]) => [cleanTitle(String(key)), ...rest]), ...(notes.length && { notes }) };
       },
     }),
 

@@ -20,7 +20,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, salesSummary: data.salesSummary }));
+vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: async () => [], salesSummary: data.salesSummary }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveAds: data.liveAds, brandTimeZone: async () => "Europe/Paris" }));
 vi.mock("@/server/data/ads-read", async (orig) => ({
   ...(await orig<object>()),

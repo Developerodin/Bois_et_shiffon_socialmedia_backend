@@ -9,7 +9,7 @@ import { prisma } from "@/server/db/prisma";
 import { mapAskCartOrder } from "@/server/data/shopify-orders";
 import { syncShopifyOrders, upsertOrders } from "@/server/data/shopify-orders-sync";
 import { productSales, salesBreakdown, stockRisk, topProducts, truncatedOrders } from "@/server/data/sales-analysis";
-import { salesSummary } from "@/server/data/sales-read";
+import { missedDays, salesSummary } from "@/server/data/sales-read";
 import { saveRows, shopifyRows } from "@/server/catalog/sync";
 import { askCartVariants } from "@/server/shopify/askcart";
 import { addDays, DATA_SYNC_JOB, runDataSync } from "@/server/data/sources";
@@ -364,9 +364,25 @@ describe("sales summary: days not surely read", () => {
 
   it("the period before is compared only when every day of it is read", async () => {
     await store("a", span);
-    const compared = async (from: string, to: string) => (await salesSummary(brandScope(), { from, to })).previousCovered;
+    const compared = async (from: string, to: string) => (await salesSummary(brandScope(), { from, to })).comparable;
     expect(await compared("2026-11-08", "2026-11-09")).toBe(true); // 6 and 7 Nov
     expect(await compared("2026-11-07", "2026-11-08")).toBe(false); // 5 Nov is read only from 11:00
+  });
+
+  it("a range with unread days isn't compared and is warned about, unless the only one is the brand's today", async () => {
+    await store("a", span);
+    const at = async (now: string, from: string, to: string) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+      try {
+        return [(await salesSummary(brandScope(), { from, to })).comparable, await missedDays(brandScope(), { from, to })];
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    // Sure: 6 to 9 Nov. 23:30 UTC on 9 Nov is already 10 Nov in Paris.
+    expect(await at("2026-11-09T23:30:00Z", "2026-11-09", "2026-11-10")).toEqual([true, []]);
+    expect(await at("2026-11-11T10:00:00Z", "2026-11-09", "2026-11-10")).toEqual([false, ["2026-11-10"]]); // syncing stopped
+    expect(await at("2026-11-11T10:00:00Z", "2026-11-09", "2026-11-11")).toEqual([false, ["2026-11-10", "2026-11-11"]]);
   });
 
   it("a disconnected store counts up to the day it ended; after it, only while another store holds the days", async () => {
