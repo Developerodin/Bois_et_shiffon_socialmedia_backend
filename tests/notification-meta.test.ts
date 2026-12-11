@@ -59,6 +59,8 @@ describe("notificationMeta", () => {
 
   it("keeps the review gates and drafts apart from the plain finish", () => {
     expect(notificationMeta(flow("plan")).action?.label).toBe("Review plan");
+    const ad = { kind: "AD_ALERT", count: 1, taskId: null, workflow: null, alert: null };
+    expect([notificationMeta(ad), notificationMeta({ ...ad, adPlatform: "GOOGLE" })].map((m) => m.action?.href)).toEqual(["/performance?tab=ads", "/performance?tab=google-ads"]);
     expect(notificationMeta(flow("drafts")).action?.label).toBe("Review drafts");
     expect(notificationMeta(flow("drafts", 0)).action?.label).toBe("View workflow");
   });

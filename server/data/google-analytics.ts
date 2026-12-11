@@ -1,0 +1,122 @@
+import { call, ProviderError } from "@/server/integrations/providers";
+import { addDays, previousRange, rangeDays } from "@/server/data/sources";
+import type { DateRange, SiteAnalytics, SiteFigures, SitePropertyDto, SiteRow, SiteStep } from "@/shared";
+
+/**
+ * Google Analytics (GA4) client: Admin API for the list of properties, Data API for one report. Pure: takes an access
+ * token, reads live and stores nothing (server/services/site-analytics.ts caches). The token rides in a header and
+ * Google's own error text never leaves here: only a fixed reason does.
+ *
+ * Failure modes: 401 → "reconnect"; 403 → "permission" (the login lost the property, or the API is off in our Cloud
+ * project); 429 → "rate_limited" (a property allows 200,000 tokens a day; one report here spends about 15); anything
+ * else, a timeout or a network error → "failed". A report is whole or it is an error, never partly filled.
+ * Google leaves out days and steps without data: those are real zeros and are filled in as 0.
+ */
+const ADMIN = "https://analyticsadmin.googleapis.com/v1beta";
+const DATA = "https://analyticsdata.googleapis.com/v1beta";
+export const ANALYTICS_SCOPE = "https://www.googleapis.com/auth/analytics.readonly";
+/** A property as Google names it; checked before it goes into a URL. */
+export const PROPERTY_ID = /^properties\/\d{1,20}$/;
+const PROPERTY_PAGES = 10; // ponytail: 10 × 200 accounts; a login with more sees the first 2,000
+const TOP = 10;
+const STEPS: SiteStep[] = ["view_item", "add_to_cart", "begin_checkout", "purchase"];
+
+export type AnalyticsStop = "reconnect" | "permission" | "rate_limited" | "failed";
+export class GoogleAnalyticsError extends Error {
+  constructor(readonly reason: AnalyticsStop) {
+    super(`Google Analytics ${reason}`);
+  }
+}
+
+async function google<T>(token: string, url: string, body?: unknown): Promise<T> {
+  try {
+    return await call<T>(url, {
+      method: body ? "POST" : "GET",
+      headers: { authorization: `Bearer ${token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    const status = e instanceof ProviderError ? e.status : undefined;
+    const reason: AnalyticsStop = status === 401 ? "reconnect" : status === 403 ? "permission" : status === 429 ? "rate_limited" : "failed";
+    console.error("[google-analytics]", reason, status ?? (e instanceof Error ? e.name : "error"));
+    throw new GoogleAnalyticsError(reason);
+  }
+}
+
+/** Every property the login can read, with the account it sits under (names repeat across accounts). */
+export async function listProperties(token: string): Promise<SitePropertyDto[]> {
+  type Page = { accountSummaries?: { displayName?: string; propertySummaries?: { property: string; displayName?: string }[] }[]; nextPageToken?: string };
+  const out: SitePropertyDto[] = [];
+  let pageToken = "";
+  for (let i = 0; i < PROPERTY_PAGES; i++) {
+    const page = await google<Page>(token, `${ADMIN}/accountSummaries?${new URLSearchParams({ pageSize: "200", ...(pageToken ? { pageToken } : {}) })}`);
+    for (const a of page.accountSummaries ?? [])
+      for (const p of a.propertySummaries ?? []) out.push({ id: p.property, name: p.displayName || p.property, account: a.displayName ?? "" });
+    pageToken = page.nextPageToken ?? "";
+    if (!pageToken) break;
+  }
+  return out;
+}
+
+type Report = { rows?: { dimensionValues?: { value?: string }[]; metricValues?: { value?: string }[] }[]; metadata?: { currencyCode?: string; timeZone?: string } };
+
+const names = (...n: string[]) => n.map((name) => ({ name }));
+const SPLIT = ["sessions", "ecommercePurchases", "purchaseRevenue"];
+const n = (v: string | undefined) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : 0);
+const cents = (v: number) => Math.round(v * 100) / 100;
+
+/** One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a batch). */
+export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date()): Promise<SiteAnalytics> {
+  if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
+  const before = previousRange(range);
+  const dates = (r: DateRange) => ({ startDate: r.from, endDate: r.to });
+  const only = { dateRanges: [dates(range)] };
+  const split = (dimension: string, limit: number) => ({
+    ...only, dimensions: names(dimension), metrics: names(...SPLIT), limit: String(limit), orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
+  });
+  const batch = (requests: unknown[]) => google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, { requests });
+  const totalsOf = (r: DateRange) => ({ dateRanges: [dates(r)], metrics: names("activeUsers", "newUsers", "sessions", "engagementRate", "ecommercePurchases", "purchaseRevenue") });
+  const [a, b] = await Promise.all([
+    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT), limit: "400" }, split("sessionDefaultChannelGroup", 20)]),
+    batch([
+      split("landingPage", TOP), split("country", TOP), split("deviceCategory", 5),
+      { ...only, dimensions: names("eventName"), metrics: names("totalUsers"), dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: STEPS } } } },
+    ]),
+  ]);
+  if (a.reports?.length !== 4 || b.reports?.length !== 4) {
+    console.error("[google-analytics] a batch came back short");
+    throw new GoogleAnalyticsError("failed");
+  }
+  const [now_, prev, daily, channels] = a.reports;
+  const [pages, countries, devices, steps] = b.reports;
+
+  const figures = (r: Report): SiteFigures => {
+    const v = r.rows?.[0]?.metricValues?.map((m) => m.value) ?? [];
+    const sessions = n(v[2]);
+    return { users: n(v[0]), newUsers: n(v[1]), sessions, engagementRate: sessions ? n(v[3]) : null, purchases: n(v[4]), revenue: cents(n(v[5])) };
+  };
+  const key = (row: NonNullable<Report["rows"]>[number]) => row.dimensionValues?.[0]?.value ?? "";
+  const values = (row: NonNullable<Report["rows"]>[number]) => {
+    const v = row.metricValues?.map((m) => m.value) ?? [];
+    return { sessions: n(v[0]), purchases: n(v[1]), revenue: cents(n(v[2])) };
+  };
+  const rows = (r: Report): SiteRow[] => (r.rows ?? []).map((row) => ({ name: key(row) || "(not set)", ...values(row) }));
+  const byDay = new Map((daily.rows ?? []).map((row) => [key(row), values(row)])); // "20261209"
+  const byStep = new Map((steps.rows ?? []).map((row) => [key(row), n(row.metricValues?.[0]?.value)]));
+
+  return {
+    currency: now_.metadata?.currencyCode ?? "EUR",
+    timeZone: now_.metadata?.timeZone ?? "",
+    range,
+    previousRange: before,
+    totals: figures(now_),
+    previous: figures(prev),
+    days: Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).map((day) => ({ day, ...(byDay.get(day.replaceAll("-", "")) ?? { sessions: 0, purchases: 0, revenue: 0 }) })),
+    channels: rows(channels),
+    pages: rows(pages),
+    countries: rows(countries),
+    devices: rows(devices),
+    steps: STEPS.map((step) => ({ step, users: byStep.get(step) ?? 0 })),
+    readAt: now.toISOString(),
+  };
+}

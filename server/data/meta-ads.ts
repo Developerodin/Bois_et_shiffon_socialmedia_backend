@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
+import type { AdsBreakdown, AdsSlice, AdsStep, DateRange } from "@/shared";
 import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
 
 export type { AdDayResult, AdWindow, CampaignDay, StopReason } from "./ad-window";
@@ -120,18 +121,18 @@ function usagePct(h: Headers | null): number {
 }
 
 /** One GET with the token in the header; never throws (network, timeout, bad JSON → status 0). */
-async function get(token: string, url: string): Promise<Answer> {
+async function get(token: string, url: string, timeoutMs = TIMEOUT_MS): Promise<Answer> {
   try {
-    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
     return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, unknown> | null, headers: res.headers };
   } catch {
     return { status: 0, body: null, headers: null };
   }
 }
 
-async function graph(token: string, url: string): Promise<Answer> {
-  let a = await get(token, url);
-  for (let n = 0; n < RETRIES && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url);
+async function graph(token: string, url: string, { retries = RETRIES, timeoutMs = TIMEOUT_MS } = {}): Promise<Answer> {
+  let a = await get(token, url, timeoutMs);
+  for (let n = 0; n < retries && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url, timeoutMs);
   const reason = classify(a.status, a.body);
   if (reason) {
     // Only our reason and Meta's numeric code: no URL, no provider text.
@@ -242,5 +243,75 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
     if (!(e instanceof Stop)) throw e;
     if (e.reason === "disabled") return { ...out, stoppedReason: "permission", disabled: true };
     return { ...out, stoppedReason: e.reason === "reduce" ? "failed" : e.reason };
+  }
+}
+
+// ---- where the results came from (the Meta report's live sections) -------------------------------------------------
+
+/** Someone waits for this read and their browser stops at 30 s: one longer try, not the sync's three. */
+const LIVE = { retries: 0, timeoutMs: 25_000 };
+
+/** A live read that couldn't finish; the reason is ours, never Meta's text. */
+export class MetaReadError extends Error {
+  constructor(readonly reason: StopReason) {
+    super(`Meta Ads ${reason}`);
+  }
+}
+
+/** Each step's action types, the first one present wins: "omni" counts website, app and shop together, as purchases do. */
+const STEP_TYPES: Record<Exclude<AdsStep, "link_click" | "purchase">, readonly string[]> = {
+  landing_page_view: ["omni_landing_page_view", "landing_page_view"],
+  add_to_cart: ["omni_add_to_cart", "offsite_conversion.fb_pixel_add_to_cart"],
+  initiate_checkout: ["omni_initiated_checkout", "offsite_conversion.fb_pixel_initiate_checkout"],
+};
+type SliceRow = Row & { reach?: string; frequency?: string; inline_link_clicks?: string; publisher_platform?: string; platform_position?: string; age?: string; gender?: string; country?: string };
+
+/**
+ * The account's results over a range by placement, age and gender, and country, with the steps to a purchase and how
+ * many people it reached: four insights calls, whole or an error. Meta gives purchases with these three breakdowns,
+ * not with region or hour. At most PAGE_LIMIT rows each, highest spend first (countries are the longest, about 250).
+ */
+export async function fetchAdBreakdown(token: string, accountId: string, range: DateRange, now = new Date()): Promise<AdsBreakdown> {
+  const read = async (breakdowns?: string) => {
+    const q = new URLSearchParams({
+      level: "account",
+      time_range: JSON.stringify({ since: range.from, until: range.to }),
+      fields: `spend,impressions,inline_link_clicks,actions,action_values,account_currency${breakdowns ? "" : ",reach,frequency"}`,
+      [PURCHASE_ATTRIBUTION.param]: "true",
+      limit: String(PAGE_LIMIT),
+      ...(breakdowns ? { breakdowns, sort: "spend_descending" } : {}),
+    });
+    const a = await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}/insights?${q}`, LIVE);
+    if (!Array.isArray(a.body?.data)) throw new Stop("failed");
+    return a.body.data as SliceRow[];
+  };
+  const slice = (r: SliceRow): AdsSlice => ({
+    spend: decimal(r.spend), impressions: count(r.impressions), linkClicks: count(r.inline_link_clicks),
+    purchases: count(purchaseOf(r.actions)), purchaseValue: decimal(purchaseOf(r.action_values)),
+  });
+  try {
+    const [[all], placements, people, countries] = await Promise.all([read(), read("publisher_platform,platform_position"), read("age,gender"), read("country")]);
+    const step = (s: keyof typeof STEP_TYPES) => {
+      const type = STEP_TYPES[s].find((t) => all?.actions?.some((x) => x.action_type === t));
+      return { step: s, count: count(all?.actions?.find((x) => x.action_type === type)?.value) };
+    };
+    return {
+      currency: all?.account_currency ?? null,
+      range,
+      reach: all?.reach === undefined ? null : count(all.reach),
+      frequency: all?.frequency === undefined ? null : Number(decimal(all.frequency)),
+      steps: [
+        { step: "link_click", count: count(all?.inline_link_clicks) },
+        step("landing_page_view"), step("add_to_cart"), step("initiate_checkout"),
+        { step: "purchase", count: count(purchaseOf(all?.actions)) },
+      ],
+      placements: placements.map((r) => ({ platform: r.publisher_platform ?? "unknown", position: r.platform_position ?? "unknown", ...slice(r) })),
+      people: people.map((r) => ({ age: r.age ?? "Unknown", gender: r.gender ?? "unknown", ...slice(r) })),
+      countries: countries.map((r) => ({ country: r.country ?? "unknown", ...slice(r) })),
+      readAt: now.toISOString(),
+    };
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
   }
 }

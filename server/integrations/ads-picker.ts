@@ -3,8 +3,8 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { ReconnectNeeded } from "@/server/services/connections";
 
 /**
- * What the ad account pickers (Meta Ads: meta-ads.ts, Google Ads: google-ads.ts) share: their error, its problem
- * response, and their per-person rate limit. The platform's own text never reaches an answer.
+ * What the live reads of an ad or analytics account share (the pickers in meta-ads.ts and google-ads.ts, the website
+ * report, the Meta breakdown): their error, its problem response, and their rate limits. The platform's own text never reaches an answer.
  */
 export class AdsPickerError extends Error {
   constructor(message: string, readonly status: number) {
@@ -21,6 +21,11 @@ export function adsProblem(error: unknown, platform: { label: string; slug: stri
     return problemResponse({ type: "https://api.brandpilot/errors/reconnect", title: "Reconnect needed", status: 409, detail: `${platform.label} access expired. Reconnect it in Connections.` });
   }
   return fromAccessError(error);
+}
+
+/** A brand's live report reads an hour, everyone together: they spend the same allowance as its daily sync. */
+export async function brandReadLimit(key: string, asked: string) {
+  if (!(await hitRateLimit(key, 60, 3_600_000)).allowed) throw new AdsPickerError(`${asked} has been asked for many date ranges. Try again in an hour.`, 429);
 }
 
 /** `perMin` picker calls a minute per key (brand and person); over it, a 429 naming who is asked too often. */

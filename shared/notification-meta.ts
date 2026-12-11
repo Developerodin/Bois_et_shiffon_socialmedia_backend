@@ -16,6 +16,8 @@ export type NotificationMetaInput = {
   taskId: string | null;
   workflow: { id: string; event: WorkflowNoticeEvent; count: number } | null;
   alert: { kind?: string; seoUrl?: string } | null;
+  /** AD_ALERT notices: the platform that raised it (the newest of a group); Meta when left out. */
+  adPlatform?: string | null;
   /** POST_DATE notices: the post whose date changed (optional: older callers don't send it). */
   postDate?: { itemId: string } | null;
   /** PUBLISH_PROBLEM notices: the post auto-publish couldn't book (optional: older callers don't send it). */
@@ -74,7 +76,7 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
     return { category: m.category, action: { label: m.label, href: `/calendar?workflow=${q(n.workflow.id)}` } };
   }
   if (n.kind === "WORKFLOW") return { category: "activity", action: null };
-  if (n.kind === "AD_ALERT") return { category: "info", action: { label: "View insights", href: "/performance?tab=ads" } };
+  if (n.kind === "AD_ALERT") return { category: "info", action: { label: "View insights", href: `/performance?tab=${n.adPlatform === "GOOGLE" ? "google-ads" : "ads"}` } };
   if (n.kind === "SEO_ALERT") {
     const href = n.count === 1 && n.alert?.seoUrl ? `/performance/url?u=${q(n.alert.seoUrl)}` : "/performance?tab=search";
     return { category: "info", action: { label: "View insights", href } };

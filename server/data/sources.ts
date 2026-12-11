@@ -1,7 +1,7 @@
 import type { SyncStop } from "./sync-stop";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
@@ -512,7 +512,7 @@ export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Pro
  * ad account name) only with integrations.manage. `error` is rebuilt from the reason, so only fixed strings leave.
  */
 export async function listDataSources(scope: { workspaceId: string; brandId: string }, perms: ReadonlySet<string>): Promise<DataSourceDto[]> {
-  // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web then hides its tab parts.
+  // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web's Google Ads view then says it isn't available.
   const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]) && !switchedOffKinds().includes(k));
   if (!kinds.length) return [];
   const rows = await prisma.dataSource.findMany({
@@ -520,7 +520,10 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
     orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
   });
   const manage = perms.has("integrations.manage");
-  const runs = await syncRuns(scope);
+  const [runs, revoked] = await Promise.all([
+    syncRuns(scope),
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } }),
+  ]);
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);
@@ -530,6 +533,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       kind: r.kind,
       ...(manage ? { label: r.label } : {}),
       status: r.status,
+      ...(revoked.some((c) => c.id === r.connectionId) ? { disconnected: true as const } : {}),
       // No `at` yet (a first run's start stamp alone): no result to show.
       lastResult: last?.at ? { at: last.at, startedAt: last.startedAt ?? null, okAt: last.okAt ?? null, reason: last.reason ?? null, count: last.count ?? 0, error: last.reason ? (DATA_SYNC_ERRORS[last.reason] ?? null) : null } : null,
       sync: job ? { state: job.state, since: job.state === "running" ? (last?.runningSince ?? null) : job.runAt.toISOString(), backfill: job.backfill } : null,
@@ -658,6 +662,14 @@ export async function liveAds(scope: { workspaceId: string; brandId: string }): 
   const byKind = await liveAdSources(scope, shownAdKinds());
   const none: LiveSources = { externalIds: [], syncedThrough: null, offCount: 0 };
   return Object.fromEntries(AD_SOURCE_KINDS.map((k) => [AD_PLATFORM_OF[k], (byKind as Partial<Record<string, LiveSources>>)[k] ?? none])) as LiveAds;
+}
+
+/** `live` narrowed to the platform a report asks for (`?platform=META|GOOGLE`, the Meta and Google tabs); all of it without one, nothing for an unknown one. */
+export function askedAds(live: LiveAds, params: URLSearchParams): Partial<LiveAds> {
+  const asked = params.get("platform");
+  if (asked === null) return live;
+  const p = AD_BUDGET_PLATFORMS.find((x) => x === asked);
+  return p ? { [p]: live[p] } : {};
 }
 
 /**

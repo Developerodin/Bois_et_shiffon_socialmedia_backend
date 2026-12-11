@@ -471,6 +471,15 @@ describe("GET data-sources", () => {
     expect(manager[1]!.label).toBe("shop.myshopify.com");
   });
 
+  it("says when the connection a source reads through was disconnected", async () => {
+    auth.perms = new Set(["brand.read", "ads.read"]);
+    const conn = await prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: "ds-a", provider: "META_ADS", externalAccountId: "act_1", displayName: "Shop", status: "ACTIVE", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u" } });
+    await source("ds-a", "META_ADS", { connectionId: conn.id });
+    expect((await get())[0]).not.toHaveProperty("disconnected");
+    await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "REVOKED" } });
+    expect((await get())[0]!.disconnected).toBe(true);
+  });
+
   it("gives the brand's zone with whether it is set: UTC and false without one", async () => {
     auth.perms = new Set(["brand.read"]);
     const body = async () => (await (await GET(new Request("http://x/api"), { params })).json()) as { timeZone: string; timeZoneSet: boolean };

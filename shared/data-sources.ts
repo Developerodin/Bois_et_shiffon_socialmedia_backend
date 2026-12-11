@@ -75,6 +75,8 @@ export type DataSourceDto = {
   kind: DataSourceKind;
   label?: string | null;
   status: DataSourceStatus;
+  /** The connection it reads through was disconnected: nothing new arrives until another is chosen or it is reconnected. */
+  disconnected?: true;
   lastResult: DataSyncResult | null;
   /** A run queued or running now (the job table's word, so a run that died never shows as running). */
   sync: DataSyncRun;
@@ -310,12 +312,16 @@ export type AdsSummaryDto = {
   /** The same totals split per platform (Meta first), for each platform with rows in either period. */
   byPlatform: AdsPlatformTotals[];
   shopRevenueOverSpend?: ShopRevenueOverSpend;
+  /** The range's totals of each currency but the euro, in euros at each day's ECB rate; a currency without rates is absent. */
+  euros?: AdsEuros[];
   /**
    * False when the previous period starts before a synced platform's history (or none is synced): "Before" and its
    * "was" figures are hidden (owner). A platform in its first sync doesn't count.
    */
   previousCovered: boolean;
 };
+/** `currency`: the one converted from. `staleRateFrom`: the oldest rate used when one was old. */
+export type AdsEuros = { currency: string; spend: string; purchaseValue: string; costPerPurchase: string | null; staleRateFrom: string | null };
 /** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
 export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[]; previousCovered: boolean };
 
@@ -494,3 +500,60 @@ export type ChannelAnalyticsDto = {
   /** ISO instant the numbers were read */
   readAt: string;
 };
+
+/**
+ * GET google/analytics?from&to (analytics.read): the website's numbers from the brand's chosen Google Analytics
+ * property, read live. Days are the property's (`timeZone`). `property` null: none chosen yet. Purchases and revenue
+ * are null for people without crm.read; revenue is a decimal number in `currency`.
+ */
+export type SiteFigures = { users: number; newUsers: number; sessions: number; engagementRate: number | null; purchases: number | null; revenue: number | null };
+export type SiteRow = { name: string; sessions: number; purchases: number | null; revenue: number | null };
+export type SiteDay = { day: string; sessions: number; purchases: number | null; revenue: number | null };
+export type SiteStep = "view_item" | "add_to_cart" | "begin_checkout" | "purchase";
+export type SiteAnalytics = {
+  currency: string;
+  timeZone: string;
+  range: DateRange;
+  previousRange: DateRange;
+  totals: SiteFigures;
+  previous: SiteFigures;
+  days: SiteDay[];
+  /** Most sessions first: Google's channel groups ("Organic Search", "Unassigned"), landing pages (paths), countries, devices. */
+  channels: SiteRow[];
+  pages: SiteRow[];
+  countries: SiteRow[];
+  devices: SiteRow[];
+  /** People (not events) who did each shop step; a step can be skipped (buy now goes past the cart), so one may exceed the one before. */
+  steps: { step: SiteStep; users: number }[] | null;
+  readAt: string;
+};
+export type SiteAnalyticsDto = { property: { /** null without integrations.manage */ name: string | null } | null; report: SiteAnalytics | null };
+/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's, when chosen through this login. */
+export type SitePropertyDto = { id: string; name: string; account: string };
+export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null };
+/** PUT google/analytics */
+export type ChooseSitePropertyBody = { connectionId: string; propertyId: string };
+
+/**
+ * GET ads/breakdown?from&to (ads.read): where the Meta ad account's results came from, read live from Meta and kept 15
+ * minutes, up to the daily figures' last synced day. Money is a decimal string in `currency`, days are the ad account's.
+ * `breakdown` null: no account chosen, or nothing synced in the range. Its `range` is the one asked for.
+ */
+export type AdsSlice = { spend: string; impressions: number; linkClicks: number; purchases: number; purchaseValue: string };
+export type AdsStep = "link_click" | "landing_page_view" | "add_to_cart" | "initiate_checkout" | "purchase";
+export type AdsBreakdown = {
+  currency: string | null;
+  range: DateRange;
+  /** Unique people, not a sum of days; null when Meta gave none (no ads shown). */
+  reach: number | null;
+  frequency: number | null;
+  /** Actions, not people: one person may add to cart twice. */
+  steps: { step: AdsStep; count: number }[];
+  /** Highest spend first. platform/position, age and gender are Meta's own words ("instagram", "instagram_reels", "25-34", "female"). */
+  placements: (AdsSlice & { platform: string; position: string })[];
+  people: (AdsSlice & { age: string; gender: string })[];
+  /** ISO country codes. */
+  countries: (AdsSlice & { country: string })[];
+  readAt: string;
+};
+export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };

@@ -258,7 +258,9 @@ describe("GET ads/days", () => {
     expect(google.currencies[0].days.map((d) => [d.state, d.figures?.spend ?? null])).toEqual([["full", "2.00"], ["full", "2.00"], ["unsynced", null]]);
     expect(await json(await get("platform=META&accountId=act_off&campaignId=off"))).toEqual({ currencies: [], synced: { META: { from: "2026-11-01", through: "2026-11-05" } } });
     expect((await json<AdsDaysDto>(await get("platform=META&accountId=act_b&campaignId=b1"))).currencies).toEqual([]);
-    for (const q of ["platform=META", "platform=META&accountId=act_1", "accountId=act_1&campaignId=META-c1", "platform=TIKTOK&accountId=act_1&campaignId=c", `platform=META&accountId=act_1&campaignId=${"x".repeat(65)}`, "platform=META&accountId=act%201&campaignId=c"]) {
+    expect((await json<AdsDaysDto>(await get("platform=GOOGLE"))).currencies[0].days.map((d) => d.figures?.spend ?? null)).toEqual(["2.00", "2.00", null]); // one platform alone
+    expect((await json<AdsDaysDto>(await get("platform=TIKTOK"))).currencies).toEqual([]);
+    for (const q of ["platform=META&accountId=act_1", "accountId=act_1&campaignId=META-c1", "platform=TIKTOK&accountId=act_1&campaignId=c", `platform=META&accountId=act_1&campaignId=${"x".repeat(65)}`, "platform=META&accountId=act%201&campaignId=c"]) {
       expect((await get(q)).status, q).toBe(400);
     }
   });
