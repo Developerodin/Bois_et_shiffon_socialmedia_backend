@@ -14,6 +14,8 @@ const db = vi.hoisted(() => ({
 }));
 const budget = vi.hoisted(() => ({ charge: vi.fn(async (): Promise<{ ok: true } | { ok: false; message: string }> => ({ ok: true })) }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
+const limits = vi.hoisted(() => ({ hit: vi.fn(async () => ({ allowed: true, count: 1 })) }));
+vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: limits.hit }));
 vi.mock("@/server/integrations/google-ads-budget", () => ({ chargeGoogleAds: budget.charge }));
 vi.mock("@/server/auth/access", () => ({ requireBrandAccess: vi.fn(async () => ({})) }));
 vi.mock("@/server/auth/permissions", () => ({ requirePermission: vi.fn(async () => ({})) }));
@@ -79,7 +81,7 @@ describe("Google Ads connect", () => {
     const h = new Headers(list.init?.headers);
     expect(h.get("authorization")).toBe("Bearer ya29.secret");
     expect(h.get("developer-token")).toBeNull();
-    expect(budget.charge).toHaveBeenCalledWith("sync", 1, null); // the syncs' share, outside any brand's cap
+    expect(budget.charge).toHaveBeenCalledWith("sync", 1, null); // the syncs' share, outside any brand's or workspace's cap
   });
 
   it("with the day's shared count used up, refuses with fixed text and no Google Ads call", async () => {
@@ -107,6 +109,35 @@ describe("Google Ads connect", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("googleads") ? new Response("<html>", { status: 200 }) : url.includes("userinfo") ? json({ sub: "1", email: "e" }) : json({ access_token: "ya29.secret", expires_in: 1, scope: ADWORDS }))));
     await expect(exchange()).rejects.toThrow(new ProviderError("Google didn't answer. Try again in a minute."));
     expect(logged()).not.toMatch(/ya29|rt-secret|googleads\.googleapis|provider text/);
+  });
+});
+
+describe("Google Ads connects a day per person", () => {
+  const complete = (provider: "GOOGLE_ADS" | "YOUTUBE") => completeConnect({ provider, state: "s", code: "c", userId: "u1" });
+
+  it("the 21st is refused in plain words, with no Google call and nothing charged; the log names the person", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    limits.hit.mockResolvedValueOnce({ allowed: false, count: 21 });
+    const calls = google(`openid email ${ADWORDS}`);
+    await expect(complete("GOOGLE_ADS")).rejects.toThrow(new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow."));
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:connect-day:u1", 20, 86_400_000);
+    expect(calls).toEqual([]);
+    expect(budget.charge).not.toHaveBeenCalled();
+    expect(logged()).toContain("u1");
+  });
+
+  it("within the limit the exchange goes ahead; another provider isn't counted", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const stop = new Error("exchange reached");
+    const ads = vi.spyOn(PROVIDERS.GOOGLE_ADS, "exchange").mockRejectedValue(stop);
+    const youtube = vi.spyOn(PROVIDERS.YOUTUBE, "exchange").mockRejectedValue(stop);
+    await expect(complete("GOOGLE_ADS")).rejects.toThrow(stop);
+    expect(limits.hit).toHaveBeenCalledTimes(1);
+    limits.hit.mockClear();
+    await expect(complete("YOUTUBE")).rejects.toThrow(stop);
+    expect(limits.hit).not.toHaveBeenCalled();
+    ads.mockRestore();
+    youtube.mockRestore();
   });
 });
 

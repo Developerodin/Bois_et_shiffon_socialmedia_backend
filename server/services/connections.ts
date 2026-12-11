@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DataSource, IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
 import { requireBrandAccess } from "@/server/auth/access";
 import { requirePermission } from "@/server/auth/permissions";
+import { hitRateLimit } from "@/server/auth/rate-limit";
 import { hashToken, newToken } from "@/server/auth/tokens";
 import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
@@ -25,6 +26,12 @@ import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
+
+/**
+ * Google Ads connects and reconnects one person may finish a day, failed ones included. Each makes one call charged to
+ * the count everyone shares but to no brand's or workspace's cap (google-ads-budget.ts), so this is what bounds them.
+ */
+export const GOOGLE_ADS_CONNECTS_PER_DAY = 20;
 
 /** Mark an account as needing reconnect (lives beside the credentials reader, which marks too: no import cycle). */
 export { markReconnect } from "@/server/services/stored-credentials";
@@ -223,6 +230,12 @@ export async function completeConnect(input: {
   if (claimed.replay) return claimed.replay;
   const { st } = claimed;
 
+  // Counted before exchangeCode, so a refused one makes no Google call. Google Ads isn't in login-choice's CHOOSES,
+  // so this is its only connect path.
+  if (input.provider === "GOOGLE_ADS" && !(await hitRateLimit(`google-ads:connect-day:${input.userId}`, GOOGLE_ADS_CONNECTS_PER_DAY, 86_400_000)).allowed) {
+    console.warn("[google-ads] daily connects used up by", input.userId, st.workspaceId, st.brandId);
+    throw new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow.");
+  }
   const accounts = await exchangeCode(input.provider, input.code);
   if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
 
