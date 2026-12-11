@@ -220,8 +220,9 @@ export type MetaAdAccount = { id: string; name: string; currency: string; timezo
 const AD_ACCOUNT_PAGES = 20; // ponytail: 20 × 100 accounts; an agency login with more sees the first 2,000
 /**
  * The most ad accounts one Meta login or system token may connect. Each is its own connection, saved one by one in a
- * single transaction, and a business runs a few; more means an agency login that should be narrowed in Business
- * Manager, so it is refused with tooManyAdAccounts' message rather than saving an arbitrary 50.
+ * single transaction, and a business runs a few. On the website the person chooses, so it bounds what they tick
+ * (services/meta-ads-login.ts); where every account is saved at once (a system token, the phone app's connect) more
+ * means an agency login that should be narrowed in Business Manager, refused with tooManyAdAccounts' message.
  */
 export const MAX_AD_ACCOUNTS = 50;
 export const tooManyAdAccounts = (count: number) =>
@@ -253,7 +254,7 @@ const SIXTY_DAYS_S = 60 * 86_400;
  * One connection per ad account, all sharing the token: the personal login (60-day expiry) and the pasted system user
  * token (tokenExpiresAt null: it never expires, which is how a system token is told apart).
  */
-export function metaAccountsToConnections(accounts: MetaAdAccount[], token: string, tokenExpiresAt: Date | null, scopes: string[]): ConnectedAccount[] {
+export function metaAccountsToConnections(accounts: Pick<MetaAdAccount, "id" | "name">[], token: string, tokenExpiresAt: Date | null, scopes: string[]): ConnectedAccount[] {
   return accounts.map((a) => ({
     externalAccountId: a.id, // "act_123"
     displayName: a.name,
@@ -261,6 +262,30 @@ export function metaAccountsToConnections(accounts: MetaAdAccount[], token: stri
     tokenExpiresAt,
     scopes,
   }));
+}
+
+/**
+ * A Meta Ads login's code swapped for its 60-day token, and the active ad accounts it can see (at least one). What is
+ * connected is up to the caller: the website lets the person choose, the adapter's `exchange` takes them all.
+ */
+export async function metaAdsLogin({ code, clientId, secret, redirectUri }: { code: string; clientId: string; secret: string; redirectUri: string }) {
+  const short = await call<{ access_token: string }>(
+    `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
+  );
+  const long = await call<{ access_token: string; expires_in?: number }>(
+    `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
+  );
+  const auth = { headers: { authorization: `Bearer ${long.access_token}` } };
+  // The dialog lets people untick ads_read and still come back with a code.
+  const perms = await call<{ data?: { permission: string; status: string }[] }>(`${GRAPH}/me/permissions`, auth);
+  if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
+    throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
+  }
+  const accounts = await metaAdAccounts(long.access_token);
+  if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
+  // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
+  // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
+  return { token: long.access_token, tokenExpiresAt: new Date(Date.now() + (long.expires_in || SIXTY_DAYS_S) * 1000), accounts };
 }
 
 /**
@@ -275,26 +300,10 @@ const metaAds: Adapter = {
   noRefresh: true,
   authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
     `https://www.facebook.com/v23.0/dialog/oauth?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
-  async exchange({ code, clientId, secret, redirectUri }) {
-    const short = await call<{ access_token: string }>(
-      `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
-    );
-    const long = await call<{ access_token: string; expires_in?: number }>(
-      `${GRAPH}/oauth/access_token?${qs({ grant_type: "fb_exchange_token", client_id: clientId, client_secret: secret, fb_exchange_token: short.access_token })}`,
-    );
-    const auth = { headers: { authorization: `Bearer ${long.access_token}` } };
-    // The dialog lets people untick ads_read and still come back with a code.
-    const perms = await call<{ data?: { permission: string; status: string }[] }>(`${GRAPH}/me/permissions`, auth);
-    if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
-      throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
-    }
-    const accounts = await metaAdAccounts(long.access_token);
-    if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
+  async exchange(input) {
+    const { token, tokenExpiresAt, accounts } = await metaAdsLogin(input);
     if (accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
-    // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
-    // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
-    const tokenExpiresAt = expiry(long.expires_in || SIXTY_DAYS_S);
-    return metaAccountsToConnections(accounts, long.access_token, tokenExpiresAt, META_ADS_SCOPES);
+    return metaAccountsToConnections(accounts, token, tokenExpiresAt, META_ADS_SCOPES);
   },
 };
 

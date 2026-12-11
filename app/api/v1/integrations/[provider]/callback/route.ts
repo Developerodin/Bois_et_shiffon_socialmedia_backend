@@ -4,6 +4,7 @@ import { appUrl, hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { completeConnect, ConnectionError } from "@/server/services/connections";
+import { receiveMetaAdsLogin } from "@/server/services/meta-ads-login";
 
 /** Where the in-app browser hands a connect back to the app (scheme in apps/mobile/app.json). */
 const MOBILE_RETURN = "espanda://connect";
@@ -39,18 +40,13 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   if (!session?.user?.id) return Response.redirect(appUrl(`/login?next=${encodeURIComponent("/settings?tab=connections")}`), 303);
 
   try {
-    const done = await completeConnect({ provider, state, code, userId: session.user.id });
-    const { connections } = done;
-    // A repeated callback (replay) reports the connections only.
-    const kept = "kept" in done ? done.kept : [];
-    // One Meta Ads login saves a connection per ad account: listing every name would put them all in the URL
-    // (history, logs) and can overflow it, so say how many instead.
+    // Nothing is connected yet: Connections opens the list to choose from. The state says which login; it is worth
+    // nothing without this person's session. No account names in the URL (history, logs).
     if (provider === "META_ADS") {
-      const n = connections.length;
-      // Accounts running on a working system user token keep it (saveConnections' keep rule).
-      const k = kept.length ? `; ${kept.length} kept the system user token` : "";
-      return back({ connected: `${PROVIDERS.META_ADS.label} (${n} account${n === 1 ? "" : "s"}${k})` });
+      await receiveMetaAdsLogin({ state, code, userId: session.user.id });
+      return back({ metaLogin: state });
     }
+    const { connections } = await completeConnect({ provider, state, code, userId: session.user.id });
     // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
     if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });

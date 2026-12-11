@@ -9,7 +9,7 @@ import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/ser
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { PROVIDERS, ProviderError, providerConfig, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
-import { postedCount, storyTargetOf } from "@/server/services/publishing";
+import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { scrubRefusal } from "@/shared/publish-refusal";
@@ -130,6 +130,8 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   updatedAt: c.updatedAt.toISOString(),
   // A Shopify store read through the Catalog MCP: products only, no orders.
   ...(c.provider === "SHOPIFY" && isShopifyMcp(c) && { via: "mcp" as const }),
+  // One Meta login's ad accounts can share a name: the id tells them apart. Only managers are sent these rows.
+  ...(c.provider === "META_ADS" && { accountId: c.externalAccountId }),
 });
 
 export const listConnections = (workspaceId: string, brandId: string) =>
@@ -175,9 +177,9 @@ export async function createConnectState(input: {
 /**
  * Consume the state atomically *before* any code exchange, so a replayed or concurrent callback gets nothing, then
  * re-check access (a role revoked mid-flow must not still connect). A repeat of a callback that already connected
- * returns `replay` instead.
+ * returns `replay` instead; `replay: false` skips that wait, for a caller that answers a repeat itself.
  */
-export async function claimConnectState(input: { provider: IntegrationProvider; state: string; userId: string }) {
+export async function claimConnectState(input: { provider: IntegrationProvider; state: string; userId: string; replay?: false }) {
   const stateHash = hashToken(input.state);
   // The PKCE verifier is read before the consume clears it, so a used state holds none; only the consumer uses it.
   const stored = (await prisma.oAuthStateTransaction.findUnique({ where: { stateHash }, select: { codeVerifier: true } }))?.codeVerifier ?? null;
@@ -194,7 +196,7 @@ export async function claimConnectState(input: { provider: IntegrationProvider; 
     data: { consumedAt: new Date(), codeVerifier: null },
   });
   if (consumed.count !== 1) {
-    const replay = await replayedConnect(stateHash, input);
+    const replay = input.replay === false ? null : await replayedConnect(stateHash, input);
     if (replay) return { replay };
     throw new ConnectionError("This connect link expired or was already used. Try again.");
   }
@@ -230,7 +232,7 @@ export async function completeConnect(input: {
     workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts,
     ...(input.provider === "META_ADS" ? { keep: true as const } : {}),
   });
-  return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved, kept: saved.kept };
+  return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved };
 }
 
 /**
@@ -300,7 +302,7 @@ export async function saveConnections(input: {
     });
     await input.after?.(tx, rows);
     return Object.assign(rows, { kept: [] as string[] });
-  });
+  }, TX); // a Meta Ads choice can connect and disconnect dozens, one by one: longer than the 5 s default
 }
 
 /** saveConnections with `keep`: see there. Runs inside its transaction. */
@@ -379,42 +381,45 @@ async function replayedConnect(stateHash: string, input: { provider: Integration
  * Returns null when there was nothing to disconnect, else how many scheduled posts were cancelled.
  * ponytail: no provider-side revoke call; the user can also remove the app in the platform's settings.
  */
-export async function disconnect(input: { workspaceId: string; brandId: string; connectionId: string; userId: string }) {
-  return prisma.$transaction(async (tx) => {
-    const { count } = await tx.integrationConnection.updateMany({
-      where: { id: input.connectionId, workspaceId: input.workspaceId, brandId: input.brandId, status: { not: "REVOKED" } },
-      data: { status: "REVOKED", encryptedCredentials: null },
-    });
-    if (count === 0) return null;
-    const scheduled = await tx.publicationAttempt.findMany({ where: { connectionId: input.connectionId, status: "SCHEDULED" }, select: { id: true, contentItemId: true, target: true } });
-    // A story's Post the rest carries frames already out: it goes back to PARTIAL with its item still SCHEDULED (as
-    // cancelling it does), not to an approved story whose next schedule would post those frames again.
-    const partial = scheduled.filter((a) => postedCount(storyTargetOf(a.target)?.progress ?? []) > 0);
-    const plain = scheduled.filter((a) => !partial.includes(a));
-    if (partial.length) {
-      await tx.publicationAttempt.updateMany({
-        where: { id: { in: partial.map((a) => a.id) }, status: "SCHEDULED" },
-        data: { status: "PARTIAL", error: "The account was disconnected. Reconnect it, then post the rest or mark the story as done." },
-      });
-    }
-    if (plain.length) {
-      await tx.publicationAttempt.updateMany({
-        where: { id: { in: plain.map((a) => a.id) }, status: "SCHEDULED" },
-        data: { status: "CANCELLED", error: "Cancelled because the account was disconnected. Schedule it again with a connected account." },
-      });
-      await tx.contentItem.updateMany({ where: { id: { in: plain.map((a) => a.contentItemId) }, status: "SCHEDULED" }, data: { status: "APPROVED" } });
-    }
-    await tx.auditEvent.create({
-      data: {
-        workspaceId: input.workspaceId,
-        brandId: input.brandId,
-        actorUserId: input.userId,
-        action: "integration.disconnected",
-        entityType: "IntegrationConnection",
-        entityId: input.connectionId,
-        metadata: { cancelledPosts: scheduled.length },
-      },
-    });
-    return { cancelled: scheduled.length };
+export const disconnect = (input: Disconnecting) => prisma.$transaction((tx) => disconnectIn(tx, input));
+
+type Disconnecting = { workspaceId: string; brandId: string; connectionId: string; userId: string };
+
+/** disconnect in the caller's transaction. `updatedAt`: only while nothing changed the connection since (else null). */
+export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconnecting & { updatedAt?: Date }) {
+  const { count } = await tx.integrationConnection.updateMany({
+    where: { id: input.connectionId, workspaceId: input.workspaceId, brandId: input.brandId, status: { not: "REVOKED" }, updatedAt: input.updatedAt },
+    data: { status: "REVOKED", encryptedCredentials: null },
   });
+  if (count === 0) return null;
+  const scheduled = await tx.publicationAttempt.findMany({ where: { connectionId: input.connectionId, status: "SCHEDULED" }, select: { id: true, contentItemId: true, target: true } });
+  // A story's Post the rest carries frames already out: it goes back to PARTIAL with its item still SCHEDULED (as
+  // cancelling it does), not to an approved story whose next schedule would post those frames again.
+  const partial = scheduled.filter((a) => postedCount(storyTargetOf(a.target)?.progress ?? []) > 0);
+  const plain = scheduled.filter((a) => !partial.includes(a));
+  if (partial.length) {
+    await tx.publicationAttempt.updateMany({
+      where: { id: { in: partial.map((a) => a.id) }, status: "SCHEDULED" },
+      data: { status: "PARTIAL", error: "The account was disconnected. Reconnect it, then post the rest or mark the story as done." },
+    });
+  }
+  if (plain.length) {
+    await tx.publicationAttempt.updateMany({
+      where: { id: { in: plain.map((a) => a.id) }, status: "SCHEDULED" },
+      data: { status: "CANCELLED", error: "Cancelled because the account was disconnected. Schedule it again with a connected account." },
+    });
+    await tx.contentItem.updateMany({ where: { id: { in: plain.map((a) => a.contentItemId) }, status: "SCHEDULED" }, data: { status: "APPROVED" } });
+  }
+  await tx.auditEvent.create({
+    data: {
+      workspaceId: input.workspaceId,
+      brandId: input.brandId,
+      actorUserId: input.userId,
+      action: "integration.disconnected",
+      entityType: "IntegrationConnection",
+      entityId: input.connectionId,
+      metadata: { cancelledPosts: scheduled.length },
+    },
+  });
+  return { cancelled: scheduled.length };
 }

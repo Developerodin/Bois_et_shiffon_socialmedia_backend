@@ -45,6 +45,7 @@ import { purgeStaleUploads } from "@/server/stories/uploads";
 import { onStoryRenderFailure, runStoryRender, STORY_RENDER_JOB } from "@/server/stories/service";
 import { onVoiceDeleteFailure, reclaimAbandonedClones, runVoiceDelete, VOICE_DELETE_JOB } from "@/server/reels/clones";
 import { ReconnectNeeded, refreshExpiringTokens } from "@/server/services/connections";
+import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/meta-ads-login";
 import { executePublication, onPublishJobLost, PUBLISH_JOB, PublishingError } from "@/server/services/publishing";
 import { runMonthlyPlans } from "@/server/services/automations";
 import { AUDIT_ALL_JOB, runAuditAllJob } from "@/server/services/competitor-audits";
@@ -64,6 +65,7 @@ const HANDLERS: Record<string, Handler> = {
   [AUDIT_ALL_JOB]: { run: runAuditAllJob },
   [CATALOG_PAGES_JOB]: { run: runCatalogPages },
   [CATALOG_SYNC_JOB]: { run: runCatalogSync },
+  [CLEAR_LOGIN_JOB]: { run: clearLogin },
   [DAILY_SWEEP_JOB]: { run: dailySweep },
   [DATA_SYNC_JOB]: { run: runDataSync },
   [DIGEST_JOB]: { run: runDigest },

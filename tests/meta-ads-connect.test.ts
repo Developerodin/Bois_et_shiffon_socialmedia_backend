@@ -14,16 +14,16 @@ vi.mock("@/server/data/ad-sync", () => ({ enqueueAdsBackfill: backfill, adsBackf
 const rate = vi.hoisted(() => vi.fn(async () => ({ allowed: true })));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/auth/rate-limit", () => ({ hitRateLimit: rate }));
-const complete = vi.hoisted(() => vi.fn());
+const receive = vi.hoisted(() => vi.fn());
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: "u1" } }) }));
-vi.mock("@/server/services/connections", async () => ({ ...(await vi.importActual<object>("@/server/services/connections")), completeConnect: complete }));
+vi.mock("@/server/services/meta-ads-login", () => ({ receiveMetaAdsLogin: receive }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "EAAB-long-lived-secret" }) }));
 
 import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/route";
 import { chooseMetaAdAccount, listMetaAdAccounts } from "@/server/integrations/meta-ads";
-import { PROVIDER_SLUGS, PROVIDERS } from "@/server/integrations/providers";
+import { PROVIDER_SLUGS, PROVIDERS, ProviderError } from "@/server/integrations/providers";
 import { PUBLISHERS } from "@/server/integrations/publishers";
-import { startConnect } from "@/server/services/connections";
+import { startConnect, toConnectionDto } from "@/server/services/connections";
 import { publishRequirements } from "@/server/services/publishing";
 
 const TOKEN = "EAAB-long-lived-secret";
@@ -117,12 +117,27 @@ describe("Meta Ads login", () => {
 });
 
 describe("callback redirect", () => {
-  it("names the account count, never the ad account names, in the URL", async () => {
-    complete.mockResolvedValue({ connections: ["Secret Client A", "Secret Client B", "Secret Client C"].map((displayName) => ({ displayName })) });
+  it("goes to Connections with the login to choose from, nothing connected yet", async () => {
+    const res = await callback(new Request("https://x/api/v1/integrations/meta_ads/callback?state=s&code=c"), { params: Promise.resolve({ provider: "meta_ads" }) });
+    expect(receive).toHaveBeenCalledWith({ state: "s", code: "c", userId: "u1" });
+    const to = new URL(res.headers.get("location")!);
+    expect(to.pathname + to.search).toBe("/settings?tab=connections&metaLogin=s");
+  });
+
+  it("a login that couldn't be read says why, and opens nothing", async () => {
+    receive.mockRejectedValueOnce(new ProviderError("This Meta login has no active ad accounts."));
     const res = await callback(new Request("https://x/api/v1/integrations/meta_ads/callback?state=s&code=c"), { params: Promise.resolve({ provider: "meta_ads" }) });
     const to = new URL(res.headers.get("location")!);
-    expect(to.searchParams.get("connected")).toBe("Meta Ads (3 accounts)");
-    expect(to.href).not.toContain("Secret");
+    expect(to.searchParams.get("connectError")).toBe("This Meta login has no active ad accounts.");
+    expect(to.searchParams.get("metaLogin")).toBeNull();
+  });
+});
+
+describe("connection DTO", () => {
+  it("carries the ad account's id for Meta Ads only", () => {
+    const row = { id: "c1", provider: "META_ADS", displayName: "Shop", externalAccountId: "act_1", status: "ACTIVE", lastError: null, tokenExpiresAt: null, createdAt: new Date(), updatedAt: new Date() } as Parameters<typeof toConnectionDto>[0];
+    expect(toConnectionDto(row)).toMatchObject({ accountId: "act_1" });
+    expect(toConnectionDto({ ...row, provider: "GOOGLE_ADS" })).not.toHaveProperty("accountId");
   });
 });
 
