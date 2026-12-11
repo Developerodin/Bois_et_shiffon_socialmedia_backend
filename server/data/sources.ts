@@ -512,7 +512,7 @@ export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Pro
  * ad account name) only with integrations.manage. `error` is rebuilt from the reason, so only fixed strings leave.
  */
 export async function listDataSources(scope: { workspaceId: string; brandId: string }, perms: ReadonlySet<string>): Promise<DataSourceDto[]> {
-  // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web then hides its tab parts.
+  // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web's Google Ads view then says it isn't available.
   const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]) && !switchedOffKinds().includes(k));
   if (!kinds.length) return [];
   const rows = await prisma.dataSource.findMany({
@@ -520,8 +520,10 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
     orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
   });
   const manage = perms.has("integrations.manage");
-  const runs = await syncRuns(scope);
-  const revoked = await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } });
+  const [runs, revoked] = await Promise.all([
+    syncRuns(scope),
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } }),
+  ]);
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);

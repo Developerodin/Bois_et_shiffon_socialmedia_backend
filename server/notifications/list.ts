@@ -147,7 +147,7 @@ function toDto(r: Row): NotificationDto {
   const postDate = postDateOf(r);
   const publishProblem = publishProblemOf(r);
   const disconnected = disconnectedOf(r);
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, postDate, publishProblem });
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem });
   return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 

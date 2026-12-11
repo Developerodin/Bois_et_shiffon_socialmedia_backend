@@ -527,8 +527,8 @@ export type SiteAnalytics = {
   steps: { step: SiteStep; users: number }[] | null;
   readAt: string;
 };
-export type SiteAnalyticsDto = { property: { id: string; name: string } | null; report: SiteAnalytics | null };
-/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's. */
+export type SiteAnalyticsDto = { property: { /** null without integrations.manage */ name: string | null } | null; report: SiteAnalytics | null };
+/** GET google/analytics/properties?connectionId (integrations.manage): the Google login's properties; `chosen` the brand's, when chosen through this login. */
 export type SitePropertyDto = { id: string; name: string; account: string };
 export type SitePropertiesDto = { properties: SitePropertyDto[]; chosen: string | null };
 /** PUT google/analytics */
@@ -536,7 +536,8 @@ export type ChooseSitePropertyBody = { connectionId: string; propertyId: string 
 
 /**
  * GET ads/breakdown?from&to (ads.read): where the Meta ad account's results came from, read live from Meta and kept 15
- * minutes. Money is a decimal string in `currency`, days are the ad account's. `account` null: none chosen.
+ * minutes, up to the daily figures' last synced day. Money is a decimal string in `currency`, days are the ad account's.
+ * `breakdown` null: no account chosen, or nothing synced in the range. Its `range` is the one asked for.
  */
 export type AdsSlice = { spend: string; impressions: number; linkClicks: number; purchases: number; purchaseValue: string };
 export type AdsStep = "link_click" | "landing_page_view" | "add_to_cart" | "initiate_checkout" | "purchase";
@@ -555,4 +556,4 @@ export type AdsBreakdown = {
   countries: (AdsSlice & { country: string })[];
   readAt: string;
 };
-export type AdsBreakdownDto = { account: { label: string | null } | null; breakdown: AdsBreakdown | null };
+export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };

@@ -48,7 +48,7 @@ beforeEach(async () => {
     if (url.includes("accountSummaries")) return Response.json({ accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }] });
     reports++;
     const metricValues = [10, 8, 12, 0.5, 2, 99.5].map((v) => ({ value: String(v) }));
-    return Response.json({ reports: Array.from({ length: 4 }, () => ({ rows: [{ dimensionValues: [{ value: "x" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
+    return Response.json({ reports: Array.from({ length: 4 }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -60,7 +60,7 @@ it("nothing is read until a property is chosen; then the report comes once and i
   expect(list).toEqual({ properties: [{ id: "properties/1", name: "Site", account: "Shop" }], chosen: null });
   expect((await put(conn.id, "properties/1")).status).toBe(200);
   const body = await (await read()).json();
-  expect(body).toMatchObject({ property: { id: "properties/1", name: "Site" }, report: { totals: { sessions: 12, revenue: 99.5 } } });
+  expect(body).toMatchObject({ property: { name: "Site" }, report: { totals: { sessions: 12, revenue: 99.5 } } });
   await read();
   expect(reports).toBe(2); // the two batches of one read
   expect(JSON.stringify(body)).not.toContain("ya29");
@@ -69,8 +69,11 @@ it("nothing is read until a property is chosen; then the report comes once and i
 it("sales figures go only to people with crm.read, also from the kept report", async () => {
   await put(conn.id, "properties/1");
   await read();
-  auth.perms.delete("crm.read");
-  const { report } = await (await read()).json();
+  expect((await (await read()).json()).report.pages[0].name).toBe("/1/orders/abc123");
+  auth.perms = new Set(["analytics.read"]);
+  const { property, report } = await (await read()).json();
+  expect(property).toEqual({ name: null }); // the name is for people who manage connections
+  expect(report.pages[0].name).toBe("/1/orders/…");
   expect(report).toMatchObject({ totals: { sessions: 12, purchases: null, revenue: null }, steps: null });
   expect(JSON.stringify(report)).not.toContain("99.5");
 });
@@ -94,6 +97,18 @@ it("another brand doesn't see the choice, and a disconnected login asks to recon
   const gone = await read();
   expect(gone.status).toBe(409);
   expect((await gone.json()).detail).toContain("Reconnect");
+});
+
+it("the same property can be taken over by another login, and who chose is recorded", async () => {
+  await put(conn.id, "properties/1");
+  const second = await prisma.integrationConnection.create({ data: { ...conn, id: undefined, externalAccountId: "sub-second" } as never });
+  const chosen = async (id: string) => (await (await properties(new Request(`http://x/p?connectionId=${id}`), { params })).json()).chosen;
+  expect([await chosen(conn.id), await chosen(second.id)]).toEqual(["properties/1", null]);
+  await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "REVOKED" } });
+  expect((await put(second.id, "properties/1")).status).toBe(200);
+  expect((await read()).status).toBe(200);
+  expect(await prisma.auditEvent.count({ where: { brandId: "sa-a", action: "analytics.property.chosen", entityId: second.id } })).toBe(1);
+  await prisma.integrationConnection.delete({ where: { id: second.id } });
 });
 
 it("a bad range is 422", async () => {

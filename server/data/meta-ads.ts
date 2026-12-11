@@ -121,18 +121,18 @@ function usagePct(h: Headers | null): number {
 }
 
 /** One GET with the token in the header; never throws (network, timeout, bad JSON → status 0). */
-async function get(token: string, url: string): Promise<Answer> {
+async function get(token: string, url: string, timeoutMs = TIMEOUT_MS): Promise<Answer> {
   try {
-    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
     return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, unknown> | null, headers: res.headers };
   } catch {
     return { status: 0, body: null, headers: null };
   }
 }
 
-async function graph(token: string, url: string): Promise<Answer> {
-  let a = await get(token, url);
-  for (let n = 0; n < RETRIES && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url);
+async function graph(token: string, url: string, { retries = RETRIES, timeoutMs = TIMEOUT_MS } = {}): Promise<Answer> {
+  let a = await get(token, url, timeoutMs);
+  for (let n = 0; n < retries && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url, timeoutMs);
   const reason = classify(a.status, a.body);
   if (reason) {
     // Only our reason and Meta's numeric code: no URL, no provider text.
@@ -248,6 +248,9 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
 
 // ---- where the results came from (the Meta report's live sections) -------------------------------------------------
 
+/** Someone waits for this read and their browser stops at 30 s: one longer try, not the sync's three. */
+const LIVE = { retries: 0, timeoutMs: 25_000 };
+
 /** A live read that couldn't finish; the reason is ours, never Meta's text. */
 export class MetaReadError extends Error {
   constructor(readonly reason: StopReason) {
@@ -278,7 +281,7 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
       limit: String(PAGE_LIMIT),
       ...(breakdowns ? { breakdowns, sort: "spend_descending" } : {}),
     });
-    const a = await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}/insights?${q}`);
+    const a = await graph(token, `${GRAPH}/act_${encodeURIComponent(accountId)}/insights?${q}`, LIVE);
     if (!Array.isArray(a.body?.data)) throw new Stop("failed");
     return a.body.data as SliceRow[];
   };

@@ -44,6 +44,13 @@ describe("fetchAdBreakdown", () => {
     expect(r.steps.every((s) => s.count === 0)).toBe(true);
   });
 
+  it("a server error isn't tried again: someone is waiting", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = stub(() => json(500, {}));
+    await expect(fetchAdBreakdown(TOKEN, "123", range)).rejects.toMatchObject({ reason: "failed" });
+    expect(f).toHaveBeenCalledTimes(4);
+  });
+
   it.each([[400, 190, "reconnect"], [403, 200, "permission"], [400, 17, "rate_limited"], [400, 100, "failed"]])("%i code %i is %s, without Meta's text", async (status, code, reason) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     stub(() => json(status, { error: { code, message: `private ${TOKEN}` } }));

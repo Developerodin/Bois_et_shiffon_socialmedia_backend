@@ -173,7 +173,7 @@ export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange)
  * Reads the ex-VAT figure alone (sales-read.ts exVat), for the range's currencies only. No figure when orders were
  * left out of the ex-VAT sum (exVatMissing): the ratio would read low. Spend of every platform in `live` (default:
  * the brand's live ad accounts on every platform, read here); `clip` (the Ads tab's summary) stops each platform at its
- * syncedThrough, so the ratio's spend is the totals' spend beside it.
+ * syncedThrough. On one platform's tab this is still every platform's spend (the web says so), not the totals beside it.
  */
 export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?: Partial<LiveAds>, clip = false): Promise<ShopRevenueOverSpend> {
   const none = (why: ShopRevenueOverSpend["why"], currency: string | null = null): ShopRevenueOverSpend => ({ ratio: null, currency, why, staleRateFrom: null });
@@ -414,7 +414,7 @@ function weeksOf(days: ReturnType<typeof grid>, currency: string): AdsGridWeek[]
  * GET ads/days: the range's day grid per currency (Meta and Google added, owner N1), most spend first, with each
  * currency's totals, Monday weeks for ranges over ADS_WEEKS_AFTER days, and each live platform's synced window.
  * `campaign`: that campaign only, and its platform's window only. A campaign whose account isn't live gives nothing.
- * ponytail: a third scan per Ads tab load of the rows summary and campaigns read (about 37k a year per platform at 100
+ * ponytail: a third scan per ads tab load of the rows summary and campaigns read, a fourth with the euros beside another currency (about 37k a year per platform at 100
  * campaigns); a per-day rollup table would replace all three if accounts get far bigger.
  */
 export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<AdsDaysDto> {

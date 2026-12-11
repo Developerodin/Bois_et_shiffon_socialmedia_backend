@@ -3,7 +3,7 @@ import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readSiteAnalytic
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
-import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
+import { AdsPickerError, adsPickerLimit, brandReadLimit } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import type { ChooseSitePropertyBody, DateRange, SiteAnalytics, SiteAnalyticsDto, SiteFigures, SitePropertiesDto, SiteRow } from "@/shared";
 
@@ -51,7 +51,7 @@ export async function listSiteProperties(scope: Scope, connectionId: string): Pr
   const conn = await connection(scope, connectionId);
   if (!conn) throw new AdsPickerError("Google connection not found", 404);
   const [properties, choice] = [await live(scope, conn, listProperties), await getTransient<Choice>(choiceKey(scope.brandId))];
-  return { properties, chosen: choice?.propertyId ?? null };
+  return { properties, chosen: choice?.connectionId === conn.id ? choice.propertyId : null };
 }
 
 /** The property must be in the login's live list; its name comes from Google, never from the request. */
@@ -61,8 +61,17 @@ export async function chooseSiteProperty(scope: Scope, body: ChooseSitePropertyB
   const property = (await live(scope, conn, listProperties)).find((p) => p.id === body.propertyId);
   if (!property) throw new AdsPickerError("This Google login can't read that property.", 400);
   await putTransient(choiceKey(scope.brandId), { connectionId: conn.id, propertyId: property.id, name: property.name } satisfies Choice, FOREVER_MS);
+  await prisma.auditEvent.create({
+    data: {
+      workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId,
+      action: "analytics.property.chosen", entityType: "IntegrationConnection", entityId: conn.id, metadata: { propertyId: property.id, name: property.name },
+    },
+  });
   return { id: property.id, name: property.name };
 }
+
+/** An order or checkout page's path names one customer's order: cut for people without crm.read. */
+const withoutOrder = (path: string) => path.replace(/\/(orders|checkouts)\/.+$/, "/$1/…");
 
 /** Purchases and revenue are the shop's sales: left out (null) for people without crm.read. */
 export function withoutSales(r: SiteAnalytics): SiteAnalytics {
@@ -70,21 +79,22 @@ export function withoutSales(r: SiteAnalytics): SiteAnalytics {
   const rows = (list: SiteRow[]) => list.map((x) => ({ ...x, purchases: null, revenue: null }));
   return {
     ...r, totals: figures(r.totals), previous: figures(r.previous), days: r.days.map((d) => ({ ...d, purchases: null, revenue: null })),
-    channels: rows(r.channels), pages: rows(r.pages), countries: rows(r.countries), devices: rows(r.devices), steps: null,
+    channels: rows(r.channels), pages: rows(r.pages).map((p) => ({ ...p, name: withoutOrder(p.name) })), countries: rows(r.countries), devices: rows(r.devices), steps: null,
   };
 }
 
 /**
  * The chosen property's report, cached 15 minutes per property and range for everyone who may see the brand (the sales
- * figures are removed per person, after the cache). Two people opening at once may both ask Google: harmless.
+ * figures are removed per person, after the cache).
  */
-export async function siteAnalytics(scope: Scope, range: DateRange, opts: { crmRead: boolean }): Promise<SiteAnalyticsDto> {
+export async function siteAnalytics(scope: Scope, range: DateRange, opts: { crmRead: boolean; manage: boolean }): Promise<SiteAnalyticsDto> {
   const choice = await getTransient<Choice>(choiceKey(scope.brandId));
   if (!choice) return { property: null, report: null };
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  const report = await cachedRead(`read:site-analytics:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, () =>
-    live(scope, conn, (token) => readSiteAnalytics(token, choice.propertyId, range)),
-  );
-  return { property: { id: choice.propertyId, name: choice.name }, report: opts.crmRead ? report : withoutSales(report) };
+  const report = await cachedRead(`read:site-analytics:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+    await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
+    return live(scope, conn, (token) => readSiteAnalytics(token, choice.propertyId, range));
+  });
+  return { property: { name: opts.manage ? choice.name : null }, report: opts.crmRead ? report : withoutSales(report) };
 }
