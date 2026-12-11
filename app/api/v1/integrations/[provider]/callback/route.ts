@@ -49,9 +49,12 @@ export async function GET(request: Request, context: { params: Promise<{ provide
     // An ad account's name can be another company's: kept out of the URL (history, logs), the label alone.
     if (provider === "META_ADS") return back({ connected: PROVIDERS.META_ADS.label });
     // Google Ads' ad account and Search Console's site are chosen after the login, in Performance's own pickers, which
-    // Connections opens (`pick`) while the brand has none.
-    const pick = async (kind: "GOOGLE_ADS" | "SEARCH_CONSOLE"): Promise<Record<string, string>> =>
-      (await prisma.dataSource.count({ where: { workspaceId, brandId, kind, status: { not: "OFF" } } })) ? {} : { pick: provider };
+    // Connections opens (`pick`) while the brand has none that a connected login reads.
+    const pick = async (kind: "GOOGLE_ADS" | "SEARCH_CONSOLE"): Promise<Record<string, string>> => {
+      const sources = await prisma.dataSource.findMany({ where: { workspaceId, brandId, kind, status: { not: "OFF" } }, select: { connectionId: true } });
+      const read = sources.flatMap((s) => s.connectionId ?? []);
+      return (await prisma.integrationConnection.count({ where: { id: { in: read }, workspaceId, brandId, status: { not: "REVOKED" } } })) ? {} : { pick: provider };
+    };
     // Google Ads' connection is named by the login's email: kept out of the URL (history, logs), the label alone.
     if (provider === "GOOGLE_ADS") return back({ connected: PROVIDERS.GOOGLE_ADS.label, ...(await pick("GOOGLE_ADS")) });
     if (provider === "GOOGLE") return back({ connected: connections.map((c) => c.displayName).join(", "), ...(await pick("SEARCH_CONSOLE")) });

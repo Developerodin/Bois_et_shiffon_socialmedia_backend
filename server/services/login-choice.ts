@@ -4,9 +4,9 @@ import { requireBrandAccess } from "@/server/auth/access";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
-import { MAX_AD_ACCOUNTS, PROVIDERS, providerConfig, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
+import { MAX_AD_ACCOUNTS, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { enqueueJob } from "@/server/jobs/queue";
-import { claimConnectState, ConnectionError, disconnectIn, saveConnections } from "@/server/services/connections";
+import { claimConnectState, ConnectionError, disconnectIn, exchangeCode, keepRule, saveConnections } from "@/server/services/connections";
 
 /**
  * Choosing which of a login's accounts to connect, on the website. A login often sees accounts of other businesses, so
@@ -20,7 +20,9 @@ import { claimConnectState, ConnectionError, disconnectIn, saveConnections } fro
  * A login that is not waiting, or is another person's or brand's, is a LoginGone whatever the reason.
  */
 
-/** The providers whose login can return several accounts, and the most a brand may connect. 1: Google reviews and posts use one location. */
+/** The providers whose login can return several accounts, and the most a brand may connect. 1: Google reviews and posts use one location.
+ * The website's list must know each of them (CHOICE in its components/settings/choose-accounts-dialog.tsx), and be
+ * released first: one it doesn't know returns to Connections with nothing connected and no message. */
 export const CHOOSES: Partial<Record<OAuthProvider, number>> = { META_ADS: MAX_AD_ACCOUNTS, META: 50, YOUTUBE: 50, GOOGLE_BUSINESS: 1 };
 const CHOOSE_MS = 10 * 60_000;
 export const CLEAR_LOGIN_JOB = "integrations.clear-login";
@@ -63,9 +65,7 @@ export async function receiveLogin(input: { provider: OAuthProvider; state: stri
     return before;
   }
   const scope = { workspaceId: st.workspaceId, brandId: st.brandId };
-  const cfg = providerConfig(provider);
-  if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
-  const accounts = await PROVIDERS[provider].exchange({ code: input.code, ...cfg });
+  const accounts = await exchangeCode(provider, input.code);
 
   if (accounts.length === 1 && !(await prisma.integrationConnection.count({ where: { ...scope, provider, status: { not: "REVOKED" }, externalAccountId: { not: accounts[0].externalAccountId } } }))) {
     const connections = await saveConnections({
@@ -83,9 +83,6 @@ export async function receiveLogin(input: { provider: OAuthProvider; state: stri
   });
   return { choose: true as const };
 }
-
-/** A personal Meta Ads login never replaces a working system user token (saveConnections' `keep`). */
-const keepRule = (provider: OAuthProvider) => (provider === "META_ADS" ? { keep: true as const } : {});
 
 /**
  * What a repeated callback answers: the choice still waiting, or what the login connected. Gives a first callback that
@@ -174,7 +171,7 @@ export async function saveChoice(scope: Scope, state: string, choice: { accountI
   const ticked = new Set(choice.accountIds);
   const chosen = accounts.filter((a) => ticked.has(a.externalAccountId));
   const listed = new Set(accounts.map((a) => a.externalAccountId));
-  if (chosen.length !== ticked.size || choice.disconnect.some((d) => !listed.has(d.id) || ticked.has(d.id))) {
+  if (chosen.length !== ticked.size || new Set(choice.disconnect.map((d) => d.id)).size !== choice.disconnect.length || choice.disconnect.some((d) => !listed.has(d.id) || ticked.has(d.id))) {
     throw new ChoiceRefused(422, "Some of these accounts aren't in this login's list. Check the list and save again.");
   }
   if (!chosen.length) throw new ChoiceRefused(422, "Choose at least one account.");
@@ -187,18 +184,21 @@ export async function saveChoice(scope: Scope, state: string, choice: { accountI
     guard: async (tx) => {
       const { count } = await tx.oAuthStateTransaction.updateMany({ where: { ...waiting(scope, state), codeVerifier: sealed }, data: finished() });
       if (count !== 1) throw new LoginGone();
-      for (const d of choice.disconnect) {
-        const where = { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, externalAccountId: d.id, status: { not: "REVOKED" as const } };
-        const conn = await tx.integrationConnection.findFirst({ where, select: { id: true } });
-        if (!conn) continue;
-        const done = await disconnectIn(tx, { ...scope, connectionId: conn.id, updatedAt: d.updatedAt });
+      const changed = () => new ChoiceRefused(409, "Your connected accounts changed while this list was open. Nothing was saved. Check the list and save again.");
+      const connected = { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: { not: "REVOKED" as const } };
+      const leaving = await tx.integrationConnection.findMany({ where: { ...connected, externalAccountId: { in: choice.disconnect.map((d) => d.id) } }, select: { id: true, externalAccountId: true } });
+      // ponytail: one by one, 3 to 5 statements each. ~40 at once over a 150 ms link reaches TX's 20 s; batch them then.
+      for (const { id, externalAccountId } of leaving) {
+        const done = await disconnectIn(tx, { ...scope, connectionId: id, updatedAt: choice.disconnect.find((d) => d.id === externalAccountId)!.updatedAt });
         if (done) {
           disconnected++;
           cancelledPosts += done.cancelled;
-        } else if (await tx.integrationConnection.count({ where })) {
-          throw new ChoiceRefused(409, "Your connected accounts changed while this list was open. Nothing was saved. Check the list and save again.");
+        } else if (await tx.integrationConnection.count({ where: { ...connected, id } })) {
+          throw changed();
         }
       }
+      // One only: another of this list connected since it was read (a second list open) would stay beside the pick.
+      if (max === 1 && (await tx.integrationConnection.count({ where: { ...connected, externalAccountId: { in: [...listed].filter((id) => !ticked.has(id)) } } }))) throw changed();
     },
   });
   return { connected: saved.length, kept: saved.kept.length, disconnected, cancelledPosts };

@@ -807,7 +807,9 @@ model OAuthStateTransaction {
   provider     IntegrationProvider
   /// "mobile": the callback hands the code back to the app, which completes with its own token (never by state alone)
   client       String              @default("web")
-  /// PKCE code_verifier for a connect that uses one (AskCart); sent once with the code, never to the browser
+  /// Encrypted. Before the callback: the PKCE code_verifier of a connect that uses one (AskCart), sent once with the
+  /// code, never to the browser. After it: a login's accounts and tokens, for at most ~11 minutes, while the person
+  /// chooses which to connect (server/services/login-choice.ts)
   codeVerifier String?
   /// The store a connect was started for (AskCart): the token answer must name the same one
   shop         String?

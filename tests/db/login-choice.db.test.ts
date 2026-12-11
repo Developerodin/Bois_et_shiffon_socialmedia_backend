@@ -256,6 +256,7 @@ describe("saving the choice", () => {
     expect((await save(s, ["act_1", "act_999"])).status).toBe(422);
     expect((await save(s, ["act_1"], [{ id: "act_unseen", updatedAt: now }])).status).toBe(422);
     expect((await save(s, ["act_1"], [{ id: "act_1", updatedAt: now }])).status).toBe(422);
+    expect((await save(s, ["act_1"], [{ id: "act_2", updatedAt: now }, { id: "act_2", updatedAt: now }])).status).toBe(422);
     expect((await save(s, [])).status).toBe(422);
     expect(await state()).toEqual({ act_unseen: OLD });
     expect((await save(s, ["act_1"])).status).toBe(200);
@@ -448,9 +449,11 @@ describe("the other providers", () => {
     return { s, q: await arrive(s, provider.toLowerCase()) };
   };
   const waits = async (provider: OAuthProvider) => {
+    const rows = () => prisma.integrationConnection.findMany({ where: { provider }, orderBy: { id: "asc" } });
+    const before = await rows();
     const { s, q } = await come(provider);
     expect([q.get("connectLogin"), q.get("provider")]).toEqual([s, provider]);
-    expect(await prisma.integrationConnection.count({ where: { provider, connectedByUserId: "nobody" } })).toBe(0);
+    expect(await rows()).toEqual(before); // nothing connected or changed before the choice
     return s;
   };
   const credentials = async (id: string) => decryptCredentials<{ accessToken: string; refreshToken?: string }>((await prisma.integrationConnection.findFirstOrThrow({ where: { externalAccountId: id } })).encryptedCredentials!);
@@ -512,6 +515,18 @@ describe("the other providers", () => {
     expect(body.others).toEqual([`Old ${at(9)}`]);
   });
 
+  it("Google Business: two lists open at once still leave one location connected", async () => {
+    const [one, two] = ["accounts/1/locations/1", "accounts/1/locations/2"];
+    places([place(1), place(2)]);
+    const [first, second] = [await waits("GOOGLE_BUSINESS"), await waits("GOOGLE_BUSINESS")];
+    expect((await save(first, [one])).status).toBe(200);
+    expect((await save(second, [two])).status).toBe(409);
+    expect(await state()).toEqual({ [one]: TOKEN });
+    const { body } = await list(second);
+    expect((await save(second, [two], unticked(body, [one]))).status).toBe(200);
+    expect(await state()).toEqual({ [one]: null, [two]: TOKEN });
+  });
+
   it.each([["META", () => pages(1), "p1", "PAGETOKEN1"], ["YOUTUBE", () => channels(1), "UC1", TOKEN], ["GOOGLE_BUSINESS", () => places([place(1, PARIS)]), "accounts/1/locations/1", TOKEN]] as const)("%s with one account connects it at once", async (provider, stub, id, token) => {
     stub();
     const { q } = await come(provider);
@@ -542,7 +557,11 @@ describe("Google Ads and Search Console: what is still to pick", () => {
     const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { provider } });
     const source = await prisma.dataSource.create({ data: { workspaceId: w.ws, brandId: w.brandId, kind, connectionId: conn.id, externalId: "x", label: "X", settings: {} } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBeNull();
-    await prisma.dataSource.update({ where: { id: source.id }, data: { status: "OFF" } });
+    // Its login is disconnected: nothing reads it any more.
+    const gone = await prisma.integrationConnection.create({ data: { workspaceId: w.ws, brandId: w.brandId, provider, externalAccountId: "old", displayName: "old@shop.test", status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: w.owner.id } });
+    await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: gone.id } });
+    expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
+    await prisma.dataSource.update({ where: { id: source.id }, data: { connectionId: conn.id, status: "OFF" } });
     expect((await arrive(await start({ provider }), slug)).get("pick")).toBe(provider);
   });
 });

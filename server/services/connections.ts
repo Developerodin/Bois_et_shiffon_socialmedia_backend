@@ -221,20 +221,24 @@ export async function completeConnect(input: {
   if (claimed.replay) return claimed.replay;
   const { st } = claimed;
 
-  // Switched off since the connect started: save nothing (the state is used up either way).
-  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE);
-  const cfg = providerConfig(input.provider);
-  if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
-  const accounts = await PROVIDERS[input.provider].exchange({ code: input.code, ...cfg });
+  const accounts = await exchangeCode(input.provider, input.code);
   if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
 
-  // A personal Meta Ads login never replaces a working system user token (saveConnections' `keep`).
-  const saved = await saveConnections({
-    workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts,
-    ...(input.provider === "META_ADS" ? { keep: true as const } : {}),
-  });
+  const saved = await saveConnections({ workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts, ...keepRule(input.provider) });
   return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved };
 }
+
+/** A used state's code for the login's accounts. Also services/login-choice.ts. */
+export async function exchangeCode(provider: OAuthProvider, code: string) {
+  // Switched off since the connect started: save nothing (the state is used up either way).
+  if (switchedOff(provider)) throw new ConnectionError(OFF_MESSAGE);
+  const cfg = providerConfig(provider);
+  if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
+  return PROVIDERS[provider].exchange({ code, ...cfg });
+}
+
+/** A personal Meta Ads login never replaces a working system user token (saveConnections' `keep`). */
+export const keepRule = (provider: OAuthProvider) => (provider === "META_ADS" ? { keep: true as const } : {});
 
 /**
  * Save connected accounts (tokens encrypted; a reconnect replaces them in place) and the `integration.connected`

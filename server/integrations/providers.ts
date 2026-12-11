@@ -345,6 +345,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
       );
       // Page tokens derived from a long-lived user token don't expire. The consent dialog lets
       // the user pick which Pages to grant, but earlier grants come back too (services/login-choice.ts). Graph's default page is 25.
+      // ponytail: the first 100 Pages; follow paging.cursors.after if a login ever has more.
       const pages = await call<{ data: { id: string; name: string; access_token: string }[] }>(
         `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", limit: "100", access_token: long.access_token })}`,
       );
