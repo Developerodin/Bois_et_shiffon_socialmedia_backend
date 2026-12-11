@@ -7,7 +7,10 @@ import direct from "./fixtures/google-ads/customer-client-direct.json";
 import manager from "./fixtures/google-ads/customer-client-manager.json";
 import subManager from "./fixtures/google-ads/customer-client-sub-manager.json";
 
-const db = vi.hoisted(() => ({ integrationConnection: { findFirst: vi.fn() } }));
+const db = vi.hoisted(() => {
+  const prisma = { integrationConnection: { findFirst: vi.fn() }, $transaction: (f: (tx: unknown) => unknown) => f(prisma) };
+  return prisma;
+});
 const cache = vi.hoisted(() => ({ held: new Map<string, unknown>(), put: vi.fn() }));
 const limits = vi.hoisted(() => ({ hit: vi.fn() }));
 const save = vi.hoisted(() => vi.fn(async () => "src1"));
@@ -72,9 +75,9 @@ describe("Google Ads picker", () => {
     const [a, b] = await Promise.all([listGoogleAdAccountsFor(scope, "c1"), listGoogleAdAccountsFor({ ...scope, userId: "u2" }, "c1")]);
     expect(a).toEqual(b);
     expect(fetch).toHaveBeenCalledTimes(4);
-    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 300, 86_400_000, 31);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:picker-day:b1", 300, 86_400_000, 31, db, true);
     // …and then to the count every brand shares, within the picker's part of it (2,880 less the syncs' 1,500).
-    expect(limits.hit).toHaveBeenCalledWith("google-ads:ops-day", 1380, 86_400_000, 31, undefined, true);
+    expect(limits.hit).toHaveBeenCalledWith("google-ads:ops-day", 1380, 86_400_000, 31, db, true);
   });
 
   it("a refusal is cached for 2 minutes (no second Google call); a reconnect isn't", async () => {

@@ -11,7 +11,8 @@ import { prisma } from "@/server/db/prisma";
 /**
  * `by`: how much this hit counts (default 1), e.g. one per AI call a request makes. `db`: a transaction to run in.
  * `whole`: a hit that would pass `limit` is refused and adds nothing (by default a refused hit is still counted), so
- * several callers can share one count under different limits without a refused one using up another's share.
+ * several callers can share one count under different limits without a refused one using up another's share. Its
+ * refusal returns `count: limit`, not the stored count.
  */
 export async function hitRateLimit(key: string, limit: number, windowMs: number, by = 1, db: Prisma.TransactionClient = prisma, whole = false) {
   if (whole && by > limit) return { allowed: false, count: limit }; // never fits: the INSERT below would still store it

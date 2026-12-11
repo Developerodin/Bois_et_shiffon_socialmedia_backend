@@ -8,10 +8,11 @@ import type { DataSource } from "@prisma/client";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { ADS_ALERTS_JOB } from "@/server/ads/alerts";
-import { refreshCampaigns } from "@/server/data/ad-campaigns";
+import { READ_EVERY_MS, refreshCampaigns } from "@/server/data/ad-campaigns";
 import { runDataSync } from "@/server/data/sources";
 import type { CampaignRead } from "@/server/data/ad-window";
-import { GOOGLE_ADS_OPS_PER_DAY } from "@/server/integrations/google-ads-budget";
+import { BRAND_LIMITS, GOOGLE_ADS_OPS_PER_DAY } from "@/server/integrations/google-ads-budget";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import "@/server/data/google-ads-sync";
 
 /**
@@ -69,7 +70,7 @@ describe("GOOGLE_ADS afterRun", () => {
     ] });
     await runDataSync(payload(), lease);
     expect(google.fetchGoogleCampaigns).toHaveBeenCalledTimes(1);
-    expect(google.fetchGoogleCampaigns.mock.calls[0].slice(1)).toEqual([{ customerId: "2223334444", loginCustomerId: "9876543210" }, "Europe/London"]);
+    expect(google.fetchGoogleCampaigns.mock.calls[0].slice(1)).toEqual([{ customerId: "2223334444", loginCustomerId: "9876543210" }, "Europe/London", expect.any(AbortSignal)]);
     expect((await rows()).map((c) => [c.platform, c.accountId, c.campaignId, c.status, c.platformStatus, c.deliveryStatus, c.objective, c.budget?.toFixed(2), c.budgetPeriod, c.budgetShared, c.endAt?.toISOString() ?? null])).toEqual([
       ["GOOGLE", "2223334444", "111", "ACTIVE", "ENABLED", "LIMITED", "SEARCH", "25.00", "DAILY", false, "2026-12-26T23:59:59.000Z"],
       ["GOOGLE", "2223334444", "222", "PAUSED", "PAUSED", "PAUSED", "PERFORMANCE_MAX", "40.50", "DAILY", true, null],
@@ -109,7 +110,7 @@ describe("GOOGLE_ADS afterRun", () => {
     }
   });
 
-  it("the day's count used up after the window: no campaign call, nothing written, tried again only after 6 hours, alerts still queued", async () => {
+  it("the day's count used up after the window: no campaign call, nothing written, alerts still queued; a run within 6 hours doesn't try again, one after them does", async () => {
     await setCharged(GOOGLE_ADS_OPS_PER_DAY - 3);
     await runDataSync(payload(), lease);
     expect(google.fetchGoogleAdWindow).toHaveBeenCalledTimes(1);
@@ -118,6 +119,32 @@ describe("GOOGLE_ADS afterRun", () => {
     expect(await alerts()).toBe(1);
     const tried = ((await prisma.dataSource.findUniqueOrThrow({ where: { id: source.id } })).settings as { campaignsTriedAt?: string }).campaignsTriedAt;
     expect(Date.now() - Date.parse(tried!)).toBeLessThan(60_000);
+    await prisma.rateLimitBucket.deleteMany({}); // room again
+    const triedAgo = (ms: number) => reset({ ...SETTINGS, campaignsTriedAt: new Date(Date.now() - ms).toISOString() });
+    await triedAgo(READ_EVERY_MS - 60_000);
+    await runDataSync(payload(), lease);
+    expect(google.fetchGoogleCampaigns).not.toHaveBeenCalled();
+    await triedAgo(READ_EVERY_MS + 1000);
+    await runDataSync(payload(), lease);
+    expect(google.fetchGoogleCampaigns).toHaveBeenCalledTimes(1);
+  });
+
+  it("the brand's own day used up: no Google call, the run ends rate_limited, and the shared count doesn't move", async () => {
+    await prisma.rateLimitBucket.create({ data: { key: "google-ads:sync-day:gh-a", count: BRAND_LIMITS.sync - 2, windowStart: new Date() } });
+    await setCharged(50);
+    await runDataSync(payload(), lease);
+    expect(google.fetchGoogleAdWindow).not.toHaveBeenCalled();
+    expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: source.id } })).lastResult).toMatchObject({ reason: "rate_limited" });
+    expect(await charged()).toBe(50);
+  });
+
+  it("a login that needs reconnecting is charged nothing", async () => {
+    await prisma.integrationConnection.update({ where: { id: source.connectionId! }, data: { status: "ERROR" } });
+    await expect(runDataSync(payload(), lease)).rejects.toThrow(ReconnectNeeded);
+    await prisma.integrationConnection.update({ where: { id: source.connectionId! }, data: { status: "ACTIVE" } });
+    expect(google.fetchGoogleAdWindow).not.toHaveBeenCalled();
+    expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: source.id } })).lastResult).toMatchObject({ reason: "reconnect" });
+    expect(await charged()).toBe(0);
   });
 
   it("the day's count used up before the window: no Google call at all, the run ends rate_limited, and nothing is added to the count", async () => {

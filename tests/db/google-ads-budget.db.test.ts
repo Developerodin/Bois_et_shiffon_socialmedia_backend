@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { chargeGoogleAds, GOOGLE_ADS_OPS_PER_DAY, SYNC_RESERVE } from "@/server/integrations/google-ads-budget";
+import { BRAND_LIMITS, chargeGoogleAds, GOOGLE_ADS_OPS_PER_DAY, SYNC_RESERVE, type GoogleAdsUse } from "@/server/integrations/google-ads-budget";
 
 /** The shared Google Ads daily count against Postgres: what a refused charge does, the two limits, the window, and charges at once. */
 const KEY = "google-ads:ops-day";
 const count = async () => (await prisma.rateLimitBucket.findUnique({ where: { key: KEY } }))?.count ?? 0;
 const PICKER_MAX = GOOGLE_ADS_OPS_PER_DAY - SYNC_RESERVE;
+/** Charges the shared count alone (no brand). */
+const charge = async (use: GoogleAdsUse, calls: number) => (await chargeGoogleAds(use, calls, null)).ok;
+const brand = async (use: GoogleAdsUse, id: string) => (await prisma.rateLimitBucket.findUnique({ where: { key: `google-ads:${use}-day:${id}` } }))?.count ?? 0;
 
 beforeEach(async () => {
   await prisma.rateLimitBucket.deleteMany({});
@@ -31,43 +34,86 @@ describe("hitRateLimit, whole", () => {
   });
 });
 
-describe("chargeGoogleAds", () => {
+describe("chargeGoogleAds, the shared count", () => {
   it("the picker stops at the allowance less the syncs' share; a refused picker charge leaves the count; syncs still pass", async () => {
-    expect(await chargeGoogleAds("picker", PICKER_MAX - 31)).toBe(true);
-    expect(await chargeGoogleAds("picker", 31)).toBe(true);
-    expect(await chargeGoogleAds("picker", 1)).toBe(false);
-    expect(await chargeGoogleAds("picker", 31)).toBe(false);
+    expect(await charge("picker", PICKER_MAX - 31)).toBe(true);
+    expect(await charge("picker", 31)).toBe(true);
+    expect(await charge("picker", 1)).toBe(false);
+    expect(await charge("picker", 31)).toBe(false);
     expect(await count()).toBe(PICKER_MAX);
-    expect(await chargeGoogleAds("sync", SYNC_RESERVE - 3)).toBe(true);
-    expect(await chargeGoogleAds("sync", 3)).toBe(true);
+    expect(await charge("sync", SYNC_RESERVE - 3)).toBe(true);
+    expect(await charge("sync", 3)).toBe(true);
     expect(await count()).toBe(GOOGLE_ADS_OPS_PER_DAY);
-    expect(await chargeGoogleAds("sync", 1)).toBe(false);
+    expect(await charge("sync", 1)).toBe(false);
     expect(await count()).toBe(GOOGLE_ADS_OPS_PER_DAY);
   });
 
   it("syncs that used the picker's share leave the picker nothing", async () => {
-    expect(await chargeGoogleAds("sync", PICKER_MAX)).toBe(true);
-    expect(await chargeGoogleAds("picker", 1)).toBe(false);
-    expect(await chargeGoogleAds("sync", 4)).toBe(true);
+    expect(await charge("sync", PICKER_MAX)).toBe(true);
+    expect(await charge("picker", 1)).toBe(false);
+    expect(await charge("sync", 4)).toBe(true);
   });
 
   it("the count starts again 24 hours after the window's first charge", async () => {
-    expect(await chargeGoogleAds("sync", GOOGLE_ADS_OPS_PER_DAY)).toBe(true);
-    expect(await chargeGoogleAds("sync", 3)).toBe(false);
+    expect(await charge("sync", GOOGLE_ADS_OPS_PER_DAY)).toBe(true);
+    expect(await charge("sync", 3)).toBe(false);
     await prisma.$executeRaw`UPDATE "RateLimitBucket" SET "windowStart" = now() - interval '23 hours 59 minutes' WHERE key = ${KEY}`;
-    expect(await chargeGoogleAds("sync", 3)).toBe(false);
+    expect(await charge("sync", 3)).toBe(false);
     await prisma.$executeRaw`UPDATE "RateLimitBucket" SET "windowStart" = now() - interval '24 hours 1 second' WHERE key = ${KEY}`;
-    expect(await chargeGoogleAds("picker", 31)).toBe(true);
+    expect(await charge("picker", 31)).toBe(true);
     expect(await count()).toBe(31);
   });
 
   it("charges made at the same time all count, and never pass the limit together", async () => {
-    const done = await Promise.all(Array.from({ length: 40 }, () => chargeGoogleAds("sync", 3)));
+    const done = await Promise.all(Array.from({ length: 40 }, () => charge("sync", 3)));
     expect(done.every(Boolean)).toBe(true);
     expect(await count()).toBe(120);
     await prisma.rateLimitBucket.update({ where: { key: KEY }, data: { count: GOOGLE_ADS_OPS_PER_DAY - 30 } });
-    const edge = await Promise.all(Array.from({ length: 40 }, () => chargeGoogleAds("sync", 3)));
+    const edge = await Promise.all(Array.from({ length: 40 }, () => charge("sync", 3)));
     expect(edge.filter(Boolean)).toHaveLength(10);
     expect(await count()).toBe(GOOGLE_ADS_OPS_PER_DAY);
+  });
+});
+
+describe("chargeGoogleAds, one brand's cap", () => {
+  it("a brand at its sync cap is refused and neither count moves; another brand and a reconnect still pass", async () => {
+    expect(BRAND_LIMITS.sync).toBe(200);
+    expect((await chargeGoogleAds("sync", 198, "a")).ok).toBe(true);
+    expect(await chargeGoogleAds("sync", 3, "a")).toEqual({ ok: false, message: "Google Ads has been asked too often for this business today. Try again tomorrow." });
+    expect([await brand("sync", "a"), await count()]).toEqual([198, 198]);
+    expect((await chargeGoogleAds("sync", 2, "a")).ok).toBe(true);
+    expect((await chargeGoogleAds("sync", 3, "b")).ok).toBe(true);
+    expect(await charge("sync", 1)).toBe(true);
+    expect([await brand("sync", "a"), await brand("sync", "b"), await count()]).toEqual([200, 3, 204]);
+  });
+
+  it("the sync and the picker caps are counted apart", async () => {
+    expect((await chargeGoogleAds("sync", 200, "a")).ok).toBe(true);
+    expect((await chargeGoogleAds("picker", 300, "a")).ok).toBe(true);
+    expect((await chargeGoogleAds("picker", 1, "a")).ok).toBe(false);
+    expect([await brand("sync", "a"), await brand("picker", "a"), await count()]).toEqual([200, 300, 500]);
+  });
+
+  it("refused by the shared count: the brand isn't charged either", async () => {
+    await charge("sync", PICKER_MAX);
+    expect(await chargeGoogleAds("picker", 31, "a")).toEqual({ ok: false, message: "Google Ads has been asked too often today. Try again tomorrow." });
+    expect([await brand("picker", "a"), await count()]).toEqual([0, PICKER_MAX]);
+    expect(await charge("sync", 1)).toBe(true); // a reconnect, with the picker's share used up
+  });
+
+  it("nine accounts' first days fit (a 6-window backfill, the daily window, the campaigns); the tenth is cut short", async () => {
+    const firstDay = async () => {
+      for (const calls of [3, 3, 3, 3, 3, 3, 3, 1]) if (!(await chargeGoogleAds("sync", calls, "a")).ok) return false;
+      return true;
+    };
+    for (let i = 0; i < 9; i++) expect(await firstDay(), `account ${i + 1}`).toBe(true);
+    expect(await firstDay()).toBe(false);
+    expect(await brand("sync", "a")).toBeLessThanOrEqual(BRAND_LIMITS.sync);
+  });
+
+  it("charges at the same time never pass the brand's cap together", async () => {
+    const done = await Promise.all(Array.from({ length: 80 }, () => chargeGoogleAds("sync", 3, "a")));
+    expect(done.filter((r) => r.ok)).toHaveLength(66);
+    expect([await brand("sync", "a"), await count()]).toEqual([198, 198]);
   });
 });
