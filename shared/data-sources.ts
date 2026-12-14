@@ -277,6 +277,34 @@ export type GoogleAdAccountsDto = { accounts: GoogleAdAccountDto[] };
 /** PUT data-sources/google-ads: `customerId` the account's 10 digits, from the list. */
 export type ChooseGoogleAdAccountBody = { connectionId: string; customerId: string };
 
+/**
+ * The currency /ads reports in (owner Q11): every stored amount on the Ads tabs is converted to it, each campaign day at
+ * the admin-set rate in effect that day (CurrencyRate; server/data/ads-read.ts eurList). The chat, the weekly digest and the alerts stay in the ad
+ * account's currency.
+ */
+export const REPORT_CURRENCY = "EUR";
+
+/**
+ * The ad figures' names on /ads and in its exports (owner Q2): Cost, Orders, Order value, not Looker's "Net sales".
+ * One place, so the tiles, the Days table, the charts' readouts, the campaign table, its panel and the export headers
+ * say the same. addsToCart and paymentInfo arrive with the Meta funnel (plan R3/R4).
+ */
+export const AD_WORDS = {
+  spend: "Cost",
+  purchases: "Orders",
+  purchaseValue: "Order value",
+  roas: "ROAS",
+  costPerPurchase: "Cost per order",
+  clicks: "Clicks",
+  impressions: "Impressions",
+  ctr: "CTR",
+  cpc: "Average CPC",
+  cpm: "CPM",
+  addsToCart: "Add to carts",
+  paymentInfo: "Payment info",
+} as const;
+export type AdWord = keyof typeof AD_WORDS;
+
 /** Ads totals in one currency (never summed across currencies). Money as decimal strings, 2 places. */
 export type AdsTotals = {
   currency: string;
@@ -319,16 +347,41 @@ export type AdsSummaryDto = {
   /** The same totals split per platform (Meta first), for each platform with rows in either period. */
   byPlatform: AdsPlatformTotals[];
   shopRevenueOverSpend?: ShopRevenueOverSpend;
-  /** The range's totals of each currency but the euro, in euros at each day's ECB rate; a currency without rates is absent. */
-  euros?: AdsEuros[];
+  /** Only with `report: true` (the /ads summary): both periods in REPORT_CURRENCY with every figure, and the counts. */
+  report?: AdsReport;
   /**
    * False when the previous period starts before a synced platform's history (or none is synced): "Before" and its
    * "was" figures are hidden (owner). A platform in its first sync doesn't count.
    */
   previousCovered: boolean;
 };
-/** `currency`: the one converted from. `staleRateFrom`: the oldest rate used when one was old. */
-export type AdsEuros = { currency: string; spend: string; purchaseValue: string; costPerPurchase: string | null; staleRateFrom: string | null };
+/**
+ * Campaign counts for the /ads tiles: `campaigns` spent in the period (any status, REMOVED included); `active` spent on
+ * each live platform's last day held in the period. `active` null: every platform's last day held is before the period.
+ */
+export type AdsCounts = { campaigns: number; active: number | null };
+/**
+ * The /ads summary's figures in REPORT_CURRENCY (GET ads/summary, `report`). Each campaign day is converted at the
+ * admin-set rate in effect that day (CurrencyRate: the latest effectiveFrom on or before it; owner 2026-12-14). Rows
+ * of a currency with no rate for their day stay in their own currency, in an entry after the EUR one (never folded
+ * into it), and their days are listed in `noRate`.
+ */
+export type AdsReport = {
+  /** EUR first; then one entry per currency with rows that had no rate (never folded into EUR). */
+  now: AdsFigures[];
+  previous: AdsFigures[];
+  counts: { now: AdsCounts; previous: AdsCounts };
+  /** Days with rows left in their own currency for want of a rate, in each period, oldest first. */
+  noRate: { now: string[]; previous: string[] };
+};
+
+/** Admin → Rates (GET /api/v1/admin/rates): one currency's admin-set euro rates, newest first. `setBy`: the admin's email; null for the seed. */
+export type CurrencyRateEntry = { perEur: string; effectiveFrom: string; setBy: string | null; createdAt: string };
+/** `inUse`: some ad account reports in it, so /ads needs its rate. */
+export type CurrencyRateDto = { currency: string; inUse: boolean; history: CurrencyRateEntry[] };
+export type AdminCurrencyRates = { currencies: CurrencyRateDto[] };
+/** POST /api/v1/admin/rates: 1 EUR = `perEur` (a decimal string) `currency` from `effectiveFrom` ("YYYY-MM-DD") on. */
+export type SetCurrencyRateBody = { currency: string; perEur: string; effectiveFrom: string };
 /** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
 export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[]; previousCovered: boolean };
 
@@ -425,7 +478,12 @@ export type AdsCampaignDto = AdsTotals & {
   ctr: number | null; cpc: string | null;
   status: AdCampaignState | null;
   deliveryStatus: GoogleDeliveryStatus | null;
-  budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean } | null;
+  /**
+   * `currency`: the budget's own (the ad account's). On the /ads report (owner 2026-12-14) a budget is in
+   * REPORT_CURRENCY at the rate in effect today, with the account's amount in `original`; a currency with no rate
+   * keeps its own amount and no `original`.
+   */
+  budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean; currency: string; original?: { amount: string; currency: string } } | null;
 };
 
 /**
@@ -441,7 +499,11 @@ export type AdsFigures = AdsTotals & { impressions: number; clicks: number; ctr:
  * - "unsynced": none has; `figures` null (never drawn as 0).
  */
 export type AdsDayState = "full" | "partial" | "unsynced";
-export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPlatform[]; figures: AdsFigures | null };
+/**
+ * `reason` "no_rate" (report reads only): some of the day's rows had no euro rate, so they are in their own currency's
+ * entry instead (state "partial"; `missing` may be empty).
+ */
+export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPlatform[]; figures: AdsFigures | null; reason?: "no_rate" };
 /** A Monday week (`day` is the Monday): `days` of it inside the range (under 7 for a cut first or last week). */
 export type AdsGridWeek = AdsGridDay & { days: number };
 
@@ -588,6 +650,14 @@ export type AdsBreakdown = {
   /** ISO country codes. */
   countries: (AdsSlice & { country: string })[];
   readAt: string;
+  /** The days the figures cover (the range, up to the last synced day). */
+  held?: DateRange;
+  /**
+   * "range_average": the slices' spend and value are in REPORT_CURRENCY at the period's spend-weighted rate (Σ spend in
+   * euros ÷ Σ spend over the stored days of `held`, each at its day's admin-set rate: simply that rate when one covers
+   * every day), and `currency` says EUR. null: no rate for those days, so the amounts stay in `currency`.
+   */
+  converted?: "range_average" | null;
 };
 export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };
 

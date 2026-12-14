@@ -204,7 +204,16 @@ describe("ads routes", () => {
         },
       ],
       previousCovered: false,
-      euros: [], // no exchange rate held: no guess
+      // The report (plan R2): in euros; no INR rate is set here, so the INR row stays in INR and its day is listed.
+      report: {
+        now: [
+          { currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10, ctr: 0.05, cpc: "1.55", cpm: "77.50" },
+          { currency: "INR", spend: "0.00", purchases: 0, purchaseValue: "0.00", roas: null, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.00", cpm: "0.00" },
+        ],
+        previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.80", cpm: "40.00" }],
+        counts: { now: { campaigns: 1, active: 1 }, previous: { campaigns: 1, active: 0 } },
+        noRate: { now: ["2026-11-01"], previous: [] },
+      },
     });
   });
 
@@ -319,7 +328,7 @@ describe("ads routes", () => {
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-2026-11-01-2026-11-02.csv"');
     const csv = await res.text();
     expect(csv).toContain(`"'=HYPERLINK(""http://evil"",""x"")"`);
-    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,10,100,5,2,50,5,5,Meta Ads");
+    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,2,10,100,50,2,5,5,0.05,100,5,,Meta Ads");
     for (let i = 1; i < 20; i++) await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params });
     expect((await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params })).status).toBe(429);
   });

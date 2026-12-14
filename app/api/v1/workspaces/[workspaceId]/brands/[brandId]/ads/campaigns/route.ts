@@ -20,7 +20,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (status !== null && !(AD_CAMPAIGN_FILTERS as readonly string[]).includes(status)) {
       return problemResponse({ type: "https://api.brandpilot/errors/invalid-query", title: "Invalid query", status: 422, detail: "status must be active or all." });
     }
-    return Response.json({ campaigns: await adsCampaigns(scope, range, askedAds(await liveAds(scope), q), (status ?? undefined) as AdCampaignFilter | undefined) }, { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json({ campaigns: await adsCampaigns(scope, range, askedAds(await liveAds(scope), q), (status ?? undefined) as AdCampaignFilter | undefined, new Date(), { report: true }) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return fromAccessError(error);
   }
