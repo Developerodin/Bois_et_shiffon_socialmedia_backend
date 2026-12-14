@@ -172,7 +172,7 @@ describe("GET ads/days", () => {
     expect(body.synced).toEqual({ META: { from: "2026-10-01", through: "2026-11-04" }, GOOGLE: { from: "2026-10-01", through: "2026-11-04" } });
     expect(body.currencies.map((c) => c.currency)).toEqual(["EUR", "USD"]); // most spend first
     const eur = body.currencies[0];
-    expect(eur.totals).toEqual({ currency: "EUR", spend: "35.00", purchases: 3, purchaseValue: "60.00", roas: 1.71, costPerPurchase: "11.67", impressions: 3000, clicks: 30, ctr: 0.01, cpc: "1.17", cpm: "11.67" });
+    expect(eur.totals).toEqual({ currency: "EUR", spend: "35.00", purchases: 3, purchaseValue: "60.00", roas: 1.71, costPerPurchase: "11.67", impressions: 3000, clicks: 30, ctr: 0.01, cpc: "1.17", cpm: "11.67", addsToCart: null, paymentInfo: null, funnelMissing: 2 }); // R3: Meta's funnel, never read here
     expect(eur.days.map((d) => [d.day, d.state, d.figures?.spend])).toEqual([
       // The 3rd's USD row has no euro rate set (report, R2): it stays in USD, so the euro day says partial.
       ["2026-11-01", "full", "15.00"], ["2026-11-02", "full", "0.00"], ["2026-11-03", "partial", "0.00"], ["2026-11-04", "full", "20.00"],
@@ -298,9 +298,10 @@ describe("Days export (view=days) and the campaign-day export's formats", () => 
     expect(lines[0]).toBe("Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Note");
     // Euros (R2): the USD row has no rate set, so it stays in USD on its own day only, noted.
     expect(lines.slice(1)).toEqual([
-      "2026-11-01,EUR,2,1244.5,3000,40,41.48,30,0.03,0.01,414.83,622.25,,",
-      "2026-11-02,EUR,0,0,0,0,,0,,,,,,Partial: Google Ads not synced; some amounts have no euro rate (in their own currency)",
-      "2026-11-02,USD,0,3,1000,0,0.3,10,0,0.01,3,,,No euro rate",
+      // R3: Meta's funnel (never read for these rows: empty; a day with no rows: 0).
+      "2026-11-01,EUR,2,1244.5,3000,40,41.48,30,0.03,0.01,414.83,622.25,,,,",
+      "2026-11-02,EUR,0,0,0,0,,0,,,,,0,0,,Partial: Google Ads not synced; some amounts have no euro rate (in their own currency)",
+      "2026-11-02,USD,0,3,1000,0,0.3,10,0,0.01,3,,,,,No euro rate",
     ]);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });
     expect(audit.metadata).toMatchObject({ format: "csv", view: "days", rows: 3 });

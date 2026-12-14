@@ -1,17 +1,20 @@
 import { Prisma } from "@prisma/client";
-import { AD_WORDS, adAccountShown, type AdsAdSetDto, type AdsCampaignDto, type AdsReach, type DateRange } from "@/shared";
+import { AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdsAdSetDto, type AdsCampaignDto, type AdsReach, type DateRange } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
 import type { XlsxColumn } from "@/server/api/xlsx";
 import { campaignKey, campaignNames } from "./ad-campaigns";
-import { D, efficiencyOf, purchaseCount, totalsOf } from "./ads-read";
-import { dayDate, liveAdBranches, type LiveAds } from "./sources";
+import { D, efficiencyOf, eurJoin, eurList, purchaseCount, RATE_COLUMN, ratedCurrencies, totalsOf, type EurEntry } from "./ads-read";
+import { dayDate, dayOf, liveAdBranches, type LiveAds } from "./sources";
 
 /**
  * Meta ad sets for the Ads tab (GET ads/campaigns?adsets=1) and the ad set export (view=adsets), read only from
  * AdSetDay. The same rule as ads-read.ts: only the brand's live Meta accounts (sources not switched off), up to Meta's
  * own syncedThrough, every query scoped by workspace and brand (another brand on the same `act_` never shows) and in
- * tagged SQL only. Money stays in the ad account's currency, grouped by it and never added across currencies.
+ * tagged SQL only. Money is never added across currencies; on /ads and in the exports (`report`) it is in euros by
+ * R2's rule, as the campaign rows: each day at its admin rate (eurJoin over "AdSetDay"), one row per ad set, and the
+ * days of a currency with no rate kept in their own currency, so every ad set sits under the campaign row of its
+ * currency (adSetGroupKey).
  * Callers have checked ads.read. Ad set names are platform text: cleaned (cleanTitle) to show.
  * ponytail: one indexed scan of (brandId, accountId, day) per request; at 50 ad sets × 366 days per account that is
  * about 18k rows, summed in Postgres. A per-range rollup replaces it if accounts get far bigger.
@@ -27,30 +30,50 @@ function metaBranch(live: Partial<LiveAds>) {
 type SetRow = {
   accountId: string; campaignId: string; adSetId: string; currency: string; adSetName: string;
   spend: Prisma.Decimal; purchaseValue: Prisma.Decimal; purchases: Prisma.Decimal; impressions: bigint; clicks: bigint;
+  /** The oldest admin rate's effective day used (euro rows of a converted currency); null otherwise. */
+  rateFrom: Date | null;
 };
+
+/**
+ * Each live Meta ad set over the range: in the account's currency, or with `report` in euros plus the rows with no
+ * rate (as adsCampaigns). Highest spend first; the name is the latest day's. [] when Meta isn't in `live`, no query.
+ * ponytail: two scans of the range with `report`, as adsCampaigns.
+ */
+async function adSetSums(scope: Scope, range: DateRange, live: Partial<LiveAds>, report: boolean): Promise<SetRow[]> {
+  const branch = metaBranch(live);
+  if (!branch) return [];
+  const sums = (mode: "account" | "eur" | "missing", list: EurEntry[] = []) => {
+    const div = mode === "eur" ? Prisma.sql` / fx.per_eur` : Prisma.empty;
+    return prisma.$queryRaw<SetRow[]>`
+      SELECT "accountId", "campaignId", "adSetId", ${mode === "eur" ? Prisma.sql`${REPORT_CURRENCY}::text` : Prisma.sql`"currency"`} AS "currency",
+             (array_agg("adSetName" ORDER BY "day" DESC))[1] AS "adSetName",
+             SUM("spend"${div}) AS "spend", SUM("purchaseValue"${div}) AS "purchaseValue",
+             SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks",
+             ${mode === "eur" ? Prisma.sql`MIN(fx.fx_rate_day)` : Prisma.sql`NULL::date`} AS "rateFrom"
+      FROM "AdSetDay" ${mode === "account" ? Prisma.empty : eurJoin(list, mode === "eur" ? "inner" : "missing", "AdSetDay")}
+      WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
+        AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date AND ${branch}
+        ${mode === "missing" ? Prisma.sql`AND fx.per_eur IS NULL` : Prisma.empty}
+      GROUP BY "accountId", "campaignId", "adSetId"${mode === "eur" ? Prisma.empty : Prisma.sql`, "currency"`}
+      ORDER BY SUM("spend"${div}) DESC, "adSetId"`;
+  };
+  if (!report) return sums("account");
+  const list = await eurList(await ratedCurrencies(), range);
+  const [eur, missing] = await Promise.all([sums("eur", list), sums("missing", list)]);
+  return [...eur, ...missing];
+}
 
 /** The key that ties ad sets to their campaign row: account, campaign and currency. */
 export const adSetGroupKey = (r: { accountId: string; campaignId: string; currency: string }) => `${r.accountId}|${r.campaignId}|${r.currency}`;
 
 /**
  * Each live Meta ad set over the range (and currency), grouped by adSetGroupKey, highest spend first; the name is the
- * latest day's. Empty when Meta isn't in `live` (the Google tab), without a query.
+ * latest day's. Empty when Meta isn't in `live` (the Google tab), without a query. `report` (GET ads/campaigns): in
+ * euros as the campaign rows it nests under.
  */
-export async function adsAdSets(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Map<string, AdsAdSetDto[]>> {
+export async function adsAdSets(scope: Scope, range: DateRange, live: Partial<LiveAds>, opts: { report?: boolean } = {}): Promise<Map<string, AdsAdSetDto[]>> {
   const out = new Map<string, AdsAdSetDto[]>();
-  const branch = metaBranch(live);
-  if (!branch) return out;
-  const rows = await prisma.$queryRaw<SetRow[]>`
-      SELECT "accountId", "campaignId", "adSetId", "currency",
-             (array_agg("adSetName" ORDER BY "day" DESC))[1] AS "adSetName",
-             SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
-             SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
-      FROM "AdSetDay"
-      WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
-        AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date AND ${branch}
-      GROUP BY "accountId", "campaignId", "adSetId", "currency"
-      ORDER BY SUM("spend") DESC, "adSetId"`;
-  for (const r of rows) {
+  for (const r of await adSetSums(scope, range, live, !!opts.report)) {
     const { ctr, cpc } = efficiencyOf(D(r.spend), Number(r.impressions), Number(r.clicks));
     const dto: AdsAdSetDto = {
       ...totalsOf(r.currency, D(r.spend), D(r.purchases), D(r.purchaseValue)),
@@ -104,11 +127,13 @@ export const ADSET_EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "ctr", label: AD_WORDS.ctr, width: 8, format: "percent" },
   { key: "cpm", label: AD_WORDS.cpm, width: 10, format: "money" },
   { key: "costPerPurchase", label: AD_WORDS.costPerPurchase, width: 15, format: "money" },
+  RATE_COLUMN,
 ];
 
 /**
- * The ad set export: one row per ad set day of the live Meta accounts, in the row's currency, numbers as numbers
- * (empty where a ratio has no divisor). The campaign's name is its read name (AdCampaign), else its latest AdDay name.
+ * The ad set export: one row per ad set day of the live Meta accounts, numbers as numbers (empty where a ratio has no
+ * divisor), in euros at the day's admin rate with its effective day in "Rate from"; a row with no rate stays in its
+ * own currency, "Rate from" empty (R2's export rule). The campaign's name is its read name (AdCampaign), else its latest AdDay name.
  * ponytail: built in memory like adsExportRows; ~50 ad sets × 366 days is ~18k rows per account.
  */
 export async function adSetExportRows(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Record<string, string | number | null>[]> {
@@ -120,8 +145,12 @@ export async function adSetExportRows(scope: Scope, range: DateRange, live: Part
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { adSetId: "asc" }],
     select: { day: true, accountId: true, campaignId: true, adSetName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
   });
-  const title = await campaignTitles(scope, meta.accountId.in, rows);
-  return rows.map((r) => {
+  const [title, list] = await Promise.all([campaignTitles(scope, meta.accountId.in, rows), eurList(rows.map((r) => r.currency), range)]);
+  const rate = new Map(list.map((x) => [`${x.currency}|${x.day}`, x]));
+  return rows.map((row) => {
+    const x = rate.get(`${row.currency}|${dayOf(row.day)}`);
+    const per = x ? D(x.perEur) : null;
+    const r = per ? { ...row, currency: REPORT_CURRENCY, spend: row.spend.div(per), purchaseValue: row.purchaseValue.div(per) } : row;
     const t = totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue);
     const e = efficiencyOf(r.spend, r.impressions, r.clicks);
     return {
@@ -131,55 +160,61 @@ export async function adSetExportRows(scope: Scope, range: DateRange, live: Part
       adSet: cleanTitle(r.adSetName),
       currency: r.currency,
       purchases: purchaseCount(r.purchases),
-      spend: r.spend.toNumber(),
+      spend: Number(t.spend),
       impressions: r.impressions,
-      purchaseValue: r.purchaseValue.toNumber(),
+      purchaseValue: Number(t.purchaseValue),
       cpc: e.cpc === null ? null : Number(e.cpc),
       clicks: r.clicks,
       roas: t.roas,
       ctr: e.ctr,
       cpm: e.cpm === null ? null : Number(e.cpm),
       costPerPurchase: t.costPerPurchase === null ? null : Number(t.costPerPurchase),
+      rateFrom: x?.rateDay ?? null,
     };
   });
 }
 
-/** The ad set totals sheet: the day columns without Day, then Meta's reach and frequency over the range. */
+/** The ad set totals sheet: the day columns without Day, Meta's reach and frequency over the range, then Rate from. */
 export const ADSET_TOTAL_COLUMNS: XlsxColumn[] = [
-  ...ADSET_EXPORT_COLUMNS.filter((c) => c.key !== "day"),
+  ...ADSET_EXPORT_COLUMNS.filter((c) => c.key !== "day" && c.key !== "rateFrom"),
   { key: "reach", label: "Reach", width: 12, format: "int" },
   { key: "frequency", label: "Frequency", width: 11, format: "ratio" },
+  RATE_COLUMN,
 ];
 
 /**
- * The ad set export's totals: one row per live Meta ad set (and currency) over the range, highest spend first, as
- * adsAdSets reads them. Reach and frequency can't be added up from days: they come from the reach read the Ads tab
+ * The ad set export's totals: one row per live Meta ad set (and currency) over the range, highest spend first, in
+ * euros as the campaign rows ("Rate from": the oldest admin rate's effective day used; empty for euro accounts and
+ * rows with no rate). Reach and frequency can't be added up from days: they come from the reach read the Ads tab
  * kept for the same days (`reach`, by adSetId), empty otherwise; the export never asks Meta itself.
  */
 export async function adSetTotalRows(scope: Scope, range: DateRange, live: Partial<LiveAds>, reach: Record<string, AdsReach>): Promise<Record<string, string | number | null>[]> {
   const meta = liveAdBranches(live, true).find((b) => b.platform === "META");
   if (!meta) return [];
-  const sets = [...(await adsAdSets(scope, range, live)).values()].flat().sort((a, b) => Number(b.spend) - Number(a.spend) || a.adSetId.localeCompare(b.adSetId));
+  const sets = (await adSetSums(scope, range, live, true)).sort((a, b) => D(b.spend).comparedTo(D(a.spend)) || a.adSetId.localeCompare(b.adSetId));
   const title = await campaignTitles(scope, meta.accountId.in, sets);
   return sets.map((s) => {
-    const cpm = efficiencyOf(D(s.spend), s.impressions, s.clicks).cpm;
+    const t = totalsOf(s.currency, D(s.spend), D(s.purchases), D(s.purchaseValue));
+    const e = efficiencyOf(D(s.spend), Number(s.impressions), Number(s.clicks));
+    const num = (v: string | null) => (v === null ? null : Number(v));
     return {
       account: adAccountShown("META", s.accountId),
       campaign: title(s),
-      adSet: s.adSetName,
+      adSet: cleanTitle(s.adSetName),
       currency: s.currency,
-      purchases: s.purchases,
-      spend: Number(s.spend),
-      impressions: s.impressions,
-      purchaseValue: Number(s.purchaseValue),
-      cpc: s.cpc === null ? null : Number(s.cpc),
-      clicks: s.clicks,
-      roas: s.roas,
-      ctr: s.ctr,
-      cpm: cpm === null ? null : Number(cpm),
-      costPerPurchase: s.costPerPurchase === null ? null : Number(s.costPerPurchase),
+      purchases: t.purchases,
+      spend: Number(t.spend),
+      impressions: Number(s.impressions),
+      purchaseValue: Number(t.purchaseValue),
+      cpc: num(e.cpc),
+      clicks: Number(s.clicks),
+      roas: t.roas,
+      ctr: e.ctr,
+      cpm: num(e.cpm),
+      costPerPurchase: num(t.costPerPurchase),
       reach: Object.hasOwn(reach, s.adSetId) ? reach[s.adSetId].reach : null,
       frequency: Object.hasOwn(reach, s.adSetId) ? reach[s.adSetId].frequency : null,
+      rateFrom: s.rateFrom ? dayOf(s.rateFrom) : null,
     };
   });
 }

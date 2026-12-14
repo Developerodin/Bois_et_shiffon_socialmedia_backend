@@ -70,8 +70,8 @@ describe("adsSummary report", () => {
     expect(figureReads).toHaveLength(1);
     expect((figureReads[0][0] as { where: { day: unknown } }).where.day).toEqual({ gte: new Date("2026-11-02T00:00:00Z"), lte: new Date("2026-11-15T00:00:00Z") });
     expect(out.report).toEqual({
-      now: [{ currency: "EUR", spend: "37.50", purchases: 3.5, purchaseValue: "110.00", roas: 2.93, costPerPurchase: "10.71", impressions: 30, clicks: 7, ctr: 0.2333, cpc: "5.36", cpm: "1250.00" }],
-      previous: [{ currency: "EUR", spend: "15.00", purchases: 1, purchaseValue: "30.00", roas: 2, costPerPurchase: "15.00", impressions: 20, clicks: 4, ctr: 0.2, cpc: "3.75", cpm: "750.00" }],
+      now: [{ currency: "EUR", spend: "37.50", purchases: 3.5, purchaseValue: "110.00", roas: 2.93, costPerPurchase: "10.71", impressions: 30, clicks: 7, ctr: 0.2333, cpc: "5.36", cpm: "1250.00", addsToCart: null, paymentInfo: null, funnelMissing: 2 }],
+      previous: [{ currency: "EUR", spend: "15.00", purchases: 1, purchaseValue: "30.00", roas: 2, costPerPurchase: "15.00", impressions: 20, clicks: 4, ctr: 0.2, cpc: "3.75", cpm: "750.00", addsToCart: null, paymentInfo: null, funnelMissing: 1 }],
       counts: { now: { campaigns: 3, active: 0 }, previous: { campaigns: 2, active: 0 } },
       noRate: { now: [], previous: [] },
     });

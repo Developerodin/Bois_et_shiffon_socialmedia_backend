@@ -25,7 +25,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const live = askedAds(await liveAds(scope), q);
     const [rows, sets] = await Promise.all([
       adsCampaigns(scope, range, live, (status ?? undefined) as AdCampaignFilter | undefined, new Date(), { report: true }),
-      q.get("adsets") === "1" ? adsAdSets(scope, range, live) : null,
+      q.get("adsets") === "1" ? adsAdSets(scope, range, live, { report: true }) : null,
     ]);
     return Response.json({ campaigns: sets ? withAdSets(rows, sets) : rows }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

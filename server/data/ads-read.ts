@@ -395,14 +395,15 @@ export async function adsDaysInEur(scope: Scope, range: DateRange, live: Partial
 }
 
 /**
- * The same conversion inside raw SQL over "AdDay": a join on the list (EUR rows join at 1). `inner`: only rows with a
+ * The same conversion inside raw SQL over "AdDay" (or "AdSetDay": `table`): a join on the list (EUR rows join at 1). `inner`: only rows with a
  * rate; `missing`: a left join keeping only the rows with none (they stay in their own currency). Sum
  * `"spend" / fx.per_eur` and round once, after summing, in JS. The list's columns are named fx_* so the AdDay columns
- * stay unambiguous in the callers' filters.
+ * stay unambiguous in the callers' filters. `fx.fx_rate_day`: the admin rate's effective day (null for EUR).
  */
-export function eurJoin(list: EurEntry[], kind: "inner" | "missing" = "inner") {
-  const json = JSON.stringify(list.map((e) => ({ fx_currency: e.currency, fx_day: e.day, per_eur: e.perEur })));
-  const join = Prisma.sql`jsonb_to_recordset(${json}::jsonb) AS fx(fx_currency text, fx_day date, per_eur numeric) ON fx.fx_currency = "AdDay"."currency" AND fx.fx_day = "AdDay"."day"`;
+export function eurJoin(list: EurEntry[], kind: "inner" | "missing" = "inner", table: "AdDay" | "AdSetDay" = "AdDay") {
+  const json = JSON.stringify(list.map((e) => ({ fx_currency: e.currency, fx_day: e.day, per_eur: e.perEur, fx_rate_day: e.rateDay })));
+  const t = Prisma.raw(`"${table}"`);
+  const join = Prisma.sql`jsonb_to_recordset(${json}::jsonb) AS fx(fx_currency text, fx_day date, per_eur numeric, fx_rate_day date) ON fx.fx_currency = ${t}."currency" AND fx.fx_day = ${t}."day"`;
   return kind === "inner" ? Prisma.sql`JOIN ${join}` : Prisma.sql`LEFT JOIN ${join}`;
 }
 
@@ -534,7 +535,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
  * Every currency an admin has set a rate for, for the rate list of a raw-SQL read (a row's currency need not be its
  * source's settings one). A row in any other currency has no rate anyway, so it shows in its own (eurJoin "missing").
  */
-async function ratedCurrencies() {
+export async function ratedCurrencies() {
   return (await prisma.currencyRate.findMany({ distinct: ["currency"], select: { currency: true } })).map((r) => r.currency);
 }
 
@@ -575,7 +576,7 @@ const FUNNEL_COLUMNS: XlsxColumn[] = [
   { key: "paymentInfo", label: AD_WORDS.paymentInfo, width: 13, format: "int" },
 ];
 /** "Rate from": the effective day of the admin rate used (CurrencyRate); empty for euro rows and rows left unconverted. */
-const RATE_COLUMN: XlsxColumn = { key: "rateFrom", label: "Rate from", width: 12, format: "date" };
+export const RATE_COLUMN: XlsxColumn = { key: "rateFrom", label: "Rate from", width: 12, format: "date" };
 
 export const EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },
