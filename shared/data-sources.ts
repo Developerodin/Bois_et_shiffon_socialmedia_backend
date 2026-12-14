@@ -587,3 +587,62 @@ export type AdsBreakdown = {
   readAt: string;
 };
 export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };
+
+/**
+ * GET ads/targeting?platform&accountId&campaignId (ads.read): who one campaign is shown to, read live from Meta or
+ * Google and kept 15 minutes per ad account. Never stored in a table; the app never changes targeting.
+ */
+/** [18, 24]; [65, null] = 65 and over. */
+export type AgeSpan = [number, number | null];
+export type AdsPlace =
+  /** The name is made on the web (countryName). */
+  | { kind: "country"; code: string }
+  | { kind: "named"; name: string; country: string | null }
+  | { kind: "radius"; name: string | null; radius: number; unit: "km" | "mi" }
+  | { kind: "worldwide" };
+/**
+ * list: at most 10; more: the rest of the known places; other: kinds we don't name ("near your business locations",
+ * unknown Meta keys). "Everywhere" only when list, more and other are all empty AND the platform sent no location data.
+ */
+export type AdsPlaces = { list: AdsPlace[]; more: number; other: number };
+export type AdsSignals = {
+  ages: AgeSpan[] | null;
+  genders: ("women" | "men")[] | null;
+  /** Customer-scoped audiences only, at most 5. */
+  audienceNames: string[];
+  /** audienceSegments.segments[] entries, counted, never named. */
+  segments: number;
+  /** At most 10. */
+  searchThemes: string[];
+  moreThemes: number;
+  /** Audience signals were found but their details couldn't be read (the second Google round was refused). */
+  audiencesUnread?: boolean;
+};
+export type AdsTargetingGroup = {
+  /** Ad set / ad group / asset group names, after merge; [] = campaign level. */
+  names: string[];
+  /** true only if every merged member is paused. */
+  paused: boolean;
+  places: AdsPlaces;
+  excluded: AdsPlaces;
+  /** Google only; null = no line. */
+  locationMeaning: "in" | "in_or_interested" | "searching" | null;
+  /** null = all ages; Google: what is left after negatives. */
+  ages: AgeSpan[] | null;
+  /** Google wording "All ages except 18–24". */
+  agesExcluded: AgeSpan[];
+  /** null = all. */
+  genders: ("women" | "men")[] | null;
+  /** Advantage+ / individual_setting: which of age and gender are suggestions, not limits. */
+  suggested: { ages: boolean; genders: boolean } | null;
+  /** Meta age_range when suggested. */
+  suggestedAges: AgeSpan[] | null;
+  /** Performance Max asset groups only: hints, never limits. */
+  signals: AdsSignals | null;
+  /** Google campaign group shown beside named ones: labelled "Other ad groups". */
+  otherAdGroups: boolean;
+};
+export type AdsTargetingDto = {
+  targeting: { readAt: string; groups: AdsTargetingGroup[]; more: number; setByGoogle: boolean } | null;
+  reason?: "removed" | "not_connected" | "no_ad_sets" | "too_large";
+};
