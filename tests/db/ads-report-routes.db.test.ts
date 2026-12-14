@@ -78,6 +78,16 @@ describe("ads/days and ads/campaigns in euros", () => {
     expect(body.campaigns.map((c) => [c.campaignId, c.currency, c.spend])).toEqual([["c1", "EUR", "30.00"], ["c1", "INR", "500.00"], ["u1", "USD", "7.00"]]);
   });
 
+  it("a row in a currency other than its source's settings still converts when that currency has a rate", async () => {
+    await prisma.currencyRate.create({ data: { currency: "GBP", perEur: "0.5", effectiveFrom: new Date("2026-01-01T00:00:00Z") } });
+    await prisma.adDay.create({ data: {
+      workspaceId: auth.ws, brandId: "rr-a", platform: "META", accountId: "act_in", campaignId: "g1", campaignName: "Campaign g1", day: new Date("2026-11-02T00:00:00Z"),
+      currency: "GBP", spend: "4.00", impressions: 1000, clicks: 10, purchases: "1", purchaseValue: "4.00",
+    } }); // act_in's settings say INR
+    const body = (await (await campaigns(req(`ads/campaigns?${Q}`), { params })).json()) as AdsCampaignsDto;
+    expect(body.campaigns.map((c) => [c.campaignId, c.currency, c.spend])).toEqual([["c1", "EUR", "30.00"], ["g1", "EUR", "8.00"], ["c1", "INR", "500.00"], ["u1", "USD", "7.00"]]);
+  });
+
   it("budgets in euros at the rate in effect today, the account's amount kept as original; no rate: its own currency", async () => {
     // INR: 100 from 2026-11-02, 98 from 2026-12-01 (today's), 50 from 2100 (not yet in effect). USD: no rate.
     await prisma.currencyRate.createMany({ data: [

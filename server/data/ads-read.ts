@@ -169,7 +169,7 @@ async function adsCounts(scope: Scope, range: DateRange, prev: DateRange, live: 
   };
 }
 
-/** foldAdsDays with REPORT_CURRENCY first (the report's order), then the currencies the ECB doesn't publish. */
+/** foldAdsDays with REPORT_CURRENCY first (the report's order), then the currencies left without an admin-set rate. */
 const eurFirst = (list: AdsFigures[]) => [...list].sort((a, b) => Number(b.currency === REPORT_CURRENCY) - Number(a.currency === REPORT_CURRENCY));
 
 /**
@@ -380,7 +380,7 @@ type CampaignRow = {
  * One row per campaign (and currency) over the range, highest spend first; the name is the latest day's, cleaned
  * (cleanTitle: platform text is data). Only the `live` accounts, each platform clipped to its own synced day, as adsDays.
  * `report` (the /ads routes): amounts in REPORT_CURRENCY through eurJoin, one row per campaign (a day with no rate is
- * left out of its sums); a campaign of a currency the ECB doesn't publish keeps its own row, after the euro ones; a
+ * left out of its sums); a campaign's days in a currency with no rate keep their own row, after the euro ones; a
  * campaign without spend reads zeros in EUR. A budget is in EUR at the rate in effect today (owner 2026-12-14: a budget
  * is a setting, not a day's spend), its account amount in `budget.original`; a currency with no rate keeps its own.
  */
@@ -405,12 +405,12 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       GROUP BY "platform", "accountId", "campaignId"${mode === "eur" ? Prisma.empty : Prisma.sql`, "currency"`}
       ORDER BY SUM("spend"${div}) DESC, "accountId", "campaignId"`;
   };
-  // Report: the converted rows, then the rows with no rate as they are (one CurrencyRate read for the brand's
-  // ad accounts' currencies). ponytail: two scans of the range instead of one.
+  // Report: the converted rows, then the rows with no rate as they are (the rate list of every rated currency).
+  // ponytail: two scans of the range instead of one.
   let rows: CampaignRow[];
-  const accountCurrencyList = opts.report ? await liveCurrencies(scope, branches) : [];
+  const rated = opts.report ? await ratedCurrencies() : [];
   if (opts.report) {
-    const list = await eurList(accountCurrencyList, range);
+    const list = await eurList(rated, range);
     const [eur, missing] = await Promise.all([sums("eur", list), sums("missing", list)]);
     rows = [...eur, ...missing];
   } else rows = await sums("account");
@@ -441,7 +441,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       : GOOGLE_DELIVERY_STATUSES.find((s) => s === c.deliveryStatus) ?? "UNKNOWN";
   // Report: one rate read for the budgets' currencies, each at the rate in effect today (a future-dated rate waits).
   const today = dayOf(now);
-  const rates = opts.report ? await adminRates([...accountCurrencyList, ...rows.map((r) => r.accountCurrency)]) : null;
+  const rates = opts.report ? await adminRates(rated) : null;
   const budget = (c: (typeof read)[number] | undefined, currency: string): AdsCampaignDto["budget"] => {
     if (!c?.budget || !c.budgetPeriod) return null;
     const own = { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared, currency };
@@ -494,15 +494,11 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
 }
 
 /**
- * The live ad accounts' currencies (their sources' settings), for the rate list of a raw-SQL read. A row in some other
- * currency only misses the list, so it shows in its own currency, never dropped (eurJoin "missing").
+ * Every currency an admin has set a rate for, for the rate list of a raw-SQL read (a row's currency need not be its
+ * source's settings one). A row in any other currency has no rate anyway, so it shows in its own (eurJoin "missing").
  */
-async function liveCurrencies(scope: Scope, branches: ReturnType<typeof liveAdBranches>) {
-  const sources = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: branches.map((b) => AD_PLATFORMS[b.platform].kind) }, externalId: { in: branches.flatMap((b) => b.accountId.in) } },
-    select: { settings: true },
-  });
-  return sources.flatMap((s) => { const c = (s.settings as { currency?: unknown } | null)?.currency; return typeof c === "string" ? [c] : []; });
+async function ratedCurrencies() {
+  return (await prisma.currencyRate.findMany({ distinct: ["currency"], select: { currency: true } })).map((r) => r.currency);
 }
 
 /** Each ad account's currency from its source's settings, for campaigns with no AdDay row to name it. */
