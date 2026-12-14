@@ -67,18 +67,27 @@ export async function writeCampaigns(source: Source, platform: AdPlatform, campa
 }
 
 /**
+ * An afterRun read's throttle: false when the source's `key` (an attempt time in its settings) is under `everyMs` old;
+ * otherwise stamps `key` with `now` before the read, so empty, stopped and failed reads count too, and returns true.
+ * One jsonb merge: the sync's own settings keys are left alone (recordSync merges the same way). Only while the source
+ * is still this account: one switched meanwhile keeps its fresh settings, so its first read isn't put off.
+ */
+export async function claimRead(source: Source & Pick<DataSource, "id" | "settings">, key: "campaignsTriedAt" | "productsTriedAt", everyMs: number, now: Date) {
+  const tried = Date.parse((source.settings as AdSettings | null)?.[key] ?? "");
+  if (now.getTime() - tried < everyMs) return false;
+  await prisma.$executeRaw`
+    UPDATE "DataSource" SET "settings" = COALESCE("settings", '{}'::jsonb) || ${JSON.stringify({ [key]: now.toISOString() })}::jsonb
+    WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "externalId" = ${source.externalId}`;
+  return true;
+}
+
+/**
  * The afterRun step: reads the account's campaigns unless they are fresh, and writes a complete read. Never throws
  * (a failure is logged), so the caller's next step (the alerts job) always runs.
  */
 export async function refreshCampaigns(source: Source & Pick<DataSource, "id" | "settings">, platform: AdPlatform, read: () => Promise<CampaignsRead>, now = new Date()) {
   try {
-    const tried = Date.parse((source.settings as AdSettings | null)?.campaignsTriedAt ?? "");
-    if (now.getTime() - tried < READ_EVERY_MS) return;
-    // One jsonb merge: the sync's own settings keys are left alone (recordSync merges the same way). Only while the
-    // source is still this account: one switched meanwhile keeps its fresh settings, so its first read isn't put off.
-    await prisma.$executeRaw`
-      UPDATE "DataSource" SET "settings" = COALESCE("settings", '{}'::jsonb) || ${JSON.stringify({ campaignsTriedAt: now.toISOString() })}::jsonb
-      WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "externalId" = ${source.externalId}`;
+    if (!(await claimRead(source, "campaignsTriedAt", READ_EVERY_MS, now))) return;
     const got = await read();
     if (!got.campaigns) {
       console.warn("[ads] campaign read stopped", platform, source.brandId, source.id, got.stoppedReason ?? null);
