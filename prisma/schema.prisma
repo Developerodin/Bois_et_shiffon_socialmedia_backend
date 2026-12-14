@@ -253,6 +253,7 @@ model Brand {
   adDays               AdDay[]
   adCampaigns          AdCampaign[]
   adSetDays            AdSetDay[]
+  adCampaignProducts   AdCampaignProduct[]
   adBudgets            AdBudget[]
   adAlerts             AdAlert[]
   shopifyWrites        ShopifyWrite[]
@@ -2313,6 +2314,49 @@ model AdCampaign {
 
   @@unique([brandId, platform, accountId, campaignId])
   @@index([brandId, platform, status])
+}
+
+enum AdProductSource {
+  SHOPPING // Google shopping_performance_view (Merchant Center item id)
+  URL // the product page an ad links to (Google landing_page_view now; Meta later)
+}
+
+/// The products one campaign advertised: rolling 7- and 30-day figures, top 200 per campaign by 30-day cost (owner
+/// answer 21). An account's rows are replaced whole by each complete read (server/data/google-ads-products.ts).
+/// Money in `currency` (the ad account's), never summed across currencies. Dead tuples = rows replaced a day.
+/// No extra index: the unique key's prefix serves the account delete and the campaign read.
+model AdCampaignProduct {
+  id                String          @id @default(cuid())
+  workspaceId       String
+  brandId           String
+  platform          AdPlatform
+  accountId         String
+  campaignId        String
+  source            AdProductSource
+  /// SHOPPING: the item id, lowercased. URL: the handle, or "<host>/products/<handle>" off the brand's host. <=200, never a full URL.
+  itemKey           String
+  /// Google's product title (SHOPPING only), raw platform text <=150, cleaned when shown
+  title             String?
+  /// the catalogue row matched at read time; null = not in the catalogue. Shown through linkedProducts. No FK: deleting a product keeps ad rows.
+  productId         String?
+  currency          String
+  cost30            Decimal         @db.Decimal(14, 2)
+  clicks30          Int
+  /// impressions: the sort's tie-break only
+  impressions30     Int
+  conversions30     Decimal         @db.Decimal(12, 2)
+  /// not shown in release 1; same query, kept for a later per-product ROAS line
+  conversionValue30 Decimal         @db.Decimal(14, 2)
+  cost7             Decimal         @db.Decimal(14, 2)
+  clicks7           Int
+  impressions7      Int
+  conversions7      Decimal         @db.Decimal(12, 2)
+  conversionValue7  Decimal         @db.Decimal(14, 2)
+  readAt            DateTime
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([brandId, platform, accountId, campaignId, source, itemKey])
 }
 
 enum AdAlertKind {
