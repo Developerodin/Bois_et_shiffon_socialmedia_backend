@@ -17,6 +17,7 @@ export const CHAT_PAGES = {
   competitors: "Competitors",
   calendar: "Content calendar",
   performance: "Growth reports",
+  ads: "Performance report",
   "agent-log": "Agent log",
   settings: "Settings",
 } as const;
