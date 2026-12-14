@@ -71,6 +71,10 @@ const SITE_STALE_MS = 8 * 86_400_000;
 /** The product ids a version body links (`body.productIds`). */
 export const linkedIds = (body: unknown) => (body as { productIds?: string[] } | null | undefined)?.productIds ?? [];
 
+/** A row's stock report is fresh: person-owned rows always; a synced row when stockCheckedAt is null or recent (stockState's rule). */
+export const stockFresh = (r: Pick<StockFields, "source" | "stockCheckedAt">, now: Date) =>
+  personOwned(r.source) || r.stockCheckedAt === null || now.getTime() - r.stockCheckedAt.getTime() <= (r.source === "SITE" ? SITE_STALE_MS : STALE_MS);
+
 /**
  * stockState(group of live variant rows, now) → gone (empty group) / in (a fresh variant claims stock) /
  * unconfirmed (only stale variants claim stock) / out (none claims, one reports) / unknown (none reports).
@@ -82,7 +86,7 @@ export const linkedIds = (body: unknown) => (body as { productIds?: string[] } |
 export function stockState(group: StockFields[], now: Date): StockState {
   if (!group.length) return "gone";
   const claims = (r: StockFields) => (r.stockQuantity !== null && r.stockQuantity > 0) || r.inStock === true;
-  const fresh = (r: StockFields) => personOwned(r.source) || r.stockCheckedAt === null || now.getTime() - r.stockCheckedAt.getTime() <= (r.source === "SITE" ? SITE_STALE_MS : STALE_MS);
+  const fresh = (r: StockFields) => stockFresh(r, now);
   if (group.some((r) => claims(r) && fresh(r))) return "in";
   if (group.some(claims)) return "unconfirmed";
   return group.some((r) => r.inStock !== null || r.stockQuantity !== null) ? "out" : "unknown";

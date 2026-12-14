@@ -100,11 +100,20 @@ export async function linkedProducts(db: Db, scope: Scope, ids: string[], now = 
   const missing = handles([...resolved.values()].flatMap((r) => r ?? [])).filter((h) => !asked.has(h));
   await fetchLive(missing, []);
 
+  // The live rows by group, built once: a per-id filter over every live row was O(ids × rows), which the campaign
+  // panel's 200 products (server/services/ads-products.ts) on a 5,000-row catalogue made slow.
+  const byGroup = new Map<string, ProductRow[]>();
+  for (const r of live) {
+    const k = groupKey(r);
+    const list = byGroup.get(k);
+    if (list) list.push(r);
+    else byGroup.set(k, [r]);
+  }
   return unique.map((id) => {
     const mine = own.get(id);
     const row = mine ? resolved.get(id) ?? null : null;
     const key = row && groupKey(row);
-    const group = !row ? [] : key!.startsWith("id:") ? [row] : [...new Map([row, ...live.filter((r) => groupKey(r) === key)].map((r) => [r.id, r])).values()];
+    const group = !row ? [] : key!.startsWith("id:") ? [row] : [...new Map([row, ...(byGroup.get(key!) ?? [])].map((r) => [r.id, r])).values()];
     return { id, row, group, name: row ? productName(row.title) : mine ? productName(mine.title) : REMOVED_PRODUCT_NAME, state: stockState(group, now) };
   });
 }
