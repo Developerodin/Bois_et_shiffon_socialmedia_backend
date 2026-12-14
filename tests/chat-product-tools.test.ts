@@ -297,7 +297,7 @@ describe("chat request and page notes", () => {
     expect(prompt).toContain("Never put product, document or report content into a web search");
   });
 
-  it("knows where things are in the app and never invents posts (prompt version 8)", () => {
+  it("knows where things are in the app and never invents posts (prompt version 11)", () => {
     const prompt = chatSystemPrompt({ name: "Oak & Co", website: null });
     expect(CHAT_PROMPT_VERSION).toBe("11");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");
