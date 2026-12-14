@@ -93,7 +93,7 @@ describe("the funnel in the day reads", () => {
     const view = await adsDaysView(scope(), { from: "2026-11-01", to: "2026-11-03" }, live, undefined, { report: true });
     const [eur] = view.currencies;
     expect(eur.days.map((d) => [d.day, d.figures?.addsToCart, d.figures?.paymentInfo, d.figures?.funnelMissing])).toEqual([
-      ["2026-11-01", undefined, undefined, undefined], // a synced day without a Meta row: no funnel, never 0
+      ["2026-11-01", 0, 0, 0], // Meta synced it and had no row: 0 (owner, L2)
       ["2026-11-02", null, null, 1],
       ["2026-11-03", 5, 1, 0],
     ]);
@@ -113,7 +113,7 @@ describe("the funnel in the day reads", () => {
     expect(eur.totals).toMatchObject({ spend: "17.00", addsToCart: 5, paymentInfo: 2, funnelMissing: 0 });
   });
 
-  it("a day or a currency block with no Meta row carries no funnel (empty in the Days export, never 0)", async () => {
+  it("a Meta-synced day with no Meta row reads 0 (owner, L2); a currency block with no Meta row carries no funnel (empty in the Days export, never 0)", async () => {
     await source("fa-a", "META_ADS", "act_1");
     await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
     await day("META", "2026-11-02", "10.00", { adds: 5, pay: 2 });
@@ -123,14 +123,47 @@ describe("the funnel in the day reads", () => {
     const view = await adsDaysView(scope(), range, await liveAds(scope()), undefined, { report: true });
     const eur = view.currencies.find((c) => c.currency === "EUR")!;
     const usd = view.currencies.find((c) => c.currency === "USD")!;
-    expect(eur.days.map((d) => [d.day, d.figures?.addsToCart, d.figures?.paymentInfo])).toEqual([["2026-11-02", 5, 2], ["2026-11-03", undefined, undefined]]);
+    expect(eur.days.map((d) => [d.day, d.figures?.addsToCart, d.figures?.paymentInfo])).toEqual([["2026-11-02", 5, 2], ["2026-11-03", 0, 0]]);
     expect(eur.totals).toMatchObject({ addsToCart: 5, paymentInfo: 2 });
     expect(usd.totals).not.toHaveProperty("addsToCart");
     expect(usd.days.find((d) => d.day === "2026-11-02")!.figures).not.toHaveProperty("addsToCart");
     const lines = await csvLines(await exportAds(req("ads/export?format=csv&view=days&from=2026-11-02&to=2026-11-03"), { params }));
     const head = lines[0].split(",");
     const cells = (l: string) => { const c = l.split(","); return [c[0], c[1], c[head.indexOf("Add to carts")], c[head.indexOf("Payment info")]]; };
-    expect(lines.slice(1).map(cells)).toEqual([["2026-11-02", "EUR", "5", "2"], ["2026-11-02", "USD", "", ""], ["2026-11-03", "EUR", "", ""]]);
+    expect(lines.slice(1).map(cells)).toEqual([["2026-11-02", "EUR", "5", "2"], ["2026-11-02", "USD", "", ""], ["2026-11-03", "EUR", "0", "0"]]);
+  });
+
+  it("0 only where Meta read the day and had nothing (owner, L2): not before its history, not after its synced day, not where its rows sit in another currency", async () => {
+    // Meta: history from 2026-11-02 (its backfill start), synced through 2026-11-05. Google beside it through 2026-11-07.
+    await prisma.dataSource.create({
+      data: { workspaceId: ws, brandId: "fa-a", kind: "META_ADS", externalId: "act_1", status: "ACTIVE", settings: { currency: "EUR", backfill: { start: "2026-11-02", end: "2026-11-05", days: 4 } }, syncedThrough: new Date("2026-11-05T00:00:00Z") },
+    });
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID, { syncedThrough: "2026-11-07" });
+    await day("META", "2026-11-03", "10.00", { adds: 5, pay: 2 });
+    await day("META", "2026-11-04", "9.00", { adds: 3, pay: 1, currency: "USD" }); // no USD rate: in the USD block
+    for (const d of ["2026-11-01", "2026-11-02", "2026-11-04", "2026-11-05", "2026-11-06"]) await day("GOOGLE", d, "1.00", { campaign: "g1" });
+    const range = { from: "2026-11-01", to: "2026-11-06" };
+    const view = await adsDaysView(scope(), range, await liveAds(scope()), undefined, { report: true });
+    const eur = view.currencies.find((c) => c.currency === "EUR")!;
+    expect(eur.days.map((d) => [d.day, d.figures?.addsToCart, d.figures?.funnelMissing])).toEqual([
+      ["2026-11-01", undefined, undefined], // before Meta's history: not read
+      ["2026-11-02", 0, 0], // read, no Meta row
+      ["2026-11-03", 5, 0],
+      ["2026-11-04", undefined, undefined], // Meta's rows that day are in the USD block
+      ["2026-11-05", 0, 0],
+      ["2026-11-06", undefined, undefined], // after Meta's synced day
+    ]);
+    // The USD block only has the funnel of the day it holds; the totals are unchanged by the zero days.
+    const usd = view.currencies.find((c) => c.currency === "USD")!;
+    expect(usd.days.find((d) => d.day === "2026-11-04")!.figures).toMatchObject({ addsToCart: 3, paymentInfo: 1 });
+    expect(usd.days.find((d) => d.day === "2026-11-05")!.figures).toMatchObject({ addsToCart: 0 });
+    expect(eur.totals).toMatchObject({ addsToCart: 5, paymentInfo: 2, funnelMissing: 0 });
+    // Weeks sum the zero days with the read ones.
+    const long = await adsDaysView(scope(), { from: "2026-08-01", to: "2026-11-06" }, await liveAds(scope()), undefined, { report: true });
+    expect(long.currencies.find((c) => c.currency === "EUR")!.weeks!.find((w) => w.day === "2026-11-02")!.figures).toMatchObject({ addsToCart: 5, funnelMissing: 0 });
+    // The Google tab never gets a funnel, even on days Meta read.
+    const google = await adsDaysView(scope(), range, { GOOGLE: (await liveAds(scope())).GOOGLE }, undefined, { report: true });
+    for (const c of google.currencies) for (const d of c.days) expect(d.figures ?? {}).not.toHaveProperty("addsToCart");
   });
 
   it("in euros: two currencies merged on a day add their funnel counts unchanged; the summary report and GET ads/days carry it", async () => {
