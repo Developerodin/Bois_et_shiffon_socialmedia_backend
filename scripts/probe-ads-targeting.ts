@@ -1,21 +1,29 @@
 /**
  * Live read-only probe of the campaign targeting readers (plan 2026-12-14-ads-targeting, Task 9). RUN ONLY WITH THE
  * OWNER'S OK. It calls the real fetchMetaTargeting / fetchGoogleTargeting once and prints only statuses, field names,
- * counts and timings: never a value, a name, an id or a token. No database: the database variables are removed before
- * anything loads, the Google geo-name cache is an empty stand-in and its charge only counts the calls.
+ * counts and timings: never a value, a name, an id or a token (Meta's targeting_automation 0/1 settings are counted,
+ * as they are flags). No database: the database variables point at an address nothing listens on before anything
+ * loads (deleting them would let Prisma fill them back from server/.env), the Google geo-name cache is an empty
+ * stand-in and its charge only counts the calls.
  *
- *   META_PROBE_TOKEN=<token> npx tsx --conditions=react-server scripts/probe-ads-targeting.ts meta <act_id>
- *   GOOGLE_PROBE_TOKEN=<token> npx tsx --conditions=react-server scripts/probe-ads-targeting.ts google <customerId> [loginCustomerId] [pmax]
+ * Read the token without echo, so it stays out of the shell history, run, then unset it:
+ *   bash:          read -rs META_PROBE_TOKEN && export META_PROBE_TOKEN
+ *   PowerShell 7:  $env:META_PROBE_TOKEN = Read-Host -AsSecureString | ConvertFrom-SecureString -AsPlainText
+ *   npx tsx --conditions=react-server scripts/probe-ads-targeting.ts meta <act_id>
+ *   npx tsx --conditions=react-server scripts/probe-ads-targeting.ts google <customerId> [loginCustomerId] [pmax]   (GOOGLE_PROBE_TOKEN)
+ *   bash: unset META_PROBE_TOKEN GOOGLE_PROBE_TOKEN   PowerShell: Remove-Item Env:META_PROBE_TOKEN, Env:GOOGLE_PROBE_TOKEN
  *
  * The token is read from the environment for this run only; it is never saved or logged. Don't pass --env-file.
  * What it answers (each becomes a fixture or code change before merge):
- * - Meta: is the targeting{…} expansion accepted; is targeting_automation.advantage_audience always there; is age_range
+ * - Meta: how advantage_audience combines with individual_setting.{age, gender, geo} per ad set (decides whether
+ *   individual_setting 0 keeps a limit under Advantage+, still open after the 2026-12-14 run); is the targeting{…}
+ *   expansion accepted; is targeting_automation.advantage_audience always there; is age_range
  *   there; which effective_status values come back (the explicit filter includes ADSET_PAUSED); pages, seconds per page,
  *   the usage headers.
  * - Google: the audience.dimensions shape; how demographic negatives come back; whether IN (…) is accepted; query 2's
  *   row count on the largest account.
  */
-for (const k of Object.keys(process.env)) if (/^DATABASE_URL/.test(k)) delete process.env[k];
+for (const k of ["DATABASE_URL", "DATABASE_URL_UNPOOLED"]) process.env[k] = "postgresql://probe-no-db@127.0.0.1:1/none";
 
 const [platform, account, login, pmaxArg] = process.argv.slice(2);
 if (!platform || !account || !["meta", "google"].includes(platform)) {
@@ -47,13 +55,24 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const visit = (v: unknown, path: string) => {
     if (Array.isArray(v)) v.forEach((x) => visit(x, `${path}[]`));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) visit(x, path ? `${path}.${k}` : k);
-    else if (typeof v === "string" && ENUM.test(v) && /status|type|Status|Type|gender|genders/.test(path)) {
+    else if ((typeof v === "string" && ENUM.test(v) && /status|type|Status|Type|gender|genders/.test(path)) || ((v === 0 || v === 1) && /targeting_automation/.test(path))) {
       const m = enums.get(path) ?? new Map<string, number>();
-      m.set(v, (m.get(v) ?? 0) + 1);
+      m.set(String(v), (m.get(String(v)) ?? 0) + 1);
       enums.set(path, m);
     }
   };
   visit(body, "");
+  // Meta: how advantage_audience and individual_setting combine per ad set (flags only), e.g. "aa=1 age=0 gender=1 geo=-".
+  if (platform === "meta" && Array.isArray((body as { data?: unknown })?.data)) {
+    const m = new Map<string, number>();
+    for (const a of (body as { data: { targeting?: { targeting_automation?: { advantage_audience?: unknown; individual_setting?: Record<string, unknown> } } }[] }).data) {
+      const t = a?.targeting?.targeting_automation;
+      const flag = (v: unknown) => (v === 0 || v === 1 ? String(v) : "-");
+      const key = `aa=${flag(t?.advantage_audience)} age=${flag(t?.individual_setting?.age)} gender=${flag(t?.individual_setting?.gender)} geo=${flag(t?.individual_setting?.geo)}`;
+      m.set(key, (m.get(key) ?? 0) + 1);
+    }
+    enums.set("automation combinations", m);
+  }
   const usage = ["x-ad-account-usage", "x-business-use-case-usage"].map((h) => (res.headers.get(h) ? h : null)).filter(Boolean).join(",") || null;
   seen.push({ ms: Date.now() - started, status: res.status, usage, shape: shape(body), enums, label });
   return res;
