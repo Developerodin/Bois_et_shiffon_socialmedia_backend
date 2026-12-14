@@ -484,13 +484,28 @@ export type AdsCampaignDto = AdsTotals & {
    * keeps its own amount and no `original`.
    */
   budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean; currency: string; original?: { amount: string; currency: string } } | null;
+  /** Meta, with `?adsets=1` on GET ads/campaigns: the campaign's ad sets over the range, highest spend first. */
+  adSets?: AdsAdSetDto[];
 };
+/**
+ * One Meta ad set over the range, in the same currency as its campaign row (AdSetDay sums; the name is the latest
+ * day's, cleaned). No status, budget or targeting: those stay on the campaign.
+ */
+export type AdsAdSetDto = Omit<AdsCampaignDto, "status" | "deliveryStatus" | "budget" | "campaignName" | "adSets"> & { adSetId: string; adSetName: string };
 
 /**
  * Ads figures in one currency with the efficiency ratios: `ctr` clicks ÷ impressions as a ratio (4 places; show it as a
  * percent), `cpc` spend ÷ clicks and `cpm` spend ÷ impressions × 1000 (money strings, 2 places); each null on a zero divisor.
  */
-export type AdsFigures = AdsTotals & { impressions: number; clicks: number; ctr: number | null; cpc: string | null; cpm: string | null };
+export type AdsFigures = AdsTotals & {
+  impressions: number; clicks: number; ctr: number | null; cpc: string | null; cpm: string | null;
+  /**
+   * The Meta funnel (adds to cart, payment info): only on reads that ask for it (the /ads Days grid and its export).
+   * Summed over Meta campaign days only (Google has none, owner Q9). null when some Meta campaign day in the sum has
+   * not been read yet (its AdDay column is null); `funnelMissing` counts those campaign days.
+   */
+  addsToCart?: number | null; paymentInfo?: number | null; funnelMissing?: number;
+};
 
 /**
  * One day (or week) of the ads day grid, in one currency, Meta and Google added (owner N1). `state`:
@@ -660,6 +675,17 @@ export type AdsBreakdown = {
   converted?: "range_average" | null;
 };
 export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };
+
+/**
+ * GET ads/reach?from&to (ads.read): unique people reached and how often, for the Meta ad account and each campaign and
+ * ad set, read live from Meta and kept 15 minutes, up to the daily figures' last synced day. Never stored and never
+ * added up (unique people can't be). A number Meta left out is null, never 0. `reach` null: no account chosen, or
+ * nothing synced in the range. Keys of `campaigns` and `adSets` are Meta's ids.
+ */
+export type AdsReach = { reach: number | null; frequency: number | null };
+export type AdsReachDto = {
+  reach: { range: DateRange; readAt: string; account: AdsReach | null; campaigns: Record<string, AdsReach>; adSets: Record<string, AdsReach> } | null;
+};
 
 /**
  * GET ads/targeting?platform&accountId&campaignId (ads.read): who one campaign is shown to, read live from Meta or
