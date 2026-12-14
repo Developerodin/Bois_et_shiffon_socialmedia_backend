@@ -427,14 +427,15 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
 type ReachRow = { campaign_id?: string; adset_id?: string; reach?: string; frequency?: string };
 
 /**
- * Unique people reached and how often over a range, per campaign and per ad set: two insights calls (level=campaign
- * and level=adset), no breakdowns, every page within `deadline` (epoch ms), whole or a MetaReadError. A reach or
- * frequency Meta leaves out (it can under its reach throttle) is null, never count()'s 0. Ids must be Meta's digits,
- * so no key can be `__proto__`. The account's own total is the breakdown's (fetchAdBreakdown), not read again.
+ * Unique people reached and how often over a range, per campaign, per ad set and for the whole account: three
+ * insights calls (level=campaign, level=adset, level=account), no breakdowns, every page within `deadline` (epoch ms),
+ * whole or a MetaReadError. A reach or frequency Meta leaves out (it can under its reach throttle) is null, never
+ * count()'s 0; an account with no row in the range has null `account`. Ids must be Meta's digits, so no key can be
+ * `__proto__`. The account's total is read here rather than taken from the breakdown, which may not be cached yet.
  * Ceiling: the probe's measured seconds for 366-day ad-set reach (scripts/probe-ads-targeting.ts report). Upgrade
  * path: an async report run (POST insights, poll `report_run_id`) when a year of ad sets outgrows one wait.
  */
-export async function fetchAdReach(token: string, accountId: string, range: DateRange, deadline: number): Promise<{ campaigns: Record<string, AdsReach>; adSets: Record<string, AdsReach> }> {
+export async function fetchAdReach(token: string, accountId: string, range: DateRange, deadline: number): Promise<{ campaigns: Record<string, AdsReach>; adSets: Record<string, AdsReach>; account: AdsReach | null }> {
   const numberOf = (v: string | undefined, whole: boolean) => (v === undefined ? null : whole ? count(v) : Number(decimal(v)));
   const read = async (level: "campaign" | "adset") => {
     const out: [string, AdsReach][] = [];
@@ -454,7 +455,15 @@ export async function fetchAdReach(token: string, accountId: string, range: Date
   try {
     const campaigns = await read("campaign");
     const adSets = await read("adset");
-    return { campaigns, adSets };
+    let account: AdsReach | null = null;
+    await graphPages<ReachRow>(token, `${accountPath(accountId)}/insights`, {
+      level: "account",
+      time_range: JSON.stringify({ since: range.from, until: range.to }),
+      fields: "reach,frequency",
+    }, (page) => {
+      for (const r of page) account = { reach: numberOf(r.reach, true), frequency: numberOf(r.frequency, false) };
+    }, { deadline, requireData: true, graph: LIVE });
+    return { campaigns, adSets, account };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);

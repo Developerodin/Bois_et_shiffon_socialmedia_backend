@@ -697,7 +697,9 @@ const zeroFunnel = (): FunnelSums => ({ adds: 0, pay: 0, missingAdds: 0, missing
  * The Meta funnel (owner, 2026-12-14, L2): in a block that carries it (some Meta row of this currency has a funnel),
  * a day inside Meta's synced window with no Meta row at all, in any currency, reads 0: Meta was read and had nothing.
  * A day outside that window, or one whose Meta rows sit in another currency's block (no rate), has no funnel (no
- * mark); a block with no Meta funnel (Google only) never gets one.
+ * mark); a block with no Meta funnel (Google only) never gets one. Limit: a block carries the funnel only when it has
+ * at least one Meta row in the range, so a range in which Meta spent nothing at all shows no funnel, not 0s (on the Meta
+ * tab such a range has no block to show anyway).
  */
 function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string, noRate: Set<string> = new Set()) {
   // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
