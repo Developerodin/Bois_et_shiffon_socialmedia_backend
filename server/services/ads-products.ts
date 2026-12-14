@@ -64,7 +64,8 @@ export async function adsCampaignProducts(scope: { workspaceId: string; brandId:
     } else {
       key = `k:${r.source}:${r.itemKey}`;
       const name = r.source === "SHOPPING"
-        ? cleanTitle(r.title ?? "")
+        // Titles come from the 30-day read only; a key seen only in the 7-day read has none, so its item id stands in.
+        ? (r.title ? cleanTitle(r.title) : cleanText(`Item ${r.itemKey}`, 200))
         : `Product page /products/${cleanText(r.itemKey.includes("/products/") ? r.itemKey.slice(r.itemKey.indexOf("/products/") + "/products/".length) : r.itemKey, 200)}`;
       entry = { productId: null, name, imageUrl: null, variants: 0, stock: null, removed: false };
     }
