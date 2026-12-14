@@ -1,0 +1,18 @@
+[
+  {
+    "results": [
+      { "audience": { "resourceName": "customers/1234567890/audiences/77", "name": "Past buyers", "status": "ENABLED",
+        "dimensions": [
+          { "age": { "ageRanges": [{ "minAge": 25, "maxAge": 34 }, { "minAge": 35, "maxAge": 44 }], "includeUndetermined": false } },
+          { "gender": { "genders": ["FEMALE"], "includeUndetermined": false } },
+          { "audienceSegments": { "segments": [{ "userList": { "userList": "customers/1234567890/userLists/5" } }, { "userInterest": { "userInterestCategory": "customers/1234567890/userInterests/92948" } }, { "customAudience": { "customAudience": "customers/1234567890/customAudiences/3" } }] } },
+          { "householdIncome": { "incomeRanges": ["INCOME_RANGE_90_UP"] } },
+          { "parentalStatus": { "parentalStatuses": ["PARENT"] } }
+        ] } },
+      { "audience": { "resourceName": "customers/1234567890/audiences/78", "status": "ENABLED",
+        "dimensions": [ { "age": { "ageRanges": [{ "minAge": 65 }] } } ] } }
+    ],
+    "fieldMask": "audience.resourceName,audience.name,audience.status,audience.dimensions",
+    "requestId": "req-audiences"
+  }
+]

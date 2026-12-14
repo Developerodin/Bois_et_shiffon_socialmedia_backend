@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
+import { MAX_AUDIENCES, MAX_THEMES, mergeGroups, mergeKey, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
+import type { AdsPlace, AdsSignals, AdsTargetingGroup, AgeSpan } from "@/shared";
 import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -488,3 +490,302 @@ export async function listGoogleAdAccounts(access: GoogleAccess, signal?: AbortS
   if (found.size > MAX_GOOGLE_AD_ACCOUNTS) throw new TooManyGoogleAdAccounts(found.size);
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
+
+// ---- who each campaign is shown to (the Ads tab's campaign panel) ---------------------------------------------------
+
+/** A geo target's public name, country and type (query 3); cached for every brand by the caller. */
+export type GeoName = { name: string; country: string | null; type: string | null };
+/** Round 1 of the targeting read was refused by the daily count: nothing was sent. */
+export class GoogleTargetingRefused extends Error {
+  constructor() {
+    super("google ads targeting refused by the daily count");
+  }
+}
+export type GoogleTargetingHooks = {
+  /** Has the account a Performance Max campaign (from the stored campaigns)? Then the signals are read too. */
+  pmax: boolean;
+  /** The names already cached, of these geo ids. A failure reads them from Google instead. */
+  names: (ids: string[]) => Promise<Map<string, GeoName>>;
+  /** The names read from Google this time, to be cached. */
+  remember: (names: Map<string, GeoName>) => Promise<void>;
+  /** Charges `calls` to the daily counts (google-ads-budget.ts "targeting"); false: refused, nothing added. */
+  charge: (calls: number) => Promise<boolean>;
+};
+
+/** One query 3 or query 5 at most a read: the first IN_MAX ids; the rest show as places Google didn't name. */
+const IN_MAX = 500;
+const CRITERION_TYPES = new Set(["LOCATION", "PROXIMITY", "LOCATION_GROUP", "AGE_RANGE", "GENDER"]);
+/** Google's age ranges; UNDETERMINED is dropped ("unknown age" is never shown). Any other value fails the read. */
+const AGE_RANGES: Record<string, AgeSpan | null> = {
+  AGE_RANGE_18_24: [18, 24], AGE_RANGE_25_34: [25, 34], AGE_RANGE_35_44: [35, 44], AGE_RANGE_45_54: [45, 54], AGE_RANGE_55_64: [55, 64], AGE_RANGE_65_UP: [65, null],
+  AGE_RANGE_UNDETERMINED: null,
+};
+const ALL_AGES = Object.keys(AGE_RANGES).filter((k) => AGE_RANGES[k]);
+const GENDERS: Record<string, "women" | "men" | null> = { FEMALE: "women", MALE: "men", UNDETERMINED: null };
+const ALL_GENDERS = ["women", "men"] as const;
+const MEANINGS: Record<string, AdsTargetingGroup["locationMeaning"]> = { PRESENCE: "in", PRESENCE_OR_INTEREST: "in_or_interested", SEARCH_INTEREST: "searching" };
+const AUDIENCE = /^customers\/(\d{10})\/audiences\/\d+$/;
+/** AgeSegment bounds Google allows; anything else fails the read. */
+const SEGMENT_MIN = new Set([18, 25, 35, 45, 55, 65]);
+const SEGMENT_MAX = new Set([24, 34, 44, 54, 64]);
+
+const ageOf = (v: unknown) => {
+  const name = typeof v === "string" ? v : "";
+  if (!(name in AGE_RANGES)) return fail("failed", 200, "bad_age_range");
+  return name;
+};
+const genderOf = (v: unknown) => {
+  const name = typeof v === "string" ? v : "";
+  if (!(name in GENDERS)) return fail("failed", 200, "bad_gender");
+  return GENDERS[name];
+};
+const geoId = (v: unknown) => (typeof v === "string" ? /^geoTargetConstants\/(\d{1,19})$/.exec(v)?.[1] ?? null : null);
+
+/** Criteria of one level (a campaign or an ad group), as read. */
+type Criteria = {
+  agesIn: Set<string>; agesOut: Set<string>; gendersIn: Set<string>; gendersOut: Set<string>;
+  places: (string | AdsPlace)[]; excluded: (string | AdsPlace)[]; other: number;
+};
+const noCriteria = (): Criteria => ({ agesIn: new Set(), agesOut: new Set(), gendersIn: new Set(), gendersOut: new Set(), places: [], excluded: [], other: 0 });
+
+/** One criterion row into its level's criteria. Geo ids stay ids until the names are known. */
+function addCriterion(c: Criteria, k: Record<string, unknown> | undefined) {
+  const type = String(k?.type ?? "");
+  if (!CRITERION_TYPES.has(type)) return fail("failed", 200, "bad_criterion_type");
+  const negative = k?.negative === true;
+  if (type === "AGE_RANGE") {
+    const a = ageOf((k?.ageRange as { type?: unknown } | undefined)?.type);
+    if (AGE_RANGES[a]) (negative ? c.agesOut : c.agesIn).add(a);
+  } else if (type === "GENDER") {
+    const g = genderOf((k?.gender as { type?: unknown } | undefined)?.type);
+    if (g) (negative ? c.gendersOut : c.gendersIn).add(g);
+  } else if (type === "LOCATION") {
+    const id = geoId((k?.location as { geoTargetConstant?: unknown } | undefined)?.geoTargetConstant);
+    if (id) (negative ? c.excluded : c.places).push(id);
+    else c.other++;
+  } else if (type === "PROXIMITY") {
+    const p = k?.proximity as { radius?: unknown; radiusUnits?: unknown; address?: { cityName?: unknown } } | undefined;
+    const radius = Number(p?.radius);
+    if (Number.isFinite(radius) && radius > 0) c.places.push({ kind: "radius", name: platformText(p?.address?.cityName) || null, radius, unit: p?.radiusUnits === "MILES" ? "mi" : "km" });
+    else c.other++;
+  } else c.other++; // LOCATION_GROUP: "near your business locations"; its geo targets can't be selected on v26
+}
+
+/** Remaining after negatives, from the positives if there are any (`base` the level above's remaining). */
+function remaining(base: readonly string[], ins: Set<string>, outs: Set<string>) {
+  return (ins.size ? base.filter((x) => ins.has(x)) : base).filter((x) => !outs.has(x));
+}
+
+/** Ages and genders of a level: `null` when nothing is left out; Google's "All ages except" when only negatives were set. */
+function demographics(ages: string[], usedPositives: boolean, genders: string[]) {
+  const all = ages.length === ALL_AGES.length;
+  return {
+    ages: all ? null : ages.map((a) => AGE_RANGES[a]!),
+    agesExcluded: all || usedPositives ? [] : ALL_AGES.filter((a) => !ages.includes(a)).map((a) => AGE_RANGES[a]!),
+    genders: genders.length === ALL_GENDERS.length ? null : (genders as ("women" | "men")[]),
+  };
+}
+
+/**
+ * Who each campaign of the account is shown to, in 2 to 5 calls charged per round as each round runs (hooks.charge):
+ * - Round 1 (together; 2, or 3 with Performance Max): campaign criteria, ad group criteria, and asset group signals.
+ *   Refused: GoogleTargetingRefused, nothing sent.
+ * - Round 2 (together; 1 if geo names are missing, plus 1 if audiences came back): names of the first 500 missing geo
+ *   targets, and the first 500 audiences. Refused: places show as unnamed and signals as "audiences set".
+ * Groups: one campaign group per campaign (places, meaning, ages and genders after its negatives); a named group per
+ * ad group with criteria of its own, kept only when it reads differently, which labels the campaign group "Other ad
+ * groups"; for Performance Max one group per asset group with signals, carrying only the signals (hints, not limits).
+ * `signal` is the read's deadline: aborted, the read stops with GoogleAdsStop("failed", {}, "deadline").
+ * Ceiling: each query is one buffered stream inside the deadline; query 2 is the largest (a row per ad group
+ * criterion). Task 9 measures it on the largest account.
+ */
+export async function fetchGoogleTargeting(access: GoogleAccess, target: Target, hooks: GoogleTargetingHooks, signal?: AbortSignal): Promise<TargetingByCampaign> {
+  if (!(await hooks.charge(hooks.pmax ? 3 : 2))) throw new GoogleTargetingRefused();
+  const [campaignRows, adGroupRows, signalRows] = await Promise.all([
+    search(access, target, CAMPAIGN_CRITERIA_QUERY, signal),
+    search(access, target, AD_GROUP_CRITERIA_QUERY, signal),
+    hooks.pmax ? search(access, target, SIGNALS_QUERY, signal) : Promise.resolve([] as Row[]),
+  ]);
+
+  const campaigns = new Map<string, { criteria: Criteria; meaning: AdsTargetingGroup["locationMeaning"] }>();
+  const campaignOf = (r: Row) => {
+    const id = r.campaign?.id;
+    if (typeof id !== "string" && typeof id !== "number") return fail("failed", 200, "bad_row");
+    let c = campaigns.get(String(id));
+    if (!c) {
+      const raw = (r.campaign?.geoTargetTypeSetting as { positiveGeoTargetType?: unknown } | undefined)?.positiveGeoTargetType;
+      const meaning = typeof raw === "string" ? MEANINGS[raw] ?? null : null;
+      if (raw !== undefined && !meaning) console.warn("[google-ads] targeting location meaning", enumName(raw));
+      c = { criteria: noCriteria(), meaning };
+      campaigns.set(String(id), c);
+    }
+    return c;
+  };
+  for (const r of campaignRows) addCriterion(campaignOf(r).criteria, r.campaignCriterion);
+  const adGroups = new Map<string, { campaignId: string; name: string; paused: boolean; criteria: Criteria }>();
+  for (const r of adGroupRows) {
+    const id = String(r.adGroup?.id ?? "");
+    const campaignId = String(r.campaign?.id ?? "");
+    if (!id || !campaignId) return fail("failed", 200, "bad_row");
+    let g = adGroups.get(id);
+    if (!g) {
+      g = { campaignId, name: platformText(r.adGroup?.name), paused: r.adGroup?.status === "PAUSED", criteria: noCriteria() };
+      adGroups.set(id, g);
+    }
+    addCriterion(g.criteria, r.adGroupCriterion);
+  }
+  const assetGroups = new Map<string, { campaignId: string; name: string; paused: boolean; themes: Set<string>; audiences: string[] }>();
+  for (const r of signalRows) {
+    const id = String(r.assetGroup?.id ?? "");
+    const campaignId = String(r.campaign?.id ?? "");
+    if (!id || !campaignId) return fail("failed", 200, "bad_row");
+    let g = assetGroups.get(id);
+    if (!g) {
+      g = { campaignId, name: platformText(r.assetGroup?.name), paused: r.assetGroup?.status === "PAUSED", themes: new Set(), audiences: [] };
+      assetGroups.set(id, g);
+    }
+    const s = r.assetGroupSignal as { approvalStatus?: unknown; audience?: { audience?: unknown }; searchTheme?: { text?: unknown } } | undefined;
+    const theme = platformText(s?.searchTheme?.text);
+    if (theme && s?.approvalStatus !== "DISAPPROVED") g.themes.add(theme);
+    const audience = s?.audience?.audience;
+    // Another customer's audience can't be ours: dropped before it reaches a query.
+    if (typeof audience === "string" && AUDIENCE.exec(audience)?.[1] === target.customerId && !g.audiences.includes(audience)) g.audiences.push(audience);
+  }
+
+  // Round 2: names not cached, and the audiences' details.
+  const ids = [...new Set([...campaigns.values(), ...adGroups.values()].flatMap(({ criteria: c }) => [...c.places, ...c.excluded]).filter((p): p is string => typeof p === "string"))];
+  const names = ids.length ? await hooks.names(ids).catch(() => new Map<string, GeoName>()) : new Map<string, GeoName>();
+  const missing = ids.filter((id) => !names.has(id)).slice(0, IN_MAX);
+  const audienceNames = [...new Set([...assetGroups.values()].flatMap((g) => g.audiences))].slice(0, IN_MAX);
+  const round2 = (missing.length ? 1 : 0) + (audienceNames.length ? 1 : 0);
+  let audienceRows: Row[] | null = null;
+  if (round2 && (await hooks.charge(round2))) {
+    const [geoRows, audRows] = await Promise.all([
+      missing.length ? search(access, target, `SELECT geo_target_constant.id, geo_target_constant.name, geo_target_constant.country_code, geo_target_constant.target_type FROM geo_target_constant WHERE geo_target_constant.id IN (${missing.join(", ")})`, signal) : Promise.resolve([] as Row[]),
+      audienceNames.length ? search(access, target, `SELECT audience.resource_name, audience.name, audience.status, audience.dimensions FROM audience WHERE audience.resource_name IN (${audienceNames.map((n) => `'${n}'`).join(", ")})`, signal) : Promise.resolve(null),
+    ]);
+    const fresh = new Map<string, GeoName>();
+    for (const r of geoRows) {
+      const g = r.geoTargetConstant;
+      const id = String(g?.id ?? "");
+      const name = platformText(g?.name);
+      if (!missing.includes(id) || !name) continue;
+      const country = platformText(g?.countryCode);
+      fresh.set(id, { name, country: /^[A-Z]{2}$/.test(country) ? country : null, type: platformText(g?.targetType) || null });
+    }
+    for (const [id, n] of fresh) names.set(id, n);
+    if (fresh.size) await hooks.remember(fresh).catch(() => {});
+    audienceRows = audRows;
+  }
+
+  const placesFrom = (list: (string | AdsPlace)[], other: number) => {
+    const out: AdsPlace[] = [];
+    let unnamed = other;
+    for (const p of list) {
+      if (typeof p !== "string") out.push(p);
+      else {
+        const n = names.get(p);
+        if (!n) unnamed++;
+        else if (n.type?.toLowerCase() === "country" && n.country) out.push({ kind: "country", code: n.country });
+        else out.push({ kind: "named", name: n.name, country: n.country });
+      }
+    }
+    return placesOf(out, unnamed);
+  };
+
+  const signalsByAudience = audienceRows ? audienceSignals(audienceRows, target.customerId) : null;
+  const out: TargetingByCampaign = {};
+  const campaignIds = new Set([...campaigns.keys(), ...[...adGroups.values()].map((g) => g.campaignId), ...[...assetGroups.values()].map((g) => g.campaignId)]);
+  for (const campaignId of campaignIds) {
+    const c = campaigns.get(campaignId) ?? { criteria: noCriteria(), meaning: null };
+    const cc = c.criteria;
+    const cAges = remaining(ALL_AGES, cc.agesIn, cc.agesOut);
+    const cGenders = remaining(ALL_GENDERS, cc.gendersIn, cc.gendersOut);
+    const campaignGroup = openGroup({
+      places: placesFrom(cc.places, cc.other),
+      excluded: placesFrom(cc.excluded, 0),
+      locationMeaning: c.meaning,
+      ...demographics(cAges, cc.agesIn.size > 0, cGenders),
+    });
+    const campaignKey = mergeKey(campaignGroup);
+    const named: AdsTargetingGroup[] = [];
+    for (const g of adGroups.values()) {
+      if (g.campaignId !== campaignId) continue;
+      const own = g.criteria;
+      const hasPlaces = own.places.length + own.other > 0;
+      const group = openGroup({
+        names: [g.name],
+        paused: g.paused,
+        places: hasPlaces ? placesFrom(own.places, own.other) : campaignGroup.places,
+        excluded: own.excluded.length ? placesFrom(own.excluded, 0) : campaignGroup.excluded,
+        locationMeaning: c.meaning,
+        ...demographics(remaining(cAges, own.agesIn, own.agesOut), cc.agesIn.size > 0 || own.agesIn.size > 0, remaining(cGenders, own.gendersIn, own.gendersOut)),
+      });
+      if (mergeKey({ ...group, names: [] }) !== campaignKey) named.push(group);
+    }
+    if (named.length) campaignGroup.otherAdGroups = true;
+    for (const g of assetGroups.values()) {
+      if (g.campaignId !== campaignId) continue;
+      const signals = assetGroupSignals(g, signalsByAudience);
+      if (signals) named.push(openGroup({ names: [g.name], paused: g.paused, signals }));
+    }
+    out[campaignId] = mergeGroups([campaignGroup, ...named]);
+  }
+  return out;
+}
+
+/** What one audience adds to a signal: its name (customer-scoped audiences only), ages, genders and segments counted. */
+type AudienceSignal = { name: string; ages: AgeSpan[]; genders: ("women" | "men")[]; segments: number };
+
+/** Query 5's rows by resource name. REMOVED audiences are skipped; income, parental status and exclusions are ignored. */
+function audienceSignals(rows: Row[], customerId: string): Map<string, AudienceSignal> {
+  const out = new Map<string, AudienceSignal>();
+  for (const r of rows) {
+    const a = r.audience as { resourceName?: unknown; name?: unknown; status?: unknown; dimensions?: unknown } | undefined;
+    const resource = typeof a?.resourceName === "string" ? a.resourceName : "";
+    if (AUDIENCE.exec(resource)?.[1] !== customerId || a?.status === "REMOVED") continue;
+    const s: AudienceSignal = { name: platformText(a?.name), ages: [], genders: [], segments: 0 };
+    for (const d of (Array.isArray(a?.dimensions) ? a.dimensions : []) as { age?: { ageRanges?: unknown }; gender?: { genders?: unknown }; audienceSegments?: { segments?: unknown } }[]) {
+      for (const span of (Array.isArray(d?.age?.ageRanges) ? d.age.ageRanges : []) as { minAge?: unknown; maxAge?: unknown }[]) {
+        const min = Number(span?.minAge);
+        const max = span?.maxAge === undefined ? null : Number(span.maxAge);
+        if (!SEGMENT_MIN.has(min) || (max !== null && (!SEGMENT_MAX.has(max) || max < min))) return fail("failed", 200, "bad_age_segment");
+        s.ages.push([min, max]);
+      }
+      for (const g of Array.isArray(d?.gender?.genders) ? d.gender.genders : []) {
+        const name = GENDERS[String(g)];
+        if (name === undefined) return fail("failed", 200, "bad_gender");
+        if (name && !s.genders.includes(name)) s.genders.push(name);
+      }
+      if (Array.isArray(d?.audienceSegments?.segments)) s.segments += d.audienceSegments.segments.length;
+    }
+    out.set(resource, s);
+  }
+  return out;
+}
+
+/** One asset group's signals, or null when it has none. `byAudience` null: the audiences couldn't be read. */
+function assetGroupSignals(g: { themes: Set<string>; audiences: string[] }, byAudience: Map<string, AudienceSignal> | null): AdsSignals | null {
+  if (!g.themes.size && !g.audiences.length) return null;
+  const themes = [...g.themes].sort((a, b) => a.localeCompare(b, "en"));
+  const found = byAudience ? g.audiences.map((n) => byAudience.get(n)).filter((a): a is AudienceSignal => Boolean(a)) : [];
+  const key = (s: AgeSpan) => `${s[0]}-${s[1]}`;
+  const ages = [...new Map(found.flatMap((a) => a.ages).map((s) => [key(s), s] as const)).values()].sort((a, b) => a[0] - b[0]);
+  const genders = ALL_GENDERS.filter((x) => found.some((a) => a.genders.includes(x)));
+  return {
+    ages: ages.length ? ages : null,
+    genders: genders.length ? genders : null,
+    audienceNames: [...new Set(found.map((a) => a.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en")).slice(0, MAX_AUDIENCES),
+    segments: found.reduce((n, a) => n + a.segments, 0),
+    searchThemes: themes.slice(0, MAX_THEMES),
+    moreThemes: Math.max(0, themes.length - MAX_THEMES),
+    ...(g.audiences.length && !byAudience ? { audiencesUnread: true } : {}),
+  };
+}
+
+const CAMPAIGN_CRITERIA_QUERY =
+  "SELECT campaign.id, campaign.advertising_channel_type, campaign.geo_target_type_setting.positive_geo_target_type, campaign_criterion.type, campaign_criterion.negative, campaign_criterion.location.geo_target_constant, campaign_criterion.proximity.radius, campaign_criterion.proximity.radius_units, campaign_criterion.proximity.address.city_name, campaign_criterion.age_range.type, campaign_criterion.gender.type FROM campaign_criterion WHERE campaign.status != 'REMOVED' AND campaign_criterion.status = 'ENABLED' AND campaign_criterion.type IN ('LOCATION', 'PROXIMITY', 'LOCATION_GROUP', 'AGE_RANGE', 'GENDER')";
+const AD_GROUP_CRITERIA_QUERY =
+  "SELECT campaign.id, ad_group.id, ad_group.name, ad_group.status, ad_group_criterion.type, ad_group_criterion.negative, ad_group_criterion.age_range.type, ad_group_criterion.gender.type, ad_group_criterion.location.geo_target_constant FROM ad_group_criterion WHERE campaign.status != 'REMOVED' AND ad_group.status != 'REMOVED' AND ad_group_criterion.status = 'ENABLED' AND ad_group_criterion.type IN ('AGE_RANGE', 'GENDER', 'LOCATION')";
+const SIGNALS_QUERY =
+  "SELECT campaign.id, asset_group.id, asset_group.name, asset_group.status, asset_group_signal.approval_status, asset_group_signal.audience.audience, asset_group_signal.search_theme.text FROM asset_group_signal WHERE campaign.status != 'REMOVED' AND asset_group.status != 'REMOVED' AND campaign.advertising_channel_type = 'PERFORMANCE_MAX'";

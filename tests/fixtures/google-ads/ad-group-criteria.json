@@ -1,0 +1,14 @@
+[
+  {
+    "results": [
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111" },
+        "adGroup": { "resourceName": "customers/1234567890/adGroups/501", "id": "501", "name": "Trail shoes", "status": "ENABLED" },
+        "adGroupCriterion": { "resourceName": "customers/1234567890/adGroupCriteria/501~503001", "type": "AGE_RANGE", "negative": true, "ageRange": { "type": "AGE_RANGE_18_24" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111" },
+        "adGroup": { "resourceName": "customers/1234567890/adGroups/502", "id": "502", "name": "Running socks", "status": "PAUSED" },
+        "adGroupCriterion": { "resourceName": "customers/1234567890/adGroupCriteria/502~20", "type": "GENDER", "negative": true, "gender": { "type": "UNDETERMINED" } } }
+    ],
+    "fieldMask": "campaign.id,adGroup.id,adGroup.name,adGroup.status,adGroupCriterion.type,adGroupCriterion.negative,adGroupCriterion.ageRange.type,adGroupCriterion.gender.type",
+    "requestId": "req-ad-group-criteria"
+  }
+]

@@ -1,0 +1,11 @@
+[
+  {
+    "results": [
+      { "geoTargetConstant": { "resourceName": "geoTargetConstants/2250", "id": "2250", "name": "France", "countryCode": "FR", "targetType": "Country" } },
+      { "geoTargetConstant": { "resourceName": "geoTargetConstants/2056", "id": "2056", "name": "Belgium", "countryCode": "BE", "targetType": "Country" } },
+      { "geoTargetConstant": { "resourceName": "geoTargetConstants/1006094", "id": "1006094", "name": "Paris", "countryCode": "FR", "targetType": "City" } }
+    ],
+    "fieldMask": "geoTargetConstant.id,geoTargetConstant.name,geoTargetConstant.countryCode,geoTargetConstant.targetType",
+    "requestId": "req-geo-targets"
+  }
+]

@@ -1,0 +1,20 @@
+[
+  {
+    "results": [
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "advertisingChannelType": "SEARCH", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/111~2250", "type": "LOCATION", "negative": false, "location": { "geoTargetConstant": "geoTargetConstants/2250" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "advertisingChannelType": "SEARCH", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/111~2056", "type": "LOCATION", "negative": false, "location": { "geoTargetConstant": "geoTargetConstants/2056" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "advertisingChannelType": "SEARCH", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/111~1006094", "type": "LOCATION", "negative": true, "location": { "geoTargetConstant": "geoTargetConstants/1006094" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333", "advertisingChannelType": "PERFORMANCE_MAX", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE_OR_INTEREST" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/333~2250", "type": "LOCATION", "negative": false, "location": { "geoTargetConstant": "geoTargetConstants/2250" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333", "advertisingChannelType": "PERFORMANCE_MAX", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE_OR_INTEREST" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/333~503001", "type": "AGE_RANGE", "negative": true, "ageRange": { "type": "AGE_RANGE_18_24" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333", "advertisingChannelType": "PERFORMANCE_MAX", "geoTargetTypeSetting": { "positiveGeoTargetType": "PRESENCE_OR_INTEREST" } },
+        "campaignCriterion": { "resourceName": "customers/1234567890/campaignCriteria/333~9001", "type": "LOCATION_GROUP", "negative": false } }
+    ],
+    "fieldMask": "campaign.id,campaign.advertisingChannelType,campaign.geoTargetTypeSetting.positiveGeoTargetType,campaignCriterion.type,campaignCriterion.negative,campaignCriterion.location.geoTargetConstant,campaignCriterion.ageRange.type",
+    "requestId": "req-campaign-criteria"
+  }
+]

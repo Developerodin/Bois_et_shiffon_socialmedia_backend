@@ -1,0 +1,23 @@
+[
+  {
+    "results": [
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333" },
+        "assetGroup": { "resourceName": "customers/1234567890/assetGroups/701", "id": "701", "name": "Winter boots", "status": "ENABLED" },
+        "assetGroupSignal": { "resourceName": "customers/1234567890/assetGroupSignals/701~1", "audience": { "audience": "customers/1234567890/audiences/77" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333" },
+        "assetGroup": { "resourceName": "customers/1234567890/assetGroups/701", "id": "701", "name": "Winter boots", "status": "ENABLED" },
+        "assetGroupSignal": { "resourceName": "customers/1234567890/assetGroupSignals/701~2", "approvalStatus": "APPROVED", "searchTheme": { "text": "trail shoes" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333" },
+        "assetGroup": { "resourceName": "customers/1234567890/assetGroups/701", "id": "701", "name": "Winter boots", "status": "ENABLED" },
+        "assetGroupSignal": { "resourceName": "customers/1234567890/assetGroupSignals/701~3", "approvalStatus": "LIMITED", "searchTheme": { "text": "running socks" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333" },
+        "assetGroup": { "resourceName": "customers/1234567890/assetGroups/701", "id": "701", "name": "Winter boots", "status": "ENABLED" },
+        "assetGroupSignal": { "resourceName": "customers/1234567890/assetGroupSignals/701~4", "approvalStatus": "DISAPPROVED", "searchTheme": { "text": "cheap knockoffs" } } },
+      { "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333" },
+        "assetGroup": { "resourceName": "customers/1234567890/assetGroups/702", "id": "702", "name": "Gift ideas", "status": "PAUSED" },
+        "assetGroupSignal": { "resourceName": "customers/1234567890/assetGroupSignals/702~5", "audience": { "audience": "customers/1234567890/audiences/78" } } }
+    ],
+    "fieldMask": "campaign.id,assetGroup.id,assetGroup.name,assetGroup.status,assetGroupSignal.approvalStatus,assetGroupSignal.audience.audience,assetGroupSignal.searchTheme.text",
+    "requestId": "req-asset-group-signals"
+  }
+]
