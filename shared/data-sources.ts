@@ -680,7 +680,8 @@ export type AdsBreakdownDto = { breakdown: AdsBreakdown | null };
  * GET ads/reach?from&to (ads.read): unique people reached and how often, for the Meta ad account and each campaign and
  * ad set, read live from Meta and kept 15 minutes, up to the daily figures' last synced day. Never stored and never
  * added up (unique people can't be). A number Meta left out is null, never 0. `reach` null: no account chosen, or
- * nothing synced in the range. Keys of `campaigns` and `adSets` are Meta's ids.
+ * nothing synced in the range. `range`: the days the numbers cover, the held days (the range asked, stopped at the
+ * last synced day), not necessarily the days asked. Keys of `campaigns` and `adSets` are Meta's ids.
  */
 export type AdsReach = { reach: number | null; frequency: number | null };
 export type AdsReachDto = {

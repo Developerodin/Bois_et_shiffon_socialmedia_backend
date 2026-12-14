@@ -318,16 +318,20 @@ describe("fetchAdReach", () => {
   const range = { from: "2026-11-01", to: "2026-11-30" };
   const far = () => Date.now() + 60_000;
 
-  it("reads campaign and ad set reach in 2 GETs with no breakdowns; an absent number is null, never 0", async () => {
+  it("reads campaign, ad set and account reach in 3 GETs with no breakdowns; an absent number is null, never 0", async () => {
     stub([
       page([{ campaign_id: "111", reach: "5000", frequency: "1.84" }, { campaign_id: "112" }]),
+      page([{ reach: "7200", frequency: "2.9" }]),
     ], [page([{ campaign_id: "111", adset_id: "222", reach: "3000", frequency: "2.1" }, { campaign_id: "111", adset_id: "223", reach: "40" }])]);
     const r = await fetchAdReach(TOKEN, ACCT, range, far());
     expect(r).toEqual({
       campaigns: { "111": { reach: 5000, frequency: 1.84 }, "112": { reach: null, frequency: null } },
       adSets: { "222": { reach: 3000, frequency: 2.1 }, "223": { reach: 40, frequency: null } },
+      account: { reach: 7200, frequency: 2.9 },
     });
-    expect(urls).toHaveLength(1);
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[1]).searchParams.get("level")).toBe("account");
+    expect(new URL(urls[1]).searchParams.get("fields")).toBe("reach,frequency");
     expect(adsetUrls).toHaveLength(1);
     for (const u of [...urls, ...adsetUrls]) {
       const q = new URL(u).searchParams;
@@ -338,6 +342,11 @@ describe("fetchAdReach", () => {
       expect(u).not.toContain(TOKEN);
     }
     expect(new URL(urls[0]).searchParams.get("level")).toBe("campaign");
+  });
+
+  it("an account with no row in the range (nothing delivered) has null account reach", async () => {
+    stub([page([]), page([])]);
+    expect((await fetchAdReach(TOKEN, ACCT, range, far())).account).toBeNull();
   });
 
   it("rejects ids that aren't Meta's digits (__proto__ and the like)", async () => {

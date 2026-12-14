@@ -688,9 +688,18 @@ function rangeDayList(range: DateRange) {
 /** Monday of a day's week ("YYYY-MM-DD", UTC days). */
 const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
 
+/** The Meta funnel of a day Meta has read and had no rows on: nothing added to cart, nothing missing (owner L2). */
+const zeroFunnel = (): FunnelSums => ({ adds: 0, pay: 0, missingAdds: 0, missingPay: 0 });
+
 /**
  * One currency's grid: every day of the range, "full" where every platform in `synced` has read it (no rows: 0),
  * "partial" where only some have (`missing` names the others), "unsynced" where none has (no figures, never 0).
+ * The Meta funnel (owner, 2026-12-14, L2): in a block that carries it (some Meta row of this currency has a funnel),
+ * a day inside Meta's synced window with no Meta row at all, in any currency, reads 0: Meta was read and had nothing.
+ * A day outside that window, or one whose Meta rows sit in another currency's block (no rate), has no funnel (no
+ * mark); a block with no Meta funnel (Google only) never gets one. Limit: a block carries the funnel only when it has
+ * at least one Meta row in the range, so a range in which Meta spent nothing at all shows no funnel, not 0s (on the Meta
+ * tab such a range has no block to show anyway).
  */
 function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string, noRate: Set<string> = new Set()) {
   // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
@@ -698,14 +707,19 @@ function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"],
   const platforms = AD_BUDGET_PLATFORMS.filter((p) => synced[p]);
   const byDay = new Map<string, DaySums>();
   for (const r of rows) if (r.currency === currency) byDay.set(r.day, addSums(byDay.get(r.day) ?? noSums(), r));
+  const meta = synced.META;
+  const funnelBlock = !!meta && rows.some((r) => r.currency === currency && r.funnel);
+  const metaDays = new Set(rows.flatMap((r) => (r.platform === "META" ? [r.day] : [])));
+  const readEmpty = (day: string) => funnelBlock && day >= meta!.from && day <= meta!.through && !metaDays.has(day);
   return rangeDayList(range).map((day): { cell: AdsGridDay; sums: DaySums | null } => {
     const missing = platforms.filter((p) => {
       const w = synced[p];
       return !w || day < w.from || day > w.through;
     });
     if (missing.length === platforms.length) return { cell: { day, state: "unsynced", missing, figures: null }, sums: null };
-    // No Meta row that day (Google only, or none): no funnel, so the cell is empty rather than 0.
-    const sums = byDay.get(day) ?? noSums();
+    // No Meta row that day: 0 when Meta read it (readEmpty), else no funnel, so the cell is empty rather than 0.
+    const held = byDay.get(day) ?? noSums();
+    const sums = !held.funnel && readEmpty(day) ? { ...held, funnel: zeroFunnel() } : held;
     // The euro grid's day with rows left in their own currency (no rate): partial, saying why.
     const unrated = currency === REPORT_CURRENCY && noRate.has(day);
     return { cell: { day, state: missing.length || unrated ? "partial" : "full", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) }, sums };

@@ -67,7 +67,7 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("GET ads/reach", () => {
-  it("reads campaign and ad set reach of the chosen account in 2 calls, keeps the answer 15 minutes, no-store", async () => {
+  it("reads campaign, ad set and account reach of the chosen account in 3 calls, keeps the answer 15 minutes, no-store", async () => {
     await source("rc-a");
     await source("rc-a", "act_999", "2026-12-31").then((s) => prisma.dataSource.update({ where: { id: s.id }, data: { status: "OFF" } }));
     const res = await read();
@@ -76,24 +76,26 @@ describe("GET ads/reach", () => {
     const body = await res.json();
     expect(body.reach).toMatchObject({
       range: { from: "2026-12-01", to: "2026-12-02" },
-      account: null, // the breakdown hasn't been read for this range
+      account: { reach: 8000, frequency: 1.25 }, // read with the rest: no breakdown read for this range, nothing cached
       campaigns: { "111": { reach: 5000, frequency: 1.84 }, "112": { reach: null, frequency: null } },
       adSets: { "222": { reach: 3000, frequency: 2.1 } },
     });
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
     expect(asked.every((u) => u.includes("/act_111/insights"))).toBe(true);
+    expect(await prisma.transientEntry.count({ where: { key: { startsWith: "read:ads-breakdown" } } })).toBe(0);
     await read();
-    expect(asked).toHaveLength(2); // a hit makes no call
+    expect(asked).toHaveLength(3); // a hit makes no call
     // The cache holds ids and numbers only.
     const cached = await prisma.transientEntry.findMany({});
     expect(JSON.stringify(cached.map((c) => c.value))).not.toMatch(/Shop|name/i);
   });
 
-  it("takes the account total from the breakdown already read for the same days", async () => {
+  it("the account's reach is its own account-level read, never the campaigns added up: none sent gives null", async () => {
     await source("rc-a");
-    await readBreakdown();
+    answer = (url) => (url.searchParams.get("level") === "account" ? Response.json({ data: [] }) : reachAnswer(url));
     const body = await (await read()).json();
-    expect(body.reach.account).toEqual({ reach: 8000, frequency: 1.25 });
+    expect(body.reach.account).toBeNull();
+    expect(body.reach.campaigns["111"]).toEqual({ reach: 5000, frequency: 1.84 });
   });
 
   it("needs ads.read; another brand's account is never read; no history gives { reach: null }", async () => {
@@ -160,14 +162,14 @@ describe("limits", () => {
     expect(await res.text()).toContain("Reach has been asked for too often. Try again in an hour.");
   });
 
-  it("two brands on one ad account share its bucket, counted in calls: breakdown 4 + reach 2 = 6", async () => {
+  it("two brands on one ad account share its bucket, counted in calls: breakdown 4 + reach 3 = 7", async () => {
     await source("rc-a");
     await source("rc-b");
     await readBreakdown();
     auth.brandId = "rc-b";
     await read();
     const bucket = await prisma.rateLimitBucket.findUniqueOrThrow({ where: { key: "ads-live:META:act_111" } });
-    expect(bucket.count).toBe(6);
+    expect(bucket.count).toBe(7);
     // Full for both brands: refused with the account words, and the refusal adds nothing.
     await prisma.rateLimitBucket.update({ where: { key: "ads-live:META:act_111" }, data: { count: 119 } });
     auth.brandId = "rc-a";
