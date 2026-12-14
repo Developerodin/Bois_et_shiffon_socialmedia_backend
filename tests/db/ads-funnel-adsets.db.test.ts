@@ -68,6 +68,7 @@ beforeAll(async () => {
   await prisma.brand.create({ data: { id: "fa-c", workspaceId: ws2, slug: "fa-c", displayName: "fa-c" } });
 });
 beforeEach(async () => {
+  vi.stubEnv("GOOGLE_ADS_ENABLED", "true"); // the mixed-platform cases need Google live, whatever the .env says
   await prisma.adDay.deleteMany({});
   await prisma.adSetDay.deleteMany({});
   await prisma.dataSource.deleteMany({});
