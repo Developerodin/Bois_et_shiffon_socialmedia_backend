@@ -205,6 +205,14 @@ describe("ads routes", () => {
       ],
       previousCovered: false,
       euros: [], // no exchange rate held: no guess
+      // The report (plan R2): euros only; the INR day has no rate held, so its row is left out and listed.
+      report: {
+        now: [{ currency: "EUR", spend: "15.50", purchases: 3, purchaseValue: "50.00", roas: 3.23, costPerPurchase: "5.17", impressions: 200, clicks: 10, ctr: 0.05, cpc: "1.55", cpm: "77.50" }],
+        previous: [{ currency: "EUR", spend: "4.00", purchases: 0, purchaseValue: "8.00", roas: 2, costPerPurchase: null, impressions: 100, clicks: 5, ctr: 0.05, cpc: "0.80", cpm: "40.00" }],
+        counts: { now: { campaigns: 1, active: 1 }, previous: { campaigns: 1, active: 0 } },
+        noRate: { now: ["2026-11-01"], previous: [] },
+        staleRateFrom: null,
+      },
     });
   });
 

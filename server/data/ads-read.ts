@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, REPORT_CURRENCY, adAccountShown, isEcbCurrency, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
-  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
+  type AdsCounts, type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
@@ -113,6 +113,65 @@ async function totals(scope: Scope, range: DateRange, live: Partial<LiveAds>) {
   return { all: sumsToTotals(all), per: new Map([...per].map(([p, by]) => [p, sumsToTotals(by)])) };
 }
 
+/** totals()'s answer from adsDays rows already read (the report summary's one per-day groupBy): the same objects. */
+function totalsOfRows(rows: AdsDayRow[]) {
+  const add = (m: Map<string, Sums>, r: AdsDayRow) => {
+    const t = m.get(r.currency) ?? { spend: D(0), purchases: D(0), purchaseValue: D(0) };
+    m.set(r.currency, { spend: t.spend.plus(r.spend), purchases: t.purchases.plus(r.purchases), purchaseValue: t.purchaseValue.plus(r.purchaseValue) });
+  };
+  const all = new Map<string, Sums>();
+  const per = new Map<AdBudgetPlatform, Map<string, Sums>>();
+  for (const r of rows) {
+    add(all, r);
+    if (!per.has(r.platform)) per.set(r.platform, new Map());
+    add(per.get(r.platform)!, r);
+  }
+  return { all: sumsToTotals(all), per: new Map([...per].map(([p, by]) => [p, sumsToTotals(by)])) };
+}
+
+/** The live branches as raw SQL over "AdDay" (adsCampaigns, the counts): each platform's accounts up to its synced day. */
+function liveSql(branches: ReturnType<typeof liveAdBranches>) {
+  return Prisma.sql`AND (${Prisma.join(
+    branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
+    " OR ",
+  )})`;
+}
+
+/**
+ * The /ads tiles' counts for both periods, in one query over the (brandId, platform, day) index and no currency join
+ * (owner Q4): `campaigns` that spent in the period (any status, REMOVED included); `active` that spent on each live
+ * platform's own last day held in the period (its syncedThrough, at most the period's end). A platform whose last day
+ * is before the period adds nothing; when none has one in it, `active` is null ("—").
+ */
+async function adsCounts(scope: Scope, range: DateRange, prev: DateRange, live: Partial<LiveAds>): Promise<{ now: AdsCounts; previous: AdsCounts }> {
+  const branches = liveAdBranches(live, true);
+  const lastDays = (r: DateRange) => branches.flatMap((b) => {
+    const held = dayOf(b.day!.lte);
+    const last = held < r.to ? held : r.to;
+    return last >= r.from ? [{ platform: b.platform, day: last }] : [];
+  });
+  const [lastNow, lastPrev] = [lastDays(range), lastDays(prev)];
+  if (!branches.length) return { now: { campaigns: 0, active: null }, previous: { campaigns: 0, active: null } };
+  const on = (list: { platform: AdBudgetPlatform; day: string }[]) =>
+    list.length ? Prisma.join(list.map((x) => Prisma.sql`("platform" = ${x.platform}::"AdPlatform" AND "day" = ${dayDate(x.day)}::date)`), " OR ") : Prisma.sql`FALSE`;
+  const key = Prisma.sql`("platform"::text || '|' || "accountId" || '|' || "campaignId")`;
+  const [r] = await prisma.$queryRaw<{ campaignsNow: bigint; campaignsPrev: bigint; activeNow: bigint; activePrev: bigint }[]>`
+      SELECT COUNT(DISTINCT ${key}) FILTER (WHERE "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date) AS "campaignsNow",
+             COUNT(DISTINCT ${key}) FILTER (WHERE "day" BETWEEN ${dayDate(prev.from)}::date AND ${dayDate(prev.to)}::date) AS "campaignsPrev",
+             COUNT(DISTINCT ${key}) FILTER (WHERE ${on(lastNow)}) AS "activeNow",
+             COUNT(DISTINCT ${key}) FILTER (WHERE ${on(lastPrev)}) AS "activePrev"
+      FROM "AdDay"
+      WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(branches.map((b) => Prisma.sql`${b.platform}::"AdPlatform"`))})
+        AND "day" BETWEEN ${dayDate(prev.from)}::date AND ${dayDate(range.to)}::date AND "spend" > 0 ${liveSql(branches)}`;
+  return {
+    now: { campaigns: Number(r.campaignsNow), active: lastNow.length ? Number(r.activeNow) : null },
+    previous: { campaigns: Number(r.campaignsPrev), active: lastPrev.length ? Number(r.activePrev) : null },
+  };
+}
+
+/** foldAdsDays with REPORT_CURRENCY first (the report's order), then the currencies the ECB doesn't publish. */
+const eurFirst = (list: AdsFigures[]) => [...list].sort((a, b) => Number(b.currency === REPORT_CURRENCY) - Number(a.currency === REPORT_CURRENCY));
+
 /**
  * Totals per currency for the range and for the same length before it, all platforms added and per platform
  * (`byPlatform`: Meta first, each platform with rows in either period), over the `live` accounts (see the header).
@@ -120,14 +179,14 @@ async function totals(scope: Scope, range: DateRange, live: Partial<LiveAds>) {
  * and days (`ratioLive`: over these instead, when `live` is one platform of several); it defaults to false, so the
  * weekly digest never carries it. `euros` adds each other currency's totals in euros.
  */
-export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; euros?: boolean }): Promise<AdsSummaryDto> {
+export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; euros?: boolean; report?: boolean }): Promise<AdsSummaryDto> {
   const prev = previousRange(range);
-  const [now, before, ratio, windows] = await Promise.all([
-    totals(scope, range, opts.live),
-    totals(scope, prev, opts.live),
+  const [figures, ratio, windows] = await Promise.all([
+    opts.report ? reportFigures(scope, range, prev, opts.live) : Promise.all([totals(scope, range, opts.live), totals(scope, prev, opts.live)]).then(([now, before]) => ({ now, before, report: null })),
     opts.crmRead ? shopRevenueOverSpend(scope, range, opts.ratioLive ?? opts.live, true) : null,
     syncedWindows(scope, opts.live),
   ]);
+  const { now, before, report } = figures;
   const { covers, all } = previousCoverage(windows, prev);
   const euros = opts.euros && now.all.some((t) => t.currency !== "EUR") ? await inEuros(scope, range, opts.live) : null;
   const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
@@ -138,7 +197,33 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
   }));
   return {
     totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}), ...(euros ? { euros } : {}),
-    previousCovered: all,
+    previousCovered: all, ...(report ? { report } : {}),
+  };
+}
+
+/**
+ * The report summary's figures (plan R2, P-F4/M-F1): one adsDays groupBy over both periods (previous.from..range.to),
+ * split by day in JS; the account-currency totals for the existing fields from the same rows; then one rateTable read
+ * over the span, each period converted (toEur) and folded; and the counts query, beside the groupBy.
+ */
+async function reportFigures(scope: Scope, range: DateRange, prev: DateRange, live: Partial<LiveAds>) {
+  const span = { from: prev.from, to: range.to };
+  const [rows, counts] = await Promise.all([adsDays(scope, span, live), adsCounts(scope, range, prev, live)]);
+  const nowRows = rows.filter((r) => r.day >= range.from);
+  const prevRows = rows.filter((r) => r.day < range.from);
+  const list = await eurList(rows.map((r) => r.currency), span);
+  const [n, p] = [toEur(nowRows, list), toEur(prevRows, list)];
+  const stale = [n.staleRateFrom, p.staleRateFrom].filter((d): d is string => d !== null).sort()[0] ?? null;
+  return {
+    now: totalsOfRows(nowRows),
+    before: totalsOfRows(prevRows),
+    report: {
+      now: eurFirst(foldAdsDays(n.rows)),
+      previous: eurFirst(foldAdsDays(p.rows)),
+      counts,
+      noRate: { now: n.noRate, previous: p.noRate },
+      staleRateFrom: stale,
+    },
   };
 }
 
@@ -330,10 +415,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
   const platforms = branches.map((b) => b.platform);
-  const only = Prisma.sql`AND (${Prisma.join(
-    branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
-    " OR ",
-  )})`;
+  const only = liveSql(branches);
   // list null: in each account's currency; a list: in euros, one row per campaign.
   const sums = (list: EurEntry[] | null) => {
     const div = list ? Prisma.sql` / fx.per_eur` : Prisma.empty;
