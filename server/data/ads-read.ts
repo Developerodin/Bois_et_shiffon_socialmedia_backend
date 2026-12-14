@@ -381,7 +381,8 @@ type CampaignRow = {
  * (cleanTitle: platform text is data). Only the `live` accounts, each platform clipped to its own synced day, as adsDays.
  * `report` (the /ads routes): amounts in REPORT_CURRENCY through eurJoin, one row per campaign (a day with no rate is
  * left out of its sums); a campaign of a currency the ECB doesn't publish keeps its own row, after the euro ones; a
- * campaign without spend reads zeros in EUR. Budgets stay in their own currency (`budget.currency`).
+ * campaign without spend reads zeros in EUR. A budget is in EUR at the rate in effect today (owner 2026-12-14: a budget
+ * is a setting, not a day's spend), its account amount in `budget.original`; a currency with no rate keeps its own.
  */
 export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date(), opts: { report?: boolean } = {}): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
@@ -407,8 +408,9 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   // Report: the converted rows, then the rows with no rate as they are (one CurrencyRate read for the brand's
   // ad accounts' currencies). ponytail: two scans of the range instead of one.
   let rows: CampaignRow[];
+  const accountCurrencyList = opts.report ? await liveCurrencies(scope, branches) : [];
   if (opts.report) {
-    const list = await eurList(await liveCurrencies(scope, branches), range);
+    const list = await eurList(accountCurrencyList, range);
     const [eur, missing] = await Promise.all([sums("eur", list), sums("missing", list)]);
     rows = [...eur, ...missing];
   } else rows = await sums("account");
@@ -437,8 +439,15 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       : c.status === "REMOVED" ? "REMOVED"
       : state(c) === "ENDED" ? "ENDED"
       : GOOGLE_DELIVERY_STATUSES.find((s) => s === c.deliveryStatus) ?? "UNKNOWN";
-  const budget = (c: (typeof read)[number] | undefined, currency: string) =>
-    c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared, currency } : null;
+  // Report: one rate read for the budgets' currencies, each at the rate in effect today (a future-dated rate waits).
+  const today = dayOf(now);
+  const rates = opts.report ? await adminRates([...accountCurrencyList, ...rows.map((r) => r.accountCurrency)]) : null;
+  const budget = (c: (typeof read)[number] | undefined, currency: string): AdsCampaignDto["budget"] => {
+    if (!c?.budget || !c.budgetPeriod) return null;
+    const own = { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared, currency };
+    const rate = currency === REPORT_CURRENCY ? null : rates?.rate(currency, today);
+    return rate ? { ...own, amount: c.budget.div(rate.perEur).toFixed(2), currency: REPORT_CURRENCY, original: { amount: own.amount, currency } } : own;
+  };
   const dto = (r: CampaignRow): AdsCampaignDto => {
     const c = info.get(key(r));
     const { ctr, cpc } = efficiencyOf(D(r.spend), Number(r.impressions), Number(r.clicks));
@@ -474,7 +483,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const zeros = idle.flatMap((c) => {
     const cur = currency.get(`${c.platform}|${c.accountId}`);
     const zero = { campaignName: c.name, spend: D(0), purchaseValue: D(0), purchases: D(0), impressions: BigInt(0), clicks: BigInt(0) };
-    // Report: one row per campaign in EUR (M-F3), its budget still in the account's currency (none when unknown).
+    // Report: one row per campaign in EUR (M-F3), its budget converted as above (none when the currency is unknown).
     if (opts.report) {
       const row = dto({ ...c, ...zero, currency: REPORT_CURRENCY, accountCurrency: cur ?? REPORT_CURRENCY });
       return [cur ? row : { ...row, budget: null }];

@@ -48,6 +48,7 @@ beforeAll(async () => {
 afterEach(() => vi.unstubAllEnvs());
 beforeEach(async () => {
   await prisma.adDay.deleteMany({});
+  await prisma.adCampaign.deleteMany({});
   await prisma.dataSource.deleteMany({});
   await prisma.currencyRate.deleteMany({});
   await prisma.rateLimitBucket.deleteMany({});
@@ -75,6 +76,28 @@ describe("ads/days and ads/campaigns in euros", () => {
   it("campaigns: one EUR row per rated campaign, the unrated days and currencies in their own", async () => {
     const body = (await (await campaigns(req(`ads/campaigns?${Q}`), { params })).json()) as AdsCampaignsDto;
     expect(body.campaigns.map((c) => [c.campaignId, c.currency, c.spend])).toEqual([["c1", "EUR", "30.00"], ["c1", "INR", "500.00"], ["u1", "USD", "7.00"]]);
+  });
+
+  it("budgets in euros at the rate in effect today, the account's amount kept as original; no rate: its own currency", async () => {
+    // INR: 100 from 2026-11-02, 98 from 2026-12-01 (today's), 50 from 2100 (not yet in effect). USD: no rate.
+    await prisma.currencyRate.createMany({ data: [
+      { currency: "INR", perEur: "98", effectiveFrom: new Date("2026-12-01T00:00:00Z") },
+      { currency: "INR", perEur: "50", effectiveFrom: new Date("2100-01-01T00:00:00Z") },
+    ] });
+    const camp = (accountId: string, campaignId: string, budget: string, budgetPeriod: "DAILY" | "LIFETIME") => prisma.adCampaign.create({
+      data: { workspaceId: auth.ws, brandId: "rr-a", platform: "META", accountId, campaignId, name: campaignId, status: "ACTIVE", platformStatus: "ACTIVE", budget, budgetPeriod, readAt: new Date() },
+    });
+    await camp("act_in", "c1", "2450.00", "DAILY");
+    await camp("act_us", "u1", "70.00", "LIFETIME");
+    await camp("act_in", "idle", "1000.00", "LIFETIME"); // no spend in the range: a zero row under "all"
+    const body = (await (await campaigns(req(`ads/campaigns?${Q}&status=all`), { params })).json()) as AdsCampaignsDto;
+    const inr = { amount: "25.00", period: "DAILY", shared: false, currency: "EUR", original: { amount: "2450.00", currency: "INR" } };
+    expect(body.campaigns.map((c) => [c.campaignId, c.currency, c.budget])).toEqual([
+      ["c1", "EUR", inr],
+      ["c1", "INR", inr],
+      ["u1", "USD", { amount: "70.00", period: "LIFETIME", shared: false, currency: "USD" }],
+      ["idle", "EUR", { amount: "10.20", period: "LIFETIME", shared: false, currency: "EUR", original: { amount: "1000.00", currency: "INR" } }],
+    ]);
   });
 });
 

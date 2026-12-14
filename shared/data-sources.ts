@@ -478,8 +478,12 @@ export type AdsCampaignDto = AdsTotals & {
   ctr: number | null; cpc: string | null;
   status: AdCampaignState | null;
   deliveryStatus: GoogleDeliveryStatus | null;
-  /** `currency`: the budget's own (the ad account's), which can differ from the row's REPORT_CURRENCY amounts. */
-  budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean; currency: string } | null;
+  /**
+   * `currency`: the budget's own (the ad account's). On the /ads report (owner 2026-12-14) a budget is in
+   * REPORT_CURRENCY at the rate in effect today, with the account's amount in `original`; a currency with no rate
+   * keeps its own amount and no `original`.
+   */
+  budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean; currency: string; original?: { amount: string; currency: string } } | null;
 };
 
 /**
