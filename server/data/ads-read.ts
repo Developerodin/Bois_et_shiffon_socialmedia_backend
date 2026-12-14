@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, REPORT_CURRENCY, adAccountShown, isEcbCurrency, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
   type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
@@ -233,16 +233,100 @@ export async function adsDays(scope: Scope, range: DateRange, live: Partial<Live
   }));
 }
 
+// ---- euros for /ads (owner Q11, plan R2): one rule, two entry points (toEur for rows, eurJoin for raw SQL) ---------
+
+/**
+ * One currency's rate for one day (1 EUR = `perEur` units, a decimal string sent whole, never rounded: amounts are
+ * divided by it and rounded once, after summing). `rateDay`: the ECB day it comes from (null for EUR); `stale` when
+ * that is more than STALE_DAYS before the day (fx.ts).
+ */
+export type EurEntry = { currency: string; day: string; perEur: string; rateDay: string | null; stale: boolean };
+
+/**
+ * The rate of every (currency, day) of `span` by rateTable's rule (the latest ECB rate on or before the day), from one
+ * rateTable read. EUR is always in it at 1 (rateTable needs no row for it), so a euro account's rows are never dropped.
+ * A day with no rate held (before the oldest one, or past rateTable's 14-day look-back before `span.from`) has no
+ * entry; a currency the ECB doesn't publish has none at all. At most 366 days × 2 periods × currencies entries.
+ */
+export async function eurList(currencies: Iterable<string>, span: DateRange): Promise<EurEntry[]> {
+  const wanted = [...new Set([REPORT_CURRENCY, ...currencies])];
+  const table = await rateTable(wanted, span.from, span.to);
+  const days = rangeDayList(span);
+  return wanted.flatMap((currency) => days.flatMap((day) => {
+    const r = table.rate(currency, day);
+    return r ? [{ currency, day, perEur: r.perEur.toString(), rateDay: r.rateDay, stale: r.stale }] : [];
+  }));
+}
+
+/** A currency the ECB publishes no rate for: its rows keep their own currency (an "In XYZ" entry), never folded into EUR. */
+const noEcbRate = (currency: string) => currency !== REPORT_CURRENCY && !isEcbCurrency(currency);
+
+/**
+ * adsDays rows in euros. `rows`: each row's spend and value ÷ its (currency, day) rate, counts unchanged, merged per
+ * platform and day; rows of a currency the ECB doesn't publish follow unconverted. A row of a published currency with
+ * no rate that day drops whole (amounts, impressions, clicks, orders) into `dropped`, its day into `noRate` (oldest
+ * first). `rateDays`: per day, the oldest ECB day used (absent for days of euro rows only). `staleRateFrom`: the
+ * oldest stale rate used.
+ */
+export type EurRows = { rows: AdsDayRow[]; dropped: AdsDayRow[]; noRate: string[]; staleRateFrom: string | null; rateDays: Map<string, string> };
+export function toEur(rows: AdsDayRow[], list: EurEntry[]): EurRows {
+  const rate = new Map(list.map((e) => [`${e.currency}|${e.day}`, e]));
+  const merged = new Map<string, AdsDayRow>();
+  const kept: AdsDayRow[] = [];
+  const dropped: AdsDayRow[] = [];
+  const noRate = new Set<string>();
+  const rateDays = new Map<string, string>();
+  let staleRateFrom: string | null = null;
+  for (const r of rows) {
+    if (noEcbRate(r.currency)) { kept.push(r); continue; }
+    const e = rate.get(`${r.currency}|${r.day}`);
+    if (!e) { dropped.push(r); noRate.add(r.day); continue; }
+    const per = D(e.perEur);
+    const key = `${r.platform}|${r.day}`;
+    const m = merged.get(key);
+    const spend = r.spend.div(per);
+    const purchaseValue = r.purchaseValue.div(per);
+    merged.set(key, m
+      ? { ...m, spend: m.spend.plus(spend), purchaseValue: m.purchaseValue.plus(purchaseValue), purchases: m.purchases.plus(r.purchases), impressions: m.impressions + r.impressions, clicks: m.clicks + r.clicks }
+      : { ...r, currency: REPORT_CURRENCY, spend, purchaseValue });
+    if (e.rateDay && !(rateDays.get(r.day)! <= e.rateDay)) rateDays.set(r.day, e.rateDay);
+    if (e.stale && e.rateDay && (staleRateFrom === null || e.rateDay < staleRateFrom)) staleRateFrom = e.rateDay;
+  }
+  const order = (a: AdsDayRow, b: AdsDayRow) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.platform < b.platform ? -1 : a.platform > b.platform ? 1 : a.currency < b.currency ? -1 : a.currency > b.currency ? 1 : 0);
+  return { rows: [...merged.values(), ...kept].sort(order), dropped, noRate: [...noRate].sort(), staleRateFrom, rateDays };
+}
+
+/** adsDays over the range, in euros (toEur): one groupBy and one rateTable read. */
+export async function adsDaysInEur(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<EurRows> {
+  const rows = await adsDays(scope, range, live, campaign);
+  return toEur(rows, await eurList(rows.map((r) => r.currency), range));
+}
+
+/**
+ * The same conversion inside raw SQL over "AdDay": an inner join on the list, so a row with no rate that day is left
+ * out (EUR rows join at 1). Sum `"spend" / fx.per_eur` and round once, after summing, in JS. The list's columns are
+ * named fx_* so the AdDay columns stay unambiguous in the callers' filters.
+ */
+export function eurJoin(list: EurEntry[]) {
+  const json = JSON.stringify(list.map((e) => ({ fx_currency: e.currency, fx_day: e.day, per_eur: e.perEur })));
+  return Prisma.sql`JOIN jsonb_to_recordset(${json}::jsonb) AS fx(fx_currency text, fx_day date, per_eur numeric) ON fx.fx_currency = "AdDay"."currency" AND fx.fx_day = "AdDay"."day"`;
+}
+
 type CampaignRow = {
   platform: AdBudgetPlatform; accountId: string; campaignId: string; currency: string; campaignName: string;
+  /** The ad account's own currency (its latest day's): the budget's. */
+  accountCurrency: string;
   spend: Prisma.Decimal; purchaseValue: Prisma.Decimal; purchases: Prisma.Decimal; impressions: bigint; clicks: bigint;
 };
 
 /**
  * One row per campaign (and currency) over the range, highest spend first; the name is the latest day's, cleaned
  * (cleanTitle: platform text is data). Only the `live` accounts, each platform clipped to its own synced day, as adsDays.
+ * `report` (the /ads routes): amounts in REPORT_CURRENCY through eurJoin, one row per campaign (a day with no rate is
+ * left out of its sums); a campaign of a currency the ECB doesn't publish keeps its own row, after the euro ones; a
+ * campaign without spend reads zeros in EUR. Budgets stay in their own currency (`budget.currency`).
  */
-export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date()): Promise<AdsCampaignDto[]> {
+export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date(), opts: { report?: boolean } = {}): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
   const platforms = branches.map((b) => b.platform);
@@ -250,16 +334,27 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
     branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
     " OR ",
   )})`;
-  const rows = await prisma.$queryRaw<CampaignRow[]>`
-      SELECT "platform", "accountId", "campaignId", "currency",
+  // list null: in each account's currency; a list: in euros, one row per campaign.
+  const sums = (list: EurEntry[] | null) => {
+    const div = list ? Prisma.sql` / fx.per_eur` : Prisma.empty;
+    return prisma.$queryRaw<CampaignRow[]>`
+      SELECT "platform", "accountId", "campaignId", ${list ? Prisma.sql`${REPORT_CURRENCY}::text` : Prisma.sql`"currency"`} AS "currency",
+             (array_agg("currency" ORDER BY "day" DESC))[1] AS "accountCurrency",
              (array_agg("campaignName" ORDER BY "day" DESC))[1] AS "campaignName",
-             SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
+             SUM("spend"${div}) AS "spend", SUM("purchaseValue"${div}) AS "purchaseValue",
              SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
-      FROM "AdDay"
+      FROM "AdDay" ${list ? eurJoin(list) : Prisma.empty}
       WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(platforms.map((p) => Prisma.sql`${p}::"AdPlatform"`))})
         AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
-      GROUP BY "platform", "accountId", "campaignId", "currency"
-      ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
+      GROUP BY "platform", "accountId", "campaignId"${list ? Prisma.empty : Prisma.sql`, "currency"`}
+      ORDER BY SUM("spend"${div}) DESC, "accountId", "campaignId"`;
+  };
+  const accountRows = await sums(null);
+  // Report: the converted rows, then the rows of currencies the ECB doesn't publish as they are. A second query only
+  // when some row can be converted; its list holds only the currencies seen.
+  const convertible = [...new Set(accountRows.map((r) => r.currency))].filter((c) => !noEcbRate(c));
+  const rows = !opts.report ? accountRows
+    : [...(convertible.length ? await sums(await eurList(convertible, range)) : []), ...accountRows.filter((r) => noEcbRate(r.currency))];
   // The live accounts' campaigns only: an old account's stay in the table but never show as ongoing. Only the rows the
   // answer needs: the campaigns that spent (their status, budget and name), plus for "all" the ones not removed and
   // for "active" the ongoing ones (REMOVED rows only pile up, never deleted). At hundreds of campaigns no paging is
@@ -302,7 +397,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       cpc,
       status: state(c),
       deliveryStatus: delivery(c),
-      budget: budget(c, r.currency),
+      budget: budget(c, r.accountCurrency),
     };
   };
   if (!filter) return rows.map(dto);
@@ -313,7 +408,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
   const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
   const readAccounts = new Set(readAccountRows.map((c) => `${c.platform}|${c.accountId}`));
-  const spent = new Set(rows.map(key));
+  const spent = new Set(accountRows.map(key));
   const kept = filter === "active"
     ? rows.filter((r) => { const c = info.get(key(r)); return c ? ongoing(c) : !readAccounts.has(`${r.platform}|${r.accountId}`); })
     : rows;
@@ -321,7 +416,13 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const currency = await accountCurrencies(scope, idle);
   const zeros = idle.flatMap((c) => {
     const cur = currency.get(`${c.platform}|${c.accountId}`);
-    return cur ? [dto({ ...c, currency: cur, campaignName: c.name, spend: D(0), purchaseValue: D(0), purchases: D(0), impressions: BigInt(0), clicks: BigInt(0) })] : [];
+    const zero = { campaignName: c.name, spend: D(0), purchaseValue: D(0), purchases: D(0), impressions: BigInt(0), clicks: BigInt(0) };
+    // Report: one row per campaign in EUR (M-F3), its budget still in the account's currency (none when unknown).
+    if (opts.report) {
+      const row = dto({ ...c, ...zero, currency: REPORT_CURRENCY, accountCurrency: cur ?? REPORT_CURRENCY });
+      return [cur ? row : { ...row, budget: null }];
+    }
+    return cur ? [dto({ ...c, ...zero, currency: cur, accountCurrency: cur })] : [];
   });
   return [...kept.map(dto), ...zeros];
 }
