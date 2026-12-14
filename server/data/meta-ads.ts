@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
-import type { AdsBreakdown, AdsSlice, AdsStep, DateRange } from "@/shared";
+import type { AdsBreakdown, AdsPlace, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
+import { mergeGroups, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
 import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
 export type { AdDayResult, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
@@ -172,19 +173,32 @@ const purchaseOf = (list: Action[] | undefined) => {
  * `busy` says usage was high on the last page. Options: `deadline` (epoch ms) stops it as "capped" before the next
  * page; `requireData` makes a body without a `data` array "failed" instead of an empty page (a list whose
  * completeness marks rows removed must not read a malformed answer as "nothing there"). Insights keep the old
- * empty-page reading.
+ * empty-page reading. `limit` is the page size (default PAGE_LIMIT). `graph` sets each page's retries and timeout
+ * (default: the sync's); with a `deadline` too, each page's timeout is cut to the time left, and a page that times out
+ * at the deadline (or a deadline already passed) stops as "capped" (a live read someone waits for).
  */
 export async function graphPages<T>(
   token: string,
   url: string,
   params: Record<string, string>,
   onPage: (data: T[]) => void,
-  opts: { deadline?: number; requireData?: boolean } = {},
+  opts: { deadline?: number; requireData?: boolean; limit?: number; graph?: { retries: number; timeoutMs: number } } = {},
 ): Promise<{ busy: boolean }> {
   let after: string | undefined;
   for (;;) {
-    const q = new URLSearchParams({ ...params, limit: String(PAGE_LIMIT), ...(after ? { after } : {}) });
-    const a = await graph(token, `${url}?${q}`);
+    const q = new URLSearchParams({ ...params, limit: String(opts.limit ?? PAGE_LIMIT), ...(after ? { after } : {}) });
+    let a: Answer;
+    if (opts.graph && opts.deadline !== undefined) {
+      const deadline = opts.deadline;
+      if (Date.now() >= deadline) throw new Stop("capped");
+      try {
+        a = await graph(token, `${url}?${q}`, { retries: opts.graph.retries, timeoutMs: Math.min(opts.graph.timeoutMs, deadline - Date.now()) });
+      } catch (e) {
+        // A timeout cut by the deadline: the read ran out of time, not Meta failing (a small margin for timer jitter).
+        if (e instanceof Stop && e.reason === "failed" && Date.now() >= deadline - 20) throw new Stop("capped");
+        throw e;
+      }
+    } else a = await graph(token, `${url}?${q}`, opts.graph);
     const data = a.body?.data;
     if (!Array.isArray(data) && opts.requireData) throw new Stop("failed");
     onPage((Array.isArray(data) ? data : []) as T[]);
@@ -448,4 +462,141 @@ export async function fetchMetaCampaigns(token: string, accountId: string, curre
     if (!(e instanceof Stop)) throw e;
     return { campaigns: null, stoppedReason: e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason };
   }
+}
+
+// ---- who each campaign is shown to (the Ads tab's campaign panel) ---------------------------------------------------
+
+/**
+ * Field expansion, so only the targeting parts shown are read. If Task 9's live probe shows Meta refuses the
+ * expansion, fall back to the whole `targeting` field.
+ */
+const TARGETING_FIELDS = "id,name,campaign_id,effective_status,targeting{geo_locations,excluded_geo_locations,age_min,age_max,age_range,genders,targeting_automation}";
+/**
+ * Every ad set status but ARCHIVED and DELETED (owner Q2), passed explicitly: Meta leaves those two out by default
+ * anyway, but an explicit list keeps the answer the same if that default changes.
+ */
+const ADSET_STATUSES = ["ACTIVE", "PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO"];
+const TARGETING_PAGE = 100;
+/** Each page: no retry (someone waits), at most 15 s, and never past the read's deadline. */
+const TARGETING_GRAPH = { retries: 0, timeoutMs: 15_000 };
+/** Geo keys whose entries are objects with a `name` (and often a `country`). */
+const NAMED_GEO = ["regions", "cities", "zips", "geo_markets", "electoral_districts", "places", "neighborhoods", "subcities", "metro_areas", "large_geo_areas", "medium_geo_areas", "small_geo_areas"];
+/** Read and never shown: Meta has meant "living in or recently in" since v18 (owner N1). */
+const IGNORED_GEO = new Set(["location_types"]);
+
+type GeoBlock = Record<string, unknown>;
+type AdsetRow = {
+  name?: string;
+  campaign_id?: string;
+  effective_status?: string;
+  targeting?: {
+    geo_locations?: GeoBlock;
+    excluded_geo_locations?: GeoBlock;
+    age_min?: number;
+    age_max?: number;
+    age_range?: number[];
+    genders?: number[];
+    targeting_automation?: { advantage_audience?: number; individual_setting?: { age?: number; gender?: number } };
+  };
+};
+
+const entries = (v: unknown): unknown[] => (Array.isArray(v) ? v : v ? [v] : []);
+
+/** Meta's places: every documented key named, anything else counted in `other` (never read as "Everywhere"). */
+function metaPlaces(geo: GeoBlock | undefined) {
+  const list: AdsPlace[] = [];
+  let other = 0;
+  for (const c of entries(geo?.countries)) {
+    if (typeof c === "string" && /^[A-Za-z]{2}$/.test(c)) list.push({ kind: "country", code: c.toUpperCase() });
+    else other++;
+  }
+  for (const key of NAMED_GEO) {
+    for (const e of entries(geo?.[key]) as { name?: unknown; country?: unknown }[]) {
+      const name = platformText(e?.name);
+      const country = platformText(e?.country);
+      if (name) list.push({ kind: "named", name, country: /^[A-Z]{2}$/.test(country) ? country : null });
+      else other++;
+    }
+  }
+  for (const e of entries(geo?.custom_locations) as { radius?: unknown; distance_unit?: unknown; name?: unknown }[]) {
+    // The name only: `address_string` can be a street address, so it is never kept.
+    const radius = Number(e?.radius);
+    if (Number.isFinite(radius) && radius > 0) list.push({ kind: "radius", name: platformText(e?.name) || null, radius, unit: e?.distance_unit === "mile" ? "mi" : "km" });
+    else other++;
+  }
+  for (const g of entries(geo?.country_groups)) {
+    if (g === "worldwide") list.push({ kind: "worldwide" });
+    else other++; // a region group ("europe"): no name of ours for it
+  }
+  for (const [key, v] of Object.entries(geo ?? {})) {
+    if (key === "countries" || key === "custom_locations" || key === "country_groups" || NAMED_GEO.includes(key) || IGNORED_GEO.has(key)) continue;
+    other += entries(v).length;
+  }
+  return placesOf(list, other);
+}
+
+/** Meta's 65 means "65 and over". */
+const metaAge = (min: number, max: number | undefined): AgeSpan => [min, max === undefined || max >= 65 ? null : max];
+const isAge = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 13 && v <= 65;
+
+/** One ad set as a group: hard limits, and with Advantage+ which of age and gender are only suggestions. */
+function adsetGroup(r: AdsetRow): AdsTargetingGroup {
+  const t = r.targeting ?? {};
+  const auto = t.targeting_automation;
+  const range = Array.isArray(t.age_range) && isAge(t.age_range[0]) && isAge(t.age_range[1]) ? metaAge(t.age_range[0], t.age_range[1]) : null;
+  let suggested: AdsTargetingGroup["suggested"] = null;
+  if (auto) {
+    const all = auto.advantage_audience === 1;
+    const s = { ages: all || auto.individual_setting?.age === 1, genders: all || auto.individual_setting?.gender === 1 };
+    if (s.ages || s.genders) suggested = s;
+  } else if (t.age_max === 65 && range) {
+    // Older answers may leave targeting_automation out; age_max fixed at 65 with a suggested range is Advantage+.
+    // Task 9's live probe settles whether this happens.
+    suggested = { ages: true, genders: true };
+  }
+  const min = isAge(t.age_min) ? t.age_min : undefined;
+  const max = isAge(t.age_max) ? t.age_max : undefined;
+  // With suggested ages only the minimum age stays a limit.
+  const ages: AgeSpan[] | null = suggested?.ages ? [[min ?? 18, null]] : min !== undefined || max !== undefined ? [metaAge(min ?? 18, max)] : null;
+  const g = new Set(entries(t.genders));
+  const genders: ("women" | "men")[] | null = g.has(1) && !g.has(2) ? ["men"] : g.has(2) && !g.has(1) ? ["women"] : null;
+  const status = r.effective_status ?? "";
+  return openGroup({
+    names: [platformText(r.name)],
+    paused: !META_RUNNING.has(status) && status !== "CAMPAIGN_PAUSED",
+    places: metaPlaces(t.geo_locations),
+    excluded: metaPlaces(t.excluded_geo_locations),
+    ages,
+    genders,
+    suggested,
+    suggestedAges: suggested?.ages ? (range ? [range] : null) : null,
+  });
+}
+
+/**
+ * Who each campaign of the ad account is shown to: every ad set that isn't archived or deleted, read with GETs only
+ * (a pasted system token may carry write scopes, so this code is the read-only boundary), reduced per campaign,
+ * merged and capped (ads-targeting.ts). `deadline` (epoch ms) bounds the whole read; running out of time, or Meta
+ * asking to reduce the data, is MetaReadError("capped"), which the caller treats as "too large". Calls: 1 per 100 ad
+ * sets, sharing the account's usage with the sync (stops at USAGE_STOP_PCT).
+ */
+export async function fetchMetaTargeting(token: string, accountId: string, deadline: number): Promise<TargetingByCampaign> {
+  const raw = new Map<string, AdsTargetingGroup[]>();
+  try {
+    await graphPages<AdsetRow>(token, `${accountPath(accountId)}/adsets`, {
+      fields: TARGETING_FIELDS,
+      effective_status: JSON.stringify(ADSET_STATUSES),
+    }, (page) => {
+      for (const r of page) {
+        if (typeof r.campaign_id !== "string" || !r.campaign_id) throw new Stop("failed");
+        const list = raw.get(r.campaign_id) ?? [];
+        list.push(adsetGroup(r));
+        raw.set(r.campaign_id, list);
+      }
+    }, { deadline, requireData: true, limit: TARGETING_PAGE, graph: TARGETING_GRAPH });
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    throw new MetaReadError(e.reason === "reduce" ? "capped" : e.reason === "disabled" ? "failed" : e.reason);
+  }
+  return Object.fromEntries([...raw].map(([id, groups]) => [id, mergeGroups(groups)]));
 }
