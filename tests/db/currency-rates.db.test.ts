@@ -5,7 +5,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 
 import { prisma } from "@/server/db/prisma";
 import { GET, POST } from "@/app/api/v1/admin/rates/route";
-import { rateProblem } from "@/server/data/currency-rates";
+import { rateProblem, setCurrencyRate } from "@/server/data/currency-rates";
 
 /** Admin → Currency rates (owner 2026-12-14): platform admins only (others get the admin routes' 404), audited, checked. */
 let admin: string;
@@ -66,6 +66,21 @@ describe("admin rates routes", () => {
     }
     expect(await prisma.currencyRate.count()).toBe(0);
     expect(await prisma.auditEvent.count()).toBe(0);
+  });
+});
+
+describe("setCurrencyRate", () => {
+  it("two admins saving the same currency and day at once: one row, and each audit names the value it replaced", async () => {
+    for (let round = 0; round < 5; round++) {
+      await prisma.currencyRate.deleteMany();
+      await prisma.auditEvent.deleteMany();
+      await Promise.all(["90", "91", "92"].map((perEur) => setCurrencyRate(admin, { currency: "GBP", perEur, effectiveFrom: "2026-12-01" })));
+      const events = (await prisma.auditEvent.findMany({ orderBy: { createdAt: "asc" } })).map((e) => e.metadata as { perEur: string; previous: string | null });
+      expect(await prisma.currencyRate.count()).toBe(1);
+      // Serialised: exactly one saw no row, and each later one saw the value saved just before it.
+      expect(events.filter((e) => e.previous === null)).toHaveLength(1);
+      expect(new Set(events.map((e) => e.previous)).size).toBe(3);
+    }
   });
 });
 

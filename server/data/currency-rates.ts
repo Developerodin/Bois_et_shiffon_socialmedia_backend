@@ -77,11 +77,14 @@ export async function listCurrencyRates(): Promise<CurrencyRateDto[]> {
 
 /**
  * Saves an admin's rate (checked by rateProblem). The same currency and day again corrects that row; the audit event
- * keeps what it was (`previous`). Platform-wide, so the event has no workspace.
+ * keeps what it was (`previous`). Platform-wide, so the event has no workspace. Saves of one currency take turns
+ * (a transaction-scoped advisory lock on its code).
  */
 export async function setCurrencyRate(adminId: string, input: { currency: string; perEur: string; effectiveFrom: string }) {
   const effectiveFrom = new Date(`${input.effectiveFrom}T00:00:00Z`);
   return prisma.$transaction(async (tx) => {
+    // One save per currency at a time, so two admins' saves can't both read the same `previous` (or race the upsert).
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.currency}))`;
     const before = await tx.currencyRate.findUnique({ where: { currency_effectiveFrom: { currency: input.currency, effectiveFrom } } });
     const row = await tx.currencyRate.upsert({
       where: { currency_effectiveFrom: { currency: input.currency, effectiveFrom } },
