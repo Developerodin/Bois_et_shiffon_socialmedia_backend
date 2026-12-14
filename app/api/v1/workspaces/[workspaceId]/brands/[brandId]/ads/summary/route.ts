@@ -16,7 +16,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const range = parseDayRange(q, ADS_MAX_DAYS);
     if (!range) return badRange(ADS_MAX_DAYS);
     const all = await liveAds(scope);
-    return Response.json(await adsSummary(scope, range, { crmRead: scope.perms.has("crm.read"), live: askedAds(all, q), ratioLive: all, euros: true, report: true }), { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json(await adsSummary(scope, range, { crmRead: scope.perms.has("crm.read"), live: askedAds(all, q), ratioLive: all, report: true }), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return fromAccessError(error);
   }

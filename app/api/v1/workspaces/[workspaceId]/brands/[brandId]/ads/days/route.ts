@@ -26,7 +26,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       }
       campaign = ref;
     }
-    return Response.json(await adsDaysView(scope, range, askedAds(await liveAds(scope), q), campaign), { headers: { "Cache-Control": "private, no-store" } });
+    return Response.json(await adsDaysView(scope, range, askedAds(await liveAds(scope), q), campaign, { report: true }), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return fromAccessError(error);
   }

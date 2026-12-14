@@ -204,7 +204,6 @@ describe("ads routes", () => {
         },
       ],
       previousCovered: false,
-      euros: [], // no exchange rate held: no guess
       // The report (plan R2): in euros; no INR rate is set here, so the INR row stays in INR and its day is listed.
       report: {
         now: [
@@ -329,7 +328,7 @@ describe("ads routes", () => {
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-2026-11-01-2026-11-02.csv"');
     const csv = await res.text();
     expect(csv).toContain(`"'=HYPERLINK(""http://evil"",""x"")"`);
-    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,10,100,5,2,50,5,5,Meta Ads");
+    expect(csv).toContain("2026-11-01,act_1,Old name,EUR,2,10,100,50,2,5,5,0.05,100,5,,Meta Ads");
     for (let i = 1; i < 20; i++) await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params });
     expect((await exportAds(req("ads/export?format=csv&from=2026-11-01&to=2026-11-02"), { params })).status).toBe(429);
   });

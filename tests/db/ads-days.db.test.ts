@@ -174,7 +174,8 @@ describe("GET ads/days", () => {
     const eur = body.currencies[0];
     expect(eur.totals).toEqual({ currency: "EUR", spend: "35.00", purchases: 3, purchaseValue: "60.00", roas: 1.71, costPerPurchase: "11.67", impressions: 3000, clicks: 30, ctr: 0.01, cpc: "1.17", cpm: "11.67" });
     expect(eur.days.map((d) => [d.day, d.state, d.figures?.spend])).toEqual([
-      ["2026-11-01", "full", "15.00"], ["2026-11-02", "full", "0.00"], ["2026-11-03", "full", "0.00"], ["2026-11-04", "full", "20.00"],
+      // The 3rd's USD row has no euro rate set (report, R2): it stays in USD, so the euro day says partial.
+      ["2026-11-01", "full", "15.00"], ["2026-11-02", "full", "0.00"], ["2026-11-03", "partial", "0.00"], ["2026-11-04", "full", "20.00"],
     ]);
     expect(eur.days[0].figures).toMatchObject({ roas: 4, ctr: 0.01, cpc: "0.75", cpm: "7.50" });
     expect(eur.days[1].figures).toMatchObject({ roas: null, ctr: null, cpc: null, cpm: null, costPerPurchase: null });
@@ -294,15 +295,15 @@ describe("Days export (view=days) and the campaign-day export's formats", () => 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-days-2026-10-31-2026-11-02.csv"');
     const lines = (await res.text()).replace(/^﻿/, "").trim().split("\r\n");
-    expect(lines[0]).toBe("Day,Currency,Spend,ROAS,CTR,CPC,CPM,Purchases,Purchase value,Cost per purchase,Impressions,Clicks,Note");
+    expect(lines[0]).toBe("Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Rate from,Note");
+    // Euros (R2): the USD row has no rate set, so it stays in USD on its own day only, noted.
     expect(lines.slice(1)).toEqual([
-      "2026-11-01,EUR,1244.5,0.03,0.01,41.48,414.83,2,40,622.25,3000,30,",
-      "2026-11-01,USD,0,,,,,0,0,,0,0,",
-      "2026-11-02,EUR,0,,,,,0,0,,0,0,Partial: Google Ads not synced",
-      "2026-11-02,USD,3,0,0.01,0.3,3,0,0,,1000,10,Partial: Google Ads not synced",
+      "2026-11-01,EUR,2,1244.5,3000,40,41.48,30,0.03,0.01,414.83,622.25,,",
+      "2026-11-02,EUR,0,0,0,0,,0,,,,,,Partial: Google Ads not synced; some amounts have no euro rate (in their own currency)",
+      "2026-11-02,USD,0,3,1000,0,0.3,10,0,0.01,3,,,No euro rate",
     ]);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });
-    expect(audit.metadata).toMatchObject({ format: "csv", view: "days", rows: 4 });
+    expect(audit.metadata).toMatchObject({ format: "csv", view: "days", rows: 3 });
   });
 
   it("xlsx: days are real dates, money #,##0.00, CTR a percent; the campaign-day export gets the same formats", async () => {

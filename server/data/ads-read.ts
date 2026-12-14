@@ -1,15 +1,14 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
-  type AdsCounts, type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
+  type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
 import type { XlsxColumn } from "@/server/api/xlsx";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
-import { rateTable } from "./fx";
 import { adminRates } from "./currency-rates";
 import { campaignKey, campaignNames } from "./ad-campaigns";
 
@@ -178,9 +177,9 @@ const eurFirst = (list: AdsFigures[]) => [...list].sort((a, b) => Number(b.curre
  * (`byPlatform`: Meta first, each platform with rows in either period), over the `live` accounts (see the header).
  * `crmRead` (the ads/summary route passes the person's crm.read) adds shop revenue ÷ ad spend over the same accounts
  * and days (`ratioLive`: over these instead, when `live` is one platform of several); it defaults to false, so the
- * weekly digest never carries it. `euros` adds each other currency's totals in euros.
+ * weekly digest never carries it. `report` (the /ads route) adds both periods in euros and the counts (AdsReport).
  */
-export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; euros?: boolean; report?: boolean }): Promise<AdsSummaryDto> {
+export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; report?: boolean }): Promise<AdsSummaryDto> {
   const prev = previousRange(range);
   const [figures, ratio, windows] = await Promise.all([
     opts.report ? reportFigures(scope, range, prev, opts.live) : Promise.all([totals(scope, range, opts.live), totals(scope, prev, opts.live)]).then(([now, before]) => ({ now, before, report: null })),
@@ -189,7 +188,6 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
   ]);
   const { now, before, report } = figures;
   const { covers, all } = previousCoverage(windows, prev);
-  const euros = opts.euros && now.all.some((t) => t.currency !== "EUR") ? await inEuros(scope, range, opts.live) : null;
   const byPlatform = shownAdPlatforms().filter((p) => now.per.has(p) || before.per.has(p)).map((platform) => ({
     platform,
     totals: now.per.get(platform) ?? [],
@@ -197,7 +195,7 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
     previousCovered: covers(platform),
   }));
   return {
-    totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}), ...(euros ? { euros } : {}),
+    totals: now.all, previous: before.all, previousRange: prev, byPlatform, ...(ratio ? { shopRevenueOverSpend: ratio } : {}),
     previousCovered: all, ...(report ? { report } : {}),
   };
 }
@@ -224,24 +222,6 @@ async function reportFigures(scope: Scope, range: DateRange, prev: DateRange, li
       noRate: { now: n.noRate, previous: p.noRate },
     },
   };
-}
-
-/** The totals of every currency but the euro, each day at its ECB rate; a currency missing a rate is left out, never guessed. */
-async function inEuros(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<AdsEuros[]> {
-  const rows = (await adsDays(scope, range, live)).filter((r) => r.currency !== "EUR");
-  const table = await rateTable(rows.map((r) => r.currency), range.from, range.to);
-  return [...new Set(rows.map((r) => r.currency))].flatMap((currency) => {
-    let [spend, value, purchases] = [D(0), D(0), D(0)];
-    let staleRateFrom: string | null = null;
-    for (const r of rows.filter((x) => x.currency === currency)) {
-      const s = table.convert(r.spend, currency, "EUR", r.day);
-      const v = table.convert(r.purchaseValue, currency, "EUR", r.day);
-      if (!s || !v) return [];
-      [spend, value, purchases] = [spend.plus(s.amount), value.plus(v.amount), purchases.plus(r.purchases)];
-      if (s.stale && s.rateDay && (staleRateFrom === null || s.rateDay < staleRateFrom)) staleRateFrom = s.rateDay;
-    }
-    return [{ currency, spend: spend.toFixed(2), purchaseValue: value.toFixed(2), costPerPurchase: purchases.gt(0) ? spend.div(purchases).toFixed(2) : null, staleRateFrom }];
-  });
 }
 
 /**
@@ -531,26 +511,46 @@ async function accountCurrencies(scope: Scope, campaigns: { platform: AdBudgetPl
   return out;
 }
 
+/**
+ * The figure columns of both exports in the Days table's screen order (owner: the export order answer), with the Q2
+ * words (AD_WORDS): orders, cost, impressions, order value, average CPC, clicks, ROAS, CTR, CPM, cost per order.
+ */
+const FIGURE_COLUMNS: XlsxColumn[] = [
+  { key: "purchases", label: AD_WORDS.purchases, width: 10, format: "decimal" },
+  { key: "spend", label: AD_WORDS.spend, width: 12, format: "money" },
+  { key: "impressions", label: AD_WORDS.impressions, width: 13, format: "int" },
+  { key: "purchaseValue", label: AD_WORDS.purchaseValue, width: 14, format: "money" },
+  { key: "cpc", label: AD_WORDS.cpc, width: 12, format: "money" },
+  { key: "clicks", label: AD_WORDS.clicks, width: 10, format: "int" },
+  { key: "roas", label: AD_WORDS.roas, width: 8, format: "ratio" },
+  { key: "ctr", label: AD_WORDS.ctr, width: 8, format: "percent" },
+  { key: "cpm", label: AD_WORDS.cpm, width: 10, format: "money" },
+  { key: "costPerPurchase", label: AD_WORDS.costPerPurchase, width: 15, format: "money" },
+];
+/** "Rate from": the effective day of the admin rate used (CurrencyRate); empty for euro rows and rows left unconverted. */
+const RATE_COLUMN: XlsxColumn = { key: "rateFrom", label: "Rate from", width: 12, format: "date" };
+
 export const EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },
   { key: "account", label: "Account", width: 22 },
   { key: "campaign", label: "Campaign", width: 40 },
   { key: "currency", label: "Currency", width: 10 },
-  { key: "spend", label: "Spend", width: 12, format: "money" },
-  { key: "impressions", label: "Impressions", width: 13, format: "int" },
-  { key: "clicks", label: "Clicks", width: 10, format: "int" },
-  { key: "purchases", label: "Purchases", width: 11, format: "decimal" },
-  { key: "purchaseValue", label: "Purchase value", width: 15, format: "money" },
-  { key: "roas", label: "ROAS", width: 8, format: "ratio" },
-  { key: "costPerPurchase", label: "Cost per purchase", width: 18, format: "money" },
-  // Last, so Meta's columns keep their places for anyone reading the file by position.
+  ...FIGURE_COLUMNS,
+  RATE_COLUMN,
   { key: "platform", label: "Platform", width: 12 },
 ];
 
+/** A day's (or a row's) figures as export cells: numbers as numbers, empty where a ratio has no divisor. */
+const figureCells = (f: AdsFigures) => ({
+  purchases: f.purchases, spend: Number(f.spend), impressions: f.impressions, purchaseValue: Number(f.purchaseValue), cpc: num(f.cpc), clicks: f.clicks,
+  roas: f.roas, ctr: f.ctr, cpm: num(f.cpm), costPerPurchase: num(f.costPerPurchase),
+});
+
 /**
  * The export: one row per campaign day of the `live` accounts (see the header), numbers as numbers (ROAS to 2 places;
- * empty where it has no divisor); the day as "YYYY-MM-DD" (toXlsx writes it as a date). Money in the row's currency,
- * named in its own column (owner N2).
+ * empty where it has no divisor); the day as "YYYY-MM-DD" (toXlsx writes it as a date). Amounts in euros at the
+ * row's day's admin rate, its effective day in "Rate from"; a row with no rate stays in its own currency (owner N2:
+ * the currency in its own column) with "Rate from" empty.
  * ponytail: built in memory; ~100 campaigns × 366 days is ~37k rows per platform, ~74k with Meta and Google both.
  * Stream it if accounts get far bigger.
  */
@@ -562,21 +562,22 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { campaignId: "asc" }],
     select: { platform: true, day: true, accountId: true, campaignId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
   });
-  const names = await campaignNames(scope, rows);
+  const [names, list] = await Promise.all([campaignNames(scope, rows), eurList(rows.map((r) => r.currency), range)]);
+  const rate = new Map(list.map((e) => [`${e.currency}|${e.day}`, e]));
   return rows.map((r) => {
-    const t = totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue);
+    const day = dayOf(r.day);
+    const e = rate.get(`${r.currency}|${day}`);
+    const per = e ? D(e.perEur) : null;
+    const f = figuresOf(per ? REPORT_CURRENCY : r.currency, {
+      spend: per ? r.spend.div(per) : r.spend, value: per ? r.purchaseValue.div(per) : r.purchaseValue, purchases: r.purchases, impressions: r.impressions, clicks: r.clicks,
+    });
     return {
-      day: r.day.toISOString().slice(0, 10),
+      day,
       account: adAccountShown(r.platform, r.accountId),
       campaign: cleanTitle(names.get(campaignKey(r)) ?? r.campaignName),
-      currency: r.currency,
-      spend: r.spend.toNumber(),
-      impressions: r.impressions,
-      clicks: r.clicks,
-      purchases: purchaseCount(r.purchases),
-      purchaseValue: r.purchaseValue.toNumber(),
-      roas: t.roas,
-      costPerPurchase: t.costPerPurchase === null ? null : Number(t.costPerPurchase),
+      currency: f.currency,
+      ...figureCells(f),
+      rateFrom: e?.rateDay ?? null,
       platform: AD_PLATFORMS[r.platform].label,
     };
   });
@@ -641,7 +642,7 @@ const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).g
  * One currency's grid: every day of the range, "full" where every platform in `synced` has read it (no rows: 0),
  * "partial" where only some have (`missing` names the others), "unsynced" where none has (no figures, never 0).
  */
-function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string) {
+function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string, noRate: Set<string> = new Set()) {
   // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
   // says so. Partial is kept for a platform lagging behind or a day before its history starts. None synced: unsynced.
   const platforms = AD_BUDGET_PLATFORMS.filter((p) => synced[p]);
@@ -654,7 +655,9 @@ function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"],
     });
     if (missing.length === platforms.length) return { cell: { day, state: "unsynced", missing, figures: null }, sums: null };
     const sums = byDay.get(day) ?? noSums();
-    return { cell: { day, state: missing.length ? "partial" : "full", missing, figures: figuresOf(currency, sums) }, sums };
+    // The euro grid's day with rows left in their own currency (no rate): partial, saying why.
+    const unrated = currency === REPORT_CURRENCY && noRate.has(day);
+    return { cell: { day, state: missing.length || unrated ? "partial" : "full", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) }, sums };
   });
 }
 
@@ -667,7 +670,8 @@ function weeksOf(days: ReturnType<typeof grid>, currency: string): AdsGridWeek[]
     const counted = list.flatMap((d) => (d.sums ? [d.sums] : []));
     if (!counted.length) return { day, days: list.length, state: "unsynced", missing, figures: null };
     const sums = counted.reduce((t, s) => addSums(t, { spend: s.spend, purchaseValue: s.value, purchases: s.purchases, impressions: s.impressions, clicks: s.clicks }), noSums());
-    return { day, days: list.length, state: list.every((d) => d.cell.state === "full") ? "full" : "partial", missing, figures: figuresOf(currency, sums) };
+    const unrated = list.some((d) => d.cell.reason === "no_rate");
+    return { day, days: list.length, state: list.every((d) => d.cell.state === "full") ? "full" : "partial", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) };
   });
 }
 
@@ -678,7 +682,12 @@ function weeksOf(days: ReturnType<typeof grid>, currency: string): AdsGridWeek[]
  * ponytail: a third scan per ads tab load of the rows summary and campaigns read, a fourth with the euros beside another currency (about 37k a year per platform at 100
  * campaigns); a per-day rollup table would replace all three if accounts get far bigger.
  */
-export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<AdsDaysDto> {
+export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef, opts: { report?: boolean } = {}): Promise<AdsDaysDto> {
+  return (await daysView(scope, range, live, campaign, opts)).view;
+}
+
+/** adsDaysView with what the Days export also needs: the days and rate days of the conversion (report only). */
+async function daysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign: AdsCampaignRef | undefined, opts: { report?: boolean }) {
   // A campaign: its platform's window only, and its rows only while its account is live.
   let rowsLive = live;
   if (campaign) {
@@ -686,11 +695,17 @@ export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<
     live = l?.externalIds.length ? { [campaign.platform]: l } : {};
     rowsLive = l?.externalIds.includes(campaign.accountId) ? live : {};
   }
-  const [rows, synced] = await Promise.all([adsDays(scope, range, rowsLive, campaign), syncedWindows(scope, live, campaign?.platform)]);
-  const currencies = foldAdsDays(rows).sort((a, b) => Number(b.spend) - Number(a.spend) || a.currency.localeCompare(b.currency));
-  return {
+  const [read, synced] = await Promise.all([
+    opts.report ? adsDaysInEur(scope, range, rowsLive, campaign) : adsDays(scope, range, rowsLive, campaign).then((rows): EurRows => ({ rows, noRate: [], rateDays: new Map() })),
+    syncedWindows(scope, live, campaign?.platform),
+  ]);
+  const { rows } = read;
+  const noRate = new Set(read.noRate);
+  // Report: EUR first, then the currencies left unconverted; otherwise most spend first.
+  const currencies = foldAdsDays(rows).sort((a, b) => (opts.report ? Number(b.currency === REPORT_CURRENCY) - Number(a.currency === REPORT_CURRENCY) : 0) || Number(b.spend) - Number(a.spend) || a.currency.localeCompare(b.currency));
+  const view: AdsDaysDto = {
     currencies: currencies.map((totals) => {
-      const days = grid(range, rows, synced, totals.currency);
+      const days = grid(range, rows, synced, totals.currency, noRate);
       return {
         currency: totals.currency,
         totals,
@@ -700,41 +715,41 @@ export async function adsDaysView(scope: Scope, range: DateRange, live: Partial<
     }),
     synced,
   };
+  return { view, read };
 }
 
-/** In the Days table's order (UX review S7): spend and ROAS first, then CTR, CPC, CPM, the purchases, the counts. */
+/** The Days export (owner: the SCREEN order, the Q2 words), then the rate's effective day and a note. */
 export const DAYS_EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },
   { key: "currency", label: "Currency", width: 10 },
-  { key: "spend", label: "Spend", width: 12, format: "money" },
-  { key: "roas", label: "ROAS", width: 8, format: "ratio" },
-  { key: "ctr", label: "CTR", width: 8, format: "percent" },
-  { key: "cpc", label: "CPC", width: 10, format: "money" },
-  { key: "cpm", label: "CPM", width: 10, format: "money" },
-  { key: "purchases", label: "Purchases", width: 11, format: "decimal" },
-  { key: "purchaseValue", label: "Purchase value", width: 15, format: "money" },
-  { key: "costPerPurchase", label: "Cost per purchase", width: 18, format: "money" },
-  { key: "impressions", label: "Impressions", width: 13, format: "int" },
-  { key: "clicks", label: "Clicks", width: 10, format: "int" },
+  ...FIGURE_COLUMNS,
+  RATE_COLUMN,
   { key: "note", label: "Note", width: 36 },
 ];
 
 const num = (v: string | null) => (v === null ? null : Number(v));
 
-/** The Days export (B4): the grid's days, one row per day and currency, partial days noted, unsynced days left out. */
+/**
+ * The Days export (B4): the euro grid's days, one row per day, partial days noted (the reason, never an empty platform
+ * list), unsynced days left out; then per day the rows that had no rate, in their own currency, noted "No euro rate".
+ * "Rate from": the oldest effective day of the rates used that day.
+ */
 export async function adsDaysExportRows(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Record<string, string | number | null>[]> {
-  const view = await adsDaysView(scope, range, live);
-  const rows = view.currencies.flatMap((c) =>
-    c.days.flatMap((d) => {
-      if (!d.figures) return [];
-      const f = d.figures;
-      return [{
-        day: d.day, currency: c.currency, spend: Number(f.spend), impressions: f.impressions, clicks: f.clicks, ctr: f.ctr, cpc: num(f.cpc), cpm: num(f.cpm),
-        purchases: f.purchases, purchaseValue: Number(f.purchaseValue), roas: f.roas, costPerPurchase: num(f.costPerPurchase),
-        note: d.state === "partial" ? `Partial: ${d.missing.map((p) => AD_PLATFORMS[p].label).join(" and ")} not synced` : "",
-      }];
-    }),
-  );
+  const { view, read } = await daysView(scope, range, live, undefined, { report: true });
+  const daysWithRows = new Set(read.rows.map((r) => `${r.currency}|${r.day}`));
+  const note = (d: AdsGridDay, euro: boolean) => !euro ? "No euro rate"
+    : [
+        ...(d.missing.length ? [`${d.missing.map((p) => AD_PLATFORMS[p].label).join(" and ")} not synced`] : []),
+        ...(d.reason === "no_rate" ? ["some amounts have no euro rate (in their own currency)"] : []),
+      ].map((t, i) => (i ? t : `Partial: ${t}`)).join("; ");
+  const rows = view.currencies.flatMap((c) => {
+    const euro = c.currency === REPORT_CURRENCY;
+    return c.days.flatMap((d) => {
+      // A currency left unconverted: only its days that had rows.
+      if (!d.figures || (!euro && !daysWithRows.has(`${c.currency}|${d.day}`))) return [];
+      return [{ day: d.day, currency: c.currency, ...figureCells(d.figures), rateFrom: euro ? (read.rateDays.get(d.day) ?? null) : null, note: note(d, euro) }];
+    });
+  });
   const order = new Map(view.currencies.map((c, i) => [c.currency, i]));
   return rows.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : order.get(a.currency)! - order.get(b.currency)!));
 }

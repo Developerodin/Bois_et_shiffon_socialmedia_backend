@@ -347,8 +347,6 @@ export type AdsSummaryDto = {
   /** The same totals split per platform (Meta first), for each platform with rows in either period. */
   byPlatform: AdsPlatformTotals[];
   shopRevenueOverSpend?: ShopRevenueOverSpend;
-  /** The range's totals of each currency but the euro, in euros at each day's ECB rate; a currency without rates is absent. */
-  euros?: AdsEuros[];
   /** Only with `report: true` (the /ads summary): both periods in REPORT_CURRENCY with every figure, and the counts. */
   report?: AdsReport;
   /**
@@ -384,8 +382,6 @@ export type CurrencyRateDto = { currency: string; inUse: boolean; history: Curre
 export type AdminCurrencyRates = { currencies: CurrencyRateDto[] };
 /** POST /api/v1/admin/rates: 1 EUR = `perEur` (a decimal string) `currency` from `effectiveFrom` ("YYYY-MM-DD") on. */
 export type SetCurrencyRateBody = { currency: string; perEur: string; effectiveFrom: string };
-/** `currency`: the one converted from. `staleRateFrom`: the oldest rate used when one was old. */
-export type AdsEuros = { currency: string; spend: string; purchaseValue: string; costPerPurchase: string | null; staleRateFrom: string | null };
 /** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
 export type AdsPlatformTotals = { platform: AdBudgetPlatform; totals: AdsTotals[]; previous: AdsTotals[]; previousCovered: boolean };
 
