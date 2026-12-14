@@ -4,14 +4,14 @@ import { prisma } from "@/server/db/prisma";
 import { accessToken } from "@/server/services/connections";
 import { refreshCampaigns } from "./ad-campaigns";
 import { adSettingsOf, adSyncRunner } from "./ad-sync";
-import { CHUNK_DAYS, fetchAdWindow, fetchMetaCampaigns } from "./meta-ads";
+import { CHUNK_DAYS, fetchAdWindow, fetchMetaCampaigns, META_ATTRIBUTION_DAYS } from "./meta-ads";
 import { registerSync, type SyncOutcome } from "./sources";
 
 /**
  * META_ADS sync: reads an ad account's campaign days with fetchAdWindow; server/data/ad-sync.ts writes them into
  * AdDay (see there for windows, writes and stops). Meta keeps attributing purchases to a day for 7 days after it.
  */
-export const ATTRIBUTION_DAYS = 7;
+export const ATTRIBUTION_DAYS = META_ATTRIBUTION_DAYS;
 
 /**
  * After a complete daily or manual run: re-reads the account's campaigns (server/data/ad-campaigns.ts; at most every

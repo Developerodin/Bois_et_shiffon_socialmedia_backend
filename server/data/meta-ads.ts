@@ -53,6 +53,8 @@ export const PURCHASE_ATTRIBUTION = {
 } as const;
 
 export const CHUNK_DAYS = 7;
+/** Meta keeps attributing purchases to a day for this many days after it (the daily run re-reads them). */
+export const META_ATTRIBUTION_DAYS = 7;
 export const PAGE_LIMIT = 500;
 /** Stop when any usage header reports a percentage at or above this. */
 export const USAGE_STOP_PCT = 75;
