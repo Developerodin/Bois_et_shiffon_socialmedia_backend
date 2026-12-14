@@ -1,0 +1,243 @@
+import { strFromU8, unzipSync } from "fflate";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const auth = vi.hoisted(() => ({ perms: new Set<string>(["ads.read"]), brandId: "fa-a", workspaceId: "", userId: "u1" }));
+vi.mock("@/server/api/brand-route", async () => {
+  const { AccessDeniedError } = await import("@/server/auth/errors");
+  return {
+    authorizeBrandRoute: vi.fn(async (_r: Request, _p: unknown, key: string) => {
+      if (!auth.perms.has(key)) throw new AccessDeniedError(`Missing permission ${key}`);
+      return { userId: auth.userId, workspaceId: auth.workspaceId, brandId: auth.brandId, perms: auth.perms, clientReviewer: false };
+    }),
+  };
+});
+
+import { prisma } from "@/server/db/prisma";
+import { adsDays, adsDaysView, foldAdsDays } from "@/server/data/ads-read";
+import { adsAdSets } from "@/server/data/ads-adsets";
+import { liveAds } from "@/server/data/sources";
+import { GET as campaigns } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/campaigns/route";
+import { GET as exportAds } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/export/route";
+import type { AdsAdSetDto, AdsCampaignDto } from "@/shared";
+
+/** Task 11: the funnel in the day reads (null rule), ad sets inside campaigns, and the ad set export. */
+let ws: string;
+let ws2: string;
+const scope = () => ({ workspaceId: ws, brandId: "fa-a" });
+const params = Promise.resolve({ workspaceId: "w", brandId: "b" });
+const req = (path: string) => new Request(`http://x/api/${path}`);
+const GOOGLE_ID = "1234567890";
+const INJECT = ['=HYPERLINK("http://x","y")', "+1+1", "@SUM(A1)", "\t=1", "＝1"];
+
+async function source(brandId: string, kind: "META_ADS" | "GOOGLE_ADS", externalId: string, opts: { workspaceId?: string; status?: "ACTIVE" | "OFF"; syncedThrough?: string } = {}) {
+  return prisma.dataSource.create({
+    data: {
+      workspaceId: opts.workspaceId ?? ws, brandId, kind, externalId, status: opts.status ?? "ACTIVE",
+      settings: { currency: "EUR", backfill: { start: "2026-06-01", end: "2026-11-30", days: 30 } },
+      syncedThrough: new Date(`${opts.syncedThrough ?? "2026-11-30"}T00:00:00Z`),
+    },
+  });
+}
+type DayOpts = { brandId?: string; workspaceId?: string; account?: string; campaign?: string; adds?: number | null; pay?: number | null; name?: string };
+async function day(platform: "META" | "GOOGLE", d: string, spend: string, o: DayOpts = {}) {
+  await prisma.adDay.create({
+    data: {
+      workspaceId: o.workspaceId ?? ws, brandId: o.brandId ?? "fa-a", platform, accountId: o.account ?? (platform === "META" ? "act_1" : GOOGLE_ID),
+      campaignId: o.campaign ?? "111", campaignName: o.name ?? `Campaign ${o.campaign ?? "111"}`, day: new Date(`${d}T00:00:00Z`), currency: "EUR",
+      spend, impressions: 1000, clicks: 10, purchases: "1", purchaseValue: "20", addsToCart: o.adds ?? null, paymentInfo: o.pay ?? null,
+    },
+  });
+}
+type SetOpts = { brandId?: string; workspaceId?: string; account?: string; campaign?: string; name?: string; spend?: string };
+async function adSet(d: string, adSetId: string, o: SetOpts = {}) {
+  await prisma.adSetDay.create({
+    data: {
+      workspaceId: o.workspaceId ?? ws, brandId: o.brandId ?? "fa-a", accountId: o.account ?? "act_1", campaignId: o.campaign ?? "111", adSetId,
+      adSetName: o.name ?? `Ad set ${adSetId}`, day: new Date(`${d}T00:00:00Z`), currency: "EUR", spend: o.spend ?? "4.00", impressions: 400, clicks: 8, purchases: "1", purchaseValue: "12.00",
+    },
+  });
+}
+const sheetOf = async (res: Response) => strFromU8(unzipSync(new Uint8Array(await res.arrayBuffer()))["xl/worksheets/sheet1.xml"]!);
+const csvLines = async (res: Response) => (await res.text()).replace(/^﻿/, "").trim().split("\r\n");
+
+beforeAll(async () => {
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-funnel-adsets" } })).id;
+  ws2 = (await prisma.workspace.create({ data: { name: "W2", slug: "w-funnel-adsets-2" } })).id;
+  auth.workspaceId = ws;
+  for (const id of ["fa-a", "fa-b"]) await prisma.brand.create({ data: { id, workspaceId: ws, slug: id, displayName: id } });
+  await prisma.brand.create({ data: { id: "fa-c", workspaceId: ws2, slug: "fa-c", displayName: "fa-c" } });
+});
+beforeEach(async () => {
+  await prisma.adDay.deleteMany({});
+  await prisma.adSetDay.deleteMany({});
+  await prisma.dataSource.deleteMany({});
+  await prisma.auditEvent.deleteMany({});
+  await prisma.rateLimitBucket.deleteMany({});
+});
+
+describe("the funnel in the day reads", () => {
+  it("two campaigns on one day, one null and one 5: null with funnelMissing 1, carried to the totals and weeks", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { campaign: "111", adds: 5, pay: 2 });
+    await day("META", "2026-11-02", "3.00", { campaign: "112" });
+    await day("META", "2026-11-03", "10.00", { campaign: "111", adds: 4, pay: 1 });
+    await day("META", "2026-11-03", "1.00", { campaign: "112", adds: 1, pay: 0 });
+    const live = await liveAds(scope());
+    const view = await adsDaysView(scope(), { from: "2026-11-01", to: "2026-11-03" }, live, undefined, { report: true });
+    const [eur] = view.currencies;
+    expect(eur.days.map((d) => [d.day, d.figures?.addsToCart, d.figures?.paymentInfo, d.figures?.funnelMissing])).toEqual([
+      ["2026-11-01", 0, 0, 0], // a synced day without spend
+      ["2026-11-02", null, null, 1],
+      ["2026-11-03", 5, 1, 0],
+    ]);
+    expect(eur.totals).toMatchObject({ addsToCart: null, paymentInfo: null, funnelMissing: 1 });
+
+    const long = await adsDaysView(scope(), { from: "2026-08-01", to: "2026-11-03" }, live, undefined, { report: true });
+    const week = long.currencies[0].weeks!.find((w) => w.day === "2026-11-02")!;
+    expect(week.figures).toMatchObject({ addsToCart: null, funnelMissing: 1 });
+  });
+
+  it("Google rows don't count toward the funnel: a mixed day sums Meta only", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
+    await day("META", "2026-11-02", "10.00", { adds: 5, pay: 2 });
+    await day("GOOGLE", "2026-11-02", "7.00", { campaign: "g1" });
+    const [eur] = (await adsDaysView(scope(), { from: "2026-11-02", to: "2026-11-02" }, await liveAds(scope()), undefined, { report: true })).currencies;
+    expect(eur.totals).toMatchObject({ spend: "17.00", addsToCart: 5, paymentInfo: 2, funnelMissing: 0 });
+  });
+
+  it("the chat path and every read without the option carry no funnel keys", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { adds: 5, pay: 2 });
+    const rows = await adsDays(scope(), { from: "2026-11-02", to: "2026-11-02" }, await liveAds(scope()));
+    expect(rows[0]).not.toHaveProperty("funnel");
+    const [figures] = foldAdsDays(rows);
+    for (const key of ["addsToCart", "paymentInfo", "funnelMissing"]) expect(figures).not.toHaveProperty(key);
+    const view = await adsDaysView(scope(), { from: "2026-11-02", to: "2026-11-02" }, await liveAds(scope()));
+    expect(view.currencies[0].totals).not.toHaveProperty("addsToCart");
+  });
+});
+
+describe("ad sets inside campaigns (adsets=1)", () => {
+  it("nests each Meta campaign's ad sets by account and campaign, highest spend first, latest name, clipped to syncedThrough", async () => {
+    await source("fa-a", "META_ADS", "act_1", { syncedThrough: "2026-11-03" });
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
+    await day("META", "2026-11-02", "10.00");
+    await day("META", "2026-11-02", "2.00", { campaign: "112" });
+    await day("GOOGLE", "2026-11-02", "5.00", { campaign: "g1" });
+    await adSet("2026-11-02", "222", { name: "Old name" });
+    await adSet("2026-11-03", "222", { name: "Women 25-44 FR" });
+    await adSet("2026-11-02", "223", { spend: "9.00" });
+    await adSet("2026-11-04", "224"); // past syncedThrough
+    await adSet("2026-11-02", "225", { campaign: "112" });
+    const list = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-05&adsets=1"), { params })).json()).campaigns as AdsCampaignDto[];
+    const meta = list.find((c) => c.campaignId === "111")!;
+    expect(meta.adSets!.map((a) => [a.adSetId, a.adSetName, a.spend])).toEqual([["223", "Ad set 223", "9.00"], ["222", "Women 25-44 FR", "8.00"]]);
+    expect(meta.adSets![1]).toMatchObject({ platform: "META", accountId: "act_1", campaignId: "111", currency: "EUR", impressions: 800, clicks: 16, purchases: 2, purchaseValue: "24.00", ctr: 0.02, cpc: "0.50" });
+    expect(meta.adSets![1]).not.toHaveProperty("status");
+    expect(list.find((c) => c.campaignId === "112")!.adSets!.map((a) => a.adSetId)).toEqual(["225"]);
+    expect(list.find((c) => c.platform === "GOOGLE")).not.toHaveProperty("adSets");
+    // Without the flag, no ad sets.
+    const plain = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-05"), { params })).json()).campaigns as AdsCampaignDto[];
+    expect(plain.every((c) => !("adSets" in c))).toBe(true);
+  });
+
+  it("ignores adsets=1 for Google, without reading AdSetDay", async () => {
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
+    await day("GOOGLE", "2026-11-02", "5.00", { campaign: "g1" });
+    const spy = vi.spyOn(prisma, "$queryRaw");
+    const list = (await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-05&adsets=1&platform=GOOGLE"), { params })).json()).campaigns as AdsCampaignDto[];
+    expect(list.every((c) => !("adSets" in c))).toBe(true);
+    expect(spy.mock.calls.some((c) => String((c[0] as { strings?: string[] }).strings ?? c[0]).includes("AdSetDay"))).toBe(false);
+    spy.mockRestore();
+  });
+
+  it("reads only this brand's live accounts: brand B in the same workspace and brand C in another, on the same act_, never show", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await source("fa-a", "META_ADS", "act_off", { status: "OFF" });
+    await source("fa-b", "META_ADS", "act_1");
+    await source("fa-c", "META_ADS", "act_1", { workspaceId: ws2 });
+    await day("META", "2026-11-02", "10.00");
+    await adSet("2026-11-02", "222");
+    await adSet("2026-11-02", "300", { brandId: "fa-b", name: "Brand B secret" });
+    await adSet("2026-11-02", "301", { brandId: "fa-c", workspaceId: ws2, name: "Brand C secret" });
+    await adSet("2026-11-02", "302", { account: "act_off", name: "Off account" });
+    const sets = await adsAdSets(scope(), { from: "2026-11-01", to: "2026-11-30" }, await liveAds(scope()));
+    expect([...sets.values()].flat().map((a: AdsAdSetDto) => a.adSetId)).toEqual(["222"]);
+    const body = await (await campaigns(req("ads/campaigns?from=2026-11-01&to=2026-11-30&adsets=1"), { params })).text();
+    const exported = await (await exportAds(req("ads/export?format=csv&view=adsets&from=2026-11-01&to=2026-11-30"), { params })).text();
+    for (const text of [body, exported]) expect(text).not.toMatch(/secret|Off account|"300"|,300,|301|302/);
+  });
+});
+
+describe("the ad set export (view=adsets)", () => {
+  it("one row per ad set day with the report's words; audited with its view", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { name: "Spring sale" });
+    await adSet("2026-11-02", "222", { name: "Women FR" });
+    await adSet("2026-11-03", "222", { name: "Women FR" });
+    const res = await exportAds(req("ads/export?format=csv&view=adsets&from=2026-11-01&to=2026-11-03"), { params });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-adsets-2026-11-01-2026-11-03.csv"');
+    const lines = await csvLines(res);
+    expect(lines[0]).toBe("Day,Account,Campaign,Ad set,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order");
+    expect(lines.slice(1)).toEqual([
+      "2026-11-02,act_1,Spring sale,Women FR,EUR,1,4,400,12,0.5,8,3,0.02,10,4",
+      "2026-11-03,act_1,Spring sale,Women FR,EUR,1,4,400,12,0.5,8,3,0.02,10,4",
+    ]);
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });
+    expect(audit.metadata).toMatchObject({ format: "csv", view: "adsets", rows: 2 });
+  });
+
+  it("a Google-only export has no ad set rows", async () => {
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
+    await adSet("2026-11-02", "222");
+    const lines = await csvLines(await exportAds(req("ads/export?format=csv&view=adsets&platform=GOOGLE&from=2026-11-01&to=2026-11-03"), { params }));
+    expect(lines).toHaveLength(1);
+  });
+
+  it("formula injection: ad set and campaign names are text in both formats", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    for (const [i, bad] of INJECT.entries()) {
+      await day("META", "2026-11-02", "1.00", { campaign: `11${i}`, name: bad });
+      await adSet("2026-11-02", `22${i}`, { campaign: `11${i}`, name: bad });
+    }
+    const csv = await (await exportAds(req("ads/export?format=csv&view=adsets&from=2026-11-01&to=2026-11-03"), { params })).text();
+    // No cell (quoted or not) starts a formula.
+    expect(csv.replace(/^\uFEFF/, "")).not.toMatch(/(^|,)"?[\s]*[=+@＝＋＠]/m);
+    expect(csv).toContain(`"'=HYPERLINK(""http://x"",""y"")"`);
+    expect(csv).toContain(",'+1+1,");
+    expect(csv).toContain(",'@SUM(A1),");
+    expect(csv).toContain(",'＝1,");
+    const sheet = await sheetOf(await exportAds(req("ads/export?format=xlsx&view=adsets&from=2026-11-01&to=2026-11-03"), { params }));
+    expect(sheet).not.toContain("<f>");
+    expect(sheet).toMatch(/t="inlineStr"><is><t xml:space="preserve">=HYPERLINK\(&quot;http:\/\/x&quot;,&quot;y&quot;\)<\/t>/);
+    expect(sheet).toMatch(/t="inlineStr"><is><t xml:space="preserve">\+1\+1<\/t>/);
+  });
+
+  it("view is exactly campaigns, days or adsets", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    for (const view of ["weeks", "ADSETS", "adsets ", "adsets,days"]) {
+      expect((await exportAds(req(`ads/export?format=csv&view=${encodeURIComponent(view)}&from=2026-11-01&to=2026-11-02`), { params })).status, view).toBe(400);
+    }
+    for (const view of ["campaigns", "days", "adsets"]) {
+      expect((await exportAds(req(`ads/export?format=csv&view=${view}&from=2026-11-01&to=2026-11-02`), { params })).status, view).toBe(200);
+    }
+  });
+});
+
+describe("the funnel in the exports", () => {
+  it("the Days export and the campaign-day export gain Add to carts and Payment info (empty where not read)", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { campaign: "111", adds: 5, pay: 2 });
+    await day("META", "2026-11-03", "10.00", { campaign: "111" });
+    const days = await csvLines(await exportAds(req("ads/export?format=csv&view=days&from=2026-11-02&to=2026-11-03"), { params }));
+    expect(days[0]).toBe("Day,Currency,Spend,ROAS,CTR,CPC,CPM,Purchases,Purchase value,Cost per purchase,Impressions,Clicks,Add to carts,Payment info,Note");
+    expect(days[1]).toMatch(/^2026-11-02,.*,5,2,$/);
+    expect(days[2]).toMatch(/^2026-11-03,.*,,,$/);
+    const rows = await csvLines(await exportAds(req("ads/export?format=csv&from=2026-11-02&to=2026-11-03"), { params }));
+    expect(rows[0]).toBe("Day,Account,Campaign,Currency,Spend,Impressions,Clicks,Purchases,Purchase value,ROAS,Cost per purchase,Add to carts,Payment info,Platform");
+    expect(rows[1]).toMatch(/,5,2,Meta Ads$/);
+    expect(rows[2]).toMatch(/,,,Meta Ads$/);
+  });
+});

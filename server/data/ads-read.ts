@@ -61,19 +61,42 @@ export function efficiencyOf(spend: Prisma.Decimal, impressions: number, clicks:
   };
 }
 
-type DaySums = { spend: Prisma.Decimal; value: Prisma.Decimal; purchases: Prisma.Decimal; impressions: number; clicks: number };
-const noSums = (): DaySums => ({ spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0 });
-const addSums = (t: DaySums, r: Pick<AdsDayRow, "spend" | "purchaseValue" | "purchases" | "impressions" | "clicks">): DaySums => ({
-  spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases.plus(r.purchases), impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks,
-});
+/**
+ * The Meta funnel of a sum (adsDays with `funnel`): Meta campaign days only (Google has none, owner Q9). `missing*`:
+ * campaign days whose column is null (not read yet, COUNT(*) − COUNT(col)); any makes that figure null (C-H4).
+ * Counts, so a conversion to euros leaves them as they are.
+ */
+export type FunnelSums = { adds: number; pay: number; missingAdds: number; missingPay: number };
+const noFunnel = (): FunnelSums => ({ adds: 0, pay: 0, missingAdds: 0, missingPay: 0 });
+const addFunnel = (a: FunnelSums | undefined, b: FunnelSums | undefined): FunnelSums | undefined =>
+  !a && !b ? undefined : { adds: (a?.adds ?? 0) + (b?.adds ?? 0), pay: (a?.pay ?? 0) + (b?.pay ?? 0), missingAdds: (a?.missingAdds ?? 0) + (b?.missingAdds ?? 0), missingPay: (a?.missingPay ?? 0) + (b?.missingPay ?? 0) };
+
+type DaySums = { spend: Prisma.Decimal; value: Prisma.Decimal; purchases: Prisma.Decimal; impressions: number; clicks: number; funnel?: FunnelSums };
+/** `funnel`: a funnel read, so an empty sum carries a zero funnel. */
+const noSums = (funnel = false): DaySums => ({ spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0, ...(funnel ? { funnel: noFunnel() } : {}) });
+const addSums = (t: DaySums, r: Pick<AdsDayRow, "spend" | "purchaseValue" | "purchases" | "impressions" | "clicks" | "funnel">): DaySums => {
+  const funnel = addFunnel(t.funnel, r.funnel);
+  return {
+    spend: t.spend.plus(r.spend), value: t.value.plus(r.purchaseValue), purchases: t.purchases.plus(r.purchases), impressions: t.impressions + r.impressions, clicks: t.clicks + r.clicks,
+    ...(funnel ? { funnel } : {}),
+  };
+};
 const figuresOf = (currency: string, t: DaySums): AdsFigures => ({
   ...totalsOf(currency, t.spend, t.purchases, t.value),
   impressions: t.impressions,
   clicks: t.clicks,
   ...efficiencyOf(t.spend, t.impressions, t.clicks),
+  ...(t.funnel ? {
+    addsToCart: t.funnel.missingAdds ? null : t.funnel.adds,
+    paymentInfo: t.funnel.missingPay ? null : t.funnel.pay,
+    funnelMissing: Math.max(t.funnel.missingAdds, t.funnel.missingPay),
+  } : {}),
 });
 
-/** adsDays rows folded per currency (never across currencies): the totals plus impressions, clicks, CTR, CPC and CPM. */
+/**
+ * adsDays rows folded per currency (never across currencies): the totals plus impressions, clicks, CTR, CPC and CPM,
+ * and the funnel when the rows carry it.
+ */
 export function foldAdsDays(rows: AdsDayRow[]): AdsFigures[] {
   const by = new Map<string, DaySums>();
   for (const r of rows) by.set(r.currency, addSums(by.get(r.currency) ?? noSums(), r));
@@ -200,6 +223,9 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
   };
 }
 
+/** Meta has a live account in `live`: the report's figures then carry its funnel (Google alone has none). */
+const withMeta = (live: Partial<LiveAds>) => !!live.META?.externalIds.length;
+
 /**
  * The report summary's figures (plan R2, P-F4/M-F1): one adsDays groupBy over both periods (previous.from..range.to),
  * split by day in JS; the account-currency totals for the existing fields from the same rows; then one CurrencyRate read
@@ -207,7 +233,7 @@ export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead
  */
 async function reportFigures(scope: Scope, range: DateRange, prev: DateRange, live: Partial<LiveAds>) {
   const span = { from: prev.from, to: range.to };
-  const [rows, counts] = await Promise.all([adsDays(scope, span, live), adsCounts(scope, range, prev, live)]);
+  const [rows, counts] = await Promise.all([adsDays(scope, span, live, undefined, { funnel: withMeta(live) }), adsCounts(scope, range, prev, live)]);
   const nowRows = rows.filter((r) => r.day >= range.from);
   const prevRows = rows.filter((r) => r.day < range.from);
   const list = await eurList(rows.map((r) => r.currency), span);
@@ -261,8 +287,8 @@ export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?
 /** One campaign, as the campaign rows and the ads/days filter name it. */
 export type AdsCampaignRef = { platform: AdBudgetPlatform; accountId: string; campaignId: string };
 
-/** One platform's ads sums in one currency for one day (adsDays). */
-export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: string; spend: Prisma.Decimal; impressions: number; clicks: number; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal };
+/** One platform's ads sums in one currency for one day (adsDays). `funnel` only with the funnel option (zero for Google). */
+export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: string; spend: Prisma.Decimal; impressions: number; clicks: number; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal; funnel?: FunnelSums };
 
 /**
  * The brand's sums per platform, currency and day over the range, for the platforms in `live` and their live ad
@@ -272,8 +298,11 @@ export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: str
  * a disconnected account's campaign gives nothing). EXPLAIN on sma-testdb (2026-12-08, seqscan off as the table is
  * small): with the three ids each OR branch seeks the unique (brandId, platform, accountId, campaignId, day) index;
  * without them, the (brandId, platform, accountId, day) one.
+ * `funnel` (the /ads report: summary, Days grid and its export): each row also carries the Meta funnel sums and how
+ * many campaign days of it are null (FunnelSums); without it the rows are as before, so the chat and the digest never
+ * see the funnel.
  */
-export async function adsDays(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<AdsDayRow[]> {
+export async function adsDays(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef, opts: { funnel?: boolean } = {}): Promise<AdsDayRow[]> {
   const only = liveWhere(live);
   if (!only) return [];
   const groups = await prisma.adDay.groupBy({
@@ -282,7 +311,8 @@ export async function adsDays(scope: Scope, range: DateRange, live: Partial<Live
       workspaceId: scope.workspaceId, brandId: scope.brandId, day: { gte: dayDate(range.from), lte: dayDate(range.to) }, ...only,
       ...(campaign ? { AND: [{ platform: campaign.platform, accountId: campaign.accountId, campaignId: campaign.campaignId }] } : {}),
     },
-    _sum: { spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
+    _sum: { spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true, addsToCart: true, paymentInfo: true },
+    _count: { _all: true, addsToCart: true, paymentInfo: true },
     orderBy: [{ day: "asc" }, { platform: "asc" }, { currency: "asc" }],
   });
   return groups.map((g) => ({
@@ -294,6 +324,12 @@ export async function adsDays(scope: Scope, range: DateRange, live: Partial<Live
     clicks: g._sum.clicks ?? 0,
     purchases: D(g._sum.purchases),
     purchaseValue: D(g._sum.purchaseValue),
+    ...(opts.funnel ? {
+      funnel: g.platform !== "META" ? noFunnel() : {
+        adds: g._sum.addsToCart ?? 0, pay: g._sum.paymentInfo ?? 0,
+        missingAdds: g._count._all - g._count.addsToCart, missingPay: g._count._all - g._count.paymentInfo,
+      },
+    } : {}),
   }));
 }
 
@@ -323,7 +359,7 @@ export async function eurList(currencies: Iterable<string>, span: DateRange): Pr
 
 /**
  * adsDays rows in euros. `rows`: each row's spend and value ÷ its (currency, day) rate, counts unchanged, merged per
- * platform and day; a row with no rate that day follows in its own currency (an "In XYZ" entry, never folded into
+ * platform and day (the funnel counts added as they are); a row with no rate that day follows in its own currency (an "In XYZ" entry, never folded into
  * EUR), and its day goes to `noRate` (oldest first). `rateDays`: per day, the oldest effective day of the rates used
  * (absent for days of euro rows only).
  */
@@ -342,8 +378,9 @@ export function toEur(rows: AdsDayRow[], list: EurEntry[]): EurRows {
     const m = merged.get(key);
     const spend = r.spend.div(per);
     const purchaseValue = r.purchaseValue.div(per);
+    const funnel = addFunnel(m?.funnel, r.funnel);
     merged.set(key, m
-      ? { ...m, spend: m.spend.plus(spend), purchaseValue: m.purchaseValue.plus(purchaseValue), purchases: m.purchases.plus(r.purchases), impressions: m.impressions + r.impressions, clicks: m.clicks + r.clicks }
+      ? { ...m, spend: m.spend.plus(spend), purchaseValue: m.purchaseValue.plus(purchaseValue), purchases: m.purchases.plus(r.purchases), impressions: m.impressions + r.impressions, clicks: m.clicks + r.clicks, ...(funnel ? { funnel } : {}) }
       : { ...r, currency: REPORT_CURRENCY, spend, purchaseValue });
     if (e.rateDay && !(rateDays.get(r.day)! <= e.rateDay)) rateDays.set(r.day, e.rateDay);
   }
@@ -352,8 +389,8 @@ export function toEur(rows: AdsDayRow[], list: EurEntry[]): EurRows {
 }
 
 /** adsDays over the range, in euros (toEur): one groupBy and one CurrencyRate read. */
-export async function adsDaysInEur(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef): Promise<EurRows> {
-  const rows = await adsDays(scope, range, live, campaign);
+export async function adsDaysInEur(scope: Scope, range: DateRange, live: Partial<LiveAds>, campaign?: AdsCampaignRef, opts: { funnel?: boolean } = {}): Promise<EurRows> {
+  const rows = await adsDays(scope, range, live, campaign, opts);
   return toEur(rows, await eurList(rows.map((r) => r.currency), range));
 }
 
@@ -532,6 +569,11 @@ const FIGURE_COLUMNS: XlsxColumn[] = [
   { key: "cpm", label: AD_WORDS.cpm, width: 10, format: "money" },
   { key: "costPerPurchase", label: AD_WORDS.costPerPurchase, width: 15, format: "money" },
 ];
+/** Meta's funnel per row (owner: after Cost per order, before Rate from); empty for days not read yet, absent for Google. */
+const FUNNEL_COLUMNS: XlsxColumn[] = [
+  { key: "addsToCart", label: AD_WORDS.addsToCart, width: 13, format: "int" },
+  { key: "paymentInfo", label: AD_WORDS.paymentInfo, width: 13, format: "int" },
+];
 /** "Rate from": the effective day of the admin rate used (CurrencyRate); empty for euro rows and rows left unconverted. */
 const RATE_COLUMN: XlsxColumn = { key: "rateFrom", label: "Rate from", width: 12, format: "date" };
 
@@ -541,6 +583,7 @@ export const EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "campaign", label: "Campaign", width: 40 },
   { key: "currency", label: "Currency", width: 10 },
   ...FIGURE_COLUMNS,
+  ...FUNNEL_COLUMNS,
   RATE_COLUMN,
   { key: "platform", label: "Platform", width: 12 },
 ];
@@ -565,7 +608,7 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
   const rows = await prisma.adDay.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, day: { gte: dayDate(range.from), lte: dayDate(range.to) }, ...only },
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { campaignId: "asc" }],
-    select: { platform: true, day: true, accountId: true, campaignId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
+    select: { platform: true, day: true, accountId: true, campaignId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true, addsToCart: true, paymentInfo: true },
   });
   const [names, list] = await Promise.all([campaignNames(scope, rows), eurList(rows.map((r) => r.currency), range)]);
   const rate = new Map(list.map((e) => [`${e.currency}|${e.day}`, e]));
@@ -582,6 +625,8 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
       campaign: cleanTitle(names.get(campaignKey(r)) ?? r.campaignName),
       currency: f.currency,
       ...figureCells(f),
+      addsToCart: r.addsToCart,
+      paymentInfo: r.paymentInfo,
       rateFrom: e?.rateDay ?? null,
       platform: AD_PLATFORMS[r.platform].label,
     };
@@ -648,6 +693,7 @@ const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).g
  * "partial" where only some have (`missing` names the others), "unsynced" where none has (no figures, never 0).
  */
 function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string, noRate: Set<string> = new Set()) {
+  const funnel = rows.some((r) => r.funnel);
   // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
   // says so. Partial is kept for a platform lagging behind or a day before its history starts. None synced: unsynced.
   const platforms = AD_BUDGET_PLATFORMS.filter((p) => synced[p]);
@@ -659,7 +705,7 @@ function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"],
       return !w || day < w.from || day > w.through;
     });
     if (missing.length === platforms.length) return { cell: { day, state: "unsynced", missing, figures: null }, sums: null };
-    const sums = byDay.get(day) ?? noSums();
+    const sums = byDay.get(day) ?? noSums(funnel);
     // The euro grid's day with rows left in their own currency (no rate): partial, saying why.
     const unrated = currency === REPORT_CURRENCY && noRate.has(day);
     return { cell: { day, state: missing.length || unrated ? "partial" : "full", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) }, sums };
@@ -674,7 +720,7 @@ function weeksOf(days: ReturnType<typeof grid>, currency: string): AdsGridWeek[]
     const missing = AD_BUDGET_PLATFORMS.filter((p) => list.some((d) => d.cell.missing.includes(p)));
     const counted = list.flatMap((d) => (d.sums ? [d.sums] : []));
     if (!counted.length) return { day, days: list.length, state: "unsynced", missing, figures: null };
-    const sums = counted.reduce((t, s) => addSums(t, { spend: s.spend, purchaseValue: s.value, purchases: s.purchases, impressions: s.impressions, clicks: s.clicks }), noSums());
+    const sums = counted.reduce((t, s) => addSums(t, { spend: s.spend, purchaseValue: s.value, purchases: s.purchases, impressions: s.impressions, clicks: s.clicks, funnel: s.funnel }), noSums());
     const unrated = list.some((d) => d.cell.reason === "no_rate");
     return { day, days: list.length, state: list.every((d) => d.cell.state === "full") ? "full" : "partial", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) };
   });
@@ -684,6 +730,7 @@ function weeksOf(days: ReturnType<typeof grid>, currency: string): AdsGridWeek[]
  * GET ads/days: the range's day grid per currency (Meta and Google added, owner N1), most spend first, with each
  * currency's totals, Monday weeks for ranges over ADS_WEEKS_AFTER days, and each live platform's synced window.
  * `campaign`: that campaign only, and its platform's window only. A campaign whose account isn't live gives nothing.
+ * `report` also carries the Meta funnel when Meta is in `live` (AdsFigures.addsToCart, paymentInfo, funnelMissing).
  * ponytail: a third scan per ads tab load of the rows summary and campaigns read, a fourth with the euros beside another currency (about 37k a year per platform at 100
  * campaigns); a per-day rollup table would replace all three if accounts get far bigger.
  */
@@ -701,7 +748,7 @@ async function daysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, 
     rowsLive = l?.externalIds.includes(campaign.accountId) ? live : {};
   }
   const [read, synced] = await Promise.all([
-    opts.report ? adsDaysInEur(scope, range, rowsLive, campaign) : adsDays(scope, range, rowsLive, campaign).then((rows): EurRows => ({ rows, noRate: [], rateDays: new Map() })),
+    opts.report ? adsDaysInEur(scope, range, rowsLive, campaign, { funnel: withMeta(rowsLive) }) : adsDays(scope, range, rowsLive, campaign).then((rows): EurRows => ({ rows, noRate: [], rateDays: new Map() })),
     syncedWindows(scope, live, campaign?.platform),
   ]);
   const { rows } = read;
@@ -728,6 +775,7 @@ export const DAYS_EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },
   { key: "currency", label: "Currency", width: 10 },
   ...FIGURE_COLUMNS,
+  ...FUNNEL_COLUMNS,
   RATE_COLUMN,
   { key: "note", label: "Note", width: 36 },
 ];
@@ -752,7 +800,7 @@ export async function adsDaysExportRows(scope: Scope, range: DateRange, live: Pa
     return c.days.flatMap((d) => {
       // A currency left unconverted: only its days that had rows.
       if (!d.figures || (!euro && !daysWithRows.has(`${c.currency}|${d.day}`))) return [];
-      return [{ day: d.day, currency: c.currency, ...figureCells(d.figures), rateFrom: euro ? (read.rateDays.get(d.day) ?? null) : null, note: note(d, euro) }];
+      return [{ day: d.day, currency: c.currency, ...figureCells(d.figures), addsToCart: d.figures.addsToCart ?? null, paymentInfo: d.figures.paymentInfo ?? null, rateFrom: euro ? (read.rateDays.get(d.day) ?? null) : null, note: note(d, euro) }];
     });
   });
   const order = new Map(view.currencies.map((c, i) => [c.currency, i]));

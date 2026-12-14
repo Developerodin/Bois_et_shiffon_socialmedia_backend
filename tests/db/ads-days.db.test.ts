@@ -295,7 +295,7 @@ describe("Days export (view=days) and the campaign-day export's formats", () => 
     expect(res.status).toBe(200);
     expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-days-2026-10-31-2026-11-02.csv"');
     const lines = (await res.text()).replace(/^﻿/, "").trim().split("\r\n");
-    expect(lines[0]).toBe("Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Rate from,Note");
+    expect(lines[0]).toBe("Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Note");
     // Euros (R2): the USD row has no rate set, so it stays in USD on its own day only, noted.
     expect(lines.slice(1)).toEqual([
       "2026-11-01,EUR,2,1244.5,3000,40,41.48,30,0.03,0.01,414.83,622.25,,",
