@@ -136,18 +136,18 @@ describe("the payload", () => {
 });
 
 describe("the sweep", () => {
-  it("starts it once for a complete backfill with unread days: stamp, end at syncedThrough − 7, first window after the spread", async () => {
+  it("starts it once for a complete backfill with unread days: stamp, end at syncedThrough − 6, first window after the spread", async () => {
     const s = await source("rr-a");
     await days("rr-a", [["2026-06-10", "111", "5.00"], ["2026-11-29", "111", "5.00"]]);
     await enqueueDailyDataSyncs(NOW);
     await enqueueDailyDataSyncs(NOW); // a double sweep queues one
     const st = await stampOf(s.id);
-    expect(st).toMatchObject({ account: "act_1", start: "2026-06-10", end: "2026-11-23", through: null });
+    expect(st).toMatchObject({ account: "act_1", start: "2026-06-10", end: "2026-11-24", through: null });
     expect(st!.doneAt).toBeUndefined();
     expect(st!.id).toMatch(/^[a-z0-9]{8,32}$/);
     const jobs = await rereadJobs(s.id);
     expect(jobs).toHaveLength(1);
-    expect(jobs[0].payload).toMatchObject({ mode: "backfill", from: "2026-06-10", to: "2026-07-07", end: "2026-11-23", reread: st!.id });
+    expect(jobs[0].payload).toMatchObject({ mode: "backfill", from: "2026-06-10", to: "2026-07-07", end: "2026-11-24", reread: st!.id });
     expect(jobs[0].runAt.getTime()).toBe(chainStart(s.id, NOW.getTime()).getTime());
     await expectQuiet(s);
   });
@@ -328,18 +328,32 @@ describe("no overlap with the daily run", () => {
     await expectQuiet(s);
   });
 
-  it("ends a week before syncedThrough, so the daily run's days are never its days", async () => {
+  it("ends six days before syncedThrough, so the daily run's days are not its days", async () => {
     const s = await source("rr-a", { syncedThrough: "2026-11-30" });
     await days("rr-a", [["2026-11-20", "111", "5.00"], ["2026-11-27", "111", "5.00"]]);
     await enqueueDailyDataSyncs(NOW);
     const st = (await stampOf(s.id))!;
-    expect(st.end).toBe("2026-11-23");
+    expect(st.end).toBe("2026-11-24");
     const { source: on } = await stamp(s, { id: st.id, start: st.start, end: st.end });
     meta.fetchAdWindow.mockImplementation(async (_t, _a, from: string, to: string) => answer(from, to, dayList(from, to)));
     await runDataSync(payload(on, st.id, "2026-11-20", "2026-11-30", "2026-11-30"), lease());
-    expect(meta.fetchAdWindow.mock.calls[0].slice(2, 4)).toEqual(["2026-11-20", "2026-11-23"]);
+    expect(meta.fetchAdWindow.mock.calls[0].slice(2, 4)).toEqual(["2026-11-20", "2026-11-24"]);
     const rows = await prisma.adDay.findMany({ orderBy: { day: "asc" } });
     expect(rows.map((r) => r.addsToCart)).toEqual([5, null]); // 2026-11-27 is the daily run's
+  });
+
+  it("leaves no day to neither run when syncedThrough is two days back: S − 6 is inside the re-read", async () => {
+    // At the sweep syncedThrough is zoneToday − 2; today's daily run rewrites zoneToday − 7 .. − 1 (S − 5 .. S + 1).
+    const s = await source("rr-a", { syncedThrough: "2026-11-29", settings: { backfill: { ...PLAN, end: "2026-11-29" } } });
+    await days("rr-a", [["2026-11-10", "111", "5.00"], ["2026-11-23", "111", "5.00"]]);
+    await enqueueDailyDataSyncs(NOW);
+    const st = (await stampOf(s.id))!;
+    expect(st.start <= "2026-11-23" && "2026-11-23" <= st.end).toBe(true);
+    expect(st.end).toBe("2026-11-23");
+    const { source: on } = await stamp(s, { id: st.id, start: st.start, end: st.end });
+    meta.fetchAdWindow.mockImplementation(async (_t, _a, from: string, to: string) => answer(from, to, dayList(from, to)));
+    await runDataSync(payload(on, st.id, "2026-11-10", "2026-11-23", "2026-11-23"), lease());
+    expect((await prisma.adDay.findMany({ orderBy: { day: "asc" } })).map((r) => r.addsToCart)).toEqual([5, 5]);
   });
 });
 

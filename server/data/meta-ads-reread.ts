@@ -26,10 +26,13 @@ import { addDays, chainStart, DATA_SYNC_JOB, dayOf, enqueueSourceSync, type DayW
  * stored row is ignored, and a stored row Meta no longer returns stays null. The read asks both levels for every
  * status, ARCHIVED and DELETED included, so the stats of deleted objects come back.
  *
- * No overlap with the daily run: the re-read ends at syncedThrough − META_ATTRIBUTION_DAYS at its start, and the
- * daily run only rewrites the last META_ATTRIBUTION_DAYS days, so no day is written by both. Each also waits while the
- * other runs (Meta's per-second load). Two jobs starting in the same instant can both run: data stays safe (disjoint
- * days, separate transactions); only Meta's load sees both. Accepted (plan "Known lows").
+ * Meeting the daily run: the re-read ends at syncedThrough − (META_ATTRIBUTION_DAYS − 1) at its start (S − 6). The
+ * daily run rewrites zoneToday − 7 .. zoneToday − 1; at sweep time S is zoneToday − 2 (daily S − 5 .. S + 1) or
+ * zoneToday − 1 (daily S − 6 .. S), so the two meet or share one day, and no day is left to neither (one left out
+ * would keep a null funnel for good once doneAt is stamped). A shared day is harmless: both write Meta's current
+ * counts, AdSetDay inserts skip duplicates. Each also waits while the other runs (Meta's per-second load). Two jobs
+ * starting in the same instant can both run: data stays safe (separate transactions, same values); only Meta's load
+ * sees both. Accepted (plan "Known lows").
  *
  * Failure modes: a failed read or write is logged with our reason only and rethrown (the queue's 3 attempts), then the
  * next sweep restarts from the stamp with a new key. A rate limit or the time cap keeps the chunks read and retries the
@@ -75,7 +78,7 @@ function stampSet(tx: Prisma.TransactionClient, source: SweepSource, stamp: Rere
  * Sweep step for one META_ADS source that is on and whose backfill is complete. Once `doneAt` is set it returns before
  * any query. Otherwise, with no re-read job pending or running: a stamp of this account carries on from its `through`
  * (a chain that died), else the first time it checks for unread days and, when there are some, stamps
- * `{ start: first AdDay day, end: syncedThrough − 7 }` and queues the first window after the daily spread; with none it
+ * `{ start: first AdDay day, end: syncedThrough − 6 }` and queues the first window after the daily spread; with none it
  * stamps `doneAt` so it never asks again.
  */
 export async function startMetaReread(s: SweepSource, now = new Date()) {
@@ -97,7 +100,7 @@ export async function startMetaReread(s: SweepSource, now = new Date()) {
     await enqueueWindow(s, mine.id, { from, to: minDay(addDays(from, REREAD_WINDOW_DAYS - 1), mine.end), end: mine.end }, `restart:${day}`, runAt);
     return;
   }
-  const end = addDays(dayOf(s.syncedThrough), -META_ATTRIBUTION_DAYS);
+  const end = addDays(dayOf(s.syncedThrough), -(META_ATTRIBUTION_DAYS - 1));
   const [first] = await prisma.$queryRaw<{ first: Date | null; unread: boolean }[]>`
     SELECT MIN("day") AS "first",
            EXISTS (SELECT 1 FROM "AdDay" WHERE "workspaceId" = ${s.workspaceId} AND "brandId" = ${s.brandId} AND "platform" = 'META'
