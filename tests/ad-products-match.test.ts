@@ -115,3 +115,14 @@ describe("candidateKeys: what the one read binds", () => {
     expect(candidateKeys([shop("x")]).pages).toBe(false);
   });
 });
+
+describe("size", () => {
+  // Rows are grouped by pushing into each key's list; copying the list per row made 50,000 rows sharing one SKU take
+  // seconds (quadratic). The bound is loose so load doesn't trip it; the quadratic version is far past it.
+  it("50,000 candidate rows sharing a SKU match in well under 2 s", () => {
+    const rows = Array.from({ length: 50_000 }, (_, i) => row("IMPORT", { externalId: `x-${i}`, sku: "same", url: `${H}/products/same` }));
+    const t = performance.now();
+    matchProducts([shop("same"), page("same")], rows);
+    expect(performance.now() - t).toBeLessThan(2_000);
+  });
+});

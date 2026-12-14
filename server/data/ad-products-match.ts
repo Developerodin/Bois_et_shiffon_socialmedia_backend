@@ -79,7 +79,11 @@ export function matchProducts(keys: MatchKey[], rows: CandidateRow[]): { matches
   const variants = new Map<string, CandidateRow[]>();
   const bySku = new Map<string, CandidateRow[]>();
   const byHandle = new Map<string, CandidateRow[]>();
-  const push = (m: Map<string, CandidateRow[]>, k: string, r: CandidateRow) => m.set(k, [...(m.get(k) ?? []), r]);
+  const push = (m: Map<string, CandidateRow[]>, k: string, r: CandidateRow) => {
+    const list = m.get(k);
+    if (list) list.push(r);
+    else m.set(k, [r]);
+  };
   for (const r of rows) {
     if (r.externalId && (r.source === "SHOPIFY" || r.source === "WEBSITE")) push(variants, r.externalId, r);
     if (r.sku) push(bySku, r.sku.toLowerCase(), r);

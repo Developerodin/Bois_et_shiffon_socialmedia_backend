@@ -53,7 +53,11 @@ const plus = (a: ProductFigures, b: ProductFigures): ProductFigures => ({
  */
 export function pickPerCampaign(rows: GoogleProductRow[], brandHosts: Set<string>): Entry[] {
   const byCampaign = new Map<string, GoogleProductRow[]>();
-  for (const r of rows) byCampaign.set(r.campaignId, [...(byCampaign.get(r.campaignId) ?? []), r]);
+  for (const r of rows) {
+    const list = byCampaign.get(r.campaignId);
+    if (list) list.push(r);
+    else byCampaign.set(r.campaignId, [r]);
+  }
   const out: Entry[] = [];
   for (const [campaignId, list] of byCampaign) {
     const shopping = list.filter((r) => r.source === "SHOPPING");
