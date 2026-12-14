@@ -156,6 +156,7 @@ export function advanceSyncedThrough(current: string | null, window: DayWindow, 
   return current !== null && current >= window.to ? current : window.to;
 }
 /** `?from&to` of a read route: real days, from ≤ to, at most `maxDays` long; else null (answer with badRange). */
+export const parseDayRange = (params: URLSearchParams, maxDays: number) => parseRange(params.get("from"), params.get("to"), maxDays);
 /** One campaign's ids from a query (platform, accountId, campaignId): all three, a known platform and the AD_ID shape, else null. */
 export function campaignRefOf(q: URLSearchParams): AdsCampaignRef | null {
   const [platform, accountId, campaignId] = [q.get("platform"), q.get("accountId"), q.get("campaignId")];
@@ -163,7 +164,6 @@ export function campaignRefOf(q: URLSearchParams): AdsCampaignRef | null {
   return { platform: platform as AdBudgetPlatform, accountId, campaignId };
 }
 
-export const parseDayRange = (params: URLSearchParams, maxDays: number) => parseRange(params.get("from"), params.get("to"), maxDays);
 /** What a refused range is told (the routes' badRange and the chat's sales tools). */
 export const badRangeDetail = (maxDays: number) => `from and to must be YYYY-MM-DD days, from not after to, at most ${maxDays} days.`;
 /** The one answer to a range parseDayRange refused (or another bad query, with its own detail). */
