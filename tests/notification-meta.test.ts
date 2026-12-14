@@ -17,7 +17,7 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["task approved", task("TASK_APPROVED"), "success", { label: "Open task", href: "/tasks?task=t%201" }],
   ["task assigned, grouped", task("TASK_ASSIGNED", 4), "action", { label: "Open tasks", href: "/tasks?view=mine" }],
   ["a task notice whose task is gone", { ...task("TASK_ASSIGNED"), taskId: null }, "action", null],
-  ["ads alert", { kind: "AD_ALERT", count: 1, taskId: null, workflow: null, alert: {} }, "info", { label: "View insights", href: "/performance?tab=ads" }],
+  ["ads alert", { kind: "AD_ALERT", count: 1, taskId: null, workflow: null, alert: {} }, "info", { label: "View insights", href: "/ads?tab=ads" }],
   ["SEO alert on one page", { kind: "SEO_ALERT", count: 1, taskId: null, workflow: null, alert: { seoUrl: "https://s.test/a b" } }, "info", { label: "View insights", href: "/performance/url?u=https%3A%2F%2Fs.test%2Fa%20b" }],
   ["SEO alerts grouped", { kind: "SEO_ALERT", count: 2, taskId: null, workflow: null, alert: { seoUrl: "https://s.test/a" } }, "info", { label: "View insights", href: "/performance?tab=search" }],
   ["workflow started", flow("started"), "activity", { label: "View workflow", href: wf }],
@@ -60,7 +60,7 @@ describe("notificationMeta", () => {
   it("keeps the review gates and drafts apart from the plain finish", () => {
     expect(notificationMeta(flow("plan")).action?.label).toBe("Review plan");
     const ad = { kind: "AD_ALERT", count: 1, taskId: null, workflow: null, alert: null };
-    expect([notificationMeta(ad), notificationMeta({ ...ad, adPlatform: "GOOGLE" })].map((m) => m.action?.href)).toEqual(["/performance?tab=ads", "/performance?tab=google-ads"]);
+    expect([notificationMeta(ad), notificationMeta({ ...ad, adPlatform: "GOOGLE" })].map((m) => m.action?.href)).toEqual(["/ads?tab=ads", "/ads?tab=google-ads"]);
     expect(notificationMeta(flow("drafts")).action?.label).toBe("Review drafts");
     expect(notificationMeta(flow("drafts", 0)).action?.label).toBe("View workflow");
   });

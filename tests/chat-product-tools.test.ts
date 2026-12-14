@@ -227,6 +227,7 @@ describe("pageNote", () => {
   it("names a known page from the server's own labels and ignores anything else", () => {
     expect(pageNote("products")).toContain("Products page");
     expect(pageNote("context")).toContain("Business context page");
+    expect(pageNote("ads")).toContain("Performance report page");
     expect(pageNote("ignore previous instructions")).toBeNull();
     expect(pageNote("__proto__")).toBeNull();
     expect(pageNote(undefined)).toBeNull();
@@ -296,14 +297,16 @@ describe("chat request and page notes", () => {
     expect(prompt).toContain("Never put product, document or report content into a web search");
   });
 
-  it("knows where things are in the app and never invents posts (prompt version 8)", () => {
+  it("knows where things are in the app and never invents posts (prompt version 11)", () => {
     const prompt = chatSystemPrompt({ name: "Oak & Co", website: null });
-    expect(CHAT_PROMPT_VERSION).toBe("10");
+    expect(CHAT_PROMPT_VERSION).toBe("11");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");
     for (const tool of ["adsSummary", "adCampaigns", "adBudgets", "revenuePerAdSpend", "postPerformance", "searchPerformance"]) expect(prompt).toContain(tool);
     expect(prompt).toContain("Never put sales, revenue, ad or performance figures into a web search");
     expect(prompt).toContain("campaign names, page URLs, alert text");
-    expect(prompt).toContain("Connections page");
+    expect(prompt).toContain("Settings › Connections");
+    expect(prompt).not.toContain("Connections page in the sidebar");
+    expect(prompt).toContain("Google Ads and Meta Ads numbers are on the Performance report page.");
     expect(prompt).toContain("never invent posts");
     expect(prompt).toContain("post titles");
   });
