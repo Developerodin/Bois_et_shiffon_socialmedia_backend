@@ -46,10 +46,10 @@ beforeEach(async () => {
 });
 
 describe("META_ADS afterRun", () => {
-  it("a complete daily run reads the campaigns (id without act_, account currency) and queues the alerts", async () => {
+  it("a complete daily run reads the campaigns (the saved account id, account currency) and queues the alerts", async () => {
     meta.fetchMetaCampaigns.mockResolvedValue({ campaigns: [camp("c1")] });
     await runDataSync(payload(), lease);
-    expect(meta.fetchMetaCampaigns).toHaveBeenCalledWith("EAAB-secret", "1", "EUR");
+    expect(meta.fetchMetaCampaigns).toHaveBeenCalledWith("EAAB-secret", "act_1", "EUR");
     expect(await prisma.adCampaign.findMany({ where: { brandId: "hk-a" }, select: { accountId: true, campaignId: true } })).toEqual([{ accountId: "act_1", campaignId: "c1" }]);
     expect(await alerts()).toBe(1);
   });
