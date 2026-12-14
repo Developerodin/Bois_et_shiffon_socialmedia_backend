@@ -1,0 +1,88 @@
+[
+  {
+    "results": [
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1001_2001"
+        },
+        "metrics": {
+          "costMicros": "3100000",
+          "clicks": "7",
+          "impressions": "210",
+          "conversions": 1,
+          "conversionsValue": 80
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "88001234"
+        },
+        "metrics": {
+          "costMicros": "500000",
+          "clicks": "2",
+          "impressions": "60",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "zz-unknown-77"
+        },
+        "metrics": {
+          "costMicros": "1200000",
+          "clicks": "3",
+          "impressions": "70",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1101_2101"
+        },
+        "metrics": {
+          "costMicros": "4000000",
+          "clicks": "4",
+          "impressions": "40",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/333",
+          "id": "333"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1009_2090"
+        },
+        "metrics": {
+          "costMicros": "700000",
+          "clicks": "1",
+          "impressions": "50",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      }
+    ],
+    "fieldMask": "campaign.id,metrics.costMicros",
+    "requestId": "fixture"
+  }
+]
