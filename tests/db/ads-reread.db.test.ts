@@ -11,7 +11,7 @@ import { prisma } from "@/server/db/prisma";
 import { saveAdSource } from "@/server/data/ad-sources";
 import type { AdDayResult, AdWindow } from "@/server/data/ad-window";
 import { rereadPrefix, type RereadStamp } from "@/server/data/meta-ads-reread";
-import { chainStart, DATA_SYNC_JOB, enqueueDailyDataSyncs, enqueueSourceSync, runDataSync } from "@/server/data/sources";
+import { chainStart, DATA_SYNC_JOB, enqueueDailyDataSyncs, enqueueSourceSync, runDataSync, spreadSecs } from "@/server/data/sources";
 import "@/server/data/meta-ads-sync";
 
 /**
@@ -316,15 +316,19 @@ describe("no overlap with the daily run", () => {
     expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).lastResult).toEqual(LAST);
   });
 
-  it("a re-read claimed while a daily run runs waits five minutes, keeping its run id", async () => {
+  it("a re-read claimed while a daily run runs waits seven minutes and a per-source second, keeping its run id", async () => {
     const { source: s } = await stamp(await source("rr-a"));
     await prisma.job.create({ data: { type: DATA_SYNC_JOB, status: "RUNNING", workspaceId: ws, brandId: "rr-a", leasedUntil: new Date(Date.now() + 60_000), payload: { dataSourceId: s.id, workspaceId: ws, brandId: "rr-a", kind: "META_ADS", mode: "daily" }, idempotencyKey: `data:${s.id}:2026-12-01` } });
+    const before = Date.now();
     await runDataSync(payload(s, "run00001", "2026-06-04", "2026-07-01", "2026-11-23"), lease("reread-1"));
     expect(meta.fetchAdWindow).not.toHaveBeenCalled();
     const [wait] = await rereadJobs(s.id);
     expect(wait.idempotencyKey).toMatch(new RegExp(`^${rereadPrefix(s.id)}run00001:wait:`));
     expect(wait.payload).toMatchObject({ reread: "run00001", from: "2026-06-04", to: "2026-07-01" });
-    expect(wait.runAt.getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+    expect(wait.runAt.getTime() - before).toBeGreaterThanOrEqual(7 * 60_000);
+    expect(wait.runAt.getUTCSeconds()).toBe(spreadSecs(s.id) % 60);
+    // Apart from where a daily run claimed in the same poll would wait (5 minutes, on the minute): no livelock.
+    expect(wait.runAt.getTime() - Math.ceil((before + 5 * 60_000) / 60_000) * 60_000).toBeGreaterThanOrEqual(60_000);
     await expectQuiet(s);
   });
 

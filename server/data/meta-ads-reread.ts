@@ -7,7 +7,7 @@ import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { adSettingsOf, chunks } from "./ad-sync";
 import type { AdDayResult } from "./ad-window";
 import { CHUNK_DAYS, fetchAdWindow, META_ATTRIBUTION_DAYS } from "./meta-ads";
-import { addDays, chainStart, DATA_SYNC_JOB, dayOf, enqueueSourceSync, type DayWindow } from "./sources";
+import { addDays, chainStart, DATA_SYNC_JOB, dayOf, enqueueSourceSync, spreadSecs, type DayWindow } from "./sources";
 
 /**
  * The one-time, quiet re-read of a Meta ad account's history (ads report redesign R3): it fills the funnel columns
@@ -51,7 +51,8 @@ export const REREAD_WINDOW_DAYS = 28;
 const NEXT_MS = 10 * 60_000;
 const RETRY_MS = 60 * 60_000;
 const RETRIES = 3;
-const WAIT_MS = 5 * 60_000;
+/** Longer than the daily run's 5-minute wait (sources.ts), so the two never wake together and wait on each other forever. */
+const WAIT_MS = 7 * 60_000;
 
 /** Every key of a source's re-read jobs starts with this (and so with `data:<id>:backfill:`). */
 export const rereadPrefix = (sourceId: string) => `data:${sourceId}:backfill:reread:`;
@@ -129,14 +130,15 @@ export async function runMetaReread(p: Payload, source: DataSource, lease: Lease
   const stamp = stampOf(source.settings);
   if (source.kind !== "META_ADS" || !stamp || stamp.id !== p.reread || stamp.account !== source.externalId || stamp.doneAt) return;
 
-  // Wait while any other sync of this source runs (Meta's per-second load); keyed by the minute, so a duplicate
-  // delivery queues one wait.
+  // Wait while any other sync of this source runs (Meta's per-second load); keyed by the time it runs at, so a duplicate
+  // delivery queues one wait. 7 minutes plus a per-source second, against the daily's 5 on the minute: two jobs that
+  // found each other running in the same poll wake apart, so the daily one runs first and this one then goes.
   const other = await prisma.job.findFirst({
     where: { type: DATA_SYNC_JOB, status: "RUNNING", id: { not: lease.jobId }, workspaceId: source.workspaceId, brandId: source.brandId, payload: { path: ["dataSourceId"], equals: source.id } },
     select: { id: true },
   });
   if (other) {
-    const runAt = new Date(Math.ceil((Date.now() + WAIT_MS) / 60_000) * 60_000);
+    const runAt = new Date(Math.ceil((Date.now() + WAIT_MS) / 60_000) * 60_000 + (spreadSecs(source.id) % 60) * 1000);
     await enqueueWindow(source, stamp.id, { from: p.from!, to: p.to!, end: p.end! }, `wait:${runAt.toISOString()}`, runAt, p.retry);
     return;
   }
