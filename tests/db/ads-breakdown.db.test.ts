@@ -122,12 +122,21 @@ it("a rate change inside the range: the slices at Σ euros ÷ Σ spend over the 
   expect(breakdown.reach).toBe(8); // counts are not money
 });
 
-it("one rate over every day is simply that rate; a day before the first rate is out of both sums", async () => {
+it("one rate over every day is simply that rate; an unrated day without spend doesn't count", async () => {
   await rate("50", "2026-12-02");
-  await adDay("2026-12-01", "5000.00"); // before the first effective day
+  await adDay("2026-12-01", "0.00"); // before the first effective day, nothing spent
   await adDay("2026-12-02", "1000.00"); // factor 20 / 1000 = 0.02
   const { breakdown } = await (await read()).json();
   expect([breakdown.converted, breakdown.placements[0].spend]).toEqual(["range_average", "0.10"]);
+});
+
+it("a held day with spend but no rate: nothing converted, the account's own currency (the owner's no-rate rule)", async () => {
+  await rate("50", "2026-12-02");
+  await adDay("2026-12-01", "5000.00"); // before the first effective day
+  await adDay("2026-12-02", "1000.00");
+  const { breakdown } = await (await read()).json();
+  expect(breakdown).toMatchObject({ currency: "INR", converted: null });
+  expect(breakdown.placements[0].spend).toBe("5"); // Meta's stub amount, as it is
 });
 
 it("no rated spend: no factor, the amounts are marked not converted", async () => {

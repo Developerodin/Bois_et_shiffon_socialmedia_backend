@@ -48,9 +48,10 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
 }
 
 /**
- * The period's average rate (C-M4): Σ(spend ÷ perEur) ÷ Σ spend over the same rated rows: this account's stored Meta
- * days in `held`, each at its day's ECB rate; a day with no rate is out of both sums. Null when nothing rated was spent.
- * One AdDay groupBy and one rateTable read per request.
+ * The period's average rate (C-M4): Σ(spend ÷ perEur) ÷ Σ spend over this account's stored Meta days in `held`, each
+ * at the admin-set rate in effect that day (eurList). Null when nothing was spent, or when any day with spend has no
+ * rate: then the slices stay in the account's currency with a note (the owner's no-rate rule), never a partial
+ * average applied to unrated money. One AdDay groupBy and one CurrencyRate read per request.
  */
 async function eurFactor(scope: { workspaceId: string; brandId: string }, accountId: string, held: DateRange): Promise<Prisma.Decimal | null> {
   const rows = await prisma.adDay.groupBy({
@@ -61,10 +62,12 @@ async function eurFactor(scope: { workspaceId: string; brandId: string }, accoun
   const rate = new Map((await eurList(rows.map((r) => r.currency), held)).map((e) => [`${e.currency}|${e.day}`, D(e.perEur)]));
   let [spend, eur] = [D(0), D(0)];
   for (const r of rows) {
+    const s = D(r._sum.spend);
+    if (s.isZero()) continue;
     const per = rate.get(`${r.currency}|${r.day.toISOString().slice(0, 10)}`);
-    if (!per) continue;
-    spend = spend.plus(D(r._sum.spend));
-    eur = eur.plus(D(r._sum.spend).div(per));
+    if (!per) return null;
+    spend = spend.plus(s);
+    eur = eur.plus(s.div(per));
   }
   return spend.isZero() ? null : eur.div(spend);
 }
