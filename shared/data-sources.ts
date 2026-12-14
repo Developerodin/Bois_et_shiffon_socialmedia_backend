@@ -388,8 +388,11 @@ export type AdBudgetDto = { platform: AdBudgetPlatform; month: string; amount: s
 export type PacingDto =
   | { platform: AdBudgetPlatform; state: "ok"; through: string; spent: string; expected: string; ratio: number; status: "under" | "on" | "over"; currency: string; staleRateFrom: string | null }
   | { platform: AdBudgetPlatform; state: "no_data" | "no_rate" };
-/** GET ads/budgets?month=YYYY-MM. `defaultCurrency`: the ad account's, else the shop's, else EUR. */
-export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: PacingDto[]; defaultCurrency: string };
+/**
+ * GET ads/budgets?month=YYYY-MM. `defaultCurrency`: the ad account's, else the shop's, else EUR. `platforms`: the ones
+ * people are shown (Google only while GOOGLE_ADS_ENABLED is on); the web offers a budget box only for those.
+ */
+export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: PacingDto[]; defaultCurrency: string; platforms: AdBudgetPlatform[] };
 /** PUT ads/budgets. `amount` a decimal string; "0" removes the month's budget. */
 export type SetAdBudgetBody = { platform: AdBudgetPlatform; month: string; amount: string; currency: string };
 

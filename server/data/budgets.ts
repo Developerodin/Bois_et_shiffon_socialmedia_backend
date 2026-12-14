@@ -4,7 +4,7 @@ import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, isEcbCurrency, type AdBudgetDto, t
 import { prisma } from "@/server/db/prisma";
 import { minorDigits, tooPrecise } from "@/server/quotes/quotes";
 import { rateTable } from "./fx";
-import { dayDate, dayOf, liveAdBranches, liveAds, shownAdKinds, type LiveAds, type LiveSources } from "./sources";
+import { dayDate, dayOf, liveAdBranches, liveAds, shownAdKinds, shownAdPlatforms, type LiveAds, type LiveSources } from "./sources";
 
 /**
  * Monthly ad budgets per platform (plan 2026-11-26-phase-2-followup, Task 3) and each platform's pacing against them. Read
@@ -115,7 +115,7 @@ export async function listBudgets(scope: Scope, month: string, live?: Partial<Li
   const sources = paced.some((r) => !live?.[r.platform]) ? { ...(await liveAds(scope)), ...live } : (live as LiveAds);
   const pacing: PacingDto[] = [];
   for (const r of paced) pacing.push(await platformPacing(scope, r.platform, r, month, sources[r.platform]));
-  return { month, budgets, pacing, defaultCurrency: await defaultCurrency(scope) };
+  return { month, budgets, pacing, defaultCurrency: await defaultCurrency(scope), platforms: [...shownAdPlatforms()] };
 }
 
 /** The Meta ad account's currency, else the Google one's, else the shop's latest order's, else EUR. */

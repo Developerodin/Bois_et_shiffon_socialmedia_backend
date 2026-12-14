@@ -81,6 +81,23 @@ describe("PUT / GET ads/budgets", () => {
     expect(audits[2].metadata).toMatchObject({ amount: "0", previousAmount: "2000.50", previousCurrency: "EUR", platform: "META", month: MONTH });
   });
 
+  it("Google Ads switched off: a Google budget → 404 Not found, nothing written or audited; Meta's still saves", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+    try {
+      const res = await put({ platform: "GOOGLE", month: MONTH, amount: "500", currency: "EUR" });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ title: "Not found", status: 404 });
+      expect(await prisma.adBudget.count()).toBe(0);
+      expect(await prisma.auditEvent.count({ where: { workspaceId: ws, entityType: "AdBudget" } })).toBe(0);
+      expect((await put({ platform: "META", month: MONTH, amount: "300", currency: "EUR" })).status).toBe(200);
+      expect((await get()).budgets.map((b) => b.platform)).toEqual(["META"]);
+      vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+      expect((await put({ platform: "GOOGLE", month: MONTH, amount: "500", currency: "EUR" })).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("bad amount, currency or month → 400 on PUT; a bad month → 400 on GET", async () => {
     for (const bad of [{ amount: "1e13" }, { amount: "0.001" }, { currency: "ZZZ" }, { currency: "JPY", amount: "10.5" }, { month: "2026-13" }, { month: "2024-01" }, { month: "2028-01" }]) {
       expect((await put({ platform: "META", month: MONTH, amount: "100", currency: "EUR", ...bad })).status).toBe(400);
@@ -152,10 +169,15 @@ describe("pacing", () => {
   });
 
   it("GOOGLE budget with no Google Ads account: shown, no data yet", async () => {
-    await put({ platform: "GOOGLE", month: MONTH, amount: "800", currency: "EUR" });
-    const r = await get();
-    expect(r.budgets.map((b) => b.platform)).toEqual(["GOOGLE"]);
-    expect(r.pacing).toEqual([{ platform: "GOOGLE", state: "no_data" }]);
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    try {
+      expect((await put({ platform: "GOOGLE", month: MONTH, amount: "800", currency: "EUR" })).status).toBe(200);
+      const r = await get();
+      expect(r.budgets.map((b) => b.platform)).toEqual(["GOOGLE"]);
+      expect(r.pacing).toEqual([{ platform: "GOOGLE", state: "no_data" }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("the default currency is the ad account's, else the shop's", async () => {

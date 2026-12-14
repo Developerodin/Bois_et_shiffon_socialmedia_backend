@@ -198,6 +198,13 @@ describe("Google Ads switched off", () => {
     await prisma.dataSource.deleteMany({ where: { kind: "META_ADS" } });
     expect((await listBudgets(scope(), MONTH)).defaultCurrency).toBe("EUR"); // not the hidden Google account's GBP
   });
+
+  it("budgets list only Meta as a platform to show, so the web hides Google's budget box; on again → both", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+    expect((await listBudgets(scope(), MONTH)).platforms).toEqual(["META"]);
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    expect((await listBudgets(scope(), MONTH)).platforms).toEqual(["META", "GOOGLE"]);
+  });
 });
 
 describe("budgets per platform", () => {
