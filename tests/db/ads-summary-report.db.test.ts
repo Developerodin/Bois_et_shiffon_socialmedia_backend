@@ -49,7 +49,7 @@ beforeEach(async () => {
 
 /** INR Meta and EUR Google over both periods. */
 async function seed() {
-  await rate("INR", "100", "1970-01-01");
+  await rate("INR", "100", "2000-01-01");
   await rate("INR", "50", "2026-11-09");
   await source("META_ADS", "act_1", "INR");
   await source("GOOGLE_ADS", GOOGLE_ID, "EUR");

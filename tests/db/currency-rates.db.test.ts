@@ -37,13 +37,13 @@ describe("admin rates routes", () => {
   });
 
   it("lists INR always and every ad account's currency, each with its history newest first", async () => {
-    await prisma.currencyRate.create({ data: { currency: "INR", perEur: "98", effectiveFrom: new Date("1970-01-01") } });
+    await prisma.currencyRate.create({ data: { currency: "INR", perEur: "98", effectiveFrom: new Date("2000-01-01") } });
     expect((await post({ currency: "INR", perEur: "99.5", effectiveFrom: "2026-12-01" })).status).toBe(200);
     const body = await (await get()).json();
     expect(body.currencies).toEqual([
       { currency: "INR", inUse: false, history: [
         { perEur: "99.5", effectiveFrom: "2026-12-01", setBy: "rates-admin@example.com", createdAt: expect.any(String) },
-        { perEur: "98", effectiveFrom: "1970-01-01", setBy: null, createdAt: expect.any(String) },
+        { perEur: "98", effectiveFrom: "2000-01-01", setBy: null, createdAt: expect.any(String) },
       ] },
       { currency: "USD", inUse: true, history: [] },
     ]);

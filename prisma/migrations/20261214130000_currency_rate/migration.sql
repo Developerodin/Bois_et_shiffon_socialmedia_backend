@@ -13,5 +13,5 @@ CREATE TABLE "CurrencyRate" (
 -- CreateIndex
 CREATE UNIQUE INDEX "CurrencyRate_currency_effectiveFrom_key" ON "CurrencyRate"("currency", "effectiveFrom");
 
--- Seed (owner 2026-12-14): 1 EUR = 98 INR from the beginning, so every earlier day has a rate.
-INSERT INTO "CurrencyRate" ("id", "currency", "perEur", "effectiveFrom") VALUES ('seed_inr_98', 'INR', 98, DATE '1970-01-01');
+-- Seed (owner 2026-12-14): 1 EUR = 98 INR from 2000-01-01 (the earliest day the admin page accepts), so every ad day has a rate.
+INSERT INTO "CurrencyRate" ("id", "currency", "perEur", "effectiveFrom") VALUES ('seed_inr_98', 'INR', 98, DATE '2000-01-01');
