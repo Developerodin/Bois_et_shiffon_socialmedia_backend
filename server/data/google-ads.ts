@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
-import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
+import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
+import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 
@@ -90,6 +91,12 @@ function urlOf(req: Request): string {
   return `${base}/customers/${req.customerId}/googleAds:searchStream`;
 }
 
+/** Throws unless `url` is exactly one of the two read calls: the path as a whole, and nothing after it. */
+export function assertReadUrl(url: string) {
+  const { pathname, search: query } = new URL(url);
+  if (query || !/^\/v\d+\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(pathname)) throw new Error("google ads: only read calls are allowed");
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -102,7 +109,7 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
     if (req.loginCustomerId != null && !CUSTOMER_ID.test(req.loginCustomerId)) throw new Error("loginCustomerId must be 10 digits");
   }
   const url = urlOf(req);
-  if (!/\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(url)) throw new Error("google ads: only read calls are allowed");
+  assertReadUrl(url);
   let token: string;
   try {
     token = await access.current();
@@ -180,11 +187,14 @@ export async function listAccessibleCustomers(access: GoogleAccess, signal?: Abo
 
 // ---- reads ---------------------------------------------------------------------------------------------------------
 
-type Target = { customerId: string; loginCustomerId?: string | null };
-type Row = Record<string, Record<string, unknown> | undefined>;
+export type Target = { customerId: string; loginCustomerId?: string | null };
+export type Row = Record<string, Record<string, unknown> | undefined>;
 
-/** One GAQL query's rows. A stream element carrying `error`, or a body that isn't the stream's array, is "failed". */
-async function search(access: GoogleAccess, target: Target, query: string, signal?: AbortSignal): Promise<Row[]> {
+/**
+ * One GAQL query's rows. A stream element carrying `error`, or a body that isn't the stream's array, is "failed".
+ * The one way to run a query: every caller charges the shared daily count first (server/integrations/google-ads-budget.ts).
+ */
+export async function search(access: GoogleAccess, target: Target, query: string, signal?: AbortSignal): Promise<Row[]> {
   const body = await googleAdsCall(access, { ...target, query }, signal);
   if (!Array.isArray(body)) return fail("failed", 200, "not_a_stream");
   const rows: Row[] = [];
@@ -226,6 +236,8 @@ export async function readCustomer(access: GoogleAccess, target: Target, signal?
 
 /** The longest window one call reads (Decision 6): a searchStream returns whole or fails, so no inner chunks. */
 export const MAX_WINDOW_DAYS = 30;
+/** The calls fetchGoogleAdWindow makes for one window (what a sync charges to the shared daily count). */
+export const WINDOW_CALLS = 3;
 
 function daysBetween(from: string, to: string): string[] {
   if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Error("from/to must be YYYY-MM-DD with from <= to");
@@ -291,6 +303,98 @@ export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, 
     if (!(e instanceof GoogleAdsStop)) throw e;
     if (e.flags.projectNotApproved) console.error("[google-ads] project_not_approved");
     return { ...out, days: [], stoppedReason: e.reason, ...(e.flags.disabled ? { disabled: true as const } : {}) };
+  }
+}
+
+// Before GOOGLE_ADS_ENABLED goes on, check on a live account that this returns no drafts (campaign.experiment_type
+// DRAFT: a copy that never serves); Google's docs don't say. If it does, add `AND campaign.experiment_type != 'DRAFT'`.
+const CAMPAIGNS_QUERY =
+  "SELECT campaign.id, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.start_date_time, campaign.end_date_time, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period, campaign_budget.explicitly_shared FROM campaign WHERE campaign.status != 'REMOVED'";
+
+/** One of Google's enum names as text, or null: never free text. */
+const enumName = (v: unknown) => (typeof v === "string" && /^[A-Z_]{1,40}$/.test(v) ? v : null);
+
+/**
+ * Google campaign.status → our status. Anything else (UNKNOWN, UNSPECIFIED, a value added later) is "failed", so it
+ * never marks live campaigns removed: the same rule as Meta's (meta-ads.ts statusOf).
+ */
+function campaignStatus(v: unknown): CampaignRead["status"] {
+  switch (v) {
+    case "ENABLED":
+      return "ACTIVE";
+    case "PAUSED":
+      return "PAUSED";
+    case "REMOVED":
+      return "REMOVED";
+    default:
+      return fail("failed", 200, "bad_status");
+  }
+}
+
+/**
+ * Google's campaign time ("yyyy-MM-dd HH:mm:ss", wall time in the account's zone) → the instant; absent → null;
+ * unreadable → "failed". A campaign that runs whole days ends at 23:59:59, so its end is stored as the end of that
+ * day in the account's zone, and "ended" (ads-read.ts, endAt <= now) turns when the account's day does, not UTC's.
+ * Where clocks go back at midnight, 23:59:59 comes twice that night: the `end` is the second one, the day's real end.
+ * Where they go forward at 23:00 (Greenland), 23:59:59 doesn't exist: the `end` is the last second there is.
+ * A midnight the zone skips (clocks go forward at 00:00) is that day's first real instant.
+ */
+function campaignTime(v: unknown, timeZone: string, end = false): Date | null {
+  if (v === undefined || v === null || v === "") return null;
+  const m = typeof v === "string" ? /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):(\d{2})$/.exec(v) : null;
+  if (!m) return fail("failed", 200, "bad_time");
+  try {
+    if (end && `${m[2]}:${m[3]}` === "23:59:59") {
+      const next = new Date(Date.parse(`${m[1]}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
+      return new Date(dayStart(next, timeZone).getTime() - 1000);
+    }
+    return new Date(zonedInstant(`${m[1]}T${m[2]}`, timeZone).getTime() + Number(m[3]) * 1000);
+  } catch (e) {
+    if (!(e instanceof WallTimeError)) throw e;
+    if (m[2]!.startsWith("00:")) return dayStart(m[1]!, timeZone);
+    return fail("failed", 200, "bad_time");
+  }
+}
+
+/**
+ * Every campaign of the account that isn't removed, in one call; `campaigns` is null on any stop (see CampaignsRead).
+ * `timeZone` is the account's (source settings), for the start and end. A campaign missing here is marked REMOVED by
+ * the writer (ad-campaigns.ts), which is why the query may leave removed ones out.
+ * - Budget: amount_micros a day (period DAILY) or total_amount_micros for the whole run (CUSTOM_PERIOD), ÷ 1e6; a
+ *   budget several campaigns share (`explicitly_shared`) comes back on each of them: never add budgets up.
+ * - `objective` holds the channel type (SEARCH, SHOPPING, PERFORMANCE_MAX …); `deliveryStatus` Google's primary_status.
+ * Ceiling: one stream, buffered. Google allows 10,000 campaigns an account; the 15 s call timeout is the limit.
+ */
+export async function fetchGoogleCampaigns(access: GoogleAccess, target: Target, timeZone: string, signal?: AbortSignal): Promise<CampaignsRead> {
+  try {
+    const rows = await search(access, target, CAMPAIGNS_QUERY, signal);
+    return {
+      campaigns: rows.map((r): CampaignRead => {
+        const c = r.campaign;
+        const id = c?.id;
+        if (typeof id !== "string" && typeof id !== "number") return fail("failed", 200, "bad_row");
+        const b = r.campaignBudget;
+        const period = b?.period === "DAILY" ? ("DAILY" as const) : b?.period === "CUSTOM_PERIOD" ? ("LIFETIME" as const) : null;
+        const amount = decimal(period === "DAILY" ? b?.amountMicros : period === "LIFETIME" ? b?.totalAmountMicros : 0).div(1_000_000);
+        const budget = amount.isZero() ? null : twoPlaces(amount);
+        return {
+          campaignId: String(id),
+          name: typeof c?.name === "string" ? c.name : "",
+          status: campaignStatus(c?.status),
+          platformStatus: String(c?.status),
+          deliveryStatus: enumName(c?.primaryStatus),
+          objective: enumName(c?.advertisingChannelType),
+          budget,
+          budgetPeriod: budget ? period : null,
+          budgetShared: budget !== null && b?.explicitlyShared === true,
+          startAt: campaignTime(c?.startDateTime, timeZone),
+          endAt: campaignTime(c?.endDateTime, timeZone, true),
+        };
+      }),
+    };
+  } catch (e) {
+    if (!(e instanceof GoogleAdsStop)) throw e;
+    return { campaigns: null, stoppedReason: e.reason };
   }
 }
 

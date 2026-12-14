@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
-  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
+  type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
@@ -263,7 +263,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   // The live accounts' campaigns only: an old account's stay in the table but never show as ongoing. Only the rows the
   // answer needs: the campaigns that spent (their status, budget and name), plus for "all" the ones not removed and
   // for "active" the ongoing ones (REMOVED rows only pile up, never deleted). At hundreds of campaigns no paging is
-  // needed; the reader caps an account at a few thousand (meta-ads.ts CAMPAIGN_MAX_MS).
+  // needed; the ceiling is Google's 10,000 an account (Meta's read stops on time at a few thousand).
   const inLive = { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: { in: platforms }, OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })) };
   const spentIds = { campaignId: { in: [...new Set(rows.map((r) => r.campaignId))] } };
   const wanted = !filter ? [spentIds]
@@ -278,6 +278,13 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const info = new Map(read.map((c) => [key(c), c]));
   const state = (c: (typeof read)[number] | undefined) =>
     !c ? null : c.status === "ACTIVE" && c.endAt && c.endAt <= now ? ("ENDED" as const) : c.status;
+  // Google's delivery word, as a value the web has a label for. A campaign marked removed here (missing from the
+  // last read) or past its end since that read still holds the word it had while live, so it says REMOVED or ENDED.
+  const delivery = (c: (typeof read)[number] | undefined): GoogleDeliveryStatus | null =>
+    !c || c.platform !== "GOOGLE" ? null
+      : c.status === "REMOVED" ? "REMOVED"
+      : state(c) === "ENDED" ? "ENDED"
+      : GOOGLE_DELIVERY_STATUSES.find((s) => s === c.deliveryStatus) ?? "UNKNOWN";
   const budget = (c: (typeof read)[number] | undefined) =>
     c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared } : null;
   const dto = (r: CampaignRow): AdsCampaignDto => {
@@ -294,6 +301,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       ctr,
       cpc,
       status: state(c),
+      deliveryStatus: delivery(c),
       budget: budget(c),
     };
   };
@@ -301,7 +309,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
 
   // A campaign read but with no spend in the range shows with zeros, in its account's currency (no AdDay row to take
   // it from). "all" leaves out removed campaigns that didn't spend; "active" keeps only the ongoing ones.
-  // An account with no campaign read yet (just after deploy, or a platform whose read isn't built) keeps its spend
+  // An account with no campaign read yet (just after deploy or connecting) keeps its spend
   // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
   const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
   const readAccounts = new Set(readAccountRows.map((c) => `${c.platform}|${c.accountId}`));

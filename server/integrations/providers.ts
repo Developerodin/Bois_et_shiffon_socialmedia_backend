@@ -1,6 +1,7 @@
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
+import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
@@ -164,6 +165,10 @@ const googleAds: Adapter = {
     });
     // A fresh token: nothing to renew (a second 401 is "failed").
     const token = async () => tok.credentials.accessToken;
+    // One Google Ads call, counted in the syncs' share and not in a brand's or workspace's cap, so a reconnect still
+    // works when the picker's share or one of those is used up (owner, 2026-12-11; google-ads-budget.ts).
+    const charged = await chargeGoogleAds("sync", 1, null);
+    if (!charged.ok) throw new ProviderError(charged.message);
     let accounts: string[];
     try {
       accounts = await listAccessibleCustomers({ current: token, renew: token });

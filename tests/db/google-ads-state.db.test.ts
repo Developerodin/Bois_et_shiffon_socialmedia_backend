@@ -18,12 +18,12 @@ vi.mock("@/server/api/brand-route", async () => {
 });
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 
-import type { IntegrationConnection } from "@prisma/client";
+import type { IntegrationConnection, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { DATA_SYNC_JOB } from "@/server/data/sources";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { PICKER_CALLS_PER_DAY } from "@/server/integrations/google-ads";
+import { BRAND_LIMITS } from "@/server/integrations/google-ads-budget";
 import { GET as accounts } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google-ads/accounts/route";
 import { PUT as choose } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/google-ads/route";
 
@@ -98,15 +98,19 @@ describe("Google Ads picker routes", () => {
     expect(fetches).toHaveLength(4);
   });
 
-  it("the brand's daily picker budget: a list read is charged 31 calls, and past the daily cap the next read is refused", async () => {
-    await hitRateLimit("google-ads:picker-day:ga-a", PICKER_CALLS_PER_DAY, 86_400_000, PICKER_CALLS_PER_DAY - 40);
+  it("the brand's daily picker budget: a list read is charged 31 calls; past the daily cap the next read is refused and adds nothing, so choosing still works", async () => {
+    await hitRateLimit("google-ads:picker-day:ga-a", BRAND_LIMITS.picker, 86_400_000, BRAND_LIMITS.picker - 40);
     expect((await list()).status).toBe(200); // cap - 40 + 31
     expect(fetches).toHaveLength(4);
+    const cached = await prisma.transientEntry.findMany({});
     await prisma.transientEntry.deleteMany({});
     const res = await list();
     expect(res.status).toBe(429);
     expect(fetches).toHaveLength(4);
-    expect(await prisma.rateLimitBucket.findUnique({ where: { key: "google-ads:picker-day:ga-a" } })).toMatchObject({ count: PICKER_CALLS_PER_DAY + 22 });
+    expect(await prisma.rateLimitBucket.findUnique({ where: { key: "google-ads:picker-day:ga-a" } })).toMatchObject({ count: BRAND_LIMITS.picker - 9 });
+    await prisma.transientEntry.createMany({ data: cached as Prisma.TransientEntryCreateManyInput[] });
+    await prisma.rateLimitBucket.deleteMany({ where: { key: { startsWith: "google-ads:accounts:" } } }); // 3 picker calls a minute
+    expect((await put({ connectionId: conn.id, customerId: "1234567890" })).status).toBe(200);
   });
 
   it("choose → one source and one backfill chain; again → no second chain; another → the first OFF, its windows gone", async () => {

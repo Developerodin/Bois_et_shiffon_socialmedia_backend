@@ -131,3 +131,71 @@ describe("adsCampaigns with campaign reads", () => {
     expect(r.map((c) => [c.campaignId, c.status])).toEqual([["spent", "ACTIVE"], ["unread", null], ["paused", "ACTIVE"], ["ended", "ENDED"]]);
   });
 });
+
+describe("adsCampaigns with a Google account beside a Meta one", () => {
+  const scope = () => ({ workspaceId: ws, brandId: "ac-a" });
+  const range = { from: "2026-12-01", to: "2026-12-07" };
+  const live = {
+    META: { externalIds: ["act_1"], syncedThrough: "2026-12-31", offCount: 0 },
+    GOOGLE: { externalIds: ["2223334444"], syncedThrough: "2026-12-31", offCount: 0 },
+  };
+  const g = (campaignId: string, extra: Partial<CampaignRead> = {}) => camp(campaignId, { platformStatus: "ENABLED", deliveryStatus: "ELIGIBLE", objective: "SEARCH", ...extra });
+  // A campaign whose last day is 9 December in Los Angeles: the end Google sends, 23:59:59 there.
+  const END = new Date("2026-12-10T07:59:59Z");
+  const byId = async (filter: "active" | "all", now: Date) => new Map((await adsCampaigns(scope(), range, live, filter, now)).map((c) => [`${c.platform}:${c.campaignId}`, c]));
+
+  beforeEach(async () => {
+    await prisma.dataSource.createMany({ data: [
+      { workspaceId: ws, brandId: "ac-a", kind: "META_ADS", externalId: "act_1", label: "M", settings: { currency: "EUR" } },
+      { workspaceId: ws, brandId: "ac-a", kind: "GOOGLE_ADS", externalId: "2223334444", label: "G", settings: { currency: "USD", reportsIn: "America/Los_Angeles" } },
+    ] });
+    await writeCampaigns(src("act_1"), "META", [camp("m1")]);
+    await writeCampaigns(src("2223334444"), "GOOGLE", [
+      g("eligible"),
+      g("limited", { deliveryStatus: "LIMITED", budget: "40.50", budgetShared: true }),
+      g("paused", { status: "PAUSED", platformStatus: "PAUSED", deliveryStatus: "PAUSED" }),
+      g("lastday", { endAt: END, budget: "1000.00", budgetPeriod: "LIFETIME" }),
+      g("newword", { deliveryStatus: "SOMETHING_NEW" }),
+      g("noword", { deliveryStatus: null }),
+      g("gone"),
+    ]);
+    await prisma.adDay.create({ data: {
+      workspaceId: ws, brandId: "ac-a", platform: "GOOGLE", accountId: "2223334444", campaignId: "gone", campaignName: "gone", day: new Date("2026-12-03"),
+      currency: "USD", spend: "3.00", impressions: 1, clicks: 1, purchases: "0", purchaseValue: "0",
+    } });
+  });
+
+  it("every Google campaign read carries Google's delivery word, Eligible included; Meta's and unread ones carry none", async () => {
+    await writeCampaigns(src("2223334444"), "GOOGLE", [g("eligible"), g("limited", { deliveryStatus: "LIMITED", budget: "40.50", budgetShared: true }), g("paused", { status: "PAUSED", platformStatus: "PAUSED", deliveryStatus: "PAUSED" }), g("lastday", { endAt: END }), g("newword", { deliveryStatus: "SOMETHING_NEW" }), g("noword", { deliveryStatus: null })]); // "gone" now REMOVED
+    await prisma.adDay.create({ data: {
+      workspaceId: ws, brandId: "ac-a", platform: "GOOGLE", accountId: "2223334444", campaignId: "unread", campaignName: "unread", day: new Date("2026-12-03"),
+      currency: "USD", spend: "1.00", impressions: 1, clicks: 1, purchases: "0", purchaseValue: "0",
+    } });
+    const r = await byId("all", new Date("2026-12-08T12:00:00Z"));
+    expect([...r].map(([k, c]) => [k, c.status, c.deliveryStatus]).sort()).toEqual([
+      ["GOOGLE:eligible", "ACTIVE", "ELIGIBLE"],
+      ["GOOGLE:gone", "REMOVED", "REMOVED"], // it spent in the range; its stored word was still ELIGIBLE
+      ["GOOGLE:lastday", "ACTIVE", "ELIGIBLE"],
+      ["GOOGLE:limited", "ACTIVE", "LIMITED"],
+      ["GOOGLE:newword", "ACTIVE", "UNKNOWN"],
+      ["GOOGLE:noword", "ACTIVE", "UNKNOWN"],
+      ["GOOGLE:paused", "PAUSED", "PAUSED"],
+      ["GOOGLE:unread", null, null],
+      ["META:m1", "ACTIVE", null],
+    ]);
+    expect(r.get("GOOGLE:limited")).toMatchObject({ currency: "USD", spend: "0.00", budget: { amount: "40.50", period: "DAILY", shared: true } });
+    expect(r.get("META:m1")).toMatchObject({ currency: "EUR", budget: { amount: "25.00", period: "DAILY", shared: false } });
+  });
+
+  it("a Google campaign is ongoing through its last day in the account's zone, and ended the second after", async () => {
+    // 9 December 23:59:58 in Los Angeles is already 10 December in UTC.
+    let r = await byId("active", new Date(END.getTime() - 1000));
+    expect(r.get("GOOGLE:lastday")).toMatchObject({ status: "ACTIVE", budget: { amount: "1000.00", period: "LIFETIME", shared: false } });
+    r = await byId("active", END);
+    expect(r.has("GOOGLE:lastday")).toBe(false);
+    expect([...r.keys()].sort()).toEqual(["GOOGLE:eligible", "GOOGLE:gone", "GOOGLE:limited", "GOOGLE:newword", "GOOGLE:noword", "META:m1"]);
+    // Its stored word is still ELIGIBLE: past the end it says ENDED with the status, not before.
+    expect((await byId("all", new Date(END.getTime() - 1000))).get("GOOGLE:lastday")).toMatchObject({ status: "ACTIVE", deliveryStatus: "ELIGIBLE" });
+    expect((await byId("all", END)).get("GOOGLE:lastday")).toMatchObject({ status: "ENDED", deliveryStatus: "ENDED" });
+  });
+});

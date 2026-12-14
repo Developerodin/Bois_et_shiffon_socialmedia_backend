@@ -1,0 +1,30 @@
+[
+  {
+    "results": [
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/111", "id": "111", "name": "Search Brand", "status": "ENABLED", "primaryStatus": "ELIGIBLE", "advertisingChannelType": "SEARCH", "startDateTime": "2026-11-01 00:00:00" },
+        "campaignBudget": { "resourceName": "customers/1234567890/campaignBudgets/9001", "amountMicros": "25000000", "period": "DAILY", "explicitlyShared": false }
+      },
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/222", "id": "222", "name": "Shopping All", "status": "ENABLED", "primaryStatus": "LIMITED", "advertisingChannelType": "SHOPPING", "startDateTime": "2026-11-15 00:00:00", "endDateTime": "2026-12-26 23:59:59" },
+        "campaignBudget": { "resourceName": "customers/1234567890/campaignBudgets/9002", "totalAmountMicros": "1000000000", "period": "CUSTOM_PERIOD", "explicitlyShared": false }
+      }
+    ],
+    "fieldMask": "campaign.id,campaign.name,campaign.status,campaign.primaryStatus,campaign.advertisingChannelType,campaign.startDateTime,campaign.endDateTime,campaignBudget.amountMicros,campaignBudget.totalAmountMicros,campaignBudget.period,campaignBudget.explicitlyShared",
+    "requestId": "req-campaigns-1"
+  },
+  {
+    "results": [
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/333", "id": "333", "name": "Performance Max – Winter", "status": "PAUSED", "primaryStatus": "PAUSED", "advertisingChannelType": "PERFORMANCE_MAX", "startDateTime": "2026-10-01 00:00:00" },
+        "campaignBudget": { "resourceName": "customers/1234567890/campaignBudgets/9003", "amountMicros": "40500000", "period": "DAILY", "explicitlyShared": true }
+      },
+      {
+        "campaign": { "resourceName": "customers/1234567890/campaigns/444", "id": "444", "name": "Display Remarketing", "status": "ENABLED", "primaryStatus": "NOT_ELIGIBLE", "advertisingChannelType": "DISPLAY" },
+        "campaignBudget": { "resourceName": "customers/1234567890/campaignBudgets/9003", "amountMicros": "40500000", "period": "DAILY", "explicitlyShared": true }
+      }
+    ],
+    "fieldMask": "campaign.id",
+    "requestId": "req-campaigns-1"
+  }
+]

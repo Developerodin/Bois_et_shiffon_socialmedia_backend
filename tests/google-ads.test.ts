@@ -8,10 +8,11 @@ import customer from "./fixtures/google-ads/customer.json";
 import spend from "./fixtures/google-ads/spend.json";
 import purchases from "./fixtures/google-ads/purchases.json";
 import streamError from "./fixtures/google-ads/stream-error.json";
+import campaigns from "./fixtures/google-ads/campaigns.json";
 import errors from "./fixtures/google-ads/errors.json";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import {
-  fetchGoogleAdWindow, googleAdsCall, GoogleAdsStop, listGoogleAdAccounts, RETRY_WAITS_MS, TooManyGoogleAdAccounts, type GoogleAccess,
+  assertReadUrl, fetchGoogleAdWindow, fetchGoogleCampaigns, googleAdsCall, GoogleAdsStop, listGoogleAdAccounts, RETRY_WAITS_MS, search, TooManyGoogleAdAccounts, type GoogleAccess,
 } from "@/server/data/google-ads";
 
 type Reply = [number, unknown];
@@ -46,6 +47,130 @@ afterEach(() => {
   for (const l of logs) l.mockRestore();
 });
 const logged = () => JSON.stringify(logs.flatMap((l) => l.mock.calls));
+
+describe("read-only", () => {
+  it("only searchStream and listAccessibleCustomers are ever called, whatever the query or the base says", async () => {
+    stub(() => [200, customer]);
+    await search(access(), TARGET, "SELECT customer.id FROM customer");
+    await googleAdsCall(access(), { list: true });
+    expect(calls.map((c) => c.url)).toEqual([
+      "https://googleads.googleapis.com/v26/customers/1234567890/googleAds:searchStream",
+      "https://googleads.googleapis.com/v26/customers:listAccessibleCustomers",
+    ]);
+    // A base that would turn the call into another one (a path, a mutate) never reaches fetch.
+    calls = [];
+    for (const base of ["https://googleads.googleapis.com/v26/customers/1234567890/googleAds:mutate?x=", "https://googleads.googleapis.com/x"]) {
+      vi.stubEnv("GOOGLE_ADS_API_BASE", base);
+      await expect(search(access(), TARGET, "SELECT customer.id FROM customer"), base).rejects.toThrow("GOOGLE_ADS_API_BASE must be");
+    }
+    vi.unstubAllEnvs();
+    expect(calls).toEqual([]);
+  });
+
+  it("the guard refuses a mutate URL and any other one", () => {
+    const base = "https://googleads.googleapis.com/v26/customers";
+    for (const ok of [`${base}:listAccessibleCustomers`, `${base}/1234567890/googleAds:searchStream`]) expect(() => assertReadUrl(ok), ok).not.toThrow();
+    for (const bad of [
+      `${base}/1234567890/googleAds:mutate`, `${base}/1234567890/campaigns:mutate`, `${base}/1234567890/campaignBudgets:mutate`, `${base}/1234567890/googleAds:search`,
+      `${base}/1234567890:uploadClickConversions`, `${base}/1234567890/googleAds:mutate?x=/customers/1234567890/googleAds:searchStream`,
+      `${base}/1234567890/googleAds:mutate/customers/1234567890/googleAds:searchStream`, `${base}/123/googleAds:searchStream`,
+    ]) expect(() => assertReadUrl(bad), bad).toThrow("only read calls are allowed");
+  });
+});
+
+describe("fetchGoogleCampaigns", () => {
+  const read = (zone = "Europe/Paris") => fetchGoogleCampaigns(access(), TARGET, zone);
+  const one = (campaign: Record<string, unknown>, campaignBudget?: Record<string, unknown>) =>
+    seq([200, [{ results: [{ campaign: { id: "1", name: "C", status: "ENABLED", primaryStatus: "ELIGIBLE", ...campaign }, ...(campaignBudget ? { campaignBudget } : {}) }] }]]);
+
+  it("one call with v26 field names, leaving removed campaigns out", async () => {
+    seq([200, campaigns]);
+    await read();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].query).toBe(
+      "SELECT campaign.id, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.start_date_time, campaign.end_date_time, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period, campaign_budget.explicitly_shared FROM campaign WHERE campaign.status != 'REMOVED'",
+    );
+  });
+
+  it("maps status, delivery, channel, budgets (daily, total, shared) and times in the account's zone, across stream batches", async () => {
+    seq([200, campaigns]);
+    expect((await read()).campaigns).toEqual([
+      { campaignId: "111", name: "Search Brand", status: "ACTIVE", platformStatus: "ENABLED", deliveryStatus: "ELIGIBLE", objective: "SEARCH", budget: "25.00", budgetPeriod: "DAILY", budgetShared: false, startAt: new Date("2026-10-31T23:00:00Z"), endAt: null },
+      { campaignId: "222", name: "Shopping All", status: "ACTIVE", platformStatus: "ENABLED", deliveryStatus: "LIMITED", objective: "SHOPPING", budget: "1000.00", budgetPeriod: "LIFETIME", budgetShared: false, startAt: new Date("2026-11-14T23:00:00Z"), endAt: new Date("2026-12-26T22:59:59Z") },
+      { campaignId: "333", name: "Performance Max – Winter", status: "PAUSED", platformStatus: "PAUSED", deliveryStatus: "PAUSED", objective: "PERFORMANCE_MAX", budget: "40.50", budgetPeriod: "DAILY", budgetShared: true, startAt: new Date("2026-09-30T22:00:00Z"), endAt: null },
+      { campaignId: "444", name: "Display Remarketing", status: "ACTIVE", platformStatus: "ENABLED", deliveryStatus: "NOT_ELIGIBLE", objective: "DISPLAY", budget: "40.50", budgetPeriod: "DAILY", budgetShared: true, startAt: null, endAt: null },
+    ]);
+  });
+
+  it("the first day starts and the last day ends when the account's day does: west and east of UTC", async () => {
+    const days = { startDateTime: "2026-12-01 00:00:00", endDateTime: "2026-12-09 23:59:59" };
+    one(days);
+    expect((await read("America/Los_Angeles")).campaigns![0]).toMatchObject({ startAt: new Date("2026-12-01T08:00:00Z"), endAt: new Date("2026-12-10T07:59:59Z") });
+    one(days);
+    expect((await read("Australia/Sydney")).campaigns![0]).toMatchObject({ startAt: new Date("2026-11-30T13:00:00Z"), endAt: new Date("2026-12-09T12:59:59Z") });
+  });
+
+  it("the last day ends at its real last second where clocks go back at midnight or skip its last hour", async () => {
+    one({ endDateTime: "2026-04-04 23:59:59" }); // Santiago: 24:00 becomes 23:00
+    expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-05T03:59:59Z"));
+    one({ endDateTime: "2026-10-29 23:59:59" });
+    expect((await read("Africa/Cairo")).campaigns![0].endAt).toEqual(new Date("2026-10-29T21:59:59Z"));
+    // Greenland: 23:00 becomes 24:00, so that day ends at 22:59:59 (UTC-2, then -1).
+    for (const zone of ["America/Godthab", "America/Scoresbysund"]) {
+      for (const [day, end] of [["2026-03-28", "2026-03-29T00:59:59Z"], ["2027-03-27", "2027-03-28T00:59:59Z"]]) {
+        one({ endDateTime: `${day} 23:59:59` });
+        expect((await read(zone)).campaigns?.[0].endAt, `${zone} ${day}`).toEqual(new Date(end!));
+      }
+    }
+    one({ endDateTime: "2026-04-04 18:30:00" }); // an end with a time of its own is that time
+    expect((await read("America/Santiago")).campaigns![0].endAt).toEqual(new Date("2026-04-04T21:30:00Z"));
+  });
+
+  it("past its deadline the read stops as failed", async () => {
+    seq([200, campaigns]);
+    vi.mocked(fetch).mockRejectedValue(new Error("aborted"));
+    expect(await fetchGoogleCampaigns(access(), TARGET, "Europe/Paris", AbortSignal.abort())).toEqual({ campaigns: null, stoppedReason: "failed" });
+    expect(fetch).toHaveBeenCalledTimes(1); // no retries
+  });
+
+  it("a midnight start the zone skips is the day's first real instant; another missing time or an unreadable one fails the read", async () => {
+    one({ startDateTime: "2026-09-06 00:00:00" }); // Santiago: clocks go from 00:00 to 01:00
+    expect((await read("America/Santiago")).campaigns![0].startAt).toEqual(new Date("2026-09-06T04:00:00Z"));
+    one({ startDateTime: "2026-03-29 02:30:00" });
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "failed" });
+    one({ endDateTime: "2026-12-26" });
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "failed" });
+  });
+
+  it("no budget, a zero one or an unknown period is no budget; text that isn't an enum name is dropped", async () => {
+    one({ primaryStatus: "Eligible <b>", advertisingChannelType: 7 }, { amountMicros: "0", period: "DAILY", explicitlyShared: true });
+    expect((await read()).campaigns![0]).toMatchObject({ deliveryStatus: null, objective: null, budget: null, budgetPeriod: null, budgetShared: false });
+    one({}, { amountMicros: "5000000", period: "UNKNOWN" });
+    expect((await read()).campaigns![0]).toMatchObject({ budget: null, budgetPeriod: null });
+    one({});
+    expect((await read()).campaigns![0]).toMatchObject({ budget: null, budgetPeriod: null, budgetShared: false });
+  });
+
+  it("an unknown status, a row without an id or a bad amount fails the whole read: nothing is marked removed by mistake", async () => {
+    for (const bad of [{ status: "UNKNOWN" }, { status: undefined }, { status: "SERVING" }, { id: undefined }]) {
+      one(bad);
+      expect(await read(), JSON.stringify(bad)).toEqual({ campaigns: null, stoppedReason: "failed" });
+    }
+    one({}, { amountMicros: "abc", period: "DAILY" });
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "failed" });
+  });
+
+  it("an account without campaigns is a complete, empty read; Google's stops come back as the reason", async () => {
+    seq([200, [{ results: [], fieldMask: "", requestId: "r" }]]);
+    expect(await read()).toEqual({ campaigns: [] });
+    seq(err("quota"));
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "rate_limited" });
+    seq(err("permission"));
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "permission" });
+    seq([200, streamError]);
+    expect(await read()).toEqual({ campaigns: null, stoppedReason: "failed" });
+  });
+});
 
 describe("googleAdsCall", () => {
   it("POSTs the query to searchStream with the token, the manager header only when set, and no developer-token", async () => {

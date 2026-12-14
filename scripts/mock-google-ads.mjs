@@ -1,7 +1,7 @@
 // A local stand-in for the Google Ads REST API, for running the server and worker without calling Google.
 // Shapes come from Google's docs and tests/fixtures/google-ads (built from the docs, not recorded from a live account).
 //
-//   node scripts/mock-google-ads.mjs [port]        (default 4510, or MOCK_GOOGLE_ADS_PORT)
+//   node scripts/mock-google-ads.mjs [port]        (default 4510, or MOCK_GOOGLE_ADS_PORT; 0: any free one, printed)
 //   GOOGLE_ADS_API_BASE=http://127.0.0.1:4510      (on the local server and worker; never in production)
 //
 // Answers:
@@ -9,6 +9,7 @@
 // - POST /v26/customers/<id>/googleAds:searchStream   by the query's FROM: customer_client (per seed fixture),
 //   customer (the account's currency and zone), campaign (spend, or purchases when the query filters
 //   conversion_action_category). Campaign days are made up for every day of the query's BETWEEN, so a backfill fills.
+//   A campaign query without segments.date is the campaign list (status, delivery, budget): campaigns.json.
 // - A customer id can be made to fail: MOCK_GOOGLE_ADS_FAIL="1234567890:quota,9876543210:not_approved", or at runtime
 //   POST /__fail?customer=<id>&kind=<kind> (kind "none" clears). Kinds: the keys of errors.json, and "stream" (a
 //   stream whose second element is an error).
@@ -93,7 +94,7 @@ function searchStream(customerId, query, loginCustomerId) {
     });
     return [200, body];
   }
-  if (/FROM campaign\b/.test(query)) return [200, campaignRows(customerId, query)];
+  if (/FROM campaign\b/.test(query)) return [200, /segments\.date/.test(query) ? campaignRows(customerId, query) : fixture("campaigns.json")];
   return [ERRORS.query.status, ERRORS.query.body];
 }
 
@@ -102,7 +103,7 @@ const send = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
   if (url.pathname === "/__calls") return send(res, 200, { calls });
   if (url.pathname === "/__fail" && req.method === "POST") {
@@ -135,4 +136,4 @@ createServer((req, res) => {
     const [status, body] = searchStream(m[1], query, req.headers["login-customer-id"]);
     send(res, status, body);
   });
-}).listen(port, "127.0.0.1", () => console.log(`mock Google Ads on http://127.0.0.1:${port}`));
+}).listen(port, "127.0.0.1", () => console.log(`mock Google Ads on http://127.0.0.1:${server.address().port}`));

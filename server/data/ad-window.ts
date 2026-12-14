@@ -23,9 +23,10 @@ export type AdDayResult = { day: string; campaigns: CampaignDay[] };
 export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true };
 
 /**
- * One campaign as a platform's campaign read returns it (Meta: fetchMetaCampaigns), written into AdCampaign by
- * server/data/ad-campaigns.ts. `budget` is a decimal string in the account currency's major units, null when the
- * campaign has none of its own (Meta: set per ad set).
+ * One campaign as a platform's campaign read returns it (fetchMetaCampaigns, fetchGoogleCampaigns), written into
+ * AdCampaign by server/data/ad-campaigns.ts. `budget` is a decimal string in the account currency's major units, null
+ * when the campaign has none of its own (Meta: set per ad set). `objective`: Meta's objective, Google's channel type
+ * (SEARCH, SHOPPING …), so read it with the platform. `deliveryStatus`: Google's primary status; null for Meta.
  */
 export type CampaignRead = {
   campaignId: string;
