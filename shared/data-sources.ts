@@ -394,12 +394,26 @@ export type AdBudgetsDto = { month: string; budgets: AdBudgetDto[]; pacing: Paci
 export type SetAdBudgetBody = { platform: AdBudgetPlatform; month: string; amount: string; currency: string };
 
 /**
+ * A campaign's state from its last campaign read: "ENDED" is switched on but past its end date; "REMOVED" is gone
+ * from the platform (or archived). null: not read yet (only its days are known).
+ */
+export type AdCampaignState = "ACTIVE" | "PAUSED" | "ENDED" | "REMOVED";
+/** `?status=` on GET ads/campaigns: "active" (switched on and not ended, spend or not), "all" (every campaign read, plus any that spent). */
+export const AD_CAMPAIGN_FILTERS = ["active", "all"] as const;
+export type AdCampaignFilter = (typeof AD_CAMPAIGN_FILTERS)[number];
+
+/**
  * One campaign over the range in one currency. `campaignName` is cleaned on the server (one line, no control or bidi
  * characters). `ctr` clicks ÷ impressions as a ratio (4 places), `cpc` spend ÷ clicks (2 places); null on a zero divisor.
+ * `status` and `budget` come from the last campaign read (null before one). `budget` is in the account currency
+ * (`currency`), daily or lifetime; null when the campaign has none of its own (Meta: set per ad set). `shared`: a
+ * Google shared budget, shown on every campaign using it; never add budgets up.
  */
 export type AdsCampaignDto = AdsTotals & {
   platform: AdBudgetPlatform; accountId: string; campaignId: string; campaignName: string; impressions: number; clicks: number;
   ctr: number | null; cpc: string | null;
+  status: AdCampaignState | null;
+  budget: { amount: string; period: "DAILY" | "LIFETIME"; shared: boolean } | null;
 };
 
 /**

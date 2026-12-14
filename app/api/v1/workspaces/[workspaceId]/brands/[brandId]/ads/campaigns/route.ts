@@ -1,9 +1,14 @@
-import { fromAccessError } from "@/server/api/http-error";
+import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { ADS_MAX_DAYS, adsCampaigns } from "@/server/data/ads-read";
 import { askedAds, badRange, liveAds, parseDayRange } from "@/server/data/sources";
+import { AD_CAMPAIGN_FILTERS, type AdCampaignFilter } from "@/shared";
 
-/** Each campaign's numbers over `?from&to`, highest spend first, one row per currency; connected ad accounts only; `platform` for one platform's. */
+/**
+ * Each campaign's numbers over `?from&to`, highest spend first, one row per currency; connected ad accounts only;
+ * `platform` for one platform's. `?status=active|all` adds campaigns that didn't spend (with zeros) and, for "active",
+ * keeps only the ongoing ones; without it, only campaigns that spent (as before).
+ */
 export async function GET(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {
     const scope = await authorizeBrandRoute(request, context.params, "ads.read");
@@ -11,7 +16,11 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const q = new URL(request.url).searchParams;
     const range = parseDayRange(q, ADS_MAX_DAYS);
     if (!range) return badRange(ADS_MAX_DAYS);
-    return Response.json({ campaigns: await adsCampaigns(scope, range, askedAds(await liveAds(scope), q)) }, { headers: { "Cache-Control": "private, no-store" } });
+    const status = q.get("status");
+    if (status !== null && !(AD_CAMPAIGN_FILTERS as readonly string[]).includes(status)) {
+      return problemResponse({ type: "https://api.brandpilot/errors/invalid-query", title: "Invalid query", status: 422, detail: "status must be active or all." });
+    }
+    return Response.json({ campaigns: await adsCampaigns(scope, range, askedAds(await liveAds(scope), q), (status ?? undefined) as AdCampaignFilter | undefined) }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return fromAccessError(error);
   }

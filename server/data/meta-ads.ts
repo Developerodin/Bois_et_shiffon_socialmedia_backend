@@ -1,9 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
 import type { AdsBreakdown, AdsSlice, AdsStep, DateRange } from "@/shared";
-import type { AdWindow, CampaignDay, StopReason } from "./ad-window";
+import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
-export type { AdDayResult, AdWindow, CampaignDay, StopReason } from "./ad-window";
+export type { AdDayResult, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
 /**
  * Meta Marketing API insights client. Pure: it takes an access token and an ad account id and returns buffered
@@ -166,31 +166,55 @@ const purchaseOf = (list: Action[] | undefined) => {
   return undefined;
 };
 
+/**
+ * Walks every page of one Graph list from the `after` cursor (never `paging.next`, which carries the token), handing
+ * each page's `data` to `onPage`. Usage at or above USAGE_STOP_PCT with more pages to come stops it as "rate_limited";
+ * `busy` says usage was high on the last page. Options: `deadline` (epoch ms) stops it as "capped" before the next
+ * page; `requireData` makes a body without a `data` array "failed" instead of an empty page (a list whose
+ * completeness marks rows removed must not read a malformed answer as "nothing there"). Insights keep the old
+ * empty-page reading.
+ */
+export async function graphPages<T>(
+  token: string,
+  url: string,
+  params: Record<string, string>,
+  onPage: (data: T[]) => void,
+  opts: { deadline?: number; requireData?: boolean } = {},
+): Promise<{ busy: boolean }> {
+  let after: string | undefined;
+  for (;;) {
+    const q = new URLSearchParams({ ...params, limit: String(PAGE_LIMIT), ...(after ? { after } : {}) });
+    const a = await graph(token, `${url}?${q}`);
+    const data = a.body?.data;
+    if (!Array.isArray(data) && opts.requireData) throw new Stop("failed");
+    onPage((Array.isArray(data) ? data : []) as T[]);
+    const paging = a.body?.paging as { next?: string; cursors?: { after?: string } } | undefined;
+    // A "next" link without an after cursor: we can't walk on, and a list whose completeness marks rows removed must
+    // not read it as the last page.
+    if (opts.requireData && paging?.next && !paging.cursors?.after) throw new Stop("failed");
+    const more = Boolean(paging?.next && paging.cursors?.after);
+    const busy = usagePct(a.headers) >= USAGE_STOP_PCT;
+    if (busy && more) throw new Stop("rate_limited"); // this list is unfinished: the caller drops it
+    if (!more) return { busy };
+    if (opts.deadline !== undefined && Date.now() > opts.deadline) throw new Stop("capped");
+    after = paging!.cursors!.after;
+  }
+}
+
 /** Every page of one chunk, buffered. Returns the rows and whether usage asked us to stop after it. */
 async function readChunk(token: string, accountId: string, since: string, until: string, currency: string): Promise<{ rows: Row[]; busy: boolean }> {
   const rows: Row[] = [];
-  let after: string | undefined;
-  for (;;) {
-    const q = new URLSearchParams({
-      level: "campaign",
-      time_increment: "1",
-      time_range: JSON.stringify({ since, until }),
-      fields: FIELDS,
-      [PURCHASE_ATTRIBUTION.param]: "true",
-      limit: String(PAGE_LIMIT),
-      ...(after ? { after } : {}),
-    });
-    const a = await graph(token, `${accountPath(accountId)}/insights?${q}`);
-    const page = (Array.isArray(a.body?.data) ? a.body.data : []) as Row[];
+  const { busy } = await graphPages<Row>(token, `${accountPath(accountId)}/insights`, {
+    level: "campaign",
+    time_increment: "1",
+    time_range: JSON.stringify({ since, until }),
+    fields: FIELDS,
+    [PURCHASE_ATTRIBUTION.param]: "true",
+  }, (page) => {
     for (const r of page) if (r.account_currency !== currency) throw new Stop("failed");
     rows.push(...page);
-    const paging = a.body?.paging as { next?: string; cursors?: { after?: string } } | undefined;
-    const more = Boolean(paging?.next && paging.cursors?.after);
-    const busy = usagePct(a.headers) >= USAGE_STOP_PCT;
-    if (busy && more) throw new Stop("rate_limited"); // this chunk is unfinished: drop it
-    if (!more) return { rows, busy };
-    after = paging!.cursors!.after;
-  }
+  });
+  return { rows, busy };
 }
 
 /**
@@ -240,6 +264,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
       out.days.push(...[...byDay].map(([day, campaigns]) => ({ day, campaigns })));
       i += chunk.length;
       if (read.busy && i < all.length) throw new Stop("rate_limited");
+      if (read.busy) out.busy = true;
     }
     return out;
   } catch (e) {
@@ -316,5 +341,107 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+  }
+}
+
+/**
+ * Campaign list: `act_<id>/campaigns`. With no `effective_status` filter Meta leaves out ARCHIVED and DELETED
+ * campaigns ("A request with no filters returns only campaigns that were not archived or deleted"), so an old account
+ * doesn't page through its dead ones; a campaign archived since the last read drops out of the answer and is marked
+ * REMOVED by the writer. Calls: 1 per 500 campaigns, at most CAMPAIGN_MAX_MS.
+ * Ceiling: a few thousand live campaigns per account (CAMPAIGN_MAX_MS of 500-row pages); past it the read stops as
+ * "capped" and the old rows stay. Upgrade path: keep the cursor between runs.
+ */
+const CAMPAIGN_FIELDS = "id,name,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time";
+const CAMPAIGN_MAX_MS = 60_000;
+/**
+ * Budgets come "at ad account currencies minimum denomination level, such as cents for USD" (Meta's Marketing API
+ * "Budgets" page, 2026-12-08). These are the currencies whose offset is 1 on the "Currencies" page; every other
+ * currency's is 100. That page states the offset for bids; that it holds for budgets too is inferred, not stated
+ * (check against Ads Manager on the first JPY/KRW/HUF… account).
+ */
+const OFFSET_ONE = new Set(["CLP", "COP", "CRC", "HUF", "ISK", "IDR", "JPY", "KRW", "PYG", "TWD", "VND"]);
+
+type CampaignRow = {
+  id?: string;
+  name?: string;
+  effective_status?: string;
+  objective?: string;
+  daily_budget?: string;
+  lifetime_budget?: string;
+  start_time?: string;
+  stop_time?: string;
+};
+
+/** Meta's budget string (minor units of `currency`, by its offset) → major units; "0" or absent → null. */
+function budgetOf(v: string | undefined, currency: string): string | null {
+  if (v === undefined || v === "") return null;
+  if (!/^\d+$/.test(v)) throw new Stop("failed");
+  const d = new Prisma.Decimal(v);
+  if (d.isZero()) return null;
+  return (OFFSET_ONE.has(currency) ? d : d.dividedBy(100)).toFixed(2);
+}
+
+/** "2026-12-01T10:00:00+0100" (Meta's offset has no colon) → Date; absent → null; unreadable → "failed". */
+function timeOf(v: string | undefined): Date | null {
+  if (!v) return null;
+  const d = new Date(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  if (Number.isNaN(d.getTime())) throw new Stop("failed");
+  return d;
+}
+
+/**
+ * Meta effective_status → our status. IN_PROCESS and WITH_ISSUES are switched on. ARCHIVED and DELETED don't come
+ * back without a filter, but map to REMOVED if they do. Anything else is unknown: "failed", so a new value Meta adds
+ * never marks live campaigns removed.
+ */
+function statusOf(v: string | undefined): CampaignRead["status"] {
+  switch (v) {
+    case "ACTIVE":
+    case "IN_PROCESS":
+    case "WITH_ISSUES":
+      return "ACTIVE";
+    case "PAUSED":
+      return "PAUSED";
+    case "ARCHIVED":
+    case "DELETED":
+      return "REMOVED";
+    default:
+      throw new Stop("failed");
+  }
+}
+
+/**
+ * Every campaign of the ad account, all pages buffered; `campaigns` is null on any stop (see CampaignsRead).
+ * `currency` is the account's (source settings), used for the budget's units. Same call stack and stops as the
+ * insights read: graph() + classify(), usage over USAGE_STOP_PCT, the after-cursor pager.
+ */
+export async function fetchMetaCampaigns(token: string, accountId: string, currency: string): Promise<CampaignsRead> {
+  const out: CampaignRead[] = [];
+  try {
+    await graphPages<CampaignRow>(token, `${accountPath(accountId)}/campaigns`, { fields: CAMPAIGN_FIELDS }, (page) => {
+      for (const r of page) {
+        if (!r.id || typeof r.effective_status !== "string") throw new Stop("failed");
+        const daily = budgetOf(r.daily_budget, currency);
+        const lifetime = budgetOf(r.lifetime_budget, currency);
+        out.push({
+          campaignId: r.id,
+          name: r.name ?? "",
+          status: statusOf(r.effective_status),
+          platformStatus: r.effective_status,
+          deliveryStatus: null,
+          objective: r.objective ?? null,
+          budget: daily ?? lifetime,
+          budgetPeriod: daily ? "DAILY" : lifetime ? "LIFETIME" : null,
+          budgetShared: false,
+          startAt: timeOf(r.start_time),
+          endAt: timeOf(r.stop_time),
+        });
+      }
+    }, { deadline: Date.now() + CAMPAIGN_MAX_MS, requireData: true });
+    return { campaigns: out };
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    return { campaigns: null, stoppedReason: e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason };
   }
 }

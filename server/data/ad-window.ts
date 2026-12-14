@@ -19,4 +19,26 @@ export type CampaignDay = {
   purchaseValue: string;
 };
 export type AdDayResult = { day: string; campaigns: CampaignDay[] };
-export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true };
+/** `busy`: the platform reported high usage on the last page read (Meta, USAGE_STOP_PCT); follow-up reads wait. */
+export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true };
+
+/**
+ * One campaign as a platform's campaign read returns it (Meta: fetchMetaCampaigns), written into AdCampaign by
+ * server/data/ad-campaigns.ts. `budget` is a decimal string in the account currency's major units, null when the
+ * campaign has none of its own (Meta: set per ad set).
+ */
+export type CampaignRead = {
+  campaignId: string;
+  name: string;
+  status: "ACTIVE" | "PAUSED" | "REMOVED";
+  platformStatus: string;
+  deliveryStatus: string | null;
+  objective: string | null;
+  budget: string | null;
+  budgetPeriod: "DAILY" | "LIFETIME" | null;
+  budgetShared: boolean;
+  startAt: Date | null;
+  endAt: Date | null;
+};
+/** `campaigns` is null unless every page was read: a partial read writes nothing. */
+export type CampaignsRead = { campaigns: CampaignRead[] | null; stoppedReason?: StopReason };

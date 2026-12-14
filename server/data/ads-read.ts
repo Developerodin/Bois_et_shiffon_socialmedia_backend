@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, adAccountShown, type AdBudgetPlatform, type AdsCampaignDto, type AdsDaysDto,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
   type AdsEuros, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
@@ -10,6 +10,7 @@ import type { XlsxColumn } from "@/server/api/xlsx";
 import { convertedSpend } from "./budgets";
 import { exVat } from "./sales-read";
 import { rateTable } from "./fx";
+import { campaignKey, campaignNames } from "./ad-campaigns";
 
 /**
  * Ads numbers for the Ads tab and its export, read only from AdDay (never from Meta or Google). Callers have checked ads.read.
@@ -22,6 +23,9 @@ import { rateTable } from "./fx";
  * Every read names its platforms (`platform IN (…)`): that is what lets Postgres use the (brandId, platform, day)
  * index; without it a read scans the whole table (Task 1a EXPLAIN).
  * ponytail: sums run per request over that index; at many campaigns × 366 days a per-day rollup would replace them.
+ * Campaign names: AdCampaign.name (the last campaign read, ad-campaigns.ts) wins where a row exists; AdDay.campaignName
+ * is the fallback for campaigns not read yet: adsCampaigns (the campaign table and the chat), adsExportRows and the
+ * alerts (server/ads/alerts.ts) all apply it.
  */
 type Scope = { workspaceId: string; brandId: string };
 
@@ -238,37 +242,95 @@ type CampaignRow = {
  * One row per campaign (and currency) over the range, highest spend first; the name is the latest day's, cleaned
  * (cleanTitle: platform text is data). Only the `live` accounts, each platform clipped to its own synced day, as adsDays.
  */
-export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<AdsCampaignDto[]> {
+export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date()): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
+  const platforms = branches.map((b) => b.platform);
   const only = Prisma.sql`AND (${Prisma.join(
     branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
     " OR ",
   )})`;
   const rows = await prisma.$queryRaw<CampaignRow[]>`
-    SELECT "platform", "accountId", "campaignId", "currency",
-           (array_agg("campaignName" ORDER BY "day" DESC))[1] AS "campaignName",
-           SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
-           SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
-    FROM "AdDay"
-    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(branches.map((b) => Prisma.sql`${b.platform}::"AdPlatform"`))})
-      AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
-    GROUP BY "platform", "accountId", "campaignId", "currency"
-    ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
-  return rows.map((r) => {
+      SELECT "platform", "accountId", "campaignId", "currency",
+             (array_agg("campaignName" ORDER BY "day" DESC))[1] AS "campaignName",
+             SUM("spend") AS "spend", SUM("purchaseValue") AS "purchaseValue",
+             SUM("purchases") AS "purchases", SUM("impressions") AS "impressions", SUM("clicks") AS "clicks"
+      FROM "AdDay"
+      WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "platform" IN (${Prisma.join(platforms.map((p) => Prisma.sql`${p}::"AdPlatform"`))})
+        AND "day" BETWEEN ${dayDate(range.from)}::date AND ${dayDate(range.to)}::date ${only}
+      GROUP BY "platform", "accountId", "campaignId", "currency"
+      ORDER BY SUM("spend") DESC, "accountId", "campaignId"`;
+  // The live accounts' campaigns only: an old account's stay in the table but never show as ongoing. Only the rows the
+  // answer needs: the campaigns that spent (their status, budget and name), plus for "all" the ones not removed and
+  // for "active" the ongoing ones (REMOVED rows only pile up, never deleted). At hundreds of campaigns no paging is
+  // needed; the reader caps an account at a few thousand (meta-ads.ts CAMPAIGN_MAX_MS).
+  const inLive = { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: { in: platforms }, OR: branches.map((b) => ({ platform: b.platform, accountId: b.accountId })) };
+  const spentIds = { campaignId: { in: [...new Set(rows.map((r) => r.campaignId))] } };
+  const wanted = !filter ? [spentIds]
+    : filter === "all" ? [spentIds, { status: { not: "REMOVED" as const } }]
+    : [spentIds, { status: "ACTIVE" as const, OR: [{ endAt: null }, { endAt: { gt: now } }] }];
+  const [read, readAccountRows] = await Promise.all([
+    prisma.adCampaign.findMany({ where: { ...inLive, AND: [{ OR: wanted }] }, orderBy: [{ accountId: "asc" }, { name: "asc" }] }),
+    // "active" keeps an unread account's spend rows: which accounts have any campaign read.
+    filter === "active" ? prisma.adCampaign.findMany({ where: inLive, distinct: ["platform", "accountId"], select: { platform: true, accountId: true } }) : [],
+  ]);
+  const key = campaignKey;
+  const info = new Map(read.map((c) => [key(c), c]));
+  const state = (c: (typeof read)[number] | undefined) =>
+    !c ? null : c.status === "ACTIVE" && c.endAt && c.endAt <= now ? ("ENDED" as const) : c.status;
+  const budget = (c: (typeof read)[number] | undefined) =>
+    c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared } : null;
+  const dto = (r: CampaignRow): AdsCampaignDto => {
+    const c = info.get(key(r));
     const { ctr, cpc } = efficiencyOf(D(r.spend), Number(r.impressions), Number(r.clicks));
     return {
-    ...totalsOf(r.currency, D(r.spend), D(r.purchases), D(r.purchaseValue)),
-    platform: r.platform,
-    accountId: r.accountId,
-    campaignId: r.campaignId,
-    campaignName: cleanTitle(r.campaignName),
-    impressions: Number(r.impressions),
-    clicks: Number(r.clicks),
-    ctr,
-    cpc,
+      ...totalsOf(r.currency, D(r.spend), D(r.purchases), D(r.purchaseValue)),
+      platform: r.platform,
+      accountId: r.accountId,
+      campaignId: r.campaignId,
+      campaignName: cleanTitle(c?.name ?? r.campaignName),
+      impressions: Number(r.impressions),
+      clicks: Number(r.clicks),
+      ctr,
+      cpc,
+      status: state(c),
+      budget: budget(c),
     };
+  };
+  if (!filter) return rows.map(dto);
+
+  // A campaign read but with no spend in the range shows with zeros, in its account's currency (no AdDay row to take
+  // it from). "all" leaves out removed campaigns that didn't spend; "active" keeps only the ongoing ones.
+  // An account with no campaign read yet (just after deploy, or a platform whose read isn't built) keeps its spend
+  // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
+  const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
+  const readAccounts = new Set(readAccountRows.map((c) => `${c.platform}|${c.accountId}`));
+  const spent = new Set(rows.map(key));
+  const kept = filter === "active"
+    ? rows.filter((r) => { const c = info.get(key(r)); return c ? ongoing(c) : !readAccounts.has(`${r.platform}|${r.accountId}`); })
+    : rows;
+  const idle = read.filter((c) => !spent.has(key(c)) && (filter === "active" ? ongoing(c) : c.status !== "REMOVED"));
+  const currency = await accountCurrencies(scope, idle);
+  const zeros = idle.flatMap((c) => {
+    const cur = currency.get(`${c.platform}|${c.accountId}`);
+    return cur ? [dto({ ...c, currency: cur, campaignName: c.name, spend: D(0), purchaseValue: D(0), purchases: D(0), impressions: BigInt(0), clicks: BigInt(0) })] : [];
   });
+  return [...kept.map(dto), ...zeros];
+}
+
+/** Each ad account's currency from its source's settings, for campaigns with no AdDay row to name it. */
+async function accountCurrencies(scope: Scope, campaigns: { platform: AdBudgetPlatform; accountId: string }[]) {
+  const out = new Map<string, string>();
+  if (!campaigns.length) return out;
+  const sources = await prisma.dataSource.findMany({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...AD_SOURCE_KINDS] }, externalId: { in: [...new Set(campaigns.map((c) => c.accountId))] } },
+    select: { kind: true, externalId: true, settings: true },
+  });
+  for (const s of sources) {
+    const cur = (s.settings as { currency?: unknown } | null)?.currency;
+    if (typeof cur === "string") out.set(`${AD_PLATFORM_OF[s.kind as keyof typeof AD_PLATFORM_OF]}|${s.externalId}`, cur);
+  }
+  return out;
 }
 
 export const EXPORT_COLUMNS: XlsxColumn[] = [
@@ -300,14 +362,15 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
   const rows = await prisma.adDay.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, day: { gte: dayDate(range.from), lte: dayDate(range.to) }, ...only },
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { campaignId: "asc" }],
-    select: { platform: true, day: true, accountId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
+    select: { platform: true, day: true, accountId: true, campaignId: true, campaignName: true, currency: true, spend: true, impressions: true, clicks: true, purchases: true, purchaseValue: true },
   });
+  const names = await campaignNames(scope, rows);
   return rows.map((r) => {
     const t = totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue);
     return {
       day: r.day.toISOString().slice(0, 10),
       account: adAccountShown(r.platform, r.accountId),
-      campaign: cleanTitle(r.campaignName),
+      campaign: cleanTitle(names.get(campaignKey(r)) ?? r.campaignName),
       currency: r.currency,
       spend: r.spend.toNumber(),
       impressions: r.impressions,

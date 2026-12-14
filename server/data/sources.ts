@@ -102,6 +102,8 @@ export type SyncOutcome = {
    * failure. okAt and the status stay as they were, and nothing more is queued (no retry, no next window).
    */
   stopChain?: true;
+  /** The provider reported high usage at the end of a complete run (ads): the afterRun hook skips extra reads. */
+  busy?: true;
 };
 export type SyncRunner = (ctx: SyncContext) => Promise<SyncOutcome>;
 /**
