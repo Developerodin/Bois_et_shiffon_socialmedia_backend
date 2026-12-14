@@ -113,30 +113,31 @@ describe("ads/days and ads/campaigns in euros", () => {
 
 describe("exports", () => {
   it("the column words and order are the screen's (owner Q2 and the export order answer)", () => {
-    expect(DAYS_EXPORT_COLUMNS.map((c) => c.label)).toEqual(["Day", "Currency", "Orders", "Cost", "Impressions", "Order value", "Average CPC", "Clicks", "ROAS", "CTR", "CPM", "Cost per order", "Rate from", "Note"]);
-    expect(EXPORT_COLUMNS.map((c) => c.label)).toEqual(["Day", "Account", "Campaign", "Currency", "Orders", "Cost", "Impressions", "Order value", "Average CPC", "Clicks", "ROAS", "CTR", "CPM", "Cost per order", "Rate from", "Platform"]);
+    expect(DAYS_EXPORT_COLUMNS.map((c) => c.label)).toEqual(["Day", "Currency", "Orders", "Cost", "Impressions", "Order value", "Average CPC", "Clicks", "ROAS", "CTR", "CPM", "Cost per order", "Add to carts", "Payment info", "Rate from", "Note"]);
+    expect(EXPORT_COLUMNS.map((c) => c.label)).toEqual(["Day", "Account", "Campaign", "Currency", "Orders", "Cost", "Impressions", "Order value", "Average CPC", "Clicks", "ROAS", "CTR", "CPM", "Cost per order", "Add to carts", "Payment info", "Rate from", "Platform"]);
   });
 
   it("days CSV: EUR rows with the rate's effective day, an unrated row in its own currency noted", async () => {
     const csv = await (await exportAds(req(`ads/export?format=csv&view=days&${Q}`), { params })).text();
     expect(csv.trim().split("\r\n")).toEqual([
-      "Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Rate from,Note",
-      "2026-11-01,EUR,0,0,0,0,,0,,,,,,Partial: some amounts have no euro rate (in their own currency)",
-      "2026-11-01,INR,1,500,1000,500,50,10,1,0.01,500,500,,No euro rate",
-      "2026-11-02,EUR,1,10,1000,10,1,10,1,0.01,10,10,2026-11-02,",
-      "2026-11-03,EUR,1,20,1000,20,2,10,1,0.01,20,20,2026-11-02,Partial: some amounts have no euro rate (in their own currency)",
-      "2026-11-03,USD,1,7,1000,7,0.7,10,1,0.01,7,7,,No euro rate",
+      "Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Note",
+      // R3: Meta's funnel (not read for these rows: empty; a euro day with no Meta euro row: empty too).
+      "2026-11-01,EUR,0,0,0,0,,0,,,,,,,,Partial: some amounts have no euro rate (in their own currency)",
+      "2026-11-01,INR,1,500,1000,500,50,10,1,0.01,500,500,,,,No euro rate",
+      "2026-11-02,EUR,1,10,1000,10,1,10,1,0.01,10,10,,,2026-11-02,",
+      "2026-11-03,EUR,1,20,1000,20,2,10,1,0.01,20,20,,,2026-11-02,Partial: some amounts have no euro rate (in their own currency)",
+      "2026-11-03,USD,1,7,1000,7,0.7,10,1,0.01,7,7,,,,No euro rate",
     ]);
   });
 
   it("campaign-day CSV: each row converted at its day's rate, an unrated one as it is", async () => {
     const csv = await (await exportAds(req(`ads/export?format=csv&${Q}`), { params })).text();
     expect(csv.trim().split("\r\n")).toEqual([
-      "Day,Account,Campaign,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Rate from,Platform",
-      "2026-11-01,act_in,Campaign c1,INR,1,500,1000,500,50,10,1,0.01,500,500,,Meta Ads",
-      "2026-11-02,act_in,Campaign c1,EUR,1,10,1000,10,1,10,1,0.01,10,10,2026-11-02,Meta Ads",
-      "2026-11-03,act_in,Campaign c1,EUR,1,20,1000,20,2,10,1,0.01,20,20,2026-11-02,Meta Ads",
-      "2026-11-03,act_us,Campaign u1,USD,1,7,1000,7,0.7,10,1,0.01,7,7,,Meta Ads",
+      "Day,Account,Campaign,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Platform",
+      "2026-11-01,act_in,Campaign c1,INR,1,500,1000,500,50,10,1,0.01,500,500,,,,Meta Ads",
+      "2026-11-02,act_in,Campaign c1,EUR,1,10,1000,10,1,10,1,0.01,10,10,,,2026-11-02,Meta Ads",
+      "2026-11-03,act_in,Campaign c1,EUR,1,20,1000,20,2,10,1,0.01,20,20,,,2026-11-02,Meta Ads",
+      "2026-11-03,act_us,Campaign u1,USD,1,7,1000,7,0.7,10,1,0.01,7,7,,,,Meta Ads",
     ]);
   });
 

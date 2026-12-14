@@ -4,7 +4,8 @@ import { strToU8, zipSync } from "fflate";
  * A one-sheet .xlsx (Office Open XML) built by hand on fflate: column widths, a bold frozen header with filters, and
  * wrapped, top-aligned text, which a CSV can't carry. Strings are inline (no formulas are ever written, so a cell
  * starting with "=" stays text).
- * ponytail: one sheet, plain styles; a real library (exceljs) if exports need several sheets, colours or links.
+ * toXlsxBook writes several sheets into one file, sharing the styles; toXlsx is the one-sheet case.
+ * ponytail: plain styles; a real library (exceljs) if exports need colours, links or formulas.
  */
 /**
  * `format` (optional; without it a cell is written as before): `date` a "YYYY-MM-DD" string written as an Excel date
@@ -33,7 +34,13 @@ function cell(ref: string, v: unknown, style: number) {
   return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${esc(s.slice(0, 32_767))}</t></is></c>`;
 }
 
+export type XlsxSheet = { name: string; columns: XlsxColumn[]; rows: Record<string, unknown>[] };
+
 export function toXlsx(sheetName: string, columns: XlsxColumn[], rows: Record<string, unknown>[]): Uint8Array {
+  return toXlsxBook([{ name: sheetName, columns, rows }]);
+}
+
+function sheetXml({ columns, rows }: XlsxSheet) {
   const last = colName(columns.length - 1);
   const header = `<row r="1">${columns.map((c, i) => cell(`${colName(i)}1`, c.label, 1)).join("")}</row>`;
   const value = (c: XlsxColumn, v: unknown) => (c.format === "date" && typeof v === "string" && DAY.test(v) ? serialDay(v) : v);
@@ -45,6 +52,14 @@ export function toXlsx(sheetName: string, columns: XlsxColumn[], rows: Record<st
 <sheetData>${header}${body}</sheetData>
 <autoFilter ref="A1:${last}${rows.length + 1}"/>
 </worksheet>`;
+  return sheet;
+}
+
+/** Sheets in order (Excel's 31-character names: callers keep them unique within that). */
+export function toXlsxBook(sheets: XlsxSheet[]): Uint8Array {
+  const columns = sheets.flatMap((s) => s.columns);
+  const name = (s: XlsxSheet) => esc(s.name.slice(0, 31));
+  const filter = (s: XlsxSheet) => `$A$1:$${colName(s.columns.length - 1)}$${s.rows.length + 1}`;
   const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 ${numFmts(columns)}<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
@@ -63,22 +78,20 @@ ${numFmts(columns)}<fonts count="2"><font><sz val="11"/><name val="Calibri"/></f
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
 <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>\n`).join("")}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`),
     "_rels/.rels": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
     "xl/workbook.xml": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-<sheets><sheet name="${esc(sheetName.slice(0, 31))}" sheetId="1" r:id="rId1"/></sheets>
-<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'${esc(sheetName.slice(0, 31)).replace(/'/g, "''")}'!$A$1:$${last}$${rows.length + 1}</definedName></definedNames>
+<sheets>${sheets.map((s, i) => `<sheet name="${name(s)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets>
+<definedNames>${sheets.map((s, i) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${name(s).replace(/'/g, "''")}'!${filter(s)}</definedName>`).join("")}</definedNames>
 </workbook>`),
     "xl/_rels/workbook.xml.rels": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>\n`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`),
-    "xl/worksheets/sheet1.xml": strToU8(sheet),
+    ...Object.fromEntries(sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, strToU8(sheetXml(s))])),
     "xl/styles.xml": strToU8(styles),
   });
 }

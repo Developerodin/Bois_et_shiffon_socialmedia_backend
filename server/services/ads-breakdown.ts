@@ -3,12 +3,15 @@ import { D, eurList } from "@/server/data/ads-read";
 import { fetchAdBreakdown, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
+import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import { REPORT_CURRENCY, type AdsBreakdown, type AdsBreakdownDto, type AdsSlice, type DateRange } from "@/shared";
 
 const TTL_MS = 15 * 60_000;
 const READS_PER_MIN = 20;
+
+/** The breakdown's cache key, per brand, account and held days (ads-reach.ts reads the account's reach from it). */
+export const breakdownKey = (brandId: string, accountId: string, held: DateRange) => `read:ads-breakdown:${brandId}:${accountId}:${held.from}:${held.to}`;
 
 /**
  * The chosen Meta ad account's results by placement, age and gender, and country, read live and cached 15 minutes per
@@ -16,6 +19,8 @@ const READS_PER_MIN = 20;
  * stops at the last day those hold, so both count the same days. A refusal is an error the section shows; the rest of the Meta report doesn't depend on it.
  * Money in euros (owner Q8) at the period's average rate (eurFactor), applied after the cache, so the key is the same
  * and a corrected rate shows at once; `converted` says how (none for a euro account, null when no rate could be taken).
+ * Limits on a cache miss: 20 a minute per person, 60 an hour per brand, and the ad account's live allowance (4 calls of
+ * 120 an hour, shared with reach and with other brands on the account: ads-picker.ts adsLiveLimit).
  */
 export async function adsBreakdown(scope: { workspaceId: string; brandId: string; userId: string }, range: DateRange): Promise<AdsBreakdownDto> {
   // One per brand: choosing an ad account switches the brand's others off (saveAdSource).
@@ -31,9 +36,10 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "META_ADS", status: { not: "REVOKED" } } })
     : null;
   if (!conn) throw new ReconnectNeeded("Meta Ads isn't connected");
-  const breakdown = await cachedRead(`read:ads-breakdown:${scope.brandId}:${source.externalId}:${held.from}:${held.to}`, TTL_MS, async () => {
+  const breakdown = await cachedRead(breakdownKey(scope.brandId, source.externalId, held), TTL_MS, async () => {
     await adsPickerLimit(`ads-breakdown:${scope.brandId}:${scope.userId}`, READS_PER_MIN, "Meta");
     await brandReadLimit(`ads-breakdown:${scope.brandId}`, "Meta");
+    await adsLiveLimit(source.externalId, 4);
     const token = await accessToken(conn);
     try {
       return await fetchAdBreakdown(token, source.externalId, held);

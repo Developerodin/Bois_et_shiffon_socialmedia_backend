@@ -1,24 +1,34 @@
 // recorded 2026-11-23, Marketing API v23.0 (shape from docs)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchAdWindow, PURCHASE_ATTRIBUTION } from "@/server/data/meta-ads";
+import { GRAPH } from "@/server/integrations/providers";
+import { fetchAdReach, fetchAdWindow, PURCHASE_ATTRIBUTION, stepCount } from "@/server/data/meta-ads";
 
 const TOKEN = "EAAB.secret-token-value";
 const ACCT = "1234567890";
 
 type Reply = [number, unknown, Record<string, string>?];
 let urls: string[];
+let adsetUrls: string[];
 let auths: string[];
+let methods: string[];
 
-/** Each request gets the next reply: [status, json, headers?]. */
-function stub(replies: Reply[]) {
+/**
+ * Each request gets the next reply: [status, json, headers?]. The ad-set level read of each chunk (level=adset) takes
+ * its replies from `adsets` instead (an empty page when none are left), so the campaign-level cases read as before.
+ */
+function stub(replies: Reply[], adsets: Reply[] = []) {
   urls = [];
+  adsetUrls = [];
   auths = [];
+  methods = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
-      urls.push(url);
       auths.push((init.headers as Record<string, string>).authorization);
-      const [status, json, headers] = replies.shift() ?? [500, {}];
+      methods.push(init.method ?? "GET");
+      const adset = new URL(url).searchParams.get("level") === "adset";
+      (adset ? adsetUrls : urls).push(url);
+      const [status, json, headers] = (adset ? adsets.shift() ?? [200, { data: [] }] : replies.shift()) ?? [500, {}];
       return Response.json(json, { status, headers });
     }),
   );
@@ -66,7 +76,7 @@ describe("fetchAdWindow", () => {
     expect(w.stoppedReason).toBeUndefined();
     expect(w).toMatchObject({ currency: "EUR", timeZone: "Europe/Paris" });
     expect(w.days.map((d) => d.day)).toEqual(["2026-11-01", "2026-11-02", "2026-11-03"]);
-    expect(w.days[0].campaigns).toEqual([{ campaignId: "c1", name: "Campaign c1", spend: "12.30", impressions: 1000, clicks: 25, purchases: "3", purchaseValue: "149.90" }]);
+    expect(w.days[0].campaigns).toEqual([{ campaignId: "c1", name: "Campaign c1", spend: "12.30", impressions: 1000, clicks: 25, purchases: "3", purchaseValue: "149.90", addsToCart: 0, paymentInfo: 0 }]);
     expect(w.days[1].campaigns[0].spend).toBe("0.5");
     expect(w.days[2].campaigns).toEqual([]);
 
@@ -188,5 +198,166 @@ describe("fetchAdWindow", () => {
     expect(logs).toHaveBeenCalled();
     expect(JSON.stringify(logs.mock.calls)).not.toContain(TOKEN);
     expect(JSON.stringify(logs.mock.calls)).not.toContain("graph.facebook.com");
+  });
+});
+
+const adsetRow = (day: string, campaign: string, adset: string, extra: Record<string, unknown> = {}) => ({
+  campaign_id: campaign,
+  adset_id: adset,
+  adset_name: `Ad set ${adset}`,
+  spend: "4.10",
+  impressions: "300",
+  clicks: "7",
+  actions: [{ action_type: "omni_purchase", value: "1" }, { action_type: "omni_add_to_cart", value: "5" }],
+  action_values: [{ action_type: "omni_purchase", value: "50.00" }],
+  account_currency: "EUR",
+  date_start: day,
+  date_stop: day,
+  ...extra,
+});
+
+describe("stepCount", () => {
+  it("takes the first action type present, never adding two, and 0 when none is", () => {
+    expect(stepCount([{ action_type: "offsite_conversion.fb_pixel_add_to_cart", value: "4" }, { action_type: "omni_add_to_cart", value: "6" }], "add_to_cart")).toBe(6);
+    expect(stepCount([{ action_type: "offsite_conversion.fb_pixel_add_to_cart", value: "4" }], "add_to_cart")).toBe(4);
+    expect(stepCount([{ action_type: "link_click", value: "4" }], "add_to_cart")).toBe(0);
+    expect(stepCount(undefined, "add_payment_info")).toBe(0);
+    expect(stepCount([{ action_type: "omni_add_payment_info", value: "2" }, { action_type: "offsite_conversion.fb_pixel_add_payment_info", value: "3" }], "add_payment_info")).toBe(3);
+  });
+});
+
+describe("fetchAdWindow: funnel and ad sets", () => {
+  it("reads both levels per chunk (2 GETs from GRAPH, token in the header only) and maps the funnel and ad sets", async () => {
+    const actions = [
+      { action_type: "omni_purchase", value: "3" },
+      { action_type: "omni_add_to_cart", value: "11" },
+      { action_type: "offsite_conversion.fb_pixel_add_to_cart", value: "9" },
+      { action_type: "offsite_conversion.fb_pixel_add_payment_info", value: "4" },
+    ];
+    stub([ACCOUNT, page([row("2026-11-01", "c1", { actions })])], [page([adsetRow("2026-11-01", "111", "222"), adsetRow("2026-11-02", "111", "223", { actions: [] })])]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+
+    expect(w.stoppedReason).toBeUndefined();
+    expect(w.days[0].campaigns[0]).toMatchObject({ campaignId: "c1", purchases: "3", addsToCart: 11, paymentInfo: 4 });
+    expect(w.days[0].adSets).toEqual([{ campaignId: "111", adSetId: "222", name: "Ad set 222", spend: "4.10", impressions: 300, clicks: 7, purchases: "1", purchaseValue: "50.00" }]);
+    expect(w.days[1].adSets!.map((a) => a.adSetId)).toEqual(["223"]);
+    expect(w.days[1].campaigns).toEqual([]);
+
+    expect(urls).toHaveLength(2); // the account, then the campaign level
+    expect(adsetUrls).toHaveLength(1);
+    const a = new URL(adsetUrls[0]);
+    expect(adsetUrls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
+    expect(a.searchParams.get("time_increment")).toBe("1");
+    expect(a.searchParams.get("fields")).toBe("campaign_id,adset_id,adset_name,spend,impressions,clicks,actions,action_values,account_currency");
+    expect(a.searchParams.get(PURCHASE_ATTRIBUTION.param)).toBe("true");
+    expect(a.searchParams.get("filtering")).toBeNull(); // the daily read keeps Meta's default
+    for (const u of [...urls, ...adsetUrls]) expect(u).not.toContain(TOKEN);
+    expect(methods.every((m) => m === "GET")).toBe(true);
+  });
+
+  it("drops a chunk whose ad-set level stops, keeping the chunks before it", async () => {
+    stub([ACCOUNT, page([row("2026-11-01", "c1")]), page([row("2026-11-08", "c2")])], [page([]), graphError(400, 17)]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-10");
+    expect(w.stoppedReason).toBe("rate_limited");
+    expect(w.days.map((d) => d.day)).toEqual(["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07"]);
+  });
+
+  it("halves the chunk on code 100 subcode 1487534 (too much data per call)", async () => {
+    const tooMuch: Reply = [400, { error: { code: 100, error_subcode: 1487534, message: "Please reduce the amount of data" } }];
+    stub([ACCOUNT, tooMuch, page([]), page([])]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-07");
+    expect(w.stoppedReason).toBeUndefined();
+    expect(urls.slice(1).map((u) => JSON.parse(param(u, "time_range")!))).toEqual([
+      { since: "2026-11-01", until: "2026-11-07" },
+      { since: "2026-11-01", until: "2026-11-04" },
+      { since: "2026-11-05", until: "2026-11-07" },
+    ]);
+    // The same code on the ad-set level halves too.
+    stub([ACCOUNT, page([]), page([]), page([])], [tooMuch, page([]), page([])]);
+    const again = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-07");
+    expect(again.stoppedReason).toBeUndefined();
+    expect(again.days).toHaveLength(7);
+  });
+
+  it("stops as rate_limited when the insights throttle header is at 80 % with pages to come", async () => {
+    const throttle = { "x-fb-ads-insights-throttle": JSON.stringify({ app_id_util_pct: 80, acc_id_util_pct: 10, ads_api_access_tier: "development_access" }) };
+    stub([ACCOUNT, [200, { data: [row("2026-11-01", "c1")], paging: { cursors: { after: "CUR1" }, next: "x" } }, throttle]]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-03");
+    expect(w.stoppedReason).toBe("rate_limited");
+    expect(w.days).toEqual([]);
+    // On the last page of the window: kept, and marked busy.
+    stub([ACCOUNT, page([row("2026-11-01", "c1")])], [[200, { data: [] }, throttle]]);
+    const busy = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-03");
+    expect(busy).toMatchObject({ busy: true });
+    expect(busy.days).toHaveLength(3);
+  });
+
+  it.each([
+    ["an ad set id that isn't digits", adsetRow("2026-11-01", "111", "__proto__")],
+    ["a campaign id that isn't digits", adsetRow("2026-11-01", "c1", "222")],
+    ["a day outside the chunk", adsetRow("2026-10-31", "111", "222")],
+    ["another currency", adsetRow("2026-11-01", "111", "222", { account_currency: "USD" })],
+  ])("stops as failed on %s", async (_name, bad) => {
+    stub([ACCOUNT, page([])], [page([bad])]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+    expect(w.stoppedReason).toBe("failed");
+    expect(w.days).toEqual([]);
+  });
+
+  it("withDeleted asks both levels for every status, ARCHIVED and DELETED included", async () => {
+    stub([ACCOUNT, page([])]);
+    await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02", { withDeleted: true });
+    const c = JSON.parse(param(urls[1], "filtering")!);
+    const a = JSON.parse(param(adsetUrls[0], "filtering")!);
+    expect(c).toEqual([{ field: "campaign.effective_status", operator: "IN", value: expect.arrayContaining(["ACTIVE", "PAUSED", "ARCHIVED", "DELETED"]) }]);
+    expect(a).toEqual([{ field: "adset.effective_status", operator: "IN", value: expect.arrayContaining(["ACTIVE", "CAMPAIGN_PAUSED", "ARCHIVED", "DELETED"]) }]);
+  });
+});
+
+describe("fetchAdReach", () => {
+  const range = { from: "2026-11-01", to: "2026-11-30" };
+  const far = () => Date.now() + 60_000;
+
+  it("reads campaign and ad set reach in 2 GETs with no breakdowns; an absent number is null, never 0", async () => {
+    stub([
+      page([{ campaign_id: "111", reach: "5000", frequency: "1.84" }, { campaign_id: "112" }]),
+    ], [page([{ campaign_id: "111", adset_id: "222", reach: "3000", frequency: "2.1" }, { campaign_id: "111", adset_id: "223", reach: "40" }])]);
+    const r = await fetchAdReach(TOKEN, ACCT, range, far());
+    expect(r).toEqual({
+      campaigns: { "111": { reach: 5000, frequency: 1.84 }, "112": { reach: null, frequency: null } },
+      adSets: { "222": { reach: 3000, frequency: 2.1 }, "223": { reach: 40, frequency: null } },
+    });
+    expect(urls).toHaveLength(1);
+    expect(adsetUrls).toHaveLength(1);
+    for (const u of [...urls, ...adsetUrls]) {
+      const q = new URL(u).searchParams;
+      expect(u.startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
+      expect(q.get("breakdowns")).toBeNull();
+      expect(q.get("time_increment")).toBeNull();
+      expect(JSON.parse(q.get("time_range")!)).toEqual({ since: range.from, until: range.to });
+      expect(u).not.toContain(TOKEN);
+    }
+    expect(new URL(urls[0]).searchParams.get("level")).toBe("campaign");
+  });
+
+  it("rejects ids that aren't Meta's digits (__proto__ and the like)", async () => {
+    stub([page([{ campaign_id: "__proto__", reach: "1" }])]);
+    await expect(fetchAdReach(TOKEN, ACCT, range, far())).rejects.toMatchObject({ reason: "failed" });
+    stub([page([])], [page([{ campaign_id: "111", adset_id: "constructor", reach: "1" }])]);
+    await expect(fetchAdReach(TOKEN, ACCT, range, far())).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("stops as capped at the deadline and isn't tried again on a server error", async () => {
+    stub([page([])]);
+    await expect(fetchAdReach(TOKEN, ACCT, range, Date.now() - 1)).rejects.toMatchObject({ reason: "capped" });
+    stub([[500, {}], [500, {}]]);
+    await expect(fetchAdReach(TOKEN, ACCT, range, far())).rejects.toMatchObject({ reason: "failed" });
+    expect(urls).toHaveLength(1);
+  });
+
+  it("maps Meta's codes to our reasons without its text", async () => {
+    stub([graphError(400, 190, `bad ${TOKEN}`)]);
+    await expect(fetchAdReach(TOKEN, ACCT, range, far())).rejects.toMatchObject({ reason: "reconnect" });
+    expect(JSON.stringify(logs.mock.calls)).not.toContain(TOKEN);
   });
 });

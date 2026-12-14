@@ -17,8 +17,17 @@ export type CampaignDay = {
   /** A decimal string: whole for Meta, fractional for Google (AdDay.purchases is Decimal(12,2)). */
   purchases: string;
   purchaseValue: string;
+  /** Meta only: add-to-cart and add-payment-info actions (meta-ads.ts stepCount). Google: absent (AdDay null). */
+  addsToCart?: number;
+  paymentInfo?: number;
 };
-export type AdDayResult = { day: string; campaigns: CampaignDay[] };
+/** One Meta ad set's numbers for one day, in the same units as CampaignDay. */
+export type AdSetDay = Omit<CampaignDay, "addsToCart" | "paymentInfo"> & { adSetId: string };
+/**
+ * `adSets`: Meta only, the day's ad sets, read in the same chunk as the campaigns (a chunk is kept only when both
+ * levels were read in full). Google: absent. The writer replaces a Meta day's ad sets whole, even with none.
+ */
+export type AdDayResult = { day: string; campaigns: CampaignDay[]; adSets?: AdSetDay[] };
 /** `busy`: the platform reported high usage on the last page read (Meta, USAGE_STOP_PCT); follow-up reads wait. */
 export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true };
 

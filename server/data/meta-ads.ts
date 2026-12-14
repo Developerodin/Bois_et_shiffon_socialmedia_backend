@@ -1,10 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
-import type { AdsBreakdown, AdsPlace, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
+import type { AdsBreakdown, AdsPlace, AdsReach, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
 import { mergeGroups, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
-import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
+import type { AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
-export type { AdDayResult, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
+export type { AdDayResult, AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
 /**
  * Meta Marketing API insights client. Pure: it takes an access token and an ad account id and returns buffered
@@ -14,8 +14,11 @@ export type { AdDayResult, AdWindow, CampaignDay, CampaignRead, CampaignsRead, S
  * Days are the ad account's days (its `timezone_name`), passed and returned as "YYYY-MM-DD" exactly as Meta reports.
  *
  * Rules:
- * - Campaign level, daily grain (`time_increment=1`), read in 7-day chunks with `limit=500`. A chunk is kept only
- *   when every page of it was read; `days` lists every day of every kept chunk (a day with no spend has no campaigns).
+ * - Campaign and ad set level, daily grain (`time_increment=1`), read in 7-day chunks with `limit=500`: two reads per
+ *   chunk through one readChunk, never one summed ad-set read (Meta leaves deleted ad sets out of `level=adset`
+ *   without a filter while the campaign level counts all of a campaign's children, so a sum would change campaign
+ *   spend). A chunk is kept only when every page of both levels was read; `days` lists every day of every kept chunk
+ *   (a day with no spend has no campaigns).
  * - Pages are built from the `after` cursor; `paging.next` is never followed (it carries the token). The token rides
  *   in the Authorization header, never in a URL. URLs and Meta's error text are never logged.
  * - Money stays a decimal string exactly as Meta sends it ("12.30"); counts become integers.
@@ -27,7 +30,9 @@ export type { AdDayResult, AdWindow, CampaignDay, CampaignRead, CampaignsRead, S
  *   USAGE_STOP_PCT → "rate_limited" (partial window; the next run picks up the rest).
  * - 10, 200–299, HTTP 403 → "permission". An `account_status` readableAdAccount refuses → "permission" too (shown as DISABLED_MESSAGE).
  * - The walk runs at most MAX_MS; past it, the chunks read so far come back with "capped".
- * - Code 1/2 "reduce the amount of data" → the chunk is halved and retried, down to one day; then "failed".
+ * - Code 1/2 "reduce the amount of data", or 100 with subcode 1487534 (too much data per call) → the chunk is halved
+ *   and retried, down to one day; then "failed".
+ * - Ad set rows: `adset_id` and `campaign_id` must be Meta's digits and the row's day inside the chunk, or "failed".
  * - Network, timeout or 5xx is retried RETRIES times, then "failed"; so is anything else (bad JSON, malformed numbers).
  *   A bug (bad arguments) still throws.
  */
@@ -48,6 +53,8 @@ export const PURCHASE_ATTRIBUTION = {
 } as const;
 
 export const CHUNK_DAYS = 7;
+/** Meta keeps attributing purchases to a day for this many days after it (the daily run re-reads them). */
+export const META_ATTRIBUTION_DAYS = 7;
 export const PAGE_LIMIT = 500;
 /** Stop when any usage header reports a percentage at or above this. */
 export const USAGE_STOP_PCT = 75;
@@ -55,6 +62,18 @@ const TIMEOUT_MS = 15_000;
 const RETRIES = 2;
 const MAX_MS = 4 * 60_000;
 const FIELDS = "campaign_id,campaign_name,spend,impressions,clicks,actions,action_values,account_currency";
+const ADSET_FIELDS = "campaign_id,adset_id,adset_name,spend,impressions,clicks,actions,action_values,account_currency";
+/** Meta's ids are digit strings; anything else in an id we key a map or a row by stops the read (S-L2). */
+const META_ID = /^\d{1,30}$/;
+/**
+ * Every effective_status of each level, ARCHIVED and DELETED included: the history re-read (meta-ads-reread.ts) asks
+ * with these so the stats of objects deleted since come back (Meta leaves them out by default). Whether Meta accepts
+ * every value on the insights `filtering` is for the live probe (scripts/probe-ads-targeting.ts report) to confirm.
+ */
+const ALL_STATUSES = {
+  campaign: ["ACTIVE", "PAUSED", "DELETED", "ARCHIVED", "IN_PROCESS", "WITH_ISSUES"],
+  adset: ["ACTIVE", "PAUSED", "DELETED", "ARCHIVED", "CAMPAIGN_PAUSED", "IN_PROCESS", "WITH_ISSUES"],
+} as const;
 
 /** Shown instead of the permission message when the account itself is switched off (`disabled: true` on the window). */
 export const DISABLED_MESSAGE = "This ad account is disabled in Meta";
@@ -65,6 +84,8 @@ const accountPath = (id: string) => `${GRAPH}/act_${encodeURIComponent(id.replac
 type Action = { action_type?: string; value?: string };
 type Row = {
   campaign_id?: string;
+  adset_id?: string;
+  adset_name?: string;
   campaign_name?: string;
   spend?: string;
   impressions?: string;
@@ -74,7 +95,7 @@ type Row = {
   account_currency?: string;
   date_start?: string;
 };
-type GraphError = { code?: number; message?: string };
+type GraphError = { code?: number; error_subcode?: number; message?: string };
 type Answer = { status: number; body: Record<string, unknown> | null; headers: Headers | null };
 
 /** Internal stop signal; the reason is ours, never Meta's text. */
@@ -100,11 +121,16 @@ function classify(status: number, body: Record<string, unknown> | null): StopRea
   if (status === 401 || code === 190 || code === 102) return "reconnect";
   if (status === 429 || code === 4 || code === 17 || code === 32 || code === 613 || (code !== undefined && code >= 80000 && code <= 80014)) return "rate_limited";
   if ((code === 1 || code === 2) && /reduce the amount of data/i.test(e?.message ?? "")) return "reduce";
+  // "Too much data per call" (100/1487534): the same answer, halve the chunk (else the whole window would fail).
+  if (code === 100 && e?.error_subcode === 1487534) return "reduce";
   if (code === 10 || (code !== undefined && code >= 200 && code <= 299) || status === 403) return "permission";
   return "failed";
 }
 
-/** Highest percentage in the usage headers (business use case: per-type call_count/total_cputime/total_time; ad account: acc_id_util_pct). */
+/**
+ * Highest percentage in the usage headers (business use case: per-type call_count/total_cputime/total_time; ad account:
+ * acc_id_util_pct; the insights throttle: app_id_util_pct and acc_id_util_pct, Meta's per-second load).
+ */
 function usagePct(h: Headers | null): number {
   let max = 0;
   const visit = (v: unknown, key = ""): void => {
@@ -112,7 +138,7 @@ function usagePct(h: Headers | null): number {
     else if (Array.isArray(v)) v.forEach((x) => visit(x));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) visit(x, k);
   };
-  for (const name of ["x-business-use-case-usage", "x-ad-account-usage"]) {
+  for (const name of ["x-business-use-case-usage", "x-ad-account-usage", "x-fb-ads-insights-throttle"]) {
     const raw = h?.get(name);
     if (!raw) continue;
     try {
@@ -215,15 +241,19 @@ export async function graphPages<T>(
   }
 }
 
-/** Every page of one chunk, buffered. Returns the rows and whether usage asked us to stop after it. */
-async function readChunk(token: string, accountId: string, since: string, until: string, currency: string): Promise<{ rows: Row[]; busy: boolean }> {
+/**
+ * Every page of one chunk at one level, buffered. Returns the rows and whether usage asked us to stop after it.
+ * `withDeleted`: every status of the level, ARCHIVED and DELETED included (ALL_STATUSES).
+ */
+async function readChunk(token: string, accountId: string, since: string, until: string, currency: string, level: "campaign" | "adset", withDeleted = false): Promise<{ rows: Row[]; busy: boolean }> {
   const rows: Row[] = [];
   const { busy } = await graphPages<Row>(token, `${accountPath(accountId)}/insights`, {
-    level: "campaign",
+    level,
     time_increment: "1",
     time_range: JSON.stringify({ since, until }),
-    fields: FIELDS,
+    fields: level === "campaign" ? FIELDS : ADSET_FIELDS,
     [PURCHASE_ATTRIBUTION.param]: "true",
+    ...(withDeleted ? { filtering: JSON.stringify([{ field: `${level}.effective_status`, operator: "IN", value: ALL_STATUSES[level] }]) } : {}),
   }, (page) => {
     for (const r of page) if (r.account_currency !== currency) throw new Stop("failed");
     rows.push(...page);
@@ -232,10 +262,11 @@ async function readChunk(token: string, accountId: string, since: string, until:
 }
 
 /**
- * Spend, impressions, clicks, purchases and purchase value per campaign for each ad-account day in [from, to], all
- * buffered before returning. See the module comment for chunking, stops and halving.
+ * Spend, impressions, clicks, purchases, purchase value and the funnel (adds to cart, payment info) per campaign, and
+ * the same figures per ad set, for each ad-account day in [from, to], all buffered before returning. See the module
+ * comment for chunking, stops and halving. `withDeleted`: the history re-read's ARCHIVED/DELETED filter.
  */
-export async function fetchAdWindow(token: string, accountId: string, from: string, to: string): Promise<AdWindow> {
+export async function fetchAdWindow(token: string, accountId: string, from: string, to: string, opts: { withDeleted?: boolean } = {}): Promise<AdWindow> {
   const all = daysBetween(from, to);
   const out: AdWindow = { days: [], currency: null, timeZone: null };
   const started = Date.now();
@@ -251,8 +282,10 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
       if (i > 0 && Date.now() - started > MAX_MS) throw new Stop("capped");
       const chunk = all.slice(i, i + size);
       let read: { rows: Row[]; busy: boolean };
+      let sets: { rows: Row[]; busy: boolean };
       try {
-        read = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency);
+        read = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "campaign", opts.withDeleted);
+        sets = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "adset", opts.withDeleted);
       } catch (e) {
         if (e instanceof Stop && e.reason === "reduce") {
           if (size === 1) throw new Stop("failed");
@@ -273,12 +306,30 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
           clicks: count(r.clicks),
           purchases: String(count(purchaseOf(r.actions))),
           purchaseValue: decimal(purchaseOf(r.action_values)),
+          addsToCart: stepCount(r.actions, "add_to_cart"),
+          paymentInfo: stepCount(r.actions, "add_payment_info"),
         });
       }
-      out.days.push(...[...byDay].map(([day, campaigns]) => ({ day, campaigns })));
+      const setsByDay = new Map(chunk.map((day) => [day, [] as AdSetDay[]]));
+      for (const r of sets.rows) {
+        const list = setsByDay.get(r.date_start ?? "");
+        if (!list || !META_ID.test(r.campaign_id ?? "") || !META_ID.test(r.adset_id ?? "")) throw new Stop("failed");
+        list.push({
+          campaignId: r.campaign_id!,
+          adSetId: r.adset_id!,
+          name: r.adset_name ?? "",
+          spend: decimal(r.spend),
+          impressions: count(r.impressions),
+          clicks: count(r.clicks),
+          purchases: String(count(purchaseOf(r.actions))),
+          purchaseValue: decimal(purchaseOf(r.action_values)),
+        });
+      }
+      out.days.push(...[...byDay].map(([day, campaigns]) => ({ day, campaigns, adSets: setsByDay.get(day)! })));
       i += chunk.length;
-      if (read.busy && i < all.length) throw new Stop("rate_limited");
-      if (read.busy) out.busy = true;
+      const busy = read.busy || sets.busy;
+      if (busy && i < all.length) throw new Stop("rate_limited");
+      if (busy) out.busy = true;
     }
     return out;
   } catch (e) {
@@ -300,12 +351,30 @@ export class MetaReadError extends Error {
   }
 }
 
-/** Each step's action types, the first one present wins: "omni" counts website, app and shop together, as purchases do. */
-const STEP_TYPES: Record<Exclude<AdsStep, "link_click" | "purchase">, readonly string[]> = {
+/**
+ * Each step's action types, the first one present wins: "omni" counts website, app and shop together, as purchases do.
+ * add_payment_info: only `offsite_conversion.fb_pixel_add_payment_info` is in Meta's action-stats reference; the
+ * other two are unconfirmed fallbacks that the live probe decides on (unseen ones are removed before R3 merges). So
+ * adds to cart may count web, app and shop while payment info counts the web only.
+ */
+const STEP_TYPES = {
   landing_page_view: ["omni_landing_page_view", "landing_page_view"],
   add_to_cart: ["omni_add_to_cart", "offsite_conversion.fb_pixel_add_to_cart"],
   initiate_checkout: ["omni_initiated_checkout", "offsite_conversion.fb_pixel_initiate_checkout"],
-};
+  add_payment_info: ["offsite_conversion.fb_pixel_add_payment_info", "omni_add_payment_info", "add_payment_info"],
+} as const satisfies Record<Exclude<AdsStep, "link_click" | "purchase"> | "add_payment_info", readonly string[]>;
+
+/**
+ * One step's count from a row's `actions`: the first of its action types present (so nothing is counted twice), 0 when
+ * none is. The one copy: the daily read's funnel and the breakdown's steps.
+ */
+export function stepCount(actions: Action[] | undefined, step: keyof typeof STEP_TYPES): number {
+  for (const type of STEP_TYPES[step]) {
+    const hit = actions?.find((a) => a.action_type === type);
+    if (hit) return count(hit.value);
+  }
+  return 0;
+}
 type SliceRow = Row & { reach?: string; frequency?: string; inline_link_clicks?: string; publisher_platform?: string; platform_position?: string; age?: string; gender?: string; country?: string };
 
 /**
@@ -333,10 +402,7 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
   });
   try {
     const [[all], placements, people, countries] = await Promise.all([read(), read("publisher_platform,platform_position"), read("age,gender"), read("country")]);
-    const step = (s: keyof typeof STEP_TYPES) => {
-      const type = STEP_TYPES[s].find((t) => all?.actions?.some((x) => x.action_type === t));
-      return { step: s, count: count(all?.actions?.find((x) => x.action_type === type)?.value) };
-    };
+    const step = (s: Exclude<AdsStep, "link_click" | "purchase">) => ({ step: s, count: stepCount(all?.actions, s) });
     return {
       currency: all?.account_currency ?? null,
       range,
@@ -352,6 +418,43 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
       countries: countries.map((r) => ({ country: r.country ?? "unknown", ...slice(r) })),
       readAt: now.toISOString(),
     };
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+  }
+}
+
+type ReachRow = { campaign_id?: string; adset_id?: string; reach?: string; frequency?: string };
+
+/**
+ * Unique people reached and how often over a range, per campaign and per ad set: two insights calls (level=campaign
+ * and level=adset), no breakdowns, every page within `deadline` (epoch ms), whole or a MetaReadError. A reach or
+ * frequency Meta leaves out (it can under its reach throttle) is null, never count()'s 0. Ids must be Meta's digits,
+ * so no key can be `__proto__`. The account's own total is the breakdown's (fetchAdBreakdown), not read again.
+ * Ceiling: the probe's measured seconds for 366-day ad-set reach (scripts/probe-ads-targeting.ts report). Upgrade
+ * path: an async report run (POST insights, poll `report_run_id`) when a year of ad sets outgrows one wait.
+ */
+export async function fetchAdReach(token: string, accountId: string, range: DateRange, deadline: number): Promise<{ campaigns: Record<string, AdsReach>; adSets: Record<string, AdsReach> }> {
+  const numberOf = (v: string | undefined, whole: boolean) => (v === undefined ? null : whole ? count(v) : Number(decimal(v)));
+  const read = async (level: "campaign" | "adset") => {
+    const out: [string, AdsReach][] = [];
+    await graphPages<ReachRow>(token, `${accountPath(accountId)}/insights`, {
+      level,
+      time_range: JSON.stringify({ since: range.from, until: range.to }),
+      fields: level === "campaign" ? "campaign_id,reach,frequency" : "campaign_id,adset_id,reach,frequency",
+    }, (page) => {
+      for (const r of page) {
+        const id = level === "campaign" ? r.campaign_id : r.adset_id;
+        if (!id || !META_ID.test(id)) throw new Stop("failed");
+        out.push([id, { reach: numberOf(r.reach, true), frequency: numberOf(r.frequency, false) }]);
+      }
+    }, { deadline, requireData: true, graph: LIVE });
+    return Object.fromEntries(out) as Record<string, AdsReach>;
+  };
+  try {
+    const campaigns = await read("campaign");
+    const adSets = await read("adset");
+    return { campaigns, adSets };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);

@@ -187,6 +187,7 @@ export const dayDate = (day: string) => new Date(`${day}T00:00:00Z`);
 // ---- jobs ---------------------------------------------------------------------------------------------------------
 
 type SourceRef = Pick<DataSource, "id" | "workspaceId" | "brandId" | "kind" | "updatedAt">;
+const PAYLOAD_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const Payload = z.object({
   dataSourceId: z.string(),
   workspaceId: z.string(),
@@ -201,6 +202,15 @@ const Payload = z.object({
   retry: z.number().int().optional(),
   /** Cursor kinds: follow-up runs queued in a row after runs that stopped partway (FOLLOW_UPS). */
   follow: z.number().int().optional(),
+  /** The Meta history re-read's run id (meta-ads-reread.ts): a backfill window of at most 28 real days, from ≤ to ≤ end. */
+  reread: z.string().regex(/^[a-z0-9]{8,32}$/).optional(),
+}).superRefine((p, ctx) => {
+  if (p.reread === undefined) return;
+  const days = [p.from, p.to, p.end];
+  const real = days.every((d) => typeof d === "string" && PAYLOAD_DAY.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d);
+  if (p.mode !== "backfill" || !real || !(p.from! <= p.to! && p.to! <= p.end!) || rangeDays({ from: p.from!, to: p.to! }) > 28) {
+    ctx.addIssue({ code: "custom", message: "a re-read is a backfill window of real days, from <= to <= end, at most 28 days" });
+  }
 });
 type Payload = z.infer<typeof Payload>;
 
@@ -209,6 +219,12 @@ const WAIT_MS = 5 * 60_000;
 const PARTIAL_RETRY_MS = 60 * 60_000;
 const PARTIAL_RETRIES = 3;
 const SPREAD_SECS = 120 * 60;
+
+/**
+ * The Meta history re-read (meta-ads-reread.ts), loaded on first use: it imports the Meta client and ad-sync, which
+ * import this module, so a static import would load them while this one is still loading.
+ */
+const rereadModule = () => import("./meta-ads-reread");
 
 /** Spreads a source's daily run over two hours after the sweep, from its id. */
 export const spreadSecs = (id: string) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 0) % SPREAD_SECS;
@@ -227,7 +243,7 @@ export const chainStart = (id: string, now = Date.now()) => new Date(now + (SPRE
 export function enqueueSourceSync(
   source: SourceRef,
   mode: SyncMode,
-  opts: { runAt?: Date; window?: DayWindow & { end: string }; retry?: number; follow?: number; key?: string; halved?: number } = {},
+  opts: { runAt?: Date; window?: DayWindow & { end: string }; retry?: number; follow?: number; key?: string; halved?: number; reread?: string } = {},
 ) {
   const day = new Date().toISOString().slice(0, 10);
   const key = opts.key
@@ -245,6 +261,7 @@ export function enqueueSourceSync(
       ...(opts.window ? { from: opts.window.from, to: opts.window.to, end: opts.window.end } : {}),
       ...(opts.retry ? { retry: opts.retry } : {}),
       ...(opts.follow ? { follow: opts.follow } : {}),
+      ...(opts.reread ? { reread: opts.reread } : {}),
     },
     runAt: opts.runAt,
     maxAttempts: 3,
@@ -284,13 +301,15 @@ export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null
 export async function enqueueDailyDataSyncs(now = new Date()) {
   const sources = await prisma.dataSource.findMany({
     where: { status: { not: "OFF" }, brand: { status: "ACTIVE" }, kind: { notIn: switchedOffKinds() } },
-    select: { id: true, workspaceId: true, brandId: true, kind: true, updatedAt: true, syncedThrough: true, settings: true },
+    select: { id: true, workspaceId: true, brandId: true, kind: true, updatedAt: true, syncedThrough: true, settings: true, externalId: true },
   });
   const day = now.toISOString().slice(0, 10);
   for (const s of sources) {
     await enqueueSourceSync(s, "daily", { runAt: new Date(now.getTime() + spreadSecs(s.id) * 1000) });
     const plan = planOf(s.settings);
     const held = dayOf(s.syncedThrough);
+    // A Meta account whose backfill is complete: its one-time history re-read (meta-ads-reread.ts; no query once done).
+    if (s.kind === "META_ADS" && plan && held !== null && held >= plan.end) await (await rereadModule()).startMetaReread(s, now);
     if (!plan || (held !== null && held >= plan.end)) continue;
     const alive = await prisma.job.findFirst({
       where: { type: DATA_SYNC_JOB, status: { in: ["PENDING", "RUNNING"] }, idempotencyKey: { startsWith: `data:${s.id}:backfill:` } },
@@ -370,6 +389,9 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   const p: Payload = Payload.parse(payload);
   const source = await prisma.dataSource.findFirst({ where: { id: p.dataSourceId, workspaceId: p.workspaceId, brandId: p.brandId, kind: p.kind } });
   if (!source || source.status === "OFF") return;
+  // The Meta history re-read: quiet, so before the backfill wait, the runningSince stamp, recordSync and every chain
+  // branch below (meta-ads-reread.ts).
+  if (p.reread) return (await rereadModule()).runMetaReread(p, source, lease);
 
   if (p.mode !== "backfill" && (await backfillRunning(source.id, lease.jobId))) {
     const runAt = new Date(Math.ceil((Date.now() + WAIT_MS) / 60_000) * 60_000);
@@ -604,6 +626,8 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
     const payload = j.payload as { dataSourceId?: unknown; mode?: unknown };
     const id = payload.dataSourceId;
     if (typeof id !== "string") continue;
+    // The one-time Meta history re-read is quiet: never shown as a sync (meta-ads-reread.ts).
+    if (j.idempotencyKey?.startsWith(`data:${id}:backfill:reread:`)) continue;
     const state = j.status === "RUNNING" ? "running" : "queued";
     const backfill = payload.mode === "backfill" || !!j.idempotencyKey?.startsWith(`data:${id}:wait:`);
     if (!runs.has(id) || state === "running") runs.set(id, { state, runAt: j.runAt, backfill });

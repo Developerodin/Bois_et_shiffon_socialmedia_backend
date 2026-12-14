@@ -252,6 +252,7 @@ model Brand {
   seoAlerts            SeoAlert[]
   adDays               AdDay[]
   adCampaigns          AdCampaign[]
+  adSetDays            AdSetDay[]
   adBudgets            AdBudget[]
   adAlerts             AdAlert[]
   shopifyWrites        ShopifyWrite[]
@@ -2223,12 +2224,48 @@ model AdDay {
   /// fractional for Google (its conversions are a double), whole for Meta
   purchases     Decimal    @db.Decimal(12, 2)
   purchaseValue Decimal    @db.Decimal(14, 2)
+  /// Meta only: add-to-cart actions (the first action type present wins, as the breakdown's steps). Null: not read
+  /// (Google; Meta days before the one-time history re-read, server/data/meta-ads-reread.ts).
+  addsToCart    Int?
+  /// Meta only: add-payment-info actions, same rule. Null as above.
+  paymentInfo   Int?
 
   brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
 
   @@unique([brandId, platform, accountId, campaignId, day])
   @@index([brandId, platform, accountId, day])
   @@index([brandId, platform, day])
+}
+
+/// One Meta ad set's numbers for one ad-account day, written with AdDay in one transaction (same window, same delete
+/// rule: server/data/ad-sync.ts replaceAdDays); the history re-read only inserts (server/data/meta-ads-reread.ts).
+/// Money in the account's currency. Reach is never stored (unique people can't be added; read live, ads-reach.ts).
+/// ponytail: delivering ad sets x days. Daily churn is about 7 x ad sets rows a day per account (delete + insert),
+/// about 252k a day at 720 accounts: autovacuum tuning on this table is the upgrade path, with pruning past 37 months
+/// (Meta's insights limit). No platform column: Meta only; add one with @default(META) if Google ad groups are asked for.
+model AdSetDay {
+  id            String   @id @default(cuid())
+  workspaceId   String
+  brandId       String
+  /// "act_123", from the source row, never from Meta's answer
+  accountId     String
+  campaignId    String
+  adSetId       String
+  /// cut to 500 characters, as AdDay.campaignName
+  adSetName     String
+  /// the ad account's day
+  day           DateTime @db.Date
+  currency      String
+  spend         Decimal  @db.Decimal(14, 2)
+  impressions   Int
+  clicks        Int
+  purchases     Decimal  @db.Decimal(12, 2)
+  purchaseValue Decimal  @db.Decimal(14, 2)
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  /// Serves the delete by (brand, account, day range), the range read and the duplicate guard.
+  @@unique([brandId, accountId, day, adSetId])
 }
 
 /// ACTIVE: switched on at the platform (Meta ACTIVE, IN_PROCESS, WITH_ISSUES; Google ENABLED). REMOVED: missing from a
