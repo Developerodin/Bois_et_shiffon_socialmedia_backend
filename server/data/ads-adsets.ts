@@ -183,15 +183,19 @@ export const ADSET_TOTAL_COLUMNS: XlsxColumn[] = [
 ];
 
 /**
- * The ad set export's totals: one row per live Meta ad set (and currency) over the range, highest spend first, in
- * euros as the campaign rows ("Rate from": the oldest admin rate's effective day used; empty for euro accounts and
+ * The ad set export's totals: one row per live Meta ad set (and currency) over the range, EUR first, then by currency,
+ * highest spend first within each, in euros as the campaign rows ("Rate from": the oldest admin rate's effective day used; empty for euro accounts and
  * rows with no rate). Reach and frequency can't be added up from days: they come from the reach read the Ads tab
  * kept for the same days (`reach`, by adSetId), empty otherwise; the export never asks Meta itself.
  */
 export async function adSetTotalRows(scope: Scope, range: DateRange, live: Partial<LiveAds>, reach: Record<string, AdsReach>): Promise<Record<string, string | number | null>[]> {
   const meta = liveAdBranches(live, true).find((b) => b.platform === "META");
   if (!meta) return [];
-  const sets = (await adSetSums(scope, range, live, true)).sort((a, b) => D(b.spend).comparedTo(D(a.spend)) || a.adSetId.localeCompare(b.adSetId));
+  // EUR rows first, then the ones left in their own currency by currency, each by spend: amounts in different
+  // currencies are never compared.
+  const sets = (await adSetSums(scope, range, live, true)).sort((a, b) =>
+    Number(b.currency === REPORT_CURRENCY) - Number(a.currency === REPORT_CURRENCY) || a.currency.localeCompare(b.currency)
+    || D(b.spend).comparedTo(D(a.spend)) || a.adSetId.localeCompare(b.adSetId));
   const title = await campaignTitles(scope, meta.accountId.in, sets);
   return sets.map((s) => {
     const t = totalsOf(s.currency, D(s.spend), D(s.purchases), D(s.purchaseValue));

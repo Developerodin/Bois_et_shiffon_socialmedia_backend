@@ -379,10 +379,15 @@ describe("ad sets in euros (R2's rule)", () => {
       "2026-11-02,act_1,Campaign 111,Ad set 222,EUR,1,2,400,6,0.25,8,3,0.02,5,2,2026-11-01",
       "2026-11-02,act_1,Campaign 112,Ad set 333,GBP,1,4,400,12,0.5,8,3,0.02,10,4,",
     ]);
+    // Totals: EUR first, then the unconverted ones by currency, each by spend (never GBP 4 against EUR 2).
+    await adSet("2026-11-02", "444", { campaign: "112", currency: "CHF", spend: "1.00" });
     const totals = await csvLines(await exportAds(req("ads/export?format=csv&view=adset-totals&from=2026-11-01&to=2026-11-03"), { params }));
-    expect(totals.slice(1)).toEqual([
-      "act_1,Campaign 112,Ad set 333,GBP,1,4,400,12,0.5,8,3,0.02,10,4,,,",
-      "act_1,Campaign 111,Ad set 222,EUR,1,2,400,6,0.25,8,3,0.02,5,2,,,2026-11-01",
+    expect(totals.slice(1).map((l) => l.split(",").slice(2, 6).join(","))).toEqual([
+      "Ad set 222,EUR,1,2",
+      "Ad set 444,CHF,1,1",
+      "Ad set 333,GBP,1,4",
     ]);
+    expect(totals[1]).toBe("act_1,Campaign 111,Ad set 222,EUR,1,2,400,6,0.25,8,3,0.02,5,2,,,2026-11-01");
+    expect(totals[3]).toBe("act_1,Campaign 112,Ad set 333,GBP,1,4,400,12,0.5,8,3,0.02,10,4,,,");
   });
 });
