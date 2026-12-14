@@ -1,0 +1,144 @@
+[
+  {
+    "results": [
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://www.bois-chiffons.example/products/oslo-chair?utm_source=google"
+        },
+        "metrics": {
+          "costMicros": "5000000",
+          "clicks": "40",
+          "impressions": "1200",
+          "conversions": 1,
+          "conversionsValue": 80
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/Oslo-Chair/"
+        },
+        "metrics": {
+          "costMicros": "1000000",
+          "clicks": "5",
+          "impressions": "300",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/"
+        },
+        "metrics": {
+          "costMicros": "2500000",
+          "clicks": "30",
+          "impressions": "900",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://other-shop.example/products/oslo-chair"
+        },
+        "metrics": {
+          "costMicros": "700000",
+          "clicks": "3",
+          "impressions": "100",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/chaise-%C3%A9t%C3%A9"
+        },
+        "metrics": {
+          "costMicros": "900000",
+          "clicks": "4",
+          "impressions": "120",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/oslo-chair"
+        },
+        "metrics": {
+          "costMicros": "9000000",
+          "clicks": "50",
+          "impressions": "2000",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/444",
+          "id": "444"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/linen-throw"
+        },
+        "metrics": {
+          "costMicros": "2000000",
+          "clicks": "12",
+          "impressions": "3000",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/444",
+          "id": "444"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/collections/all"
+        },
+        "metrics": {
+          "costMicros": "400000",
+          "clicks": "2",
+          "impressions": "800",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      }
+    ],
+    "fieldMask": "campaign.id,metrics.costMicros",
+    "requestId": "fixture"
+  }
+]

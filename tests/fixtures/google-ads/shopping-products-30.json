@@ -1,0 +1,314 @@
+[
+  {
+    "results": [
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1001_2001",
+          "productTitle": "Oslo Chair — Oak"
+        },
+        "metrics": {
+          "costMicros": "12340000",
+          "clicks": "30",
+          "impressions": "900",
+          "conversions": 2,
+          "conversionsValue": 160
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "SHOPIFY_FR_1001_2002",
+          "productTitle": "Oslo Chair — Walnut"
+        },
+        "metrics": {
+          "costMicros": "8000000",
+          "clicks": "20",
+          "impressions": "700",
+          "conversions": 1,
+          "conversionsValue": 80
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1001_2003",
+          "productTitle": "Oslo Chair — Ash"
+        },
+        "metrics": {
+          "costMicros": "2000000",
+          "clicks": "5",
+          "impressions": "200",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "88001234",
+          "productTitle": "Linen Throw"
+        },
+        "metrics": {
+          "costMicros": "6500000",
+          "clicks": "15",
+          "impressions": "520",
+          "conversions": 1.5,
+          "conversionsValue": 59
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "zz-unknown-77",
+          "productTitle": "Mystery Lamp"
+        },
+        "metrics": {
+          "costMicros": "4100000",
+          "clicks": "9",
+          "impressions": "300",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1005_2050",
+          "productTitle": "Lamp Arc"
+        },
+        "metrics": {
+          "costMicros": "3000000",
+          "clicks": "6",
+          "impressions": "260",
+          "conversions": 0.5,
+          "conversionsValue": 40
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1005_2050",
+          "productTitle": "Arc Lamp (old title)"
+        },
+        "metrics": {
+          "costMicros": "1000000",
+          "clicks": "2",
+          "impressions": "90",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1006_2060",
+          "productTitle": "Stale Vase"
+        },
+        "metrics": {
+          "costMicros": "3500000",
+          "clicks": "7",
+          "impressions": "240",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1101_2101",
+          "productTitle": "Cushion 1"
+        },
+        "metrics": {
+          "costMicros": "2600000",
+          "clicks": "5",
+          "impressions": "150",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1102_2102",
+          "productTitle": "Cushion 2"
+        },
+        "metrics": {
+          "costMicros": "2400000",
+          "clicks": "5",
+          "impressions": "149",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1103_2103",
+          "productTitle": "Cushion 3"
+        },
+        "metrics": {
+          "costMicros": "2200000",
+          "clicks": "5",
+          "impressions": "148",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1104_2104",
+          "productTitle": "Cushion 4"
+        },
+        "metrics": {
+          "costMicros": "2000000",
+          "clicks": "5",
+          "impressions": "147",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1105_2105",
+          "productTitle": "Cushion 5"
+        },
+        "metrics": {
+          "costMicros": "1800000",
+          "clicks": "5",
+          "impressions": "146",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1106_2106",
+          "productTitle": "Cushion 6"
+        },
+        "metrics": {
+          "costMicros": "1600000",
+          "clicks": "5",
+          "impressions": "145",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1107_2107",
+          "productTitle": "Cushion 7"
+        },
+        "metrics": {
+          "costMicros": "1400000",
+          "clicks": "5",
+          "impressions": "144",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/222",
+          "id": "222"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1108_2108",
+          "productTitle": "Cushion 8"
+        },
+        "metrics": {
+          "costMicros": "1200000",
+          "clicks": "5",
+          "impressions": "143",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/333",
+          "id": "333"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1001_2001",
+          "productTitle": "Oslo Chair — Oak"
+        },
+        "metrics": {
+          "costMicros": "1500000",
+          "clicks": "4",
+          "impressions": "210",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/333",
+          "id": "333"
+        },
+        "segments": {
+          "productItemId": "shopify_fr_1009_2090",
+          "productTitle": "Wool Rug"
+        },
+        "metrics": {
+          "costMicros": "2200000",
+          "clicks": "3",
+          "impressions": "180",
+          "conversions": 1,
+          "conversionsValue": 120
+        }
+      }
+    ],
+    "fieldMask": "campaign.id,metrics.costMicros",
+    "requestId": "fixture"
+  }
+]

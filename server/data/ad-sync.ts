@@ -31,7 +31,11 @@ export const BACKFILL_DAYS = 180;
  * An ad source's settings. `reportsIn`: the account's zone (the same key Search Console writes). `loginCustomerId`:
  * Google only, the manager the account is reached through (absent when the login is a user of the account itself).
  */
-export type AdSettings = { currency?: string; reportsIn?: string; loginCustomerId?: string; backfill?: BackfillPlan; campaignsTriedAt?: string };
+export type AdSettings = {
+  currency?: string; reportsIn?: string; loginCustomerId?: string; backfill?: BackfillPlan; campaignsTriedAt?: string;
+  /** Google: the products read's last attempt (throttle only) and last complete read (google-ads-products.ts). */
+  productsTriedAt?: string; productsReadAt?: string;
+};
 export const adSettingsOf = (s: Pick<DataSource, "settings">) => (s.settings ?? {}) as AdSettings;
 
 /** Groups of consecutive days of at most `size` (each a range the client read in full). */

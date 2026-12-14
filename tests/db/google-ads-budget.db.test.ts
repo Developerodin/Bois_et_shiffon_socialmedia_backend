@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { BRAND_LIMITS, chargeGoogleAds, GOOGLE_ADS_OPS_PER_DAY, SYNC_RESERVE, WORKSPACE_LIMITS, type GoogleAdsUse } from "@/server/integrations/google-ads-budget";
+import { BRAND_LIMITS, chargeGoogleAds, GOOGLE_ADS_OPS_PER_DAY, PRODUCTS_MAX, SYNC_RESERVE, WORKSPACE_LIMITS, type GoogleAdsUse } from "@/server/integrations/google-ads-budget";
 
 /** The shared Google Ads daily count against Postgres: what a refused charge does, the two limits, the window, and charges at once. */
 const KEY = "google-ads:ops-day";
@@ -198,5 +198,50 @@ describe("chargeGoogleAds, the targeting view", () => {
     const done = await Promise.all([chargeGoogleAds("targeting", 2, of("a")), chargeGoogleAds("targeting", 3, of("a"))]);
     expect(done.every((r) => r.ok)).toBe(true);
     expect([await brand("targeting", "a"), await count()]).toEqual([5, 5]);
+  });
+});
+
+describe("chargeGoogleAds, the nightly product reads (N4b)", () => {
+  it("are refused once the shared count passes 700, while the sync and the picker still pass", async () => {
+    expect(PRODUCTS_MAX).toBe(700);
+    expect(await charge("products", 696)).toBe(true);
+    expect(await charge("products", 4)).toBe(true);
+    expect(await charge("products", 1)).toBe(false);
+    expect(await count()).toBe(700);
+    expect(await charge("sync", 3)).toBe(true);
+    expect(await charge("picker", 31)).toBe(true);
+    expect(await count()).toBe(734);
+  });
+
+  it("share the one count with targeting: products leave targeting its room, and once the count is at 1,000 a targeting charge of 1 is refused", async () => {
+    expect(await charge("products", 700)).toBe(true);
+    expect(await charge("targeting", 300)).toBe(true); // the daytime room products leave
+    expect(await count()).toBe(1_000);
+    expect(await charge("targeting", 1)).toBe(false);
+    expect(await charge("products", 1)).toBe(false);
+  });
+
+  it("a charge of 4 at PRODUCTS_MAX - 2 is refused whole and adds nothing to any count", async () => {
+    await charge("sync", PRODUCTS_MAX - 2);
+    expect(await chargeGoogleAds("products", 4, of("a"))).toEqual({ ok: false, message: "Google Ads has been asked too often today. Try again tomorrow." });
+    expect([await brand("products", "a"), await workspace("products", "w"), await count()]).toEqual([0, 0, PRODUCTS_MAX - 2]);
+    expect((await chargeGoogleAds("products", 2, of("a"))).ok).toBe(true);
+  });
+
+  it("the 16th account of one workspace (4 calls each) is refused; a brand takes 3 accounts", async () => {
+    expect([BRAND_LIMITS.products, WORKSPACE_LIMITS.products]).toEqual([12, 60]);
+    for (let i = 0; i < 3; i++) expect((await chargeGoogleAds("products", 4, of("a"))).ok).toBe(true);
+    expect(await chargeGoogleAds("products", 4, of("a"))).toEqual({ ok: false, message: "Google Ads has been asked too often for this business today. Try again tomorrow." });
+    for (let i = 1; i <= 12; i++) expect((await chargeGoogleAds("products", 4, of(`p${i}`))).ok, `account ${i + 3}`).toBe(true);
+    expect(await chargeGoogleAds("products", 4, of("p13"))).toEqual({ ok: false, message: "Google Ads has been asked too often for this workspace today. Try again tomorrow." });
+    expect([await workspace("products", "w"), await count()]).toEqual([60, 60]);
+    expect((await chargeGoogleAds("products", 4, of("q", "other"))).ok).toBe(true);
+  });
+
+  it("its brand and workspace caps are apart from targeting's", async () => {
+    expect((await chargeGoogleAds("products", 12, of("a"))).ok).toBe(true);
+    expect((await chargeGoogleAds("targeting", 60, of("a"))).ok).toBe(true);
+    expect((await chargeGoogleAds("products", 1, of("a"))).ok).toBe(false);
+    expect([await brand("products", "a"), await brand("targeting", "a"), await workspace("products", "w"), await workspace("targeting", "w")]).toEqual([12, 60, 12, 60]);
   });
 });

@@ -25,6 +25,28 @@ const READS_PER_MIN = 10;
 type AccountRead = { readAt: string; byCampaign: TargetingByCampaign } | { readAt: string; tooLarge: true };
 
 /**
+ * The campaign panel's ownership prelude (targeting, products): the AdCampaign row of the scope's workspace and brand,
+ * or a 404 before anything else (also for Google while GOOGLE_ADS_ENABLED is off: the Google tab is hidden then); then
+ * "removed" for a removed campaign, and "not_connected" when the brand has no source on for the row's account. After
+ * this only stored values (the row's account, the source's connection and settings) are used.
+ */
+export async function ownedAdCampaign(scope: { workspaceId: string; brandId: string }, ref: AdsCampaignRef) {
+  const row = await prisma.adCampaign.findFirst({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: ref.platform, accountId: ref.accountId, campaignId: ref.campaignId },
+    select: { status: true, objective: true, accountId: true, campaignId: true },
+  });
+  if (!row) throw new AdsPickerError("Not found", 404);
+  if (ref.platform === "GOOGLE" && !googleAdsEnabled()) throw new AdsPickerError("Not found", 404);
+  if (row.status === "REMOVED") return { reason: "removed" as const };
+  const source = await prisma.dataSource.findFirst({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: AD_PLATFORMS[ref.platform].kind, externalId: row.accountId, status: { not: "OFF" } },
+    select: { externalId: true, connectionId: true, settings: true },
+  });
+  if (!source) return { reason: "not_connected" as const };
+  return { row, source };
+}
+
+/**
  * Who one campaign is shown to (GET ads/targeting), read live from Meta or Google; never stored in a table.
  * - Ownership first: the AdCampaign row of the scope's workspace and brand, or a 404 before anything else. After that
  *   only stored values (the row's account, the source's connection and manager) reach a platform call or a cache key.
@@ -41,23 +63,12 @@ type AccountRead = { readAt: string; byCampaign: TargetingByCampaign } | { readA
  *   row says REMOVED, at most a few hours: accepted.
  */
 export async function adsTargeting(scope: { workspaceId: string; brandId: string; userId: string }, ref: AdsCampaignRef): Promise<AdsTargetingDto> {
-  const row = await prisma.adCampaign.findFirst({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: ref.platform, accountId: ref.accountId, campaignId: ref.campaignId },
-    select: { status: true, objective: true, accountId: true, campaignId: true },
-  });
-  if (!row) throw new AdsPickerError("Not found", 404);
+  const owned = await ownedAdCampaign(scope, ref);
+  if ("reason" in owned) return { targeting: null, reason: owned.reason };
+  const { row, source } = owned;
   const platform = ref.platform;
-  if (platform === "GOOGLE" && !googleAdsEnabled()) throw new AdsPickerError("Not found", 404); // the Google tab is hidden then
-  if (row.status === "REMOVED") return { targeting: null, reason: "removed" };
-
-  const kind = AD_PLATFORMS[platform].kind;
-  const source = await prisma.dataSource.findFirst({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind, externalId: row.accountId, status: { not: "OFF" } },
-    select: { externalId: true, connectionId: true, settings: true },
-  });
-  if (!source) return { targeting: null, reason: "not_connected" };
   const conn = source.connectionId
-    ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: kind, status: { not: "REVOKED" } } })
+    ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: AD_PLATFORMS[platform].kind, status: { not: "REVOKED" } } })
     : null;
   if (!conn) throw new ReconnectNeeded(`${AD_PLATFORMS[platform].label} isn't connected`);
 

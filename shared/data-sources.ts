@@ -749,3 +749,38 @@ export type AdsTargetingDto = {
   targeting: { readAt: string; groups: AdsTargetingGroup[]; more: number; setByGoogle: boolean } | null;
   reason?: "removed" | "not_connected" | "no_ad_sets" | "too_large";
 };
+
+/** One window's figures for a product, as Google counts them (conversions: every action Google counts, not Purchase only). */
+export type AdsProductTotals = { cost: string; clicks: number; conversions: string };
+export type AdsCampaignProduct = {
+  /** The variant group's representative id; null = not in the catalogue, or removed (see `removed`). */
+  productId: string | null;
+  /** Already cleaned. */
+  name: string;
+  imageUrl: string | null;
+  /** Rows rolled into this entry (1 when unmatched). */
+  variants: number;
+  /** N11: "out" only when the shop reports it and the report is fresh; per product (the whole variant group). */
+  stock: "out" | null;
+  /** Matched once, deleted from the catalogue since. */
+  removed: boolean;
+  last7: AdsProductTotals;
+  last30: AdsProductTotals;
+};
+/**
+ * GET ads/products: the products one Google campaign advertised (stored once a day by the Google Ads sync). Money in
+ * `currency`, the ad account's. `timeZone`: the account's (reportsIn), for the footer. Web only: "not_read" (a 404).
+ */
+export type AdsCampaignProductsDto = {
+  products: {
+    readAt: string;
+    currency: string;
+    timeZone: string | null;
+    source: "SHOPPING" | "URL";
+    /** At most 200, by 30-day cost. */
+    list: AdsCampaignProduct[];
+    /** Entries not in the catalogue (removed ones not counted). */
+    unmatched: number;
+  } | null;
+  reason?: "removed" | "not_connected" | "not_read_yet" | "no_products";
+};

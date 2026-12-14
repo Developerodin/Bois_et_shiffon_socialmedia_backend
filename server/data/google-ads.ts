@@ -5,6 +5,8 @@ import type { AdsPlace, AdsSignals, AdsTargetingGroup, AgeSpan } from "@/shared"
 import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { cleanText } from "@/server/text";
+import { handleOf } from "@/shared";
 
 /**
  * Google Ads API client (REST, v26). Pure: it takes an access pair and returns rows; it never touches the database
@@ -112,10 +114,19 @@ const sleep = (ms: number, signal?: AbortSignal) =>
   });
 
 /**
+ * Per-call options, all optional; the defaults are TIMEOUT_MS, RETRIES and no byte cap, so callers that pass none are
+ * unchanged. `maxBytes`: an answer whose text is longer stops as "capped" (checked after reading; logged with its
+ * length only).
+ */
+export type CallOptions = { timeoutMs?: number; retries?: number; maxBytes?: number };
+
+/**
  * One Google Ads call with the renew-on-401 and retry rules above. Returns the parsed JSON body (the stream's array
  * for searchStream). Throws GoogleAdsStop for every stop, a plain Error for a bug (bad id, bad URL).
  */
-export async function googleAdsCall(access: GoogleAccess, req: Request, signal?: AbortSignal): Promise<unknown> {
+export async function googleAdsCall(access: GoogleAccess, req: Request, signal?: AbortSignal, opts: CallOptions = {}): Promise<unknown> {
+  const timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
+  const maxRetries = opts.retries ?? RETRIES;
   if (!("list" in req)) {
     if (!CUSTOMER_ID.test(req.customerId)) throw new Error("customerId must be 10 digits");
     if (req.loginCustomerId != null && !CUSTOMER_ID.test(req.loginCustomerId)) throw new Error("loginCustomerId must be 10 digits");
@@ -143,17 +154,22 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
         if (req.loginCustomerId) headers["login-customer-id"] = req.loginCustomerId;
         init = { method: "POST", headers, body: JSON.stringify({ query: req.query }) };
       }
-      const timeout = AbortSignal.timeout(TIMEOUT_MS);
+      const timeout = AbortSignal.timeout(timeoutMs);
       // redirect "error": an answer that redirects elsewhere never gets the token sent on.
       const res = await fetch(url, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       status = res.status;
       const text = await res.text();
+      if (opts.maxBytes !== undefined && text.length > opts.maxBytes) {
+        console.error("[google-ads] capped", status, text.length);
+        throw new GoogleAdsStop("capped", {}, "too_many_bytes");
+      }
       try {
         body = JSON.parse(text);
       } catch {
         body = undefined; // not JSON
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof GoogleAdsStop) throw e;
       if (signal?.aborted) throw new GoogleAdsStop("failed", {}, "deadline");
       status = 0;
     }
@@ -172,7 +188,7 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
       continue;
     }
     if (outcome === "retry") {
-      if (retries < RETRIES) {
+      if (retries < maxRetries) {
         await sleep(RETRY_WAITS_MS[retries] ?? 0, signal);
         if (signal?.aborted) throw new GoogleAdsStop("failed", {}, "deadline");
         retries++;
@@ -207,8 +223,8 @@ export type Row = Record<string, Record<string, unknown> | undefined>;
  * One GAQL query's rows. A stream element carrying `error`, or a body that isn't the stream's array, is "failed".
  * The one way to run a query: every caller charges the shared daily count first (server/integrations/google-ads-budget.ts).
  */
-export async function search(access: GoogleAccess, target: Target, query: string, signal?: AbortSignal): Promise<Row[]> {
-  const body = await googleAdsCall(access, { ...target, query }, signal);
+export async function search(access: GoogleAccess, target: Target, query: string, signal?: AbortSignal, opts?: CallOptions): Promise<Row[]> {
+  const body = await googleAdsCall(access, { ...target, query }, signal, opts);
   if (!Array.isArray(body)) return fail("failed", 200, "not_a_stream");
   const rows: Row[] = [];
   for (const el of body as { results?: unknown; error?: unknown }[]) {
@@ -818,3 +834,141 @@ const AD_GROUP_CRITERIA_QUERY =
   "SELECT campaign.id, ad_group.id, ad_group.name, ad_group.status, ad_group_criterion.type, ad_group_criterion.negative, ad_group_criterion.age_range.type, ad_group_criterion.gender.type, ad_group_criterion.location.geo_target_constant FROM ad_group_criterion WHERE campaign.status != 'REMOVED' AND ad_group.status != 'REMOVED' AND ad_group_criterion.status = 'ENABLED' AND ad_group_criterion.type IN ('AGE_RANGE', 'GENDER', 'LOCATION')";
 const SIGNALS_QUERY =
   "SELECT campaign.id, asset_group.id, asset_group.name, asset_group.status, asset_group_signal.approval_status, asset_group_signal.audience.audience, asset_group_signal.search_theme.text FROM asset_group_signal WHERE campaign.status != 'REMOVED' AND asset_group.status != 'REMOVED' AND campaign.advertising_channel_type = 'PERFORMANCE_MAX'";
+
+// ---- the products each campaign advertised (the campaign panel's Products section) ---------------------------------
+
+/**
+ * The products read's per-call options: Google warns these views "can take longer … for accounts with a large number
+ * of products", so 60 s a call and 1 retry (a call is charged once, and may make 2 requests), and a 50 MB answer cap.
+ */
+export const PRODUCT_SEARCH = { timeoutMs: 60_000, retries: 1, maxBytes: 50_000_000 } as const;
+/** More rows than this in one query stops the read as "capped" (the count is logged, never values). */
+export const MAX_PRODUCT_ROWS = 100_000;
+/** The longest item id or handle kept; longer ones are skipped and counted. AdCampaignProduct.itemKey holds ≤200. */
+export const MAX_PRODUCT_KEY = 200;
+const PRODUCT_METRICS = "metrics.cost_micros, metrics.clicks, metrics.impressions, metrics.conversions, metrics.conversions_value";
+// `metrics.clicks > 0` is the documented retail-reporting pattern and the cheapest volume cut: a product with
+// impressions but no clicks has no cost, so it would rank last anyway. It is lost only from campaigns with fewer than
+// 200 clicked products: accepted. No channel or status filter: the worker keeps campaigns from its stored rows. The
+// date filter without selecting the date is Google's documented pattern; both windows end yesterday, in the account's zone.
+const SHOPPING_30_QUERY = `SELECT campaign.id, segments.product_item_id, segments.product_title, ${PRODUCT_METRICS} FROM shopping_performance_view WHERE segments.date DURING LAST_30_DAYS AND metrics.clicks > 0`;
+const SHOPPING_7_QUERY = `SELECT campaign.id, segments.product_item_id, ${PRODUCT_METRICS} FROM shopping_performance_view WHERE segments.date DURING LAST_7_DAYS AND metrics.clicks > 0`;
+const landingQuery = (during: "LAST_30_DAYS" | "LAST_7_DAYS") =>
+  `SELECT campaign.id, landing_page_view.unexpanded_final_url, ${PRODUCT_METRICS} FROM landing_page_view WHERE segments.date DURING ${during} AND metrics.clicks > 0`;
+
+/** One window's figures for a product: money and conversions as 2-place strings (rounded once), counts whole. */
+export type ProductFigures = { cost: string; clicks: number; impressions: number; conversions: string; conversionValue: string };
+/**
+ * One product of one campaign. SHOPPING: `key` the item id, trimmed and lowercased; `host` null; `title` Google's (from
+ * the 30-day read; raw text through cleanText, ≤150). URL: `key` the product handle and `host` its page's host (no
+ * www): never a full URL, nothing here contains "http".
+ */
+export type GoogleProductRow = { campaignId: string; source: "SHOPPING" | "URL"; key: string; host: string | null; title: string | null; last30: ProductFigures; last7: ProductFigures };
+
+/**
+ * A product page's host (without www) and handle (`/products/<handle>`, decoded, lowercased), or null when the URL has
+ * no handle or won't parse. The one handle rule for both sides of the match (server/data/ad-products-match.ts): the
+ * host equals `new URL(siteLink(url)).host` (server/catalog/sync.ts), written here without importing sync.ts, which
+ * would bring the database into this pure client.
+ */
+export function productPage(url: string | null): { host: string; handle: string } | null {
+  const raw = handleOf(url);
+  if (!raw || !url) return null;
+  let handle = raw;
+  try {
+    handle = decodeURIComponent(raw).toLowerCase();
+  } catch {
+    // a broken escape keeps the raw (lowercased) handle
+  }
+  try {
+    return { host: new URL(url).host.toLowerCase().replace(/^www\./, ""), handle };
+  } catch {
+    return null;
+  }
+}
+
+type RawFigures = { micros: Prisma.Decimal; clicks: number; impressions: number; conversions: Prisma.Decimal; value: Prisma.Decimal };
+const noFigures = (): RawFigures => ({ micros: new Prisma.Decimal(0), clicks: 0, impressions: 0, conversions: new Prisma.Decimal(0), value: new Prisma.Decimal(0) });
+const rounded = (f: RawFigures): ProductFigures => ({
+  cost: twoPlaces(f.micros.div(1_000_000)), clicks: f.clicks, impressions: f.impressions, conversions: twoPlaces(f.conversions), conversionValue: twoPlaces(f.value),
+});
+
+/**
+ * What each campaign of the account advertised over the last 30 and 7 days, in 2 or 4 calls one after another:
+ * Shopping and Performance Max products (shopping_performance_view, S30 then S7) when `kinds.shopping`, the product
+ * pages ads link to (landing_page_view, L30 then L7) when `kinds.links`. The caller charges the calls first.
+ * - Sums: raw figures per (campaign, key) (cost_micros, conversions, value), rounded once at the end with twoPlaces,
+ *   as fetchGoogleAdWindow does; clicks and impressions are integers. A bad number or campaign id fails the read.
+ * - Shopping title: S30 only (selecting it splits rows by title); per key the title of the costliest row, on a tie the
+ *   alphabetically first.
+ * - URL: rows summed per (campaign, host, handle) through productPage; a URL without a handle or a handle over 200
+ *   characters is skipped and counted (numbers only in the log). The URL itself is dropped here.
+ * - Midnight between the two windows: S30 and S7 are separate calls, so if the account's midnight falls between them
+ *   the windows end on different days; a key only in the 7-day answer then has 30-day figures of 0. Accepted.
+ * - Stops: any GoogleAdsStop gives `{ rows: null, stoppedReason }`; nothing partial is returned.
+ * Ceiling: each query is one buffered stream; past MAX_PRODUCT_ROWS rows or PRODUCT_SEARCH.maxBytes (50 MB) the read
+ * stops as "capped" and the caller keeps its old rows. Task 9's probe measures rows and seconds on the largest account
+ * and replaces these figures. Upgrade: one query per campaign.
+ */
+export async function fetchGoogleProducts(
+  access: GoogleAccess, target: Target, kinds: { shopping: boolean; links: boolean }, signal: AbortSignal,
+): Promise<{ rows: GoogleProductRow[] } | { rows: null; stoppedReason: StopReason }> {
+  const out = new Map<string, { row: Omit<GoogleProductRow, "last30" | "last7">; w30: RawFigures; w7: RawFigures; best: { micros: Prisma.Decimal; title: string } | null }>();
+  const skipped = { empty: 0, long: 0, noHandle: 0 };
+  const read = async (query: string) => {
+    const rows = await search(access, target, query, signal, PRODUCT_SEARCH);
+    if (rows.length > MAX_PRODUCT_ROWS) {
+      console.error("[google-ads] products capped", rows.length);
+      throw new GoogleAdsStop("capped", {}, "too_many_rows");
+    }
+    return rows;
+  };
+  const add = (r: Row, source: GoogleProductRow["source"], window: 30 | 7) => {
+    const id = r.campaign?.id;
+    if (typeof id !== "string" && typeof id !== "number") return fail("failed", 200, "bad_row");
+    let key: string;
+    let host: string | null = null;
+    if (source === "SHOPPING") {
+      const item = r.segments?.productItemId;
+      key = typeof item === "string" || typeof item === "number" ? String(item).trim().toLowerCase() : "";
+      if (!key) return void skipped.empty++;
+    } else {
+      const page = productPage(typeof r.landingPageView?.unexpandedFinalUrl === "string" ? r.landingPageView.unexpandedFinalUrl : null);
+      if (!page) return void skipped.noHandle++;
+      key = page.handle;
+      host = page.host;
+    }
+    if (key.length > MAX_PRODUCT_KEY) return void skipped.long++;
+    const mapKey = `${id}\u0000${source}\u0000${host ?? ""}\u0000${key}`;
+    let e = out.get(mapKey);
+    if (!e) {
+      e = { row: { campaignId: String(id), source, key, host, title: null }, w30: noFigures(), w7: noFigures(), best: null };
+      out.set(mapKey, e);
+    }
+    const f = window === 30 ? e.w30 : e.w7;
+    const micros = decimal(r.metrics?.costMicros);
+    f.micros = f.micros.plus(micros);
+    f.clicks += whole(r.metrics?.clicks);
+    f.impressions += whole(r.metrics?.impressions);
+    f.conversions = f.conversions.plus(decimal(r.metrics?.conversions));
+    f.value = f.value.plus(decimal(r.metrics?.conversionsValue));
+    const raw = r.segments?.productTitle;
+    const title = source === "SHOPPING" && window === 30 && typeof raw === "string" ? cleanText(raw, 150) : "";
+    if (title && (!e.best || micros.gt(e.best.micros) || (micros.eq(e.best.micros) && title < e.best.title))) e.best = { micros, title };
+  };
+  try {
+    if (kinds.shopping) {
+      for (const r of await read(SHOPPING_30_QUERY)) add(r, "SHOPPING", 30);
+      for (const r of await read(SHOPPING_7_QUERY)) add(r, "SHOPPING", 7);
+    }
+    if (kinds.links) {
+      for (const r of await read(landingQuery("LAST_30_DAYS"))) add(r, "URL", 30);
+      for (const r of await read(landingQuery("LAST_7_DAYS"))) add(r, "URL", 7);
+    }
+  } catch (e) {
+    if (!(e instanceof GoogleAdsStop)) throw e;
+    return { rows: null, stoppedReason: e.reason };
+  }
+  if (skipped.empty || skipped.long || skipped.noHandle) console.warn("[google-ads] products skipped", skipped.empty, skipped.long, skipped.noHandle);
+  return { rows: [...out.values()].map((e) => ({ ...e.row, title: e.best?.title ?? null, last30: rounded(e.w30), last7: rounded(e.w7) })) };
+}

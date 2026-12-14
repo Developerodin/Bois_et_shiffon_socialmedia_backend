@@ -10,9 +10,12 @@
 //   customer (the account's currency and zone), campaign (spend, or purchases when the query filters
 //   conversion_action_category). Campaign days are made up for every day of the query's BETWEEN, so a backfill fills.
 //   A campaign query without segments.date is the campaign list (status, delivery, budget): campaigns.json.
-//   The targeting read's queries (campaign_criterion, ad_group_criterion, geo_target_constant, asset_group_signal,
-//   audience) get their fixtures, about Search campaign 111 and Performance Max campaign 333 of campaigns.json, with
-//   the asked customer id in their resource names.
+//   Every other query is answered from VIEWS, by its FROM, with the asked customer id in the resource names:
+//   - the targeting read's (campaign_criterion, ad_group_criterion, geo_target_constant, asset_group_signal, audience),
+//     about Search campaign 111 and Performance Max campaign 333 of campaigns.json;
+//   - the products read's (shopping_performance_view, landing_page_view): the 30-day file, or the 7-day one when the
+//     query holds LAST_7_DAYS. Shopping 222 (Shopify channel ids, a numeric SKU, an unknown id, an item with two
+//     titles), paused PMax 333, and product pages for Search 111 and Display 444 (a home page, another host).
 // - A customer id can be made to fail: MOCK_GOOGLE_ADS_FAIL="1234567890:quota,9876543210:not_approved", or at runtime
 //   POST /__fail?customer=<id>&kind=<kind> (kind "none" clears). Kinds: the keys of errors.json, and "stream" (a
 //   stream whose second element is an error).
@@ -29,13 +32,15 @@ const SEEDS = {
   "9876543210": "customer-client-manager.json",
   "5550001111": "customer-client-sub-manager.json",
 };
-/** The targeting read's queries by their FROM. */
-const TARGETING = {
+/** Queries answered from one fixture by their FROM: a file, or [30-day file, 7-day file] (LAST_7_DAYS picks the second). */
+const VIEWS = {
   campaign_criterion: "campaign-criteria.json",
   ad_group_criterion: "ad-group-criteria.json",
   geo_target_constant: "geo-targets.json",
   asset_group_signal: "asset-group-signals.json",
   audience: "audiences.json",
+  shopping_performance_view: ["shopping-products-30.json", "shopping-products-7.json"],
+  landing_page_view: ["landing-pages-30.json", "landing-pages-7.json"],
 };
 const CAMPAIGNS = [
   { id: "111", name: "Search Brand" },
@@ -107,7 +112,11 @@ function searchStream(customerId, query, loginCustomerId) {
   }
   if (/FROM campaign\b/.test(query)) return [200, /segments\.date/.test(query) ? campaignRows(customerId, query) : fixture("campaigns.json")];
   const table = /FROM (\w+)/.exec(query)?.[1];
-  if (TARGETING[table]) return [200, JSON.parse(readFileSync(join(DIR, TARGETING[table]), "utf8").replaceAll("customers/1234567890/", `customers/${customerId}/`))];
+  const view = VIEWS[table];
+  if (view) {
+    const file = Array.isArray(view) ? view[/LAST_7_DAYS/.test(query) ? 1 : 0] : view;
+    return [200, JSON.parse(readFileSync(join(DIR, file), "utf8").replaceAll("customers/1234567890/", `customers/${customerId}/`))];
+  }
   return [ERRORS.query.status, ERRORS.query.body];
 }
 

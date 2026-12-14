@@ -1,0 +1,42 @@
+[
+  {
+    "results": [
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/111",
+          "id": "111"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/oslo-chair"
+        },
+        "metrics": {
+          "costMicros": "1300000",
+          "clicks": "9",
+          "impressions": "280",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      },
+      {
+        "campaign": {
+          "resourceName": "customers/1234567890/campaigns/444",
+          "id": "444"
+        },
+        "landingPageView": {
+          "resourceName": "customers/1234567890/landingPageViews/68747470733a",
+          "unexpandedFinalUrl": "https://bois-chiffons.example/products/linen-throw"
+        },
+        "metrics": {
+          "costMicros": "450000",
+          "clicks": "3",
+          "impressions": "600",
+          "conversions": 0,
+          "conversionsValue": 0
+        }
+      }
+    ],
+    "fieldMask": "campaign.id,metrics.costMicros",
+    "requestId": "fixture"
+  }
+]

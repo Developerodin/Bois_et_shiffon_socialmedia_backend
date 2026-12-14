@@ -21,7 +21,9 @@ import "@/server/data/google-ads-sync";
  */
 let ws: string;
 let source: DataSource;
-const SETTINGS = { currency: "GBP", reportsIn: "Europe/London", loginCustomerId: "9876543210" };
+// productsTriedAt in the future: the products step (tests/db/google-ads-products.db.test.ts) stays throttled here, so
+// these counts are the campaign read's alone and no products call is made.
+const SETTINGS = { currency: "GBP", reportsIn: "Europe/London", loginCustomerId: "9876543210", productsTriedAt: "2999-01-01T00:00:00.000Z" };
 const KEY = "google-ads:ops-day";
 const lease = { jobId: "no-job", leasedBy: null };
 const ago = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
@@ -161,7 +163,7 @@ describe("GOOGLE_ADS afterRun", () => {
     expect(google.fetchGoogleAdWindow).toHaveBeenCalledTimes(1);
     google.fetchGoogleAdWindow.mockResolvedValueOnce({ days: [], currency: "GBP", timeZone: "Europe/London", stoppedReason: "rate_limited" });
     await runDataSync(payload(), lease);
-    await reset({ currency: "GBP" });
+    await reset({ currency: "GBP", productsTriedAt: SETTINGS.productsTriedAt });
     await runDataSync(payload(), lease);
     expect(await alerts()).toBe(1); // the run without a zone is complete: its alerts are queued, its campaigns not read
     await reset();
