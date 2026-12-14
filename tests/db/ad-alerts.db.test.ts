@@ -188,6 +188,29 @@ describe("runAdAlerts", () => {
   });
 });
 
+describe("runAdAlerts: NO_PURCHASES on Meta by AdCampaign.objective", () => {
+  it("OUTCOME_SALES and legacy CONVERSIONS raise; OUTCOME_TRAFFIC and OUTCOME_AWARENESS don't; a new objective name and an unread campaign still raise", async () => {
+    const s = await adSource(A, "act_1");
+    // Meta: S − 3 = 11-22; no purchases 11-20..11-22 after one on 11-10.
+    const objectives: Record<string, string> = { sales: "OUTCOME_SALES", legacy: "CONVERSIONS", traffic: "OUTCOME_TRAFFIC", awareness: "OUTCOME_AWARENESS", newname: "OUTCOME_FUTURE" };
+    await prisma.adDay.createMany({
+      data: [...Object.keys(objectives), "unread"].flatMap((campaignId) => [["2026-11-10", 1], ["2026-11-20", 0], ["2026-11-21", 0], ["2026-11-22", 0]].map(([day, purchases]) => ({
+        workspaceId: ws, brandId: A, platform: "META" as const, accountId: "act_1", campaignId, campaignName: campaignId, day: new Date(day),
+        currency: "EUR", spend: "30", impressions: 100, clicks: 5, purchases: String(purchases), purchaseValue: String(Number(purchases) * 50),
+      }))),
+    });
+    await prisma.adCampaign.createMany({
+      data: Object.entries(objectives).map(([campaignId, objective]) => ({
+        workspaceId: ws, brandId: A, platform: "META" as const, accountId: "act_1", campaignId, name: campaignId, status: "ACTIVE" as const, platformStatus: "ACTIVE", objective, readAt: new Date(),
+      })),
+    });
+    await run(s);
+    await prisma.adCampaign.deleteMany({});
+    const raised = (await alerts()).filter((a) => a.kind === "NO_PURCHASES").map((a) => a.campaignId).sort();
+    expect(raised).toEqual(["legacy", "newname", "sales", "unread"]);
+  });
+});
+
 describe("runAdAlerts on Google Ads", () => {
   const G = "1234567890";
   const budget = (platform: "META" | "GOOGLE") =>
@@ -224,6 +247,31 @@ describe("runAdAlerts on Google Ads", () => {
     const { alerts: listed } = await listAlerts({ workspaceId: ws, brandId: A }, { recentFrom: "2026-11-25" }, 10);
     expect(listed.map((a) => [a.kind, a.platform])).toEqual([["SPEND_UP", "GOOGLE"], ["ROAS_DOWN", "GOOGLE"], ["NO_PURCHASES", "GOOGLE"]]);
     expect(listed[0].text).toMatch(/^Google Ads spend up 188% on 123-456-7890: 300\.00 EUR on 2026-11-25 vs 104\.29 a day/);
+  });
+
+  it("NO_PURCHASES by AdCampaign.objective: Shopping, PMax and Search raise, Display doesn't, unknown and unread ones still raise", async () => {
+    const s = await adSource(A, G, S, "GOOGLE_ADS");
+    const objectives: Record<string, string | null> = { shop: "SHOPPING", pmax: "PERFORMANCE_MAX", search: "SEARCH", display: "DISPLAY", unspecified: "UNSPECIFIED", none: null };
+    const ids = [...Object.keys(objectives), "unread"];
+    await prisma.adDay.createMany({
+      data: ids.flatMap((campaignId) => [["2026-11-10", 1], ["2026-11-16", 0], ["2026-11-17", 0], ["2026-11-18", 0]].map(([day, purchases]) => ({
+        workspaceId: ws, brandId: A, platform: "GOOGLE" as const, accountId: G, campaignId, campaignName: campaignId, day: new Date(day),
+        currency: "EUR", spend: "30", impressions: 100, clicks: 5, purchases: String(purchases), purchaseValue: String(Number(purchases) * 50),
+      }))),
+    });
+    await prisma.adCampaign.createMany({
+      data: Object.entries(objectives).map(([campaignId, objective]) => ({
+        workspaceId: ws, brandId: A, platform: "GOOGLE" as const, accountId: G, campaignId, name: campaignId, status: "ACTIVE" as const, platformStatus: "ENABLED", objective, readAt: new Date(),
+      })),
+    });
+    // Another brand's DISPLAY row for the same account and campaign id doesn't silence brand A's campaign.
+    await prisma.adCampaign.create({
+      data: { workspaceId: ws, brandId: B, platform: "GOOGLE", accountId: G, campaignId: "unread", name: "x", status: "ACTIVE", platformStatus: "ENABLED", objective: "DISPLAY", readAt: new Date() },
+    });
+    await run(s);
+    await prisma.adCampaign.deleteMany({});
+    const raised = (await alerts()).filter((a) => a.kind === "NO_PURCHASES").map((a) => a.campaignId).sort();
+    expect(raised).toEqual(["none", "pmax", "search", "shop", "unread", "unspecified"]);
   });
 
   it("switched off: a Google job queued before the switch raises nothing", async () => {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 
-import { adAlertText, evaluateAccount, evaluatePacing, isOpen, type AccountContext, type AlertDayRow } from "@/server/ads/alerts";
+import { adAlertText, evaluateAccount, evaluatePacing, isOpen, notSalesObjective, type AccountContext, type AlertDayRow } from "@/server/ads/alerts";
 import { addDays } from "@/server/data/sources";
 import type { PacingDto } from "@/shared";
 
@@ -133,6 +133,37 @@ describe("NO_PURCHASES (D_conv − 2 .. D_conv)", () => {
 
   it("3-day spend of €15 → none", () => {
     expect(kinds([...steady, row("2026-11-10", 5, 1, 30, "c9"), ...days("2026-11-20", "2026-11-22", 5, 0, 0, "c9")])).toEqual([]);
+  });
+
+  it("a campaign in notSales → none; the other campaigns are still checked", () => {
+    const rows = [...steady, ...["c8", "c9"].flatMap((id) => [row("2026-11-10", 5, 1, 30, id), ...days("2026-11-20", "2026-11-22", 10, 0, 0, id)])];
+    expect(evaluateAccount(rows, ctx()).candidates.map((a) => a.campaignId)).toEqual(["c8", "c9"]);
+    expect(evaluateAccount(rows, ctx({ notSales: new Set(["c9"]) })).candidates.map((a) => a.campaignId)).toEqual(["c8"]);
+  });
+});
+
+describe("notSalesObjective (owner answer 25: NO_PURCHASES for sales campaigns only)", () => {
+  it("Meta: sales objectives, current and legacy, are sales; awareness, traffic, engagement, leads, app → not", () => {
+    for (const o of ["OUTCOME_SALES", "CONVERSIONS", "PRODUCT_CATALOG_SALES"]) expect(notSalesObjective("META", o)).toBe(false);
+    for (const o of ["OUTCOME_AWARENESS", "OUTCOME_TRAFFIC", "OUTCOME_ENGAGEMENT", "OUTCOME_LEADS", "OUTCOME_APP_PROMOTION", "REACH", "LINK_CLICKS", "VIDEO_VIEWS", "LEAD_GENERATION", "MESSAGES"]) {
+      expect(notSalesObjective("META", o)).toBe(true);
+    }
+  });
+
+  it("Google: Shopping, Performance Max and Search are sales; Display, Video, Demand Gen, app, local, hotel → not", () => {
+    for (const o of ["SHOPPING", "PERFORMANCE_MAX", "SEARCH"]) expect(notSalesObjective("GOOGLE", o)).toBe(false);
+    for (const o of ["DISPLAY", "VIDEO", "DEMAND_GEN", "DISCOVERY", "MULTI_CHANNEL", "LOCAL", "LOCAL_SERVICES", "SMART", "HOTEL", "TRAVEL"]) {
+      expect(notSalesObjective("GOOGLE", o)).toBe(true);
+    }
+  });
+
+  it("unknown (no objective, UNSPECIFIED, a name the platform adds later, the other platform's names) → checked as before", () => {
+    for (const o of [null, undefined, "", "UNSPECIFIED", "UNKNOWN", "OUTCOME_SOMETHING_NEW"]) {
+      expect(notSalesObjective("META", o)).toBe(false);
+      expect(notSalesObjective("GOOGLE", o)).toBe(false);
+    }
+    expect(notSalesObjective("GOOGLE", "OUTCOME_AWARENESS")).toBe(false);
+    expect(notSalesObjective("META", "DISPLAY")).toBe(false);
   });
 });
 

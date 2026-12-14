@@ -24,8 +24,9 @@ import { cleanTitle } from "@/server/text";
  * Ceilings:
  * - Once per account day: if every complete run of a day fails, or the job dies after its 3 attempts, that day is
  *   never evaluated. Upgrade: evaluate every unevaluated day up to syncedThrough (store the last one in settings).
- * - NO_PURCHASES needs an earlier purchase as a stand-in for a sales objective (AdDay has no objective), so a new sales
- *   campaign that never converted isn't flagged. Upgrade: read the campaign objective from Meta into AdDay.
+ * - NO_PURCHASES fires for sales campaigns only (owner answer 25), by AdCampaign.objective (notSalesObjective). It still
+ *   needs an earlier purchase in the lookback, so a new sales campaign that never converted isn't flagged, and a
+ *   campaign whose objective changed to a non-sales one is silent from its next campaign read (up to READ_EVERY_MS).
  * - An account currency without an ECB rate never gets the €20-floored rules (SPEND_UP, ROAS_DOWN, NO_PURCHASES);
  *   it is logged each day. Upgrade: a second rate source.
  * - OVER_PACE: when two accounts' jobs insert the month's alert at once, the loser's figures aren't written; the next
@@ -83,7 +84,32 @@ export type AccountContext = {
   rates: { convert(amount: Prisma.Decimal.Value, from: string, to: string, day: string): Converted | null } | null;
   /** Days between S and the conversion rules' day: the platform's LAG_DAYS (Meta's when left out). */
   lagDays?: number;
+  /** Campaign ids whose objective is known not to be sales (notSalesObjective): NO_PURCHASES skips them. */
+  notSales?: ReadonlySet<string>;
 };
+
+/**
+ * Objectives known not to be sales, per platform (owner answer 25: NO_PURCHASES for sales campaigns only).
+ * AdCampaign.objective is Meta's campaign objective and Google's advertising channel type.
+ * - Sales: Meta OUTCOME_SALES and the legacy CONVERSIONS / PRODUCT_CATALOG_SALES; Google SHOPPING, PERFORMANCE_MAX and
+ *   SEARCH. The channel type can't tell a Search campaign's goal: the earlier Purchase-category conversion the rule
+ *   already needs (google-ads.ts counts only those as purchases) stands in for a purchase goal.
+ * - Everything else listed here never raises it, even with purchases (an app campaign's in-app purchases, a Display
+ *   campaign's view-through ones).
+ * - Unknown, so checked as before and nothing goes silent: a campaign not read yet (no AdCampaign row), no objective,
+ *   UNSPECIFIED / UNKNOWN, and a name a platform adds later. A new non-sales name alerts until it is added here.
+ */
+const NOT_SALES: Record<AdPlatform, ReadonlySet<string>> = {
+  META: new Set([
+    "OUTCOME_AWARENESS", "OUTCOME_TRAFFIC", "OUTCOME_ENGAGEMENT", "OUTCOME_LEADS", "OUTCOME_APP_PROMOTION",
+    // Legacy objectives, still returned for older campaigns.
+    "APP_INSTALLS", "BRAND_AWARENESS", "EVENT_RESPONSES", "LEAD_GENERATION", "LINK_CLICKS", "LOCAL_AWARENESS", "MESSAGES",
+    "OFFER_CLAIMS", "PAGE_LIKES", "POST_ENGAGEMENT", "REACH", "STORE_VISITS", "VIDEO_VIEWS",
+  ]),
+  GOOGLE: new Set(["DISPLAY", "VIDEO", "DEMAND_GEN", "DISCOVERY", "MULTI_CHANNEL", "LOCAL", "LOCAL_SERVICES", "SMART", "HOTEL", "TRAVEL"]),
+};
+/** Is this campaign objective known not to be sales? False for sales and for unknown ones (NOT_SALES). */
+export const notSalesObjective = (platform: AdPlatform, objective: string | null | undefined) => !!objective && NOT_SALES[platform].has(objective);
 
 /**
  * The account rules over its AdDay rows (S − readBackDays(lag) .. S). Returns the alerts raised and, when the account currency had
@@ -172,11 +198,12 @@ export function evaluateAccount(rows: AlertDayRow[], ctx: AccountContext): { can
     const byCampaign = new Map<string, AlertDayRow[]>();
     for (const r of rows) byCampaign.set(r.campaignId, [...(byCampaign.get(r.campaignId) ?? []), r]);
     for (const [campaignId, list] of byCampaign) {
+      if (ctx.notSales?.has(campaignId)) continue;
       const days = window.map((day) => list.find((r) => r.day === day));
       if (!days.every((r) => r && r.spend.gt(0) && r.purchases.isZero())) continue;
       const spend = days.reduce((s, r) => s.plus(r!.spend), D(0));
       if (spend.lt(convFloor.amount)) continue;
-      // An earlier purchase stands in for a sales objective: awareness and traffic campaigns never buy.
+      // An earlier purchase stands in for a sales goal where the objective can't tell (unknown, unread, Google Search).
       if (!list.some((r) => r.day >= lookFrom && r.day < window[0] && r.purchases.gt(0))) continue;
       out.push({
         ...base,
@@ -367,6 +394,10 @@ export async function runAdAlerts(payload: unknown) {
   const rates = settings.currency === "EUR" ? null : await rateTable(["EUR", settings.currency], addDays(dConv, -2), p.day);
   // The read name where the campaign was read (ads-read.ts header), else the days' own.
   const names = await campaignNames(scope, [{ platform, accountId: source.externalId }]);
+  const notSales = new Set((await prisma.adCampaign.findMany({
+    where: { ...scope, platform, accountId: source.externalId, objective: { in: [...NOT_SALES[platform]] } },
+    select: { campaignId: true },
+  })).map((c) => c.campaignId));
   const named = rows.map((r) => ({ ...r, campaignName: names.get(campaignKey({ platform, accountId: source.externalId, campaignId: r.campaignId })) ?? r.campaignName }));
   const { candidates, noRate } = evaluateAccount(named.map((r) => ({ ...r, day: dayOf(r.day) })), {
     brandId: source.brandId,
@@ -376,6 +407,7 @@ export async function runAdAlerts(payload: unknown) {
     backfillStart: settings.backfill?.start ?? null,
     rates,
     lagDays: lag,
+    notSales,
   });
   if (noRate) console.warn("[ads] no exchange rate: money-floored alerts skipped", source.brandId, source.id, settings.currency);
   // A month's last day is evaluated on the 1st of the next: an OVER_PACE raised then would already be closed (isOpen).
