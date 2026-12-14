@@ -251,6 +251,16 @@ describe("googleAdsCall", () => {
     seq([200, "<html>oops"]);
     await expect(googleAdsCall(access(), { ...TARGET, query: "q" })).rejects.toMatchObject({ reason: "failed" });
   });
+
+  it("a retry pause ends at the signal's deadline, with the deadline stop, not after the full wait", async () => {
+    RETRY_WAITS_MS.splice(0, 2, 5_000, 5_000);
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async () => { calls.push({} as Call); return new Response("{}", { status: 503 }); }));
+    const started = Date.now();
+    await expect(googleAdsCall(access(), { ...TARGET, query: "q" }, AbortSignal.timeout(100))).rejects.toMatchObject({ reason: "failed", code: "deadline" });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(calls).toHaveLength(1);
+  });
 });
 
 /** Answers by the query's FROM, like the mock server: customer, spend, purchases. */

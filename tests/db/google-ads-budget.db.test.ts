@@ -123,7 +123,7 @@ describe("chargeGoogleAds, one brand's cap", () => {
 
 describe("chargeGoogleAds, one workspace's cap across its brands", () => {
   it("another brand in a capped workspace is refused and no count moves; a brand elsewhere and a reconnect still pass", async () => {
-    expect(WORKSPACE_LIMITS).toEqual({ sync: 600, picker: 600 });
+    expect(WORKSPACE_LIMITS).toMatchObject({ sync: 600, picker: 600 });
     for (const id of ["a", "b", "c"]) expect((await chargeGoogleAds("sync", 199, of(id))).ok).toBe(true);
     const before = [await brand("sync", "d"), await workspace("sync", "w"), await count()];
     expect(before).toEqual([0, 597, 597]);
@@ -160,5 +160,43 @@ describe("chargeGoogleAds, one workspace's cap across its brands", () => {
     expect(await workspace("sync", "w")).toBeLessThanOrEqual(WORKSPACE_LIMITS.sync);
     expect(await workspace("sync", "w")).toBe((await brand("sync", "b")) + (await brand("sync", "d")));
     expect(await workspace("picker", "w")).toBe((await brand("picker", "a")) + (await brand("picker", "c")));
+  });
+});
+
+describe("chargeGoogleAds, the targeting view", () => {
+  it("is refused once the shared count passes 1,000, while the picker and the sync still pass", async () => {
+    expect(await charge("targeting", 998)).toBe(true);
+    expect(await charge("targeting", 2)).toBe(true);
+    expect(await charge("targeting", 1)).toBe(false);
+    expect(await count()).toBe(1_000);
+    expect(await charge("picker", 31)).toBe(true);
+    expect(await charge("sync", 3)).toBe(true);
+    expect(await count()).toBe(1_034);
+  });
+
+  it("a refused charge adds nothing; a charge of 3 at 998 is refused whole", async () => {
+    await charge("sync", 998);
+    expect(await chargeGoogleAds("targeting", 3, of("a"))).toEqual({ ok: false, message: "Google Ads has been asked too often today. Try again tomorrow." });
+    expect([await brand("targeting", "a"), await workspace("targeting", "w"), await count()]).toEqual([0, 0, 998]);
+    expect((await chargeGoogleAds("targeting", 2, of("a"))).ok).toBe(true);
+    expect(await count()).toBe(1_000);
+  });
+
+  it("has its own caps, 60 a brand and 150 a workspace, apart from the picker's", async () => {
+    expect([BRAND_LIMITS.targeting, WORKSPACE_LIMITS.targeting]).toEqual([60, 150]);
+    expect((await chargeGoogleAds("targeting", 60, of("a"))).ok).toBe(true);
+    expect(await chargeGoogleAds("targeting", 1, of("a"))).toEqual({ ok: false, message: "Google Ads has been asked too often for this business today. Try again tomorrow." });
+    expect((await chargeGoogleAds("picker", 31, of("a"))).ok).toBe(true);
+    expect((await chargeGoogleAds("targeting", 60, of("b"))).ok).toBe(true);
+    expect((await chargeGoogleAds("targeting", 30, of("c"))).ok).toBe(true);
+    expect(await chargeGoogleAds("targeting", 1, of("d"))).toEqual({ ok: false, message: "Google Ads has been asked too often for this workspace today. Try again tomorrow." });
+    expect((await chargeGoogleAds("picker", 31, of("d"))).ok).toBe(true);
+    expect([await brand("targeting", "a"), await brand("picker", "a"), await workspace("targeting", "w"), await workspace("picker", "w")]).toEqual([60, 31, 150, 62]);
+  });
+
+  it("two charges at once both count", async () => {
+    const done = await Promise.all([chargeGoogleAds("targeting", 2, of("a")), chargeGoogleAds("targeting", 3, of("a"))]);
+    expect(done.every((r) => r.ok)).toBe(true);
+    expect([await brand("targeting", "a"), await count()]).toEqual([5, 5]);
   });
 });

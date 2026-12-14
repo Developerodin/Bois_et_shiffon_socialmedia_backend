@@ -1,5 +1,8 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
+import { GoogleAdsStop } from "@/server/data/google-ads";
+import type { MetaReadError } from "@/server/data/meta-ads";
+import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
 import { ReconnectNeeded } from "@/server/services/connections";
 
 /**
@@ -24,8 +27,30 @@ export function adsProblem(error: unknown, platform: { label: string; slug: stri
 }
 
 /** A brand's live report reads an hour, everyone together: they spend the same allowance as its daily sync. */
-export async function brandReadLimit(key: string, asked: string) {
-  if (!(await hitRateLimit(key, 60, 3_600_000)).allowed) throw new AdsPickerError(`${asked} has been asked for many date ranges. Try again in an hour.`, 429);
+export async function brandReadLimit(key: string, asked: string, message = `${asked} has been asked for many date ranges. Try again in an hour.`) {
+  if (!(await hitRateLimit(key, 60, 3_600_000)).allowed) throw new AdsPickerError(message, 429);
+}
+
+/** A live Meta read's stop as people's answer: fixed text only, never Meta's (the breakdown and the targeting read). */
+export function metaReadError(e: MetaReadError): never {
+  if (e.reason === "reconnect") throw new ReconnectNeeded("Meta's access expired");
+  if (e.reason === "permission") throw new AdsPickerError("This Meta login can't read the ad account any more. Reconnect Meta Ads.", 409);
+  if (e.reason === "rate_limited") throw new AdsPickerError("Meta is busy. Try again in a few minutes.", 503);
+  throw new AdsPickerError("Meta didn't answer. Try again in a minute.", 502);
+}
+
+/**
+ * A live Google read's stop as people's answer (the targeting read): fixed text only, never an id, a name or Google's
+ * code. The account picker keeps its own pickerError (google-ads.ts), so its answers don't change; it can adopt this
+ * in a later change.
+ */
+export function googleReadError(e: GoogleAdsStop): never {
+  if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired");
+  if (e.flags.disabled) throw new AdsPickerError("This ad account is disabled in Google Ads.", 409);
+  if (e.flags.projectNotApproved) throw new AdsPickerError(GOOGLE_ADS_NOT_SET_UP, 503);
+  if (e.reason === "permission") throw new AdsPickerError("This Google login can't read the ad account any more.", 409);
+  if (e.reason === "rate_limited") throw new AdsPickerError("Google is busy. Try again in a few minutes.", 503);
+  throw new AdsPickerError("Google didn't answer. Try again in a minute.", 502);
 }
 
 /** `perMin` picker calls a minute per key (brand and person); over it, a 429 naming who is asked too often. */

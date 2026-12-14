@@ -74,7 +74,11 @@ async function adsConnection(scope: Scope, connectionId: string) {
   return conn;
 }
 
-/** A client stop as the picker's answer: reconnect 409, not set up 503, too many accounts 409, anything else 502. */
+/**
+ * A client stop as the picker's answer: reconnect 409, not set up 503, too many accounts 409, anything else 502.
+ * The picker may adopt googleReadError (ads-picker.ts) later; that turns its 502 for permission, rate_limited and
+ * disabled into 409/503, a change people see, so it needs the owner's OK.
+ */
 function pickerError(e: unknown, conn: IntegrationConnection): never {
   if (e instanceof TooManyGoogleAdAccounts) throw new AdsPickerError(e.message, 409);
   if (!(e instanceof GoogleAdsStop)) throw e;

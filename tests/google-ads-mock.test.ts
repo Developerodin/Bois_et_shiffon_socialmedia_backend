@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { fetchGoogleAdWindow, fetchGoogleCampaigns } from "@/server/data/google-ads";
+import { fetchGoogleAdWindow, fetchGoogleCampaigns, fetchGoogleTargeting, search } from "@/server/data/google-ads";
 
 /**
  * The local stand-in (scripts/mock-google-ads.mjs) answers the real client's queries. The campaign list matters most:
@@ -30,4 +30,18 @@ it("the campaign list comes back whole, and holds every campaign the spend rows 
   ]);
   const spent = await fetchGoogleAdWindow(access, TARGET, "2026-12-01", "2026-12-02");
   expect(spent.days.map((d) => d.campaigns.map((c) => c.campaignId))).toEqual([["111", "222"], ["111", "222"]]);
+});
+
+it("the targeting queries get rows: criteria, ad groups, geo names, Performance Max signals and audiences", async () => {
+  const charged: number[] = [];
+  const r = await fetchGoogleTargeting(access, TARGET, { pmax: true, names: async () => new Map(), remember: async () => {}, charge: async (n) => (charged.push(n), true) });
+  expect(charged).toEqual([3, 2]);
+  expect(r["111"].groups.map((g) => g.names)).toEqual([[], ["Trail shoes"]]);
+  expect(r["111"].groups[0].places.list).toEqual([{ kind: "country", code: "FR" }, { kind: "country", code: "BE" }]);
+  expect(r["333"].groups[1].signals).toMatchObject({ audienceNames: ["Past buyers"], searchThemes: ["running socks", "trail shoes"] });
+});
+
+it("an unknown FROM still gets the query error", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(search(access, TARGET, "SELECT keyword_view.resource_name FROM keyword_view")).rejects.toMatchObject({ reason: "failed" });
 });

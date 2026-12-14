@@ -1,8 +1,7 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { ADS_MAX_DAYS, adsDaysView, type AdsCampaignRef } from "@/server/data/ads-read";
-import { askedAds, badRange, liveAds, parseDayRange } from "@/server/data/sources";
-import { AD_BUDGET_PLATFORMS, AD_ID, type AdBudgetPlatform } from "@/shared";
+import { askedAds, badRange, campaignRefOf, liveAds, parseDayRange } from "@/server/data/sources";
 
 /**
  * GET ads/days?from&to[&platform&accountId&campaignId]: the range's day grid per currency, Meta and Google added, with
@@ -16,17 +15,16 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const q = new URL(request.url).searchParams;
     const range = parseDayRange(q, ADS_MAX_DAYS);
     if (!range) return badRange(ADS_MAX_DAYS);
-    const ids = [q.get("platform"), q.get("accountId"), q.get("campaignId")];
     let campaign: AdsCampaignRef | undefined;
-    if (ids[1] !== null || ids[2] !== null) {
-      const [platform, accountId, campaignId] = ids;
-      if (!AD_BUDGET_PLATFORMS.includes(platform as AdBudgetPlatform) || !accountId || !AD_ID.test(accountId) || !campaignId || !AD_ID.test(campaignId)) {
+    if (q.get("accountId") !== null || q.get("campaignId") !== null) {
+      const ref = campaignRefOf(q);
+      if (!ref) {
         return problemResponse({
           type: "https://api.brandpilot/errors/validation", title: "Bad Request", status: 400,
           detail: "platform, accountId and campaignId go together: META or GOOGLE and two ids of letters, digits, _ or -",
         });
       }
-      campaign = { platform: platform as AdBudgetPlatform, accountId, campaignId };
+      campaign = ref;
     }
     return Response.json(await adsDaysView(scope, range, askedAds(await liveAds(scope), q), campaign), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

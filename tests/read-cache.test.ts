@@ -41,6 +41,17 @@ describe("cachedRead", () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
+  it("a failing put still answers, and logs no value", async () => {
+    const { putTransient } = await import("@/server/db/transient");
+    const failure = Object.assign(new Error("value too long: secret-name"), { name: "PrismaClientKnownRequestError", code: "P2000" });
+    vi.mocked(putTransient).mockRejectedValueOnce(failure);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await cachedRead("k2", 45_000, async () => ({ name: "secret-name" }))).toEqual({ name: "secret-name" });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]).toEqual(["[read-cache] put", "k2", "PrismaClientKnownRequestError", "P2000"]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret-name");
+  });
+
   it("stores nothing when the load throws", async () => {
     await expect(cachedRead("k", 45_000, async () => Promise.reject(new Error("down")))).rejects.toThrow("down");
     expect(m.store.size).toBe(0);
