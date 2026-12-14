@@ -31,8 +31,7 @@ export const openGroup = (o: Partial<AdsTargetingGroup> = {}): AdsTargetingGroup
 
 /** Every field but the names and the paused flag: two groups with the same key read the same to people. */
 export function mergeKey(g: AdsTargetingGroup) {
-  const { names, paused: _paused, ...rest } = g;
-  return JSON.stringify([names.length === 0, rest]);
+  return JSON.stringify([g.names.length === 0, { ...g, names: undefined, paused: undefined }]);
 }
 
 const byName = (a: string, b: string) => a.localeCompare(b, "en");
