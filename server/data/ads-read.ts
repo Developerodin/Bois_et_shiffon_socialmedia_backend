@@ -770,6 +770,11 @@ async function daysView(scope: Scope, range: DateRange, live: Partial<LiveAds>, 
   return { view, read };
 }
 
+/** An export's columns: Add to carts and Payment info only when Meta is in it (Google has no funnel: owner, 2026-12-14). */
+export function exportColumns(columns: XlsxColumn[], withMeta: boolean): XlsxColumn[] {
+  return withMeta ? columns : columns.filter((c) => c.key !== "addsToCart" && c.key !== "paymentInfo");
+}
+
 /** The Days export (owner: the SCREEN order, the Q2 words), then the rate's effective day and a note. */
 export const DAYS_EXPORT_COLUMNS: XlsxColumn[] = [
   { key: "day", label: "Day", width: 12, format: "date" },

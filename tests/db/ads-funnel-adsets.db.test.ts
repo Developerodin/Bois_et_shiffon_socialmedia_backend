@@ -16,6 +16,8 @@ import { prisma } from "@/server/db/prisma";
 import { adsDays, adsDaysView, foldAdsDays } from "@/server/data/ads-read";
 import { adsAdSets } from "@/server/data/ads-adsets";
 import { liveAds } from "@/server/data/sources";
+import { putTransient } from "@/server/db/transient";
+import { reachKey } from "@/server/services/ads-reach";
 import { GET as campaigns } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/campaigns/route";
 import { GET as exportAds } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/export/route";
 import type { AdsAdSetDto, AdsCampaignDto } from "@/shared";
@@ -58,6 +60,7 @@ async function adSet(d: string, adSetId: string, o: SetOpts = {}) {
   });
 }
 const sheetOf = async (res: Response) => strFromU8(unzipSync(new Uint8Array(await res.arrayBuffer()))["xl/worksheets/sheet1.xml"]!);
+const bookOf = async (res: Response) => Object.fromEntries(Object.entries(unzipSync(new Uint8Array(await res.arrayBuffer()))).map(([k, v]) => [k, strFromU8(v)]));
 const csvLines = async (res: Response) => (await res.text()).replace(/^﻿/, "").trim().split("\r\n");
 
 beforeAll(async () => {
@@ -74,6 +77,7 @@ beforeEach(async () => {
   await prisma.dataSource.deleteMany({});
   await prisma.auditEvent.deleteMany({});
   await prisma.rateLimitBucket.deleteMany({});
+  await prisma.transientEntry.deleteMany({});
 });
 
 describe("the funnel in the day reads", () => {
@@ -216,12 +220,52 @@ describe("the ad set export (view=adsets)", () => {
     expect(sheet).toMatch(/t="inlineStr"><is><t xml:space="preserve">\+1\+1<\/t>/);
   });
 
+  it("xlsx carries two sheets: totals per ad set over the range, then one row per ad set per day", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { name: "Spring sale" });
+    await adSet("2026-11-02", "222", { name: "Women FR" });
+    await adSet("2026-11-03", "222", { name: "Women FR" });
+    const res = await exportAds(req("ads/export?format=xlsx&view=adsets&from=2026-11-01&to=2026-11-03"), { params });
+    expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-adsets-2026-11-01-2026-11-03.xlsx"');
+    const book = await bookOf(res);
+    expect(book["xl/workbook.xml"]).toContain('<sheet name="Ad set totals" sheetId="1" r:id="rId1"/><sheet name="Ad sets by day" sheetId="2" r:id="rId2"/>');
+    expect(book["xl/worksheets/sheet1.xml"]).toContain('<autoFilter ref="A1:P2"/>'); // 16 columns, 1 ad set
+    expect(book["xl/worksheets/sheet1.xml"]).toContain(">Reach</t>");
+    expect(book["xl/worksheets/sheet2.xml"]).toContain('<autoFilter ref="A1:O3"/>'); // 15 columns, 2 ad set days
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });
+    expect(audit.metadata).toMatchObject({ format: "xlsx", view: "adsets", rows: 2 });
+  });
+
+  it("csv view=adset-totals: one row per ad set over the range, highest spend first, reach and frequency from a kept reach read", async () => {
+    await source("fa-a", "META_ADS", "act_1");
+    await day("META", "2026-11-02", "10.00", { name: "Spring sale" });
+    await adSet("2026-11-02", "222", { name: "Women FR" });
+    await adSet("2026-11-03", "222", { name: "Women FR" });
+    await adSet("2026-11-02", "223", { spend: "9.00" });
+    await adSet("2026-11-02", "999", { brandId: "fa-b" }); // another brand on the same act_
+    const url = "ads/export?format=csv&view=adset-totals&from=2026-11-01&to=2026-11-03";
+    const header = "Account,Campaign,Ad set,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Reach,Frequency";
+    let res = await exportAds(req(url), { params });
+    expect(res.headers.get("content-disposition")).toBe('attachment; filename="ads-adset-totals-2026-11-01-2026-11-03.csv"');
+    expect(await csvLines(res)).toEqual([
+      header,
+      "act_1,Spring sale,Ad set 223,EUR,1,9,400,12,1.13,8,1.33,0.02,22.5,9,,",
+      "act_1,Spring sale,Women FR,EUR,2,8,800,24,0.5,16,3,0.02,10,4,,",
+    ]);
+    // The reach read the Ads tab kept for the same days (never a live call from an export).
+    await putTransient(reachKey("fa-a", "act_1", { from: "2026-11-01", to: "2026-11-03" }), { v: { readAt: "2026-12-14T00:00:00.000Z", campaigns: {}, adSets: { "222": { reach: 300, frequency: 1.5 } } } }, 60_000);
+    res = await exportAds(req(url), { params });
+    expect((await csvLines(res))[2]).toBe("act_1,Spring sale,Women FR,EUR,2,8,800,24,0.5,16,3,0.02,10,4,300,1.5");
+    const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" }, orderBy: { createdAt: "desc" } });
+    expect(audit.metadata).toMatchObject({ format: "csv", view: "adset-totals", rows: 2 });
+  });
+
   it("view is exactly campaigns, days or adsets", async () => {
     await source("fa-a", "META_ADS", "act_1");
     for (const view of ["weeks", "ADSETS", "adsets ", "adsets,days"]) {
       expect((await exportAds(req(`ads/export?format=csv&view=${encodeURIComponent(view)}&from=2026-11-01&to=2026-11-02`), { params })).status, view).toBe(400);
     }
-    for (const view of ["campaigns", "days", "adsets"]) {
+    for (const view of ["campaigns", "days", "adsets", "adset-totals"]) {
       expect((await exportAds(req(`ads/export?format=csv&view=${view}&from=2026-11-01&to=2026-11-02`), { params })).status, view).toBe(200);
     }
   });
@@ -240,5 +284,23 @@ describe("the funnel in the exports", () => {
     expect(rows[0]).toBe("Day,Account,Campaign,Currency,Spend,Impressions,Clicks,Purchases,Purchase value,ROAS,Cost per purchase,Add to carts,Payment info,Platform");
     expect(rows[1]).toMatch(/,5,2,Meta Ads$/);
     expect(rows[2]).toMatch(/,,,Meta Ads$/);
+  });
+
+  it("Google exports don't carry the funnel columns: Google-only, and Google picked beside Meta", async () => {
+    await source("fa-a", "GOOGLE_ADS", GOOGLE_ID);
+    await day("GOOGLE", "2026-11-02", "10.00");
+    const daysHeader = "Day,Currency,Spend,ROAS,CTR,CPC,CPM,Purchases,Purchase value,Cost per purchase,Impressions,Clicks,Note";
+    const rowsHeader = "Day,Account,Campaign,Currency,Spend,Impressions,Clicks,Purchases,Purchase value,ROAS,Cost per purchase,Platform";
+    const both = async (extra: string) => [
+      (await csvLines(await exportAds(req(`ads/export?format=csv&view=days&from=2026-11-02&to=2026-11-02${extra}`), { params })))[0],
+      (await csvLines(await exportAds(req(`ads/export?format=csv&from=2026-11-02&to=2026-11-02${extra}`), { params })))[0],
+    ];
+    expect(await both("")).toEqual([daysHeader, rowsHeader]);
+    await source("fa-a", "META_ADS", "act_1");
+    expect(await both("&platform=GOOGLE")).toEqual([daysHeader, rowsHeader]);
+    const sheet = await sheetOf(await exportAds(req("ads/export?format=xlsx&from=2026-11-02&to=2026-11-02&platform=GOOGLE"), { params }));
+    expect(sheet).not.toContain("Add to carts");
+    // With Meta in the export they come back.
+    expect((await both(""))[1]).toContain("Add to carts,Payment info,Platform");
   });
 });
