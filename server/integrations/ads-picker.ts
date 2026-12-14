@@ -31,6 +31,18 @@ export async function brandReadLimit(key: string, asked: string, message = `${as
   if (!(await hitRateLimit(key, 60, 3_600_000)).allowed) throw new AdsPickerError(message, 429);
 }
 
+/**
+ * One allowance per ad account for the live Meta reads (the breakdown: 4 calls, reach: 2), counted in calls and shared
+ * by every brand on that `act_`, so several brands can't spend one account's Meta quota between them (S-M2). A
+ * refused read adds nothing. Ceiling: 120 calls an hour per account, far under Meta's default-tier insights quota
+ * (600 + 400 × active ads an hour); the daily syncs keep their share. Upgrade path: read Meta's usage headers here.
+ */
+export async function adsLiveLimit(accountId: string, calls: number) {
+  if (!(await hitRateLimit(`ads-live:META:${accountId}`, 120, 3_600_000, calls, undefined, true)).allowed) {
+    throw new AdsPickerError("Meta has been asked about this ad account too often. Try again in an hour.", 429);
+  }
+}
+
 /** A live Meta read's stop as people's answer: fixed text only, never Meta's (the breakdown and the targeting read). */
 export function metaReadError(e: MetaReadError): never {
   if (e.reason === "reconnect") throw new ReconnectNeeded("Meta's access expired");
