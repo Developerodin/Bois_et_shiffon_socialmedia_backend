@@ -467,13 +467,13 @@ export async function fetchMetaCampaigns(token: string, accountId: string, curre
 // ---- who each campaign is shown to (the Ads tab's campaign panel) ---------------------------------------------------
 
 /**
- * Field expansion, so only the targeting parts shown are read. If Task 9's live probe shows Meta refuses the
- * expansion, fall back to the whole `targeting` field.
+ * Field expansion, so only the targeting parts shown are read (accepted by the live probe, 2026-12-14).
  */
 const TARGETING_FIELDS = "id,name,campaign_id,effective_status,targeting{geo_locations,excluded_geo_locations,age_min,age_max,age_range,genders,targeting_automation}";
 /**
  * Every ad set status but ARCHIVED and DELETED (owner Q2), passed explicitly: Meta leaves those two out by default
- * anyway, but an explicit list keeps the answer the same if that default changes.
+ * anyway, but an explicit list keeps the answer the same if that default changes. The live probe (2026-12-14)
+ * confirmed Meta accepts this list, ADSET_PAUSED included.
  */
 const ADSET_STATUSES = ["ACTIVE", "PAUSED", "CAMPAIGN_PAUSED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO"];
 const TARGETING_PAGE = 100;
@@ -496,7 +496,13 @@ type AdsetRow = {
     age_max?: number;
     age_range?: number[];
     genders?: number[];
-    targeting_automation?: { advantage_audience?: number; individual_setting?: { age?: number; gender?: number } };
+    /**
+     * The live probe (2026-12-14) found `advantage_audience` on every ad set and `individual_setting.{age, gender, geo}`
+     * on some. Meta's docs define neither 0 nor 1 for individual_setting; age and gender at 1 are read as suggestions.
+     * `geo` is not read: the Advantage+ audience docs say location constraints are never expanded. Whether
+     * individual_setting.age/gender = 0 keeps a limit under advantage_audience 1 is open (the probe can count the values).
+     */
+    targeting_automation?: { advantage_audience?: number; individual_setting?: { age?: number; gender?: number; geo?: number } };
   };
 };
 
@@ -511,10 +517,13 @@ function metaPlaces(geo: GeoBlock | undefined) {
     else other++;
   }
   for (const key of NAMED_GEO) {
-    for (const e of entries(geo?.[key]) as { name?: unknown; country?: unknown }[]) {
+    for (const e of entries(geo?.[key]) as { name?: unknown; country?: unknown; radius?: unknown; distance_unit?: unknown }[]) {
       const name = platformText(e?.name);
       const country = platformText(e?.country);
-      if (name) list.push({ kind: "named", name, country: /^[A-Z]{2}$/.test(country) ? country : null });
+      const radius = Number(e?.radius);
+      // Cities and places carry Meta's reach around them ("Paris +40 km").
+      const around = Number.isFinite(radius) && radius > 0 ? { radius: { value: radius, unit: e?.distance_unit === "mile" ? ("mi" as const) : ("km" as const) } } : {};
+      if (name) list.push({ kind: "named", name, country: /^[A-Z]{2}$/.test(country) ? country : null, ...around });
       else other++;
     }
   }
@@ -550,8 +559,8 @@ function adsetGroup(r: AdsetRow): AdsTargetingGroup {
     const s = { ages: all || auto.individual_setting?.age === 1, genders: all || auto.individual_setting?.gender === 1 };
     if (s.ages || s.genders) suggested = s;
   } else if (t.age_max === 65 && range) {
-    // Older answers may leave targeting_automation out; age_max fixed at 65 with a suggested range is Advantage+.
-    // Task 9's live probe settles whether this happens.
+    // An answer without targeting_automation: age_max fixed at 65 with a suggested range is Advantage+. The live
+    // probe saw the field on every ad set, so this is a fallback only.
     suggested = { ages: true, genders: true };
   }
   const min = isAge(t.age_min) ? t.age_min : undefined;
@@ -576,12 +585,14 @@ function adsetGroup(r: AdsetRow): AdsTargetingGroup {
 /**
  * Who each campaign of the ad account is shown to: every ad set that isn't archived or deleted, read with GETs only
  * (a pasted system token may carry write scopes, so this code is the read-only boundary), reduced per campaign,
- * merged and capped (ads-targeting.ts). `deadline` (epoch ms) bounds the whole read; running out of time, or Meta
- * asking to reduce the data, is MetaReadError("capped"), which the caller treats as "too large". Calls: 1 per 100 ad
- * sets, sharing the account's usage with the sync (stops at USAGE_STOP_PCT).
+ * merged and capped (ads-targeting.ts). `deadline` (epoch ms) bounds the whole read. MetaReadError("capped"), which
+ * the caller treats as "too large", needs evidence of size: Meta asking to reduce the data, or the deadline after at
+ * least one full page. A deadline before any page is "failed" (a slow Meta, not a big account), so it isn't marked.
+ * Calls: 1 per 100 ad sets, sharing the account's usage with the sync (stops at USAGE_STOP_PCT).
  */
 export async function fetchMetaTargeting(token: string, accountId: string, deadline: number): Promise<TargetingByCampaign> {
   const raw = new Map<string, AdsTargetingGroup[]>();
+  let pages = 0;
   try {
     await graphPages<AdsetRow>(token, `${accountPath(accountId)}/adsets`, {
       fields: TARGETING_FIELDS,
@@ -593,10 +604,14 @@ export async function fetchMetaTargeting(token: string, accountId: string, deadl
         list.push(adsetGroup(r));
         raw.set(r.campaign_id, list);
       }
+      pages++;
     }, { deadline, requireData: true, limit: TARGETING_PAGE, graph: TARGETING_GRAPH });
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    throw new MetaReadError(e.reason === "reduce" ? "capped" : e.reason === "disabled" ? "failed" : e.reason);
+    if (e.reason === "capped" && pages === 0) throw new MetaReadError("failed");
+    // "disabled" only comes from the account check of the daily read, never on this path; mapped to a lasting answer
+    // (409, no "try again") should that change.
+    throw new MetaReadError(e.reason === "reduce" ? "capped" : e.reason === "disabled" ? "permission" : e.reason);
   }
   return Object.fromEntries([...raw].map(([id, groups]) => [id, mergeGroups(groups)]));
 }

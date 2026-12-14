@@ -33,7 +33,7 @@
             { "latitude": 45.76, "longitude": 4.83, "radius": 10, "distance_unit": "kilometer", "name": "Lyon", "address_string": "12 rue Privée, 69002 Lyon" },
             { "latitude": 45.1, "longitude": 4.1, "radius": 5, "distance_unit": "mile", "address_string": "1 chemin Secret" }
           ],
-          "cities": [{ "key": "2420605", "name": "Paris", "region": "Île-de-France", "country": "FR" }]
+          "cities": [{ "key": "2420605", "name": "Paris", "region": "Île-de-France", "country": "FR", "radius": 40, "distance_unit": "kilometer" }]
         },
         "excluded_geo_locations": { "regions": [{ "key": "3847", "name": "Corsica", "country": "FR" }] },
         "age_min": 18, "age_max": 65

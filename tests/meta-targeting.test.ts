@@ -56,19 +56,28 @@ describe("fetchMetaTargeting, the request", () => {
     expect(Object.keys(r).sort()).toEqual(["c1", "c2"]);
   });
 
-  it("a slow first page stops at the deadline, with no retry, as capped", async () => {
+  it("a slow first page stops at the deadline with no retry: no page read, so it is a failure, not too large", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const f = stub((_u, init) => new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted")))));
     const started = Date.now();
-    await expect(fetchMetaTargeting(TOKEN, "act_123", started + 200)).rejects.toMatchObject({ reason: "capped" });
+    await expect(fetchMetaTargeting(TOKEN, "act_123", started + 200)).rejects.toMatchObject({ reason: "failed" });
     expect(f).toHaveBeenCalledTimes(1);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
-  it("a page past the deadline isn't asked for", async () => {
+  it("a deadline already passed asks for nothing and is a failure", async () => {
     const f = stub(() => json(200, { data: [adset({})], paging: { cursors: { after: "CUR" }, next: "x" } }));
-    await expect(fetchMetaTargeting(TOKEN, "act_123", Date.now() - 1)).rejects.toMatchObject({ reason: "capped" });
+    await expect(fetchMetaTargeting(TOKEN, "act_123", Date.now() - 1)).rejects.toMatchObject({ reason: "failed" });
     expect(f).toHaveBeenCalledTimes(0);
+  });
+
+  it("the deadline after a full page is too large (capped): the account has more pages than fit", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = stub((u, init) => (u.searchParams.get("after")
+      ? new Promise<Response>((_, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
+      : json(200, { data: [adset({})], paging: { cursors: { after: "CUR" }, next: "x" } })));
+    await expect(fetchMetaTargeting(TOKEN, "act_123", Date.now() + 300)).rejects.toMatchObject({ reason: "capped" });
+    expect(f).toHaveBeenCalledTimes(2);
   });
 
   it.each([[400, 190, "reconnect"], [403, 10, "permission"], [400, 17, "rate_limited"]])("%i code %i is %s, without Meta's text", async (status, code, reason) => {
@@ -104,19 +113,19 @@ describe("fetchMetaTargeting, the groups", () => {
           names: ["Advantage+ broad"], paused: false,
           places: { list: [{ kind: "country", code: "FR" }], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
           locationMeaning: null, ages: [[18, null]], agesExcluded: [], genders: ["women"],
-          suggested: { ages: true, genders: true }, suggestedAges: [[25, 44]], signals: null, otherAdGroups: false,
+          suggested: { ages: true, genders: true }, suggestedAges: [[25, 44]], signals: null, otherAdGroups: false, moreNames: 0,
         },
         {
           names: ["Spring BE women", "Spring FR women"], paused: false,
           places: { list: [{ kind: "country", code: "FR" }, { kind: "country", code: "BE" }], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
           locationMeaning: null, ages: [[25, 44]], agesExcluded: [], genders: ["women"],
-          suggested: null, suggestedAges: null, signals: null, otherAdGroups: false,
+          suggested: null, suggestedAges: null, signals: null, otherAdGroups: false, moreNames: 0,
         },
       ],
     });
     const [lyon] = r["120200000000000002"].groups;
     expect(lyon.places).toEqual({
-      list: [{ kind: "named", name: "Paris", country: "FR" }, { kind: "radius", name: "Lyon", radius: 10, unit: "km" }, { kind: "radius", name: null, radius: 5, unit: "mi" }],
+      list: [{ kind: "named", name: "Paris", country: "FR", radius: { value: 40, unit: "km" } }, { kind: "radius", name: "Lyon", radius: 10, unit: "km" }, { kind: "radius", name: null, radius: 5, unit: "mi" }],
       more: 0, other: 0,
     });
     expect(lyon.excluded).toEqual({ list: [{ kind: "named", name: "Corsica", country: "FR" }], more: 0, other: 0 });
@@ -197,8 +206,35 @@ describe("fetchMetaTargeting, the groups", () => {
     expect(paused.indexOf(true)).toBeGreaterThan(paused.lastIndexOf(false));
   });
 
-  it("more than 3 identical ad sets join as three names and +N", async () => {
+  it("'more' counts the ad sets in the groups past 10, not the groups", async () => {
+    const rows = Array.from({ length: 11 }, (_, i) => adset({ age_min: 18 + i }, { id: String(i), name: `Set ${String.fromCharCode(65 + i)}` }));
+    rows.push(adset({ age_min: 28 }, { id: "x", name: "Set Z" }), adset({ age_min: 28 }, { id: "y", name: "Set Y" }));
+    const r = await read(rows);
+    expect(r.c1.groups).toHaveLength(10);
+    expect(r.c1.more).toBe(3); // the 11th group holds Set K, Set Y and Set Z
+  });
+
+  it("more than 3 identical ad sets join as three names and a count", async () => {
     const r = await read(["d", "a", "c", "b", "e"].map((n) => adset({}, { id: n, name: n })));
-    expect(r.c1.groups[0].names).toEqual(["a", "b", "c", "+2"]);
+    expect(r.c1.groups[0]).toMatchObject({ names: ["a", "b", "c"], moreNames: 2 });
+  });
+
+  it("a city or place with a radius keeps it: Paris +40 km", async () => {
+    const [g] = (await read([adset({ geo_locations: { cities: [{ key: "1", name: "Paris", country: "FR", radius: 40, distance_unit: "kilometer" }], places: [{ key: "2", name: "Shop", radius: 2, distance_unit: "mile", latitude: 1, longitude: 2 }] } })])).c1.groups;
+    expect(g.places.list).toEqual([
+      { kind: "named", name: "Paris", country: "FR", radius: { value: 40, unit: "km" } },
+      { kind: "named", name: "Shop", country: null, radius: { value: 2, unit: "mi" } },
+    ]);
+  });
+
+  it("reads the live account's shape (probe 2026-12-14): automation always there, per-dimension settings, no genders key", async () => {
+    const live = JSON.parse(readFileSync("tests/fixtures/meta-ads/adsets-targeting-live-shape.json", "utf8")) as { data: unknown[] };
+    const r = await read(live.data);
+    const groups = Object.values(r).flatMap((c) => c.groups);
+    expect(groups.every((g) => g.genders === null)).toBe(true);
+    expect(r.c1.groups[0]).toMatchObject({ suggested: { ages: true, genders: true }, ages: [[18, null]], suggestedAges: [[25, 54]], places: { list: [{ kind: "country", code: "FR" }], more: 0, other: 0 } });
+    expect(r.c2.groups[0]).toMatchObject({ suggested: null, ages: [[25, 44]], places: { list: [{ kind: "named", name: "Lyon", country: "FR", radius: { value: 25, unit: "km" } }] } });
+    // individual_setting.geo is read as nothing: Meta's docs say locations are never widened by Advantage+ audience.
+    expect(r.c3.groups[0].places.list).toEqual([{ kind: "country", code: "BE" }]);
   });
 });

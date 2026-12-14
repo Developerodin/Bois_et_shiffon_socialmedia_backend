@@ -84,13 +84,13 @@ describe("fetchGoogleTargeting, criteria and names", () => {
       more: 0,
       groups: [
         {
-          names: [], paused: false, otherAdGroups: true, locationMeaning: "in",
+          names: [], moreNames: 0, paused: false, otherAdGroups: true, locationMeaning: "in",
           places: { list: [{ kind: "country", code: "FR" }, { kind: "country", code: "BE" }], more: 0, other: 0 },
           excluded: { list: [{ kind: "named", name: "Paris", country: "FR" }], more: 0, other: 0 },
           ages: null, agesExcluded: [], genders: null, suggested: null, suggestedAges: null, signals: null,
         },
         {
-          names: ["Trail shoes"], paused: false, otherAdGroups: false, locationMeaning: "in",
+          names: ["Trail shoes"], moreNames: 0, paused: false, otherAdGroups: false, locationMeaning: "in",
           places: { list: [{ kind: "country", code: "FR" }, { kind: "country", code: "BE" }], more: 0, other: 0 },
           excluded: { list: [{ kind: "named", name: "Paris", country: "FR" }], more: 0, other: 0 },
           ages: ALL_BUT_YOUNG, agesExcluded: [[18, 24]], genders: null, suggested: null, suggestedAges: null, signals: null,
@@ -235,18 +235,18 @@ describe("fetchGoogleTargeting, Performance Max signals", () => {
     expect(h.charged).toEqual([3, 2]);
     expect(r["333"].groups).toEqual([
       {
-        names: [], paused: false, otherAdGroups: false, locationMeaning: "in_or_interested",
+        names: [], moreNames: 0, paused: false, otherAdGroups: false, locationMeaning: "in_or_interested",
         places: { list: [{ kind: "country", code: "FR" }], more: 0, other: 1 }, excluded: { list: [], more: 0, other: 0 },
         ages: ALL_BUT_YOUNG, agesExcluded: [[18, 24]], genders: null, suggested: null, suggestedAges: null, signals: null,
       },
       {
-        names: ["Winter boots"], paused: false, otherAdGroups: false, locationMeaning: null,
+        names: ["Winter boots"], moreNames: 0, paused: false, otherAdGroups: false, locationMeaning: null,
         places: { list: [], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
         ages: null, agesExcluded: [], genders: null, suggested: null, suggestedAges: null,
         signals: { ages: [[25, 34], [35, 44]], genders: ["women"], audienceNames: ["Past buyers"], segments: 3, searchThemes: ["running socks", "trail shoes"], moreThemes: 0 },
       },
       {
-        names: ["Gift ideas"], paused: true, otherAdGroups: false, locationMeaning: null,
+        names: ["Gift ideas"], moreNames: 0, paused: true, otherAdGroups: false, locationMeaning: null,
         places: { list: [], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
         ages: null, agesExcluded: [], genders: null, suggested: null, suggestedAges: null,
         signals: { ages: [[65, null]], genders: null, audienceNames: [], segments: 0, searchThemes: [], moreThemes: 0 },
@@ -287,9 +287,72 @@ describe("fetchGoogleTargeting, Performance Max signals", () => {
     expect(g.signals).toEqual({ ages: null, genders: null, audienceNames: [], segments: 0, searchThemes: ["boots"], moreThemes: 0, audiencesUnread: true });
   });
 
+  it("an asset group whose only audience leaves nothing to show adds no group (no empty signal line)", async () => {
+    stub({
+      asset_group_signal: stream([sig("1", aud(3))]),
+      audience: stream([{ audience: { resourceName: "customers/1234567890/audiences/3", name: "Gone", status: "REMOVED", dimensions: [] } }]),
+    });
+    expect((await read(hooks({ pmax: true })))["333"].groups).toHaveLength(1);
+  });
+
   it("an age segment Google doesn't allow fails the read", async () => {
     stub({ asset_group_signal: stream([sig("1", aud(1))]), audience: stream([{ audience: { resourceName: "customers/1234567890/audiences/1", status: "ENABLED", dimensions: [{ age: { ageRanges: [{ minAge: 21 }] } }] } }]) });
     await expect(read(hooks({ pmax: true }))).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("a deadline in round 1 stays 'deadline' (nothing read yet, not evidence of size)", async () => {
+    calls = [];
+    const ctl = new AbortController();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, query: String(init.body) });
+      ctl.abort();
+      throw new Error("aborted");
+    }));
+    const h = hooks();
+    await expect(read(h, ctl.signal)).rejects.toMatchObject({ code: "deadline" });
+    expect(h.charged).toEqual([2]);
+  });
+
+  it("a deadline in round 2, after round 1 returned rows, is 'deadline_after_rows' (the account is big)", async () => {
+    const ctl = new AbortController();
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const query = JSON.parse(String(init.body)).query as string;
+      calls.push({ url, query });
+      const table = /FROM (\w+)/.exec(query)![1] as keyof Answers;
+      if (table === "geo_target_constant") {
+        ctl.abort();
+        throw new Error("aborted");
+      }
+      return new Response(JSON.stringify(FIXTURES[table] ?? stream([])), { status: 200 });
+    }));
+    await expect(read(hooks(), ctl.signal)).rejects.toMatchObject({ reason: "failed", code: "deadline_after_rows" });
+  });
+
+  it("round 2 isn't charged or sent when the deadline passed during round 1", async () => {
+    const ctl = new AbortController();
+    calls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      const query = JSON.parse(String(init.body)).query as string;
+      calls.push({ url, query });
+      const table = /FROM (\w+)/.exec(query)![1] as keyof Answers;
+      if (table === "ad_group_criterion") ctl.abort(); // the answer arrives, the time is up
+      return new Response(JSON.stringify(FIXTURES[table] ?? stream([])), { status: 200 });
+    }));
+    const h = hooks();
+    await expect(read(h, ctl.signal)).rejects.toMatchObject({ code: "deadline_after_rows" });
+    expect(h.charged).toEqual([2]);
+    expect(from("geo_target_constant")).toHaveLength(0);
+  });
+
+  it("an ad group's own exclusions add to the campaign's", async () => {
+    stub({
+      campaign_criterion: stream([cc(loc("2250")), cc(loc("1006094", true))]),
+      ad_group_criterion: stream([ag("1", loc("2056", true))]),
+      geo_target_constant: geoTargets,
+    });
+    const [, named] = (await read())["900"].groups;
+    expect(named.excluded.list.map((p) => (p.kind === "named" ? p.name : p.kind === "country" ? p.code : "")).sort()).toEqual(["BE", "Paris"]);
   });
 
   it("signals never fill a group's own ages or genders", async () => {

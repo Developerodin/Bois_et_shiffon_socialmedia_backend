@@ -188,6 +188,32 @@ describe("ads/targeting: one read per account", () => {
     expect(marker.expiresAt.getTime()).toBeGreaterThan(Date.now() + 5.9 * 3_600_000);
   });
 
+  it("Meta running out of time before any page is a 502, with no marker and nothing cached", async () => {
+    const now = Date.now();
+    metaAnswer = () => {
+      vi.spyOn(Date, "now").mockReturnValue(now + 26_000); // the first page hangs past the 25 s deadline
+      throw new Error("aborted");
+    };
+    const res = await meta("c1");
+    expect(res.status).toBe(502);
+    vi.mocked(Date.now).mockRestore();
+    expect(await prisma.transientEntry.count({ where: { key: { startsWith: "read:ads-targeting" } } })).toBe(0);
+    metaAnswer = () => Response.json({ data: [adset("c1", "A")] });
+    expect((await json(await meta("c1"))).targeting).not.toBeNull();
+  });
+
+  it("Meta running out of time after a full page is too large (6 h marker)", async () => {
+    const now = Date.now();
+    metaAnswer = () => {
+      vi.spyOn(Date, "now").mockReturnValue(now + 26_000); // page 1 arrives at the deadline; page 2 can't be asked
+      return Response.json({ data: [adset("c1", "A")], paging: { cursors: { after: "CUR" }, next: "x" } });
+    };
+    expect(await json(await meta("c1"))).toEqual({ targeting: null, reason: "too_large" });
+    vi.mocked(Date.now).mockRestore();
+    expect(asked).toHaveLength(1);
+    expect(await prisma.transientEntry.findUnique({ where: { key: readKey.adsTargetingTooLarge("tg-a", "META", "act_111") } })).not.toBeNull();
+  });
+
   it("an answer over 1 MB is too large", async () => {
     const city = (i: number, j: number) => ({ key: String(i * 100 + j), name: `${"Ville très longue ".repeat(4)}${i}-${j}`.slice(0, 80), country: "FR" });
     const rows = Array.from({ length: 1_200 }, (_, i) => adset(`k${i % 120}`, `Set ${i}`, { geo_locations: { cities: Array.from({ length: 10 }, (_, j) => city(i, j)) } }));
@@ -267,8 +293,48 @@ describe("ads/targeting: Google", () => {
     expect(text).not.toContain("provider text");
   });
 
-  it("a removed Google campaign isn't read and the account's PMax count leaves removed ones out", async () => {
+  it("a removed Google campaign isn't read", async () => {
     expect(await json(await google("666"))).toEqual({ targeting: null, reason: "removed" });
     expect(asked).toEqual([]);
+  });
+
+  it("the account's PMax count leaves removed ones out: only a REMOVED PMax means no signals query and 2 charged", async () => {
+    await prisma.adCampaign.updateMany({ where: { brandId: "tg-a", platform: "GOOGLE", campaignId: { in: ["333", "555"] } }, data: { status: "REMOVED" } });
+    try {
+      expect((await google("111")).status).toBe(200);
+      const queries = (vi.mocked(fetch).mock.calls as [string, RequestInit?][]).map(([, init]) => String(init?.body ?? ""));
+      expect(queries.some((q) => q.includes("FROM asset_group_signal"))).toBe(false);
+      expect(queries.some((q) => q.includes("FROM campaign_criterion"))).toBe(true);
+      expect(await googleCharged()).toBe((2 + 1) * 3); // round 1: 2, round 2: geo names; each on 3 counters
+    } finally {
+      await prisma.adCampaign.updateMany({ where: { brandId: "tg-a", platform: "GOOGLE", campaignId: "333" }, data: { status: "PAUSED" } });
+      await prisma.adCampaign.updateMany({ where: { brandId: "tg-a", platform: "GOOGLE", campaignId: "555" }, data: { status: "ACTIVE" } });
+    }
+  });
+
+  it("Google running out of time in round 1 is a 502, with no marker", async () => {
+    const ctl = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(ctl.signal);
+    googleAnswer = () => {
+      ctl.abort();
+      throw new Error("aborted");
+    };
+    const res = await google("111");
+    expect(res.status).toBe(502);
+    expect(await prisma.transientEntry.count({ where: { key: { startsWith: "read:ads-targeting" } } })).toBe(0);
+  });
+
+  it("Google running out of time after round 1 returned rows is too large (6 h marker)", async () => {
+    const ctl = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(ctl.signal);
+    googleAnswer = (from) => {
+      if (from === "geo_target_constant") {
+        ctl.abort();
+        throw new Error("aborted");
+      }
+      return Response.json(GOOGLE_FIXTURES[from] ? fixture(`google-ads/${GOOGLE_FIXTURES[from]}`) : [{ results: [] }]);
+    };
+    expect(await json(await google("111"))).toEqual({ targeting: null, reason: "too_large" });
+    expect(await prisma.transientEntry.findUnique({ where: { key: readKey.adsTargetingTooLarge("tg-a", "GOOGLE", GOOGLE) } })).not.toBeNull();
   });
 });

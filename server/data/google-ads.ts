@@ -99,7 +99,17 @@ export function assertReadUrl(url: string) {
   if (query || !/^\/v\d+\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(pathname)) throw new Error("google ads: only read calls are allowed");
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Waits `ms`, or less if `signal` aborts first (a live read's deadline must not wait out a retry pause). */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      r();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
 
 /**
  * One Google Ads call with the renew-on-401 and retry rules above. Returns the parsed JSON body (the stream's array
@@ -163,7 +173,8 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
     }
     if (outcome === "retry") {
       if (retries < RETRIES) {
-        await sleep(RETRY_WAITS_MS[retries] ?? 0);
+        await sleep(RETRY_WAITS_MS[retries] ?? 0, signal);
+        if (signal?.aborted) throw new GoogleAdsStop("failed", {}, "deadline");
         retries++;
         continue;
       }
@@ -595,7 +606,9 @@ function demographics(ages: string[], usedPositives: boolean, genders: string[])
  * Groups: one campaign group per campaign (places, meaning, ages and genders after its negatives); a named group per
  * ad group with criteria of its own, kept only when it reads differently, which labels the campaign group "Other ad
  * groups"; for Performance Max one group per asset group with signals, carrying only the signals (hints, not limits).
- * `signal` is the read's deadline: aborted, the read stops with GoogleAdsStop("failed", {}, "deadline").
+ * `signal` is the read's deadline. Aborted in round 1 (nothing read yet), the read stops with GoogleAdsStop("failed",
+ * {}, "deadline"): a slow Google, not evidence of a big account. Aborted after round 1 returned its rows, it stops with
+ * code "deadline_after_rows", which the caller treats as too large. Round 2 isn't charged once the time is up.
  * Ceiling: each query is one buffered stream inside the deadline; query 2 is the largest (a row per ad group
  * criterion). Task 9 measures it on the largest account.
  */
@@ -658,12 +671,16 @@ export async function fetchGoogleTargeting(access: GoogleAccess, target: Target,
   const missing = ids.filter((id) => !names.has(id)).slice(0, IN_MAX);
   const audienceNames = [...new Set([...assetGroups.values()].flatMap((g) => g.audiences))].slice(0, IN_MAX);
   const round2 = (missing.length ? 1 : 0) + (audienceNames.length ? 1 : 0);
+  const tooLarge = () => new GoogleAdsStop("failed", {}, "deadline_after_rows");
+  if (round2 && signal?.aborted) throw tooLarge();
   let audienceRows: Row[] | null = null;
   if (round2 && (await hooks.charge(round2))) {
     const [geoRows, audRows] = await Promise.all([
       missing.length ? search(access, target, `SELECT geo_target_constant.id, geo_target_constant.name, geo_target_constant.country_code, geo_target_constant.target_type FROM geo_target_constant WHERE geo_target_constant.id IN (${missing.join(", ")})`, signal) : Promise.resolve([] as Row[]),
       audienceNames.length ? search(access, target, `SELECT audience.resource_name, audience.name, audience.status, audience.dimensions FROM audience WHERE audience.resource_name IN (${audienceNames.map((n) => `'${n}'`).join(", ")})`, signal) : Promise.resolve(null),
-    ]);
+    ]).catch((e) => {
+      throw e instanceof GoogleAdsStop && e.code === "deadline" ? tooLarge() : e;
+    });
     const fresh = new Map<string, GeoName>();
     for (const r of geoRows) {
       const g = r.geoTargetConstant;
@@ -695,7 +712,15 @@ export async function fetchGoogleTargeting(access: GoogleAccess, target: Target,
 
   const signalsByAudience = audienceRows ? audienceSignals(audienceRows, target.customerId) : null;
   const out: TargetingByCampaign = {};
-  const campaignIds = new Set([...campaigns.keys(), ...[...adGroups.values()].map((g) => g.campaignId), ...[...assetGroups.values()].map((g) => g.campaignId)]);
+  // Grouped by campaign once, so building the answer is linear in ad groups, not campaigns x ad groups.
+  const byCampaign = <T extends { campaignId: string }>(m: Map<string, T>) => {
+    const by = new Map<string, T[]>();
+    for (const g of m.values()) by.set(g.campaignId, [...(by.get(g.campaignId) ?? []), g]);
+    return by;
+  };
+  const adGroupsOf = byCampaign(adGroups);
+  const assetGroupsOf = byCampaign(assetGroups);
+  const campaignIds = new Set([...campaigns.keys(), ...adGroupsOf.keys(), ...assetGroupsOf.keys()]);
   for (const campaignId of campaignIds) {
     const c = campaigns.get(campaignId) ?? { criteria: noCriteria(), meaning: null };
     const cc = c.criteria;
@@ -709,23 +734,22 @@ export async function fetchGoogleTargeting(access: GoogleAccess, target: Target,
     });
     const campaignKey = mergeKey(campaignGroup);
     const named: AdsTargetingGroup[] = [];
-    for (const g of adGroups.values()) {
-      if (g.campaignId !== campaignId) continue;
+    for (const g of adGroupsOf.get(campaignId) ?? []) {
       const own = g.criteria;
       const hasPlaces = own.places.length + own.other > 0;
       const group = openGroup({
         names: [g.name],
         paused: g.paused,
         places: hasPlaces ? placesFrom(own.places, own.other) : campaignGroup.places,
-        excluded: own.excluded.length ? placesFrom(own.excluded, 0) : campaignGroup.excluded,
+        // The campaign's negatives still apply, so an ad group's own add to them.
+        excluded: own.excluded.length ? placesFrom([...new Set([...cc.excluded, ...own.excluded])], 0) : campaignGroup.excluded,
         locationMeaning: c.meaning,
         ...demographics(remaining(cAges, own.agesIn, own.agesOut), cc.agesIn.size > 0 || own.agesIn.size > 0, remaining(cGenders, own.gendersIn, own.gendersOut)),
       });
       if (mergeKey({ ...group, names: [] }) !== campaignKey) named.push(group);
     }
     if (named.length) campaignGroup.otherAdGroups = true;
-    for (const g of assetGroups.values()) {
-      if (g.campaignId !== campaignId) continue;
+    for (const g of assetGroupsOf.get(campaignId) ?? []) {
       const signals = assetGroupSignals(g, signalsByAudience);
       if (signals) named.push(openGroup({ names: [g.name], paused: g.paused, signals }));
     }
@@ -772,14 +796,19 @@ function assetGroupSignals(g: { themes: Set<string>; audiences: string[] }, byAu
   const key = (s: AgeSpan) => `${s[0]}-${s[1]}`;
   const ages = [...new Map(found.flatMap((a) => a.ages).map((s) => [key(s), s] as const)).values()].sort((a, b) => a[0] - b[0]);
   const genders = ALL_GENDERS.filter((x) => found.some((a) => a.genders.includes(x)));
+  const audienceNames = [...new Set(found.map((a) => a.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en"));
+  const segments = found.reduce((n, a) => n + a.segments, 0);
+  const unread = g.audiences.length > 0 && !byAudience;
+  // Audiences read but none left anything to show (removed, unnamed, only ignored dimensions): no signal line at all.
+  if (!themes.length && !ages.length && !genders.length && !audienceNames.length && !segments && !unread) return null;
   return {
     ages: ages.length ? ages : null,
     genders: genders.length ? genders : null,
-    audienceNames: [...new Set(found.map((a) => a.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "en")).slice(0, MAX_AUDIENCES),
-    segments: found.reduce((n, a) => n + a.segments, 0),
+    audienceNames: audienceNames.slice(0, MAX_AUDIENCES),
+    segments,
     searchThemes: themes.slice(0, MAX_THEMES),
     moreThemes: Math.max(0, themes.length - MAX_THEMES),
-    ...(g.audiences.length && !byAudience ? { audiencesUnread: true } : {}),
+    ...(unread ? { audiencesUnread: true } : {}),
   };
 }
 

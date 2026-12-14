@@ -1,0 +1,15 @@
+{
+  "_note": "The field shape the live probe saw on 2026-12-14 (act_…, 59 ad sets): targeting_automation.advantage_audience on every ad set, individual_setting.{age, gender, geo} on some, age_range on most, no genders key, cities with radius/distance_unit/region, places with radius/lat/long/name, location_types always. Values here are made up; the probe printed none.",
+  "data": [
+    { "id": "1", "name": "Broad", "campaign_id": "c1", "effective_status": "ACTIVE",
+      "targeting": { "geo_locations": { "countries": ["FR"], "location_types": ["home", "recent"] }, "age_min": 18, "age_max": 65, "age_range": [25, 54],
+        "targeting_automation": { "advantage_audience": 1, "individual_setting": { "age": 1, "gender": 1 } } } },
+    { "id": "2", "name": "Lyon", "campaign_id": "c2", "effective_status": "CAMPAIGN_PAUSED",
+      "targeting": { "geo_locations": { "cities": [{ "key": "2420605", "name": "Lyon", "region": "Auvergne-Rhône-Alpes", "region_id": "1", "country": "FR", "radius": 25, "distance_unit": "kilometer" }], "location_types": ["home", "recent"] },
+        "age_min": 25, "age_max": 44, "targeting_automation": { "advantage_audience": 0 } } },
+    { "id": "3", "name": "Belgium geo", "campaign_id": "c3", "effective_status": "PAUSED",
+      "targeting": { "geo_locations": { "countries": ["BE"], "location_types": ["home", "recent"] }, "age_min": 18, "age_max": 65,
+        "targeting_automation": { "advantage_audience": 0, "individual_setting": { "geo": 1 } } } }
+  ],
+  "paging": { "cursors": { "before": "QQ", "after": "QR" } }
+}

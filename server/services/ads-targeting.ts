@@ -34,8 +34,9 @@ type AccountRead = { readAt: string; byCampaign: TargetingByCampaign } | { readA
  * - Limits inside the loader, so a cache hit costs nothing: 10 a minute per person, the brand's hourly live-read
  *   limit, and for Google the shared daily count ("targeting", charged per round as it runs).
  * - The token is read before anything is charged: a login that needs reconnecting costs nothing.
- * - Too large (out of time, Meta asking to reduce, over 1 MB): a marker for 6 hours, so the account isn't walked and
- *   charged again on every open. Never a partial answer. Other failures aren't cached.
+ * - Too large needs evidence of size: Meta asking to reduce, out of time after a full Meta page or after Google's
+ *   round 1 returned rows, or over 1 MB. Then a marker for 6 hours, so the account isn't walked and charged again on
+ *   every open. Never a partial answer. Out of time with nothing read is a 502; that and other failures aren't cached.
  * - A campaign removed since the last campaign read shows as "Everywhere" (Google) or "no ad sets" (Meta) until its
  *   row says REMOVED, at most a few hours: accepted.
  */
@@ -79,6 +80,8 @@ export async function adsTargeting(scope: { workspaceId: string; brandId: string
         byCampaign = await fetchMetaTargeting(token, source.externalId, deadline);
       } catch (e) {
         if (!(e instanceof MetaReadError)) throw e;
+        // "capped" carries evidence of size (Meta asked to reduce, or the time ran out after a full page); out of time
+        // before any page comes back as "failed" (fetchMetaTargeting), a 502 that isn't cached.
         if (e.reason !== "capped") metaReadError(e);
       }
     } else {
@@ -104,7 +107,10 @@ export async function adsTargeting(scope: { workspaceId: string; brandId: string
       } catch (e) {
         if (e instanceof GoogleTargetingRefused) throw new AdsPickerError(refused, 429);
         if (!(e instanceof GoogleAdsStop)) throw e;
-        if (e.code !== "deadline") googleReadError(e);
+        // Too large needs evidence of size: the time ran out after round 1 returned its rows. Out of time before that
+        // is a slow Google: 502 "didn't answer", not cached, so the next open tries again. (A short marker would still
+        // show "too large" wording for what is a hiccup, so no marker at all.)
+        if (e.code !== "deadline_after_rows") googleReadError(e);
       }
     }
     if (byCampaign && Buffer.byteLength(JSON.stringify(byCampaign)) <= MAX_BYTES) return { readAt, byCampaign };

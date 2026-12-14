@@ -597,7 +597,8 @@ export type AgeSpan = [number, number | null];
 export type AdsPlace =
   /** The name is made on the web (countryName). */
   | { kind: "country"; code: string }
-  | { kind: "named"; name: string; country: string | null }
+  /** `radius`: Meta's reach around a city or place ("Paris +40 km"). */
+  | { kind: "named"; name: string; country: string | null; radius?: { value: number; unit: "km" | "mi" } }
   | { kind: "radius"; name: string | null; radius: number; unit: "km" | "mi" }
   | { kind: "worldwide" };
 /**
@@ -619,8 +620,10 @@ export type AdsSignals = {
   audiencesUnread?: boolean;
 };
 export type AdsTargetingGroup = {
-  /** Ad set / ad group / asset group names, after merge; [] = campaign level. */
+  /** Ad set / ad group / asset group names, after merge (at most 3, sorted); [] = campaign level. */
   names: string[];
+  /** How many more merged members there are beyond `names` ("A, B, C +2"). */
+  moreNames: number;
   /** true only if every merged member is paused. */
   paused: boolean;
   places: AdsPlaces;
@@ -643,6 +646,7 @@ export type AdsTargetingGroup = {
   otherAdGroups: boolean;
 };
 export type AdsTargetingDto = {
+  /** `more`: ad sets / ad groups in the groups past the first 10 (members, not merged groups). */
   targeting: { readAt: string; groups: AdsTargetingGroup[]; more: number; setByGoogle: boolean } | null;
   reason?: "removed" | "not_connected" | "no_ad_sets" | "too_large";
 };
