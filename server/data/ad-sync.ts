@@ -13,7 +13,9 @@ import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneTo
  *   chains them).
  * - Writes: the client returns only days it read in full. Each run of consecutive days (at most `chunkDays`) is one
  *   transaction: delete `WHERE brandId, platform, accountId AND day BETWEEN first AND last`, then insert. A campaign
- *   the platform stopped reporting for a day is gone; a repeated or overlapping run writes the same rows.
+ *   the platform stopped reporting for a day is gone; a repeated or overlapping run writes the same rows. Meta also
+ *   writes the funnel columns and replaces the chunk's AdSetDay rows in the same transaction (decided by platform,
+ *   not by list length: an empty list still deletes); Google writes a null funnel and never touches AdSetDay.
  * - Stops: "reconnect" marks the connection for reconnect and stops retries; a disabled account or a missing
  *   permission is "permission" (the fixed text: lastResult.error only holds DATA_SYNC_ERRORS strings), written
  *   nothing; rate limits and the time cap keep what was read and return a partial window.
@@ -43,7 +45,11 @@ export function chunks(days: AdDayResult[], size: number): AdDayResult[][] {
   return out;
 }
 
-/** Replaces one chunk's days for this account and platform in one transaction. Returns the rows written. */
+/**
+ * Replaces one chunk's days for this account and platform in one transaction (AdDay, and for Meta AdSetDay too).
+ * Workspace, brand and account come from the source row only, never from the platform's answer. Returns the AdDay
+ * rows written.
+ */
 export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "brandId" | "externalId">, platform: AdPlatform, currency: string, chunk: AdDayResult[]) {
   const from = new Date(`${chunk[0].day}T00:00:00Z`);
   const to = new Date(`${chunk[chunk.length - 1].day}T00:00:00Z`);
@@ -62,14 +68,34 @@ export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "br
       clicks: c.clicks,
       purchases: c.purchases,
       purchaseValue: c.purchaseValue,
+      // Meta's funnel (0 when the read had none); null means "not read", which Google always is.
+      addsToCart: platform === "META" ? (c.addsToCart ?? 0) : null,
+      paymentInfo: platform === "META" ? (c.paymentInfo ?? 0) : null,
     })),
   );
+  const scope = { workspaceId: source.workspaceId, brandId: source.brandId, accountId: source.externalId, day: { gte: from, lte: to } };
+  const adSets: Prisma.AdSetDayCreateManyInput[] = platform === "META"
+    ? chunk.flatMap((d) => (d.adSets ?? []).map((a) => ({
+        workspaceId: source.workspaceId,
+        brandId: source.brandId,
+        accountId: source.externalId,
+        campaignId: a.campaignId,
+        adSetId: a.adSetId,
+        adSetName: a.name.slice(0, 500),
+        day: new Date(`${d.day}T00:00:00Z`),
+        currency,
+        spend: a.spend,
+        impressions: a.impressions,
+        clicks: a.clicks,
+        purchases: a.purchases,
+        purchaseValue: a.purchaseValue,
+      })))
+    : [];
   await prisma.$transaction([
-    prisma.adDay.deleteMany({
-      where: { workspaceId: source.workspaceId, brandId: source.brandId, platform, accountId: source.externalId, day: { gte: from, lte: to } },
-    }),
+    prisma.adDay.deleteMany({ where: { ...scope, platform } }),
     // Two chains writing one window insert the same rows; the later one skips them rather than hitting the unique key.
     prisma.adDay.createMany({ data: rows, skipDuplicates: true }),
+    ...(platform === "META" ? [prisma.adSetDay.deleteMany({ where: scope }), prisma.adSetDay.createMany({ data: adSets, skipDuplicates: true })] : []),
   ]);
   return rows.length;
 }
