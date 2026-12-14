@@ -13,6 +13,7 @@ vi.mock("@/server/api/brand-route", async () => {
 
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { saveRates } from "@/server/data/fx";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/breakdown/route";
 
 /** ads/breakdown through its route, Meta a stub: only the chosen account is read, once per range. */
@@ -36,6 +37,8 @@ beforeEach(async () => {
   Object.assign(auth, { perms: new Set(["ads.read"]), brandId: "ab-a" });
   await prisma.transientEntry.deleteMany();
   await prisma.rateLimitBucket.deleteMany();
+  await prisma.adDay.deleteMany();
+  await prisma.fxRate.deleteMany();
   asked = [];
   refuse = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -89,5 +92,53 @@ it("stops at the last synced day, as the daily figures do, and asks nothing befo
 
 it("two readers at once share one read of Meta", async () => {
   await Promise.all([read(), read()]);
+  expect(asked).toHaveLength(4);
+});
+
+// ---- in euros at the period's average rate (plan R2 Task 6, owner Q8) -----------------------------------------------
+
+async function adDay(day: string, spend: string, extra: { accountId?: string; brandId?: string; platform?: "META" | "GOOGLE" } = {}) {
+  const { accountId = "act_111", brandId = "ab-a", platform = "META" } = extra;
+  await prisma.adDay.create({ data: {
+    workspaceId: auth.ws, brandId, platform, accountId, campaignId: `c-${accountId}`, campaignName: "C", day: new Date(`${day}T00:00:00Z`),
+    currency: "INR", spend, impressions: 1, clicks: 1, purchases: 0, purchaseValue: "0",
+  } });
+}
+
+it("converts the slices at Σ euros ÷ Σ spend over the account's stored Meta days of the held range only", async () => {
+  await saveRates("INR", [{ day: "2026-12-01", perEur: "100" }, { day: "2026-12-02", perEur: "50" }]);
+  await adDay("2026-12-01", "1000.00"); // €10
+  await adDay("2026-12-02", "1000.00"); // €20: factor 30 / 2000 = 0.015
+  await adDay("2026-12-02", "9000.00", { accountId: "act_222" }); // the switched-off account
+  await adDay("2026-12-02", "9000.00", { platform: "GOOGLE", accountId: "act_111" });
+  await adDay("2026-12-02", "9000.00", { brandId: "ab-b" });
+  await adDay("2026-12-03", "9000.00"); // past the range asked for
+  const { breakdown } = await (await read()).json();
+  expect(breakdown).toMatchObject({ currency: "EUR", converted: "range_average", held: { from: "2026-12-01", to: "2026-12-02" }, range: { from: "2026-12-01", to: "2026-12-02" } });
+  // Meta's stub answers spend 5 (INR) on every slice: 5 × 0.015 = 0.075.
+  expect(breakdown.placements[0].spend).toBe("0.08");
+  expect(breakdown.reach).toBe(8); // counts are not money
+});
+
+it("a day with no rate is out of both sums", async () => {
+  await saveRates("INR", [{ day: "2026-12-02", perEur: "50" }]);
+  await adDay("2026-12-01", "5000.00"); // no rate held on or before it
+  await adDay("2026-12-02", "1000.00"); // factor 20 / 1000 = 0.02
+  const { breakdown } = await (await read()).json();
+  expect([breakdown.converted, breakdown.placements[0].spend]).toEqual(["range_average", "0.10"]);
+});
+
+it("no rated spend: no factor, the amounts are marked not converted", async () => {
+  const { breakdown } = await (await read()).json();
+  expect(breakdown).toMatchObject({ currency: "INR", converted: null, held: { from: "2026-12-01", to: "2026-12-02" } });
+});
+
+it("the factor is applied after the cache: the key is unchanged and a new rate shows without asking Meta again", async () => {
+  await saveRates("INR", [{ day: "2026-12-01", perEur: "100" }]);
+  await adDay("2026-12-01", "1000.00");
+  expect((await (await read()).json()).breakdown.placements[0].spend).toBe("0.05");
+  expect((await prisma.transientEntry.findMany({ select: { key: true } })).map((e) => e.key)).toContain("read:ads-breakdown:ab-a:act_111:2026-12-01:2026-12-02");
+  await saveRates("INR", [{ day: "2026-12-01", perEur: "50" }]);
+  expect((await (await read()).json()).breakdown.placements[0].spend).toBe("0.10");
   expect(asked).toHaveLength(4);
 });
