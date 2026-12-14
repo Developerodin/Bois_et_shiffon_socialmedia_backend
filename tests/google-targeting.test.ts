@@ -219,3 +219,88 @@ describe("fetchGoogleTargeting, criteria and names", () => {
     expect(from("audience")).toHaveLength(0);
   });
 });
+
+describe("fetchGoogleTargeting, Performance Max signals", () => {
+  /** An asset_group_signal row of campaign 333's asset group `id`. */
+  const sig = (id: string, signal: Record<string, unknown>, status = "ENABLED") => ({ campaign: { id: "333" }, assetGroup: { id, name: `Assets ${id}`, status }, assetGroupSignal: signal });
+  const theme = (text: string, approvalStatus?: string) => ({ ...(approvalStatus ? { approvalStatus } : {}), searchTheme: { text } });
+  const aud = (n: number, customer = "1234567890") => ({ audience: { audience: `customers/${customer}/audiences/${n}` } });
+
+  it("round 1 is charged 3 and sends the criteria and the signals together; the fixture reads as hints beside the campaign group", async () => {
+    stub();
+    const h = hooks({ pmax: true });
+    const r = await read(h);
+    expect(h.order[0]).toBe("charge 3 after 0 calls");
+    expect(calls.slice(0, 3).map((c) => /FROM (\w+)/.exec(c.query)![1]).sort()).toEqual(["ad_group_criterion", "asset_group_signal", "campaign_criterion"]);
+    expect(h.charged).toEqual([3, 2]);
+    expect(r["333"].groups).toEqual([
+      {
+        names: [], paused: false, otherAdGroups: false, locationMeaning: "in_or_interested",
+        places: { list: [{ kind: "country", code: "FR" }], more: 0, other: 1 }, excluded: { list: [], more: 0, other: 0 },
+        ages: ALL_BUT_YOUNG, agesExcluded: [[18, 24]], genders: null, suggested: null, suggestedAges: null, signals: null,
+      },
+      {
+        names: ["Winter boots"], paused: false, otherAdGroups: false, locationMeaning: null,
+        places: { list: [], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
+        ages: null, agesExcluded: [], genders: null, suggested: null, suggestedAges: null,
+        signals: { ages: [[25, 34], [35, 44]], genders: ["women"], audienceNames: ["Past buyers"], segments: 3, searchThemes: ["running socks", "trail shoes"], moreThemes: 0 },
+      },
+      {
+        names: ["Gift ideas"], paused: true, otherAdGroups: false, locationMeaning: null,
+        places: { list: [], more: 0, other: 0 }, excluded: { list: [], more: 0, other: 0 },
+        ages: null, agesExcluded: [], genders: null, suggested: null, suggestedAges: null,
+        signals: { ages: [[65, null]], genders: null, audienceNames: [], segments: 0, searchThemes: [], moreThemes: 0 },
+      },
+    ]);
+  });
+
+  it("DISAPPROVED themes are dropped; LIMITED, UNDER_REVIEW and absent are kept; past 10 themes the rest are counted", async () => {
+    const themes = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"].map((t) => sig("1", theme(t)));
+    stub({ asset_group_signal: stream([sig("2", theme("bad", "DISAPPROVED")), sig("2", theme("lim", "LIMITED")), sig("2", theme("rev", "UNDER_REVIEW")), sig("2", theme("unk", "UNKNOWN")), sig("2", theme("bare")), ...themes]) });
+    const groups = (await read(hooks({ pmax: true })))["333"].groups;
+    const by = Object.fromEntries(groups.filter((g) => g.signals).map((g) => [g.names[0], g.signals!]));
+    expect(by["Assets 2"].searchThemes).toEqual(["bare", "lim", "rev", "unk"]);
+    expect(by["Assets 1"]).toMatchObject({ searchThemes: ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"], moreThemes: 1 });
+    expect(from("audience")).toHaveLength(0); // no audiences: no query 5
+  });
+
+  it("an audience of another customer is dropped before any query; a REMOVED one is skipped; one with no name adds none", async () => {
+    stub({
+      asset_group_signal: stream([sig("1", aud(1)), sig("1", aud(2, "9999999999")), sig("1", aud(3)), sig("1", aud(4))]),
+      audience: stream([
+        { audience: { resourceName: "customers/1234567890/audiences/1", name: "Loyal", status: "ENABLED", dimensions: [{ gender: { genders: ["MALE", "UNDETERMINED"] } }] } },
+        { audience: { resourceName: "customers/1234567890/audiences/3", name: "Gone", status: "REMOVED", dimensions: [{ age: { ageRanges: [{ minAge: 18, maxAge: 24 }] } }] } },
+        { audience: { resourceName: "customers/1234567890/audiences/4", status: "ENABLED", dimensions: [{ audienceSegments: { segments: [{}, {}] } }, { householdIncome: { incomeRanges: ["INCOME_RANGE_0_50"] } }, { parentalStatus: { parentalStatuses: ["NOT_A_PARENT"] } }] } },
+      ]),
+    });
+    const [, g] = (await read(hooks({ pmax: true })))["333"].groups;
+    expect(from("audience")[0].query).not.toContain("9999999999");
+    expect(from("audience")[0].query).toContain("'customers/1234567890/audiences/1', 'customers/1234567890/audiences/3', 'customers/1234567890/audiences/4'");
+    expect(g.signals).toEqual({ ages: null, genders: ["men"], audienceNames: ["Loyal"], segments: 2, searchThemes: [], moreThemes: 0 });
+    expect(JSON.stringify(g)).not.toMatch(/INCOME|PARENT|Gone/);
+  });
+
+  it("a refused query 5 keeps the themes and says audiences are set", async () => {
+    stub({ asset_group_signal: stream([sig("1", aud(1)), sig("1", theme("boots"))]) });
+    const [, g] = (await read(hooks({ pmax: true, charge: async (n) => n === 3 })))["333"].groups;
+    expect(from("audience")).toHaveLength(0);
+    expect(g.signals).toEqual({ ages: null, genders: null, audienceNames: [], segments: 0, searchThemes: ["boots"], moreThemes: 0, audiencesUnread: true });
+  });
+
+  it("an age segment Google doesn't allow fails the read", async () => {
+    stub({ asset_group_signal: stream([sig("1", aud(1))]), audience: stream([{ audience: { resourceName: "customers/1234567890/audiences/1", status: "ENABLED", dimensions: [{ age: { ageRanges: [{ minAge: 21 }] } }] } }]) });
+    await expect(read(hooks({ pmax: true }))).rejects.toMatchObject({ reason: "failed" });
+  });
+
+  it("signals never fill a group's own ages or genders", async () => {
+    stub();
+    const groups = (await read(hooks({ pmax: true })))["333"].groups.filter((g) => g.signals);
+    expect(groups.length).toBe(2);
+    for (const g of groups) expect([g.ages, g.genders, g.agesExcluded]).toEqual([null, null, []]);
+  });
+
+  it("an asset group without signals adds no group", async () => {
+    stub({ asset_group_signal: stream([sig("1", theme("x", "DISAPPROVED"))]) });
+    expect((await read(hooks({ pmax: true })))["333"].groups).toHaveLength(1);
+  });
+});
