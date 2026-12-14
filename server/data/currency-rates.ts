@@ -38,17 +38,17 @@ export const MIN_PER_EUR = 0.0001;
 export const MAX_PER_EUR = 1_000_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** Checks an admin's new rate; the error text when it isn't one. `today`: "YYYY-MM-DD". */
+/** Checks an admin's new rate; the error text, shown as is on Admin → Currency rates, when it isn't one. `today`: "YYYY-MM-DD". */
 export function rateProblem(body: { currency?: unknown; perEur?: unknown; effectiveFrom?: unknown }, today: string): string | null {
   const { currency, perEur, effectiveFrom } = body;
-  if (typeof currency !== "string" || !RATE_CURRENCY.test(currency) || currency === REPORT_CURRENCY) return "currency must be three capital letters, not EUR";
+  if (typeof currency !== "string" || !RATE_CURRENCY.test(currency) || currency === REPORT_CURRENCY) return "The currency must be a three-letter code such as INR, not EUR.";
   if (typeof perEur !== "string" || !/^\d{1,7}(\.\d{1,6})?$/.test(perEur) || !(Number(perEur) >= MIN_PER_EUR && Number(perEur) <= MAX_PER_EUR)) {
-    return `perEur must be a number from ${MIN_PER_EUR} to ${MAX_PER_EUR.toLocaleString("en")}, at most 6 decimals`;
+    return `The rate must be a number from ${MIN_PER_EUR} to ${MAX_PER_EUR.toLocaleString("en")}, with at most 6 decimals.`;
   }
   if (typeof effectiveFrom !== "string" || !DAY.test(effectiveFrom) || Number.isNaN(Date.parse(`${effectiveFrom}T00:00:00Z`)) || dayOf(new Date(`${effectiveFrom}T00:00:00Z`)) !== effectiveFrom) {
-    return "effectiveFrom must be a day, YYYY-MM-DD";
+    return "The day must be a date such as 2026-12-14.";
   }
-  if (effectiveFrom < "2000-01-01" || effectiveFrom > addDays(today, 366)) return "effectiveFrom must be between 2000-01-01 and a year from today";
+  if (effectiveFrom < "2000-01-01" || effectiveFrom > addDays(today, 366)) return "The day must be from 2000-01-01 to a year from today.";
   return null;
 }
 

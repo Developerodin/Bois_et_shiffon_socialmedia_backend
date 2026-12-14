@@ -87,6 +87,6 @@ describe("rateProblem", () => {
   ])("%o → %s", (body, field) => {
     const p = rateProblem(body, "2026-12-14");
     if (field === null) expect(p).toBeNull();
-    else expect(p).toMatch(new RegExp(`^${field}`));
+    else expect(p).toMatch(new RegExp(`^The ${{ currency: "currency", perEur: "rate", effectiveFrom: "day" }[field]} `));
   });
 });
