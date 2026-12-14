@@ -121,8 +121,8 @@ describe("exports", () => {
     const csv = await (await exportAds(req(`ads/export?format=csv&view=days&${Q}`), { params })).text();
     expect(csv.trim().split("\r\n")).toEqual([
       "Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Note",
-      // R3: Meta's funnel (not read for these rows: empty; a euro day with no euro rows: 0).
-      "2026-11-01,EUR,0,0,0,0,,0,,,,,0,0,,Partial: some amounts have no euro rate (in their own currency)",
+      // R3: Meta's funnel (not read for these rows: empty; a euro day with no Meta euro row: empty too).
+      "2026-11-01,EUR,0,0,0,0,,0,,,,,,,,Partial: some amounts have no euro rate (in their own currency)",
       "2026-11-01,INR,1,500,1000,500,50,10,1,0.01,500,500,,,,No euro rate",
       "2026-11-02,EUR,1,10,1000,10,1,10,1,0.01,10,10,,,2026-11-02,",
       "2026-11-03,EUR,1,20,1000,20,2,10,1,0.01,20,20,,,2026-11-02,Partial: some amounts have no euro rate (in their own currency)",

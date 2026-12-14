@@ -298,9 +298,9 @@ describe("Days export (view=days) and the campaign-day export's formats", () => 
     expect(lines[0]).toBe("Day,Currency,Orders,Cost,Impressions,Order value,Average CPC,Clicks,ROAS,CTR,CPM,Cost per order,Add to carts,Payment info,Rate from,Note");
     // Euros (R2): the USD row has no rate set, so it stays in USD on its own day only, noted.
     expect(lines.slice(1)).toEqual([
-      // R3: Meta's funnel (never read for these rows: empty; a day with no rows: 0).
+      // R3: Meta's funnel (never read for these rows: empty; a day with no Meta row: empty too).
       "2026-11-01,EUR,2,1244.5,3000,40,41.48,30,0.03,0.01,414.83,622.25,,,,",
-      "2026-11-02,EUR,0,0,0,0,,0,,,,,0,0,,Partial: Google Ads not synced; some amounts have no euro rate (in their own currency)",
+      "2026-11-02,EUR,0,0,0,0,,0,,,,,,,,Partial: Google Ads not synced; some amounts have no euro rate (in their own currency)",
       "2026-11-02,USD,0,3,1000,0,0.3,10,0,0.01,3,,,,,No euro rate",
     ]);
     const audit = await prisma.auditEvent.findFirstOrThrow({ where: { action: "ads.export" } });

@@ -67,13 +67,12 @@ export function efficiencyOf(spend: Prisma.Decimal, impressions: number, clicks:
  * Counts, so a conversion to euros leaves them as they are.
  */
 export type FunnelSums = { adds: number; pay: number; missingAdds: number; missingPay: number };
-const noFunnel = (): FunnelSums => ({ adds: 0, pay: 0, missingAdds: 0, missingPay: 0 });
 const addFunnel = (a: FunnelSums | undefined, b: FunnelSums | undefined): FunnelSums | undefined =>
   !a && !b ? undefined : { adds: (a?.adds ?? 0) + (b?.adds ?? 0), pay: (a?.pay ?? 0) + (b?.pay ?? 0), missingAdds: (a?.missingAdds ?? 0) + (b?.missingAdds ?? 0), missingPay: (a?.missingPay ?? 0) + (b?.missingPay ?? 0) };
 
 type DaySums = { spend: Prisma.Decimal; value: Prisma.Decimal; purchases: Prisma.Decimal; impressions: number; clicks: number; funnel?: FunnelSums };
-/** `funnel`: a funnel read, so an empty sum carries a zero funnel. */
-const noSums = (funnel = false): DaySums => ({ spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0, ...(funnel ? { funnel: noFunnel() } : {}) });
+/** No funnel: one comes only with a Meta row, so a sum without one (Google only, or no rows) shows none, never 0. */
+const noSums = (): DaySums => ({ spend: D(0), value: D(0), purchases: D(0), impressions: 0, clicks: 0 });
 const addSums = (t: DaySums, r: Pick<AdsDayRow, "spend" | "purchaseValue" | "purchases" | "impressions" | "clicks" | "funnel">): DaySums => {
   const funnel = addFunnel(t.funnel, r.funnel);
   return {
@@ -287,7 +286,7 @@ export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?
 /** One campaign, as the campaign rows and the ads/days filter name it. */
 export type AdsCampaignRef = { platform: AdBudgetPlatform; accountId: string; campaignId: string };
 
-/** One platform's ads sums in one currency for one day (adsDays). `funnel` only with the funnel option (zero for Google). */
+/** One platform's ads sums in one currency for one day (adsDays). `funnel` only with the funnel option, on Meta rows only. */
 export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: string; spend: Prisma.Decimal; impressions: number; clicks: number; purchases: Prisma.Decimal; purchaseValue: Prisma.Decimal; funnel?: FunnelSums };
 
 /**
@@ -298,7 +297,7 @@ export type AdsDayRow = { platform: AdBudgetPlatform; currency: string; day: str
  * a disconnected account's campaign gives nothing). EXPLAIN on sma-testdb (2026-12-08, seqscan off as the table is
  * small): with the three ids each OR branch seeks the unique (brandId, platform, accountId, campaignId, day) index;
  * without them, the (brandId, platform, accountId, day) one.
- * `funnel` (the /ads report: summary, Days grid and its export): each row also carries the Meta funnel sums and how
+ * `funnel` (the /ads report: summary, Days grid and its export): each Meta row also carries the Meta funnel sums and how
  * many campaign days of it are null (FunnelSums); without it the rows are as before, so the chat and the digest never
  * see the funnel.
  */
@@ -324,8 +323,8 @@ export async function adsDays(scope: Scope, range: DateRange, live: Partial<Live
     clicks: g._sum.clicks ?? 0,
     purchases: D(g._sum.purchases),
     purchaseValue: D(g._sum.purchaseValue),
-    ...(opts.funnel ? {
-      funnel: g.platform !== "META" ? noFunnel() : {
+    ...(opts.funnel && g.platform === "META" ? {
+      funnel: {
         adds: g._sum.addsToCart ?? 0, pay: g._sum.paymentInfo ?? 0,
         missingAdds: g._count._all - g._count.addsToCart, missingPay: g._count._all - g._count.paymentInfo,
       },
@@ -694,7 +693,6 @@ const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).g
  * "partial" where only some have (`missing` names the others), "unsynced" where none has (no figures, never 0).
  */
 function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"], currency: string, noRate: Set<string> = new Set()) {
-  const funnel = rows.some((r) => r.funnel);
   // A platform in its first sync (window null) is not "missing" (owner, 2026-12-08): the tab's "reading history" line
   // says so. Partial is kept for a platform lagging behind or a day before its history starts. None synced: unsynced.
   const platforms = AD_BUDGET_PLATFORMS.filter((p) => synced[p]);
@@ -706,7 +704,8 @@ function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"],
       return !w || day < w.from || day > w.through;
     });
     if (missing.length === platforms.length) return { cell: { day, state: "unsynced", missing, figures: null }, sums: null };
-    const sums = byDay.get(day) ?? noSums(funnel);
+    // No Meta row that day (Google only, or none): no funnel, so the cell is empty rather than 0.
+    const sums = byDay.get(day) ?? noSums();
     // The euro grid's day with rows left in their own currency (no rate): partial, saying why.
     const unrated = currency === REPORT_CURRENCY && noRate.has(day);
     return { cell: { day, state: missing.length || unrated ? "partial" : "full", missing, figures: figuresOf(currency, sums), ...(unrated ? { reason: "no_rate" as const } : {}) }, sums };
