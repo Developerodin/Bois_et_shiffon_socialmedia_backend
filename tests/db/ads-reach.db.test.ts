@@ -111,7 +111,7 @@ describe("GET ads/reach", () => {
     await source("rc-a", "act_111", "2026-12-01");
     const body = await (await read()).json();
     expect(JSON.parse(new URL(asked[0]).searchParams.get("time_range")!)).toEqual({ since: "2026-12-01", until: "2026-12-01" });
-    expect(body.reach.range).toEqual({ from: "2026-12-01", to: "2026-12-02" });
+    expect(body.reach.range).toEqual({ from: "2026-12-01", to: "2026-12-01" }); // the days held and read, not the days asked
     asked = [];
     expect(await (await read("from=2026-12-05&to=2026-12-06")).json()).toEqual({ reach: null });
     expect(asked).toEqual([]);

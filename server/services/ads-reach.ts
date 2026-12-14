@@ -46,8 +46,9 @@ export async function keptAdSetReach(scope: Scope, range: DateRange): Promise<Re
  * The chosen Meta ad account's reach and frequency per campaign and ad set over a range, read live (unique people
  * can't be stored per day and added up) and cached 15 minutes per brand, account and range, modelled on
  * adsBreakdown: the source and its connection are checked before the cache, and the range stops at the last synced
- * day. The cache holds Meta's ids and numbers only, never names. The account's own total comes from the breakdown
- * read for the same days when it is cached (null otherwise: the web shows the breakdown's).
+ * day; the answer's `range` is those held days, not the days asked. The cache holds Meta's ids and numbers only, never
+ * names. The account's own total comes from the breakdown read for the same days when it is cached (null otherwise:
+ * the web shows the breakdown's).
  * Limits on a cache miss: 20 a minute per person, 60 an hour per brand (its own words), and the ad account's live
  * allowance (2 calls of 120 an hour, shared with the breakdown and other brands on the account: adsLiveLimit).
  * Ceiling: a year of ad sets in one wait (the probe measures it); upgrade path in fetchAdReach.
@@ -74,5 +75,5 @@ export async function adsReach(scope: { workspaceId: string; brandId: string; us
   });
   const total = await getTransient<{ v: AdsBreakdown }>(breakdownKey(scope.brandId, source.externalId, held)).catch(() => null);
   const account = total ? { reach: total.v.reach, frequency: total.v.frequency } : null;
-  return { reach: { range, readAt: read.readAt, account, campaigns: read.campaigns, adSets: read.adSets } };
+  return { reach: { range: held, readAt: read.readAt, account, campaigns: read.campaigns, adSets: read.adSets } };
 }
