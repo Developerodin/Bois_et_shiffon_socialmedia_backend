@@ -1,7 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { adsSummary } from "@/server/data/ads-read";
-import { saveRates } from "@/server/data/fx";
 import { liveAds } from "@/server/data/sources";
 
 /**
@@ -14,6 +13,8 @@ const scope = () => ({ workspaceId: ws, brandId: "sr-a" });
 const GOOGLE_ID = "1234567890";
 const RANGE = { from: "2026-11-09", to: "2026-11-15" };
 
+const rate = (currency: string, perEur: string, effectiveFrom: string) =>
+  prisma.currencyRate.create({ data: { currency, perEur, effectiveFrom: new Date(`${effectiveFrom}T00:00:00Z`) } });
 async function source(kind: "META_ADS" | "GOOGLE_ADS", externalId: string, currency: string, syncedThrough = "2026-11-30") {
   return prisma.dataSource.create({
     data: { workspaceId: ws, brandId: "sr-a", kind, externalId, settings: { currency }, syncedThrough: new Date(`${syncedThrough}T00:00:00Z`) },
@@ -43,11 +44,13 @@ beforeEach(async () => {
   await prisma.adCampaign.deleteMany({});
   await prisma.dataSource.deleteMany({});
   await prisma.fxRate.deleteMany({});
+  await prisma.currencyRate.deleteMany({});
 });
 
 /** INR Meta and EUR Google over both periods. */
 async function seed() {
-  await saveRates("INR", [{ day: "2026-11-02", perEur: "100" }, { day: "2026-11-09", perEur: "50" }]);
+  await rate("INR", "100", "1970-01-01");
+  await rate("INR", "50", "2026-11-09");
   await source("META_ADS", "act_1", "INR");
   await source("GOOGLE_ADS", GOOGLE_ID, "EUR");
   await day("META", "2026-11-03", "INR", "1000.00", { purchases: "1", value: "3000" });
@@ -71,7 +74,6 @@ describe("adsSummary report", () => {
       previous: [{ currency: "EUR", spend: "15.00", purchases: 1, purchaseValue: "30.00", roas: 2, costPerPurchase: "15.00", impressions: 20, clicks: 4, ctr: 0.2, cpc: "3.75", cpm: "750.00" }],
       counts: { now: { campaigns: 3, active: 0 }, previous: { campaigns: 2, active: 0 } },
       noRate: { now: [], previous: [] },
-      staleRateFrom: null,
     });
   });
 
@@ -84,27 +86,19 @@ describe("adsSummary report", () => {
     expect(rest).toEqual(plain);
   });
 
-  it("lists each period's no-rate days and leaves their rows out", async () => {
-    await saveRates("INR", [{ day: "2026-11-10", perEur: "50" }]);
+  it("lists each period's days without a rate; their rows stay in their own currency", async () => {
+    await rate("INR", "50", "2026-11-10");
     await source("META_ADS", "act_1", "INR");
-    await day("META", "2026-11-03", "INR", "1000.00"); // previous period, before the oldest rate
-    await day("META", "2026-11-09", "INR", "1000.00"); // this period, before the oldest rate
-    await day("META", "2026-11-10", "INR", "1000.00");
+    await day("META", "2026-11-03", "INR", "1000.00"); // previous period, before the first rate
+    await day("META", "2026-11-09", "INR", "1000.00"); // this period, the day before the first rate
+    await day("META", "2026-11-10", "INR", "1000.00"); // its effective day
     const out = await adsSummary(scope(), RANGE, { live: await liveAds(scope()), report: true });
     expect(out.report!.noRate).toEqual({ now: ["2026-11-09"], previous: ["2026-11-03"] });
-    expect(out.report!.now.map((f) => [f.currency, f.spend, f.clicks])).toEqual([["EUR", "20.00", 2]]);
-    expect(out.report!.previous).toEqual([]);
+    expect(out.report!.now.map((f) => [f.currency, f.spend, f.clicks])).toEqual([["EUR", "20.00", 2], ["INR", "1000.00", 2]]);
+    expect(out.report!.previous.map((f) => [f.currency, f.spend])).toEqual([["INR", "1000.00"]]);
   });
 
-  it("names a stale rate from either period", async () => {
-    await saveRates("INR", [{ day: "2026-10-30", perEur: "100" }]);
-    await source("META_ADS", "act_1", "INR");
-    await day("META", "2026-11-12", "INR", "1000.00");
-    const out = await adsSummary(scope(), RANGE, { live: await liveAds(scope()), report: true });
-    expect(out.report!.staleRateFrom).toBe("2026-10-30");
-  });
-
-  it("a currency the ECB doesn't publish is its own entry after EUR", async () => {
+  it("a currency without a rate is its own entry after EUR", async () => {
     await source("META_ADS", "act_1", "XAF");
     await source("GOOGLE_ADS", GOOGLE_ID, "EUR");
     await day("META", "2026-11-10", "XAF", "700.00");

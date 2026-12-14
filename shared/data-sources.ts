@@ -279,7 +279,7 @@ export type ChooseGoogleAdAccountBody = { connectionId: string; customerId: stri
 
 /**
  * The currency /ads reports in (owner Q11): every stored amount on the Ads tabs is converted to it, each campaign day at
- * that day's ECB rate (server/data/ads-read.ts eurList). The chat, the weekly digest and the alerts stay in the ad
+ * the admin-set rate in effect that day (CurrencyRate; server/data/ads-read.ts eurList). The chat, the weekly digest and the alerts stay in the ad
  * account's currency.
  */
 export const REPORT_CURRENCY = "EUR";
@@ -363,20 +363,27 @@ export type AdsSummaryDto = {
  */
 export type AdsCounts = { campaigns: number; active: number | null };
 /**
- * The /ads summary's figures in REPORT_CURRENCY (GET ads/summary, `report`). Each campaign day is converted at that
- * day's ECB rate (the latest on or before it). A day with no rate drops its rows whole (amounts and counts) and is
- * listed in `noRate`; a currency with no rate at all keeps its own entry after the EUR one, never folded into it.
+ * The /ads summary's figures in REPORT_CURRENCY (GET ads/summary, `report`). Each campaign day is converted at the
+ * admin-set rate in effect that day (CurrencyRate: the latest effectiveFrom on or before it; owner 2026-12-14). Rows
+ * of a currency with no rate for their day stay in their own currency, in an entry after the EUR one (never folded
+ * into it), and their days are listed in `noRate`.
  */
 export type AdsReport = {
-  /** EUR first; then one entry per currency with no ECB rate at all (never folded into EUR). */
+  /** EUR first; then one entry per currency with rows that had no rate (never folded into EUR). */
   now: AdsFigures[];
   previous: AdsFigures[];
   counts: { now: AdsCounts; previous: AdsCounts };
-  /** Days dropped for no rate, in each period (their amounts AND counts are out of every sum), oldest first. */
+  /** Days with rows left in their own currency for want of a rate, in each period, oldest first. */
   noRate: { now: string[]; previous: string[] };
-  /** The oldest rate used when it was more than a week older than its day (either period). */
-  staleRateFrom: string | null;
 };
+
+/** Admin → Rates (GET /api/v1/admin/rates): one currency's admin-set euro rates, newest first. `setBy`: the admin's email; null for the seed. */
+export type CurrencyRateEntry = { perEur: string; effectiveFrom: string; setBy: string | null; createdAt: string };
+/** `inUse`: some ad account reports in it, so /ads needs its rate. */
+export type CurrencyRateDto = { currency: string; inUse: boolean; history: CurrencyRateEntry[] };
+export type AdminCurrencyRates = { currencies: CurrencyRateDto[] };
+/** POST /api/v1/admin/rates: 1 EUR = `perEur` (a decimal string) `currency` from `effectiveFrom` ("YYYY-MM-DD") on. */
+export type SetCurrencyRateBody = { currency: string; perEur: string; effectiveFrom: string };
 /** `currency`: the one converted from. `staleRateFrom`: the oldest rate used when one was old. */
 export type AdsEuros = { currency: string; spend: string; purchaseValue: string; costPerPurchase: string | null; staleRateFrom: string | null };
 /** `previousCovered`: as AdsSummaryDto's, for this platform's own history. */
@@ -493,8 +500,8 @@ export type AdsFigures = AdsTotals & { impressions: number; clicks: number; ctr:
  */
 export type AdsDayState = "full" | "partial" | "unsynced";
 /**
- * `reason` "no_rate" (report reads only): some of the day's rows had no ECB rate, so they are left out (state
- * "partial"; `missing` may be empty).
+ * `reason` "no_rate" (report reads only): some of the day's rows had no euro rate, so they are in their own currency's
+ * entry instead (state "partial"; `missing` may be empty).
  */
 export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPlatform[]; figures: AdsFigures | null; reason?: "no_rate" };
 /** A Monday week (`day` is the Monday): `days` of it inside the range (under 7 for a cut first or last week). */
@@ -646,9 +653,9 @@ export type AdsBreakdown = {
   /** The days the figures cover (the range, up to the last synced day). */
   held?: DateRange;
   /**
-   * "range_average": the slices' spend and value are in REPORT_CURRENCY at the period's average rate (Σ spend in euros ÷
-   * Σ spend over the stored days of `held`), and `currency` says EUR. null: no rated spend to take a rate from, so the
-   * amounts are not shown.
+   * "range_average": the slices' spend and value are in REPORT_CURRENCY at the period's spend-weighted rate (Σ spend in
+   * euros ÷ Σ spend over the stored days of `held`, each at its day's admin-set rate: simply that rate when one covers
+   * every day), and `currency` says EUR. null: no rate for those days, so the amounts stay in `currency`.
    */
   converted?: "range_average" | null;
 };

@@ -209,13 +209,7 @@ export async function rateTable(currencies: Iterable<string>, from: string, to: 
     }
     return found;
   };
-  const staleFor = (rateDay: string | null, day: string) => rateDay !== null && Date.parse(`${day}T00:00:00Z`) - Date.parse(`${rateDay}T00:00:00Z`) > STALE_DAYS * 86_400_000;
   return {
-    /** One currency's rate for a day by the same rule (1 EUR = perEur units; EUR is 1 with no day); null when none is held. */
-    rate(currency: string, day: string): { perEur: Prisma.Decimal; rateDay: string | null; stale: boolean } | null {
-      const r = rateOn(currency, day);
-      return r ? { perEur: r.perEur, rateDay: r.day, stale: staleFor(r.day, day) } : null;
-    },
     convert(amount: Prisma.Decimal.Value, fromCur: string, toCur: string, day: string): Converted | null {
       const value = new Prisma.Decimal(amount);
       if (fromCur === toCur) return { amount: value, rateDay: null, stale: false };
@@ -224,7 +218,7 @@ export async function rateTable(currencies: Iterable<string>, from: string, to: 
       if (!a || !b) return null;
       const used = [a.day, b.day].filter((d): d is string => d !== null).sort();
       const rateDay = used[0] ?? null;
-      const stale = staleFor(rateDay, day);
+      const stale = rateDay !== null && Date.parse(`${day}T00:00:00Z`) - Date.parse(`${rateDay}T00:00:00Z`) > STALE_DAYS * 86_400_000;
       return { amount: value.div(a.perEur).mul(b.perEur), rateDay, stale };
     },
   };

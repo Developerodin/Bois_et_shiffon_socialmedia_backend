@@ -2330,6 +2330,22 @@ model FxRate {
   @@id([currency, day])
 }
 
+/// The rates /ads converts ad spend to euros with (owner 2026-12-14: admin-set, not the ECB's daily ones). One row
+/// per currency and effective day: 1 EUR = perEur units from effectiveFrom on, until the next row of that currency.
+/// A day uses the row with the latest effectiveFrom on or before it, so a change never rewrites earlier days.
+/// Set by the platform admin only (Admin → Rates); each change is audited. Platform-wide: no workspace or brand.
+/// setBy null: the migration's seed. Tiny (a handful of rows a year), read whole per request.
+model CurrencyRate {
+  id            String   @id @default(cuid())
+  currency      String
+  perEur        Decimal  @db.Decimal(18, 6)
+  effectiveFrom DateTime @db.Date
+  setBy         String?
+  createdAt     DateTime @default(now())
+
+  @@unique([currency, effectiveFrom])
+}
+
 enum ShopifyWriteEntity {
   QUOTE
   BLOG_ARTICLE

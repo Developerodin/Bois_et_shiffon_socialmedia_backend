@@ -13,7 +13,6 @@ vi.mock("@/server/api/brand-route", async () => {
 
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
-import { saveRates } from "@/server/data/fx";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/breakdown/route";
 
 /** ads/breakdown through its route, Meta a stub: only the chosen account is read, once per range. */
@@ -38,7 +37,7 @@ beforeEach(async () => {
   await prisma.transientEntry.deleteMany();
   await prisma.rateLimitBucket.deleteMany();
   await prisma.adDay.deleteMany();
-  await prisma.fxRate.deleteMany();
+  await prisma.currencyRate.deleteMany();
   asked = [];
   refuse = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
@@ -97,6 +96,8 @@ it("two readers at once share one read of Meta", async () => {
 
 // ---- in euros at the period's average rate (plan R2 Task 6, owner Q8) -----------------------------------------------
 
+const rate = (perEur: string, effectiveFrom: string) =>
+  prisma.currencyRate.upsert({ where: { currency_effectiveFrom: { currency: "INR", effectiveFrom: new Date(`${effectiveFrom}T00:00:00Z`) } }, create: { currency: "INR", perEur, effectiveFrom: new Date(`${effectiveFrom}T00:00:00Z`) }, update: { perEur } });
 async function adDay(day: string, spend: string, extra: { accountId?: string; brandId?: string; platform?: "META" | "GOOGLE" } = {}) {
   const { accountId = "act_111", brandId = "ab-a", platform = "META" } = extra;
   await prisma.adDay.create({ data: {
@@ -105,8 +106,9 @@ async function adDay(day: string, spend: string, extra: { accountId?: string; br
   } });
 }
 
-it("converts the slices at Σ euros ÷ Σ spend over the account's stored Meta days of the held range only", async () => {
-  await saveRates("INR", [{ day: "2026-12-01", perEur: "100" }, { day: "2026-12-02", perEur: "50" }]);
+it("a rate change inside the range: the slices at Σ euros ÷ Σ spend over the account's stored Meta days of the held range only", async () => {
+  await rate("100", "2026-12-01");
+  await rate("50", "2026-12-02");
   await adDay("2026-12-01", "1000.00"); // €10
   await adDay("2026-12-02", "1000.00"); // €20: factor 30 / 2000 = 0.015
   await adDay("2026-12-02", "9000.00", { accountId: "act_222" }); // the switched-off account
@@ -120,9 +122,9 @@ it("converts the slices at Σ euros ÷ Σ spend over the account's stored Meta d
   expect(breakdown.reach).toBe(8); // counts are not money
 });
 
-it("a day with no rate is out of both sums", async () => {
-  await saveRates("INR", [{ day: "2026-12-02", perEur: "50" }]);
-  await adDay("2026-12-01", "5000.00"); // no rate held on or before it
+it("one rate over every day is simply that rate; a day before the first rate is out of both sums", async () => {
+  await rate("50", "2026-12-02");
+  await adDay("2026-12-01", "5000.00"); // before the first effective day
   await adDay("2026-12-02", "1000.00"); // factor 20 / 1000 = 0.02
   const { breakdown } = await (await read()).json();
   expect([breakdown.converted, breakdown.placements[0].spend]).toEqual(["range_average", "0.10"]);
@@ -134,11 +136,11 @@ it("no rated spend: no factor, the amounts are marked not converted", async () =
 });
 
 it("the factor is applied after the cache: the key is unchanged and a new rate shows without asking Meta again", async () => {
-  await saveRates("INR", [{ day: "2026-12-01", perEur: "100" }]);
+  await rate("100", "2026-12-01");
   await adDay("2026-12-01", "1000.00");
   expect((await (await read()).json()).breakdown.placements[0].spend).toBe("0.05");
   expect((await prisma.transientEntry.findMany({ select: { key: true } })).map((e) => e.key)).toContain("read:ads-breakdown:ab-a:act_111:2026-12-01:2026-12-02");
-  await saveRates("INR", [{ day: "2026-12-01", perEur: "50" }]);
+  await rate("50", "2026-12-01"); // the admin corrects that day's rate
   expect((await (await read()).json()).breakdown.placements[0].spend).toBe("0.10");
   expect(asked).toHaveLength(4);
 });
