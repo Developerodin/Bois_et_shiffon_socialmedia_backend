@@ -285,8 +285,8 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       : c.status === "REMOVED" ? "REMOVED"
       : state(c) === "ENDED" ? "ENDED"
       : GOOGLE_DELIVERY_STATUSES.find((s) => s === c.deliveryStatus) ?? "UNKNOWN";
-  const budget = (c: (typeof read)[number] | undefined) =>
-    c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared } : null;
+  const budget = (c: (typeof read)[number] | undefined, currency: string) =>
+    c?.budget && c.budgetPeriod ? { amount: c.budget.toFixed(2), period: c.budgetPeriod, shared: c.budgetShared, currency } : null;
   const dto = (r: CampaignRow): AdsCampaignDto => {
     const c = info.get(key(r));
     const { ctr, cpc } = efficiencyOf(D(r.spend), Number(r.impressions), Number(r.clicks));
@@ -302,7 +302,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
       cpc,
       status: state(c),
       deliveryStatus: delivery(c),
-      budget: budget(c),
+      budget: budget(c, r.currency),
     };
   };
   if (!filter) return rows.map(dto);
