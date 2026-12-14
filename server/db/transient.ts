@@ -20,6 +20,24 @@ export async function putTransient(key: string, value: unknown, ttlMs: number): 
   await prisma.transientEntry.upsert({ where: { key }, create: { key, value: v, expiresAt }, update: { value: v, expiresAt } });
 }
 
+/** The live entries of `keys`, in one query; expired and missing keys are left out. */
+export async function getTransients<T>(keys: string[]): Promise<Map<string, T>> {
+  if (!keys.length) return new Map();
+  const rows = await prisma.transientEntry.findMany({ where: { key: { in: keys } } });
+  const now = new Date();
+  return new Map(rows.filter((r) => r.expiresAt > now).map((r) => [r.key, r.value as T]));
+}
+
+/** Writes every entry with one expiry in one statement (one round trip however many). */
+export async function putTransients(entries: { key: string; value: unknown }[], ttlMs: number): Promise<void> {
+  if (!entries.length) return;
+  const expiresAt = new Date(Date.now() + ttlMs);
+  await prisma.$executeRaw`
+    INSERT INTO "TransientEntry" ("key", "value", "expiresAt")
+    SELECT k, v::jsonb, ${expiresAt} FROM unnest(${entries.map((e) => e.key)}::text[], ${entries.map((e) => json(e.value))}::text[]) AS t(k, v)
+    ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "expiresAt" = EXCLUDED."expiresAt"`;
+}
+
 /** True only if no live entry held the key; an expired one is taken over. */
 export async function claimTransient(key: string, value: unknown, ttlMs: number): Promise<boolean> {
   const expiresAt = new Date(Date.now() + ttlMs);

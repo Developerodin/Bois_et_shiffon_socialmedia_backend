@@ -1,7 +1,8 @@
 import type { SyncStop } from "./sync-stop";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AD_BUDGET_PLATFORMS, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import type { AdsCampaignRef } from "./ads-read";
+import { AD_BUDGET_PLATFORMS, AD_ID, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
@@ -155,6 +156,13 @@ export function advanceSyncedThrough(current: string | null, window: DayWindow, 
   return current !== null && current >= window.to ? current : window.to;
 }
 /** `?from&to` of a read route: real days, from ≤ to, at most `maxDays` long; else null (answer with badRange). */
+/** One campaign's ids from a query (platform, accountId, campaignId): all three, a known platform and the AD_ID shape, else null. */
+export function campaignRefOf(q: URLSearchParams): AdsCampaignRef | null {
+  const [platform, accountId, campaignId] = [q.get("platform"), q.get("accountId"), q.get("campaignId")];
+  if (!AD_BUDGET_PLATFORMS.includes(platform as AdBudgetPlatform) || !accountId || !AD_ID.test(accountId) || !campaignId || !AD_ID.test(campaignId)) return null;
+  return { platform: platform as AdBudgetPlatform, accountId, campaignId };
+}
+
 export const parseDayRange = (params: URLSearchParams, maxDays: number) => parseRange(params.get("from"), params.get("to"), maxDays);
 /** What a refused range is told (the routes' badRange and the chat's sales tools). */
 export const badRangeDetail = (maxDays: number) => `from and to must be YYYY-MM-DD days, from not after to, at most ${maxDays} days.`;

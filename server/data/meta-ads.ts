@@ -391,16 +391,20 @@ function timeOf(v: string | undefined): Date | null {
 }
 
 /**
- * Meta effective_status → our status. IN_PROCESS and WITH_ISSUES are switched on. ARCHIVED and DELETED don't come
+ * Meta's effective_status values that mean switched on (campaigns here, ad sets in the targeting read). statusOf fails
+ * the campaign read on an unknown value, so a new one never marks live campaigns removed; the targeting reducer reads
+ * an unknown ad set status as paused-or-not only, which can't remove anything, so it never fails on one.
+ */
+export const META_RUNNING: ReadonlySet<string> = new Set(["ACTIVE", "IN_PROCESS", "WITH_ISSUES"]);
+
+/**
+ * Meta effective_status → our status. IN_PROCESS and WITH_ISSUES are switched on (META_RUNNING). ARCHIVED and DELETED don't come
  * back without a filter, but map to REMOVED if they do. Anything else is unknown: "failed", so a new value Meta adds
  * never marks live campaigns removed.
  */
 function statusOf(v: string | undefined): CampaignRead["status"] {
+  if (v !== undefined && META_RUNNING.has(v)) return "ACTIVE";
   switch (v) {
-    case "ACTIVE":
-    case "IN_PROCESS":
-    case "WITH_ISSUES":
-      return "ACTIVE";
     case "PAUSED":
       return "PAUSED";
     case "ARCHIVED":

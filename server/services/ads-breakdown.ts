@@ -1,7 +1,7 @@
 import { fetchAdBreakdown, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { AdsPickerError, adsPickerLimit, brandReadLimit } from "@/server/integrations/ads-picker";
+import { adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import type { AdsBreakdownDto, DateRange } from "@/shared";
 
@@ -35,10 +35,7 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
       return await fetchAdBreakdown(token, source.externalId, held);
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
-      if (e.reason === "reconnect") throw new ReconnectNeeded("Meta's access expired");
-      if (e.reason === "permission") throw new AdsPickerError("This Meta login can't read the ad account any more. Reconnect Meta Ads.", 409);
-      if (e.reason === "rate_limited") throw new AdsPickerError("Meta is busy. Try again in a few minutes.", 503);
-      throw new AdsPickerError("Meta didn't answer. Try again in a minute.", 502);
+      metaReadError(e);
     }
   });
   return { breakdown: { ...breakdown, range } };
