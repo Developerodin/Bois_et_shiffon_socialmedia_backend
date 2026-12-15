@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const status = LOG_FILTERS[kind].some((f) => f.value === q.status) ? q.status! : null;
   const tests = !scoped && kind === "calls" && q.tests === "1";
   const ws = scoped ? undefined : q.ws || undefined;
-  const who = scoped ? undefined : q.who?.trim() || undefined;
+  const who = scoped ? undefined : q.who?.trim().slice(0, 254) || undefined; // as long as an address can be
   const opened = scoped ?? ws;
   const [l, workspaces, rate] = await Promise.all([
     peopleMatching(kind === "email" ? undefined : who).then((actorIds) => platformLogs({ kind, workspaceId: opened, actorIds, to: who, status: status ?? undefined, includeTests: tests, days: period(q.days).days, before: parseCursor(q.before) })),

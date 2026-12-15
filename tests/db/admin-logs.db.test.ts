@@ -95,6 +95,10 @@ describe("the E-mail log", () => {
   });
 });
 
+it.each(["who=a%00", "ws=%00", "log=email&who=%00", "before=8640000000000000~a", `log=email&who=${"a".repeat(5000)}`])("takes odd values without failing: %s", async (q) => {
+  await read(q);
+});
+
 describe("the audit log's count", () => {
   it("stops at the limit and says so", async () => {
     const rows = (n: number) => Array.from({ length: n }, () => ({ action: "content.created", actorUserId: person, entityType: "X", entityId: "x", metadata: { text: "PAYLOAD" } }));

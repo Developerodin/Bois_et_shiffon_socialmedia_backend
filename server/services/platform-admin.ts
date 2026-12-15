@@ -32,7 +32,8 @@ export const cursorOf = (r: { at: Date; id: string | number; kind?: string }) =>
 export function parseCursor(v?: string): Cursor | undefined {
   const [ms, id, kind] = (v ?? "").split("~");
   const at = new Date(Number(ms));
-  return ms && id && /^[\w-]{1,64}$/.test(id) && !Number.isNaN(+at) ? { at, id, kind } : undefined;
+  // Past the year 9999 the database refuses the date.
+  return ms && id && /^[\w-]{1,64}$/.test(id) && +at >= 0 && at.getTime() < 253_402_300_800_000 ? { at, id, kind } : undefined;
 }
 /** Rows after the cursor in (createdAt desc, id desc) order. */
 export const olderThan = (c?: Cursor) => (c ? { OR: [{ createdAt: { lt: c.at } }, { createdAt: c.at, id: { lt: c.id } }] } : {});

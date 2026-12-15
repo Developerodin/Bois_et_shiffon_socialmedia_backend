@@ -56,5 +56,5 @@ describe("afterCursor", () => {
 
 describe("parseCursor", () => {
   it("reads back what cursorOf wrote", () => expect(parseCursor(cursorOf({ at: new Date(1700000000123), id: "ck1", kind: "ai" }))).toEqual({ at: new Date(1700000000123), id: "ck1", kind: "ai" }));
-  it.each([undefined, "", "abc", "123", "x~id", "1~a b", "1~" + "a".repeat(65)])("ignores %s", (v) => expect(parseCursor(v)).toBeUndefined());
+  it.each([undefined, "", "abc", "123", "x~id", "1~a b", "8640000000000000~a", "-1~a", "1~" + "a".repeat(65)])("ignores %s", (v) => expect(parseCursor(v)).toBeUndefined());
 });
