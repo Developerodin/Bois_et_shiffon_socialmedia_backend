@@ -1,12 +1,17 @@
 import { problemResponse } from "@/server/api/http-error";
+import { bearerToken } from "@/server/auth/bearer";
 import { platformAdmin } from "@/server/auth/platform-admin";
 import { usdInrRate } from "@/server/usage/fx";
 
 /** Not found, and what a non-admin gets for every admin route (a 403 would reveal that the console exists). */
 export const notFoundResponse = () => problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });
 
-/** Guard for /api/v1/admin/*: the platform admin's user id, the 401 for no session, or a 404 for anyone else. */
+/**
+ * Guard for /api/v1/admin/*, /ai-models and /ai-tiers: the platform admin's user id, the 401 for no session, or a 404 for
+ * anyone else. The console is web only, so a phone (Bearer) token is a 404 too, whoever holds it.
+ */
 export async function adminOnly(request: Request): Promise<string | Response> {
+  if (bearerToken(request) !== null) return notFoundResponse();
   const admin = await platformAdmin(request);
   return admin instanceof Response && admin.status === 403 ? notFoundResponse() : admin;
 }

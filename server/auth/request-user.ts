@@ -1,5 +1,6 @@
 import { decode, encode } from "next-auth/jwt";
 import { auth } from "@/auth";
+import { bearerToken } from "@/server/auth/bearer";
 import { prisma } from "@/server/db/prisma";
 
 /**
@@ -24,8 +25,8 @@ async function mobileUserId(bearer: string): Promise<string | null> {
 
 /** The signed-in user for an API request: mobile Bearer token first, else the web session cookie. */
 export async function requestUserId(request: Request): Promise<string | null> {
-  const header = request.headers.get("authorization");
-  if (header?.toLowerCase().startsWith("bearer ")) return mobileUserId(header.slice(7).trim());
+  const bearer = bearerToken(request);
+  if (bearer !== null) return mobileUserId(bearer);
   const session = await auth();
   return session?.user?.id ?? null;
 }
