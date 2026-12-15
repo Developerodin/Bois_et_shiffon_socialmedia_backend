@@ -1,6 +1,7 @@
+import { Prisma } from "@prisma/client";
 import { HEALTH_KEYS, type AdminHealth, type HealthKey, type HealthStatus } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { dailySweepKey } from "@/server/jobs/queue";
+import { dailySweepKey, LIMITED_JOBS } from "@/server/jobs/queue";
 import { TEST_WORKSPACE } from "@/server/services/platform-admin";
 import { mediaExists } from "@/server/storage/media";
 import { ttlCached } from "@/server/usage/ttl-cache";
@@ -9,8 +10,8 @@ import { ttlCached } from "@/server/usage/ttl-cache";
  * The console's Health: five checks, each with its own time limit, so one that hangs never holds up the others. The
  * details are fixed text and numbers only: never an error's own text, a host or a bucket name. What went wrong is in
  * the server's log.
- * ponytail: a check past its limit is answered for, not stopped; its query ends on its own. Answers are kept 30 s
- * (10 s when unknown), so at most a few can be waiting at once.
+ * Postgres ends a check's query at the limit too (`reads`), so a slow or locked database isn't left holding connections
+ * that customers' requests need. Answers are kept 30 s (10 s when unknown).
  */
 type Result = { status: HealthStatus; detail: string };
 const MINUTE = 60_000;
@@ -36,20 +37,26 @@ const size = (bytes: number) => (bytes < 1e6 ? "under 1 MB" : bytes < 1e9 ? `${M
 export const databaseHealth = (ms: number): Result => ({ status: level(ms, 200, 1_000), detail: `Database answered in ${Math.round(ms)} ms` });
 
 const MIN_CALLS = 10;
-export type AiReading = { calls: number; failed: number; fellBack: number; p95: number | null };
-/** Below MIN_CALLS a share says little, so it only counts when every call failed. A backup's answer isn't a failure. */
-export function aiHealth({ calls, failed, fellBack, p95 }: AiReading): Result {
+export type AiReading = { calls: number; answered: number; failed: number; fellBack: number; p95: number | null };
+/**
+ * One request can be several calls: a try that moved on to a backup model (FELL_BACK) or was asked again (ESCALATED),
+ * then the last one, SUCCEEDED or FAILED. Below MIN_CALLS a share says little, so it only counts when some failed and
+ * none answered.
+ */
+export function aiHealth({ calls, answered, failed, fellBack, p95 }: AiReading): Result {
   if (!calls) return { status: "unknown", detail: "No AI calls in the last hour" };
-  const judged = calls >= MIN_CALLS || failed === calls;
+  const judged = calls >= MIN_CALLS || (failed > 0 && answered === 0);
   return {
     status: judged ? worst(level(failed / calls, 0.05, 0.2), fellBack / calls >= 0.2 ? "warn" : "ok") : "ok",
-    detail: sentences(`${count(calls, "AI call")} in the last hour`, `${failed.toLocaleString("en")} failed`, fellBack > 0 && `${fellBack.toLocaleString("en")} answered by a backup model`, p95 !== null && `95% answered within ${(p95 / 1000).toFixed(1)} s`),
+    detail: sentences(`${count(calls, "AI call")} in the last hour`, `${failed.toLocaleString("en")} failed`, fellBack > 0 && `${fellBack.toLocaleString("en")} moved on to a backup model`, p95 !== null && `95% finished within ${(p95 / 1000).toFixed(1)} s`),
   };
 }
 
 const SWEEP_TEXT = { PENDING: "Daily run queued", RUNNING: "Daily run in progress", COMPLETED: "Daily run done", DEAD_LETTER: "Daily run failed" };
-export type JobsReading = { lastBeat: Date | null; workers: number; due: number; oldestDue: Date | null; dead: number; stuck: number; sweep: keyof typeof SWEEP_TEXT | null };
+export type JobsReading = { lastBeat: Date | null; workers: number; due: number; limited: number; oldestDue: Date | null; dead: number; stuck: number; sweep: keyof typeof SWEEP_TEXT | null };
 /**
+ * `due` and `oldestDue` leave out the kinds of job the queue runs a few at a time (`limited`): those wait their turn
+ * while the worker is fine. ponytail: so a backlog of only those shows in the detail, not in the status.
  * With no heartbeat at all the worker in use predates it (or the table does): unknown, whatever the queue looks like.
  * The queue's figures are in the detail either way.
  */
@@ -61,7 +68,8 @@ export function jobsHealth(r: JobsReading, now = new Date()): Result {
     status: silent === null ? "unknown" : worst(level(silent, 2 * MINUTE, 5 * MINUTE), level(waiting, 2 * MINUTE, 15 * MINUTE), sweepLate || r.sweep === "DEAD_LETTER" ? "warn" : "ok"),
     detail: sentences(
       silent === null ? "Worker not reporting yet" : r.workers ? `${count(r.workers, "worker")} running` : `Worker last seen ${age(silent)} ago`,
-      r.due ? `${count(r.due, "job")} waiting, the oldest for ${age(waiting)}` : "No jobs waiting",
+      r.due ? `${count(r.due, "job")} waiting, the oldest for ${age(waiting)}` : "No jobs overdue",
+      r.limited > 0 && `${r.limited.toLocaleString("en")} more waiting their turn (syncs, page reads and digests run a few at a time)`,
       r.stuck > 0 && `${count(r.stuck, "job")} cut off and not picked up again`,
       r.dead > 0 && `${count(r.dead, "job")} gave up in the last 24 hours`,
       r.sweep ? SWEEP_TEXT[r.sweep] : sweepLate && "Today's daily run hasn't started",
@@ -96,6 +104,16 @@ function within<T>(work: Promise<T>, ms = LIMIT_MS): Promise<T> {
   return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * One check's reads on one connection, each ended by Postgres after LIMIT_MS (a wait for a lock included); the first one
+ * ended ends the rest. SET LOCAL lasts for this transaction only, and Neon's transaction pooler keeps one server
+ * connection for a whole transaction: so the limit holds there, and never reaches whoever gets the connection next.
+ */
+async function reads<T extends Prisma.PrismaPromise<unknown>[]>(...queries: T) {
+  const [, ...results] = await prisma.$transaction([prisma.$executeRaw`SET LOCAL statement_timeout = ${Prisma.raw(String(LIMIT_MS))}`, ...queries]);
+  return results as { [K in keyof T]: Awaited<T[K]> };
+}
+
 async function timed(work: () => Promise<unknown>) {
   const started = performance.now();
   await work();
@@ -103,20 +121,23 @@ async function timed(work: () => Promise<unknown>) {
 }
 
 async function readAi(): Promise<AiReading> {
-  const [r] = await prisma.$queryRaw<AiReading[]>`
-    SELECT COUNT(*)::int AS calls, (COUNT(*) FILTER (WHERE status = 'FAILED'))::int AS failed, (COUNT(*) FILTER (WHERE status = 'FELL_BACK'))::int AS "fellBack",
+  const [[r]] = await reads(prisma.$queryRaw<AiReading[]>`
+    SELECT COUNT(*)::int AS calls, (COUNT(*) FILTER (WHERE status = 'SUCCEEDED'))::int AS answered, (COUNT(*) FILTER (WHERE status = 'FAILED'))::int AS failed, (COUNT(*) FILTER (WHERE status = 'FELL_BACK'))::int AS "fellBack",
       percentile_cont(0.95) WITHIN GROUP (ORDER BY "latencyMs") AS p95
-    FROM "AiWorkflowRun" WHERE "createdAt" >= ${new Date(Date.now() - HOUR)} AND "workspaceId" <> ${TEST_WORKSPACE} AND model <> 'mock'`;
+    FROM "AiWorkflowRun" WHERE "createdAt" >= ${new Date(Date.now() - HOUR)} AND "workspaceId" <> ${TEST_WORKSPACE} AND model <> 'mock'`);
   return r!;
 }
 
-/** The newest beat; none when no worker has reported, or the table isn't there yet (the API deployed before its migration). */
+/**
+ * The newest beat; none when no worker has reported, or the table isn't there yet (the API deployed before its
+ * migration). Read apart from the other job figures: a missing table ends the whole transaction it is read in.
+ */
 async function readBeats(now: Date) {
   try {
-    const [newest, workers] = await Promise.all([
+    const [newest, workers] = await reads(
       prisma.workerBeat.aggregate({ _max: { lastBeatAt: true } }),
       prisma.workerBeat.count({ where: { lastBeatAt: { gte: new Date(+now - 3 * MINUTE) } } }),
-    ]);
+    );
     return { lastBeat: newest._max.lastBeatAt, workers };
   } catch (e) {
     if ((e as { code?: string }).code !== "P2021") throw e; // P2021: the table does not exist
@@ -125,35 +146,40 @@ async function readBeats(now: Date) {
 }
 
 export async function readJobs(now = new Date()): Promise<JobsReading> {
-  const [beats, due, dead, stuck, sweep] = await Promise.all([
+  const [beats, [[due], dead, stuck, sweep]] = await Promise.all([
     readBeats(now),
-    prisma.job.aggregate({ where: { status: "PENDING", runAt: { lte: now } }, _count: { _all: true }, _min: { runAt: true } }),
-    prisma.job.count({ where: { status: "DEAD_LETTER", updatedAt: { gte: new Date(+now - DAY) } } }),
-    // A running worker takes these up again, so any left means none is doing so.
-    prisma.job.count({ where: { status: "RUNNING", leasedUntil: { lt: now } } }),
-    prisma.job.findUnique({ where: { idempotencyKey: dailySweepKey(now.toISOString().slice(0, 10)) }, select: { status: true } }),
+    reads(
+      prisma.$queryRaw<Pick<JobsReading, "due" | "limited" | "oldestDue">[]>`
+        SELECT (COUNT(*) FILTER (WHERE NOT ${LIMITED_JOBS}))::int AS due, (COUNT(*) FILTER (WHERE ${LIMITED_JOBS}))::int AS limited,
+          MIN("runAt") FILTER (WHERE NOT ${LIMITED_JOBS}) AS "oldestDue"
+        FROM "Job" WHERE status = 'PENDING' AND "runAt" <= ${now}`,
+      prisma.job.count({ where: { status: "DEAD_LETTER", updatedAt: { gte: new Date(+now - DAY) } } }),
+      // A running worker takes these up again, so any left means none is doing so.
+      prisma.job.count({ where: { status: "RUNNING", leasedUntil: { lt: now } } }),
+      prisma.job.findUnique({ where: { idempotencyKey: dailySweepKey(now.toISOString().slice(0, 10)) }, select: { status: true } }),
+    ),
   ]);
-  return { ...beats, due: due._count._all, oldestDue: due._min.runAt, dead, stuck, sweep: sweep?.status ?? null };
+  return { ...beats, ...due!, dead, stuck, sweep: sweep?.status ?? null };
 }
 
 /** FAILED and NOT_CONFIGURED by when the e-mail was written: the outbox doesn't say when it failed. */
 export async function readEmail(now = new Date()): Promise<EmailReading> {
   const recent = { gte: new Date(+now - DAY) };
-  const [waiting, failed, notConfigured] = await Promise.all([
+  const [waiting, failed, notConfigured] = await reads(
     prisma.emailOutbox.count({ where: { status: "PENDING", createdAt: { lt: new Date(+now - 10 * MINUTE) } } }),
     prisma.emailOutbox.count({ where: { status: "FAILED", createdAt: recent } }),
     prisma.emailOutbox.count({ where: { status: "NOT_CONFIGURED", createdAt: recent } }),
-  ]);
+  );
   return { waiting, failed, notConfigured };
 }
 
 /** Uploads and task files that passed their checks: not the whole bucket (renders and photoshoot pictures aren't listed there). */
 const storedBytes = () =>
   ttlCached("health:bytes", HOUR, async () => {
-    const [media, files] = await Promise.all([
+    const [media, files] = await reads(
       prisma.mediaUpload.aggregate({ where: { status: "VERIFIED" }, _sum: { bytes: true } }),
       prisma.taskFile.aggregate({ where: { status: "VERIFIED" }, _sum: { bytes: true } }),
-    ]);
+    );
     return (media._sum.bytes ?? 0) + (files._sum.bytes ?? 0);
   });
 
@@ -161,6 +187,8 @@ async function checkStorage(): Promise<Result> {
   const [probe, bytes] = await Promise.all([
     within(timed(() => mediaExists(STORAGE_PROBE, AbortSignal.timeout(LIMIT_MS)))).then(storageHealth, (e: unknown): Result => {
       logFailure("storage", e);
+      // It is up. Some stores say this, not "not found", when the key may not list the bucket; a wrong key says it too.
+      if ((e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 403) return { status: "warn", detail: "Storage answered but refused the check" };
       return { status: "down", detail: timedOut(e) ? "Storage did not answer in time" : "Storage not reachable" };
     }),
     within(storedBytes()).catch(() => null), // only a figure: it never decides the status
@@ -168,11 +196,12 @@ async function checkStorage(): Promise<Result> {
   return { ...probe, detail: sentences(probe.detail, bytes !== null && `${size(bytes)} of uploads and task files`) };
 }
 
-const timedOut = (e: unknown) => e instanceof TimedOut || ["TimeoutError", "AbortError"].includes((e as Error)?.name);
+const timedOut = (e: unknown) => e instanceof TimedOut || String((e as Error)?.message).includes("statement timeout") || ["TimeoutError", "AbortError"].includes((e as Error)?.name);
 /** The error's kind only: a storage or database message can hold hosts and names. */
 const logFailure = (key: HealthKey, e: unknown) => console.error("[health]", key, (e as Error)?.name ?? null, (e as { code?: string })?.code ?? null);
 
 const CHECKS: Record<HealthKey, () => Promise<Result>> = {
+  // Outside `reads`: a SELECT 1 waits for no lock, and the transaction's extra round trips would be counted as its time.
   database: () =>
     within(timed(() => prisma.$queryRaw`SELECT 1`)).then(databaseHealth, (e: unknown) => {
       logFailure("database", e);

@@ -1,20 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const SECRET = "connect ECONNREFUSED db.internal.example:5432 bucket=media key sk-abc123";
-const m = vi.hoisted(() => ({ exists: vi.fn(), raw: vi.fn(), fail: vi.fn() }));
+const m = vi.hoisted(() => ({ exists: vi.fn(), raw: vi.fn(), fail: vi.fn(), set: vi.fn(async () => 0) }));
 vi.mock("@/server/storage/media", () => ({ mediaExists: m.exists }));
 vi.mock("@/server/db/prisma", () => ({
-  prisma: new Proxy({}, { get: (_, key) => (key === "$queryRaw" ? m.raw : new Proxy({}, { get: () => m.fail })) }),
+  prisma: new Proxy({}, { get: (_, key) => (key === "$queryRaw" ? m.raw : key === "$executeRaw" ? m.set : key === "$transaction" ? (reads: Promise<unknown>[]) => Promise.all(reads) : new Proxy({}, { get: () => m.fail })) }),
 }));
 
 import { HEALTH_KEYS } from "@/shared";
-import { aiHealth, databaseHealth, emailHealth, jobsHealth, platformHealth, storageHealth, type JobsReading } from "@/server/services/platform-health";
+import { aiHealth, databaseHealth, emailHealth, jobsHealth, platformHealth, storageHealth, type AiReading, type JobsReading } from "@/server/services/platform-health";
 import { clearTtlCache } from "@/server/usage/ttl-cache";
 
 const now = new Date("2026-12-15T09:00:00Z");
 const ago = (minutes: number) => new Date(+now - minutes * 60_000);
-const ai = (o: object) => aiHealth({ calls: 100, failed: 0, fellBack: 0, p95: 1_000, ...o });
-const jobs = (o: Partial<JobsReading>, at = now) => jobsHealth({ lastBeat: ago(0), workers: 1, due: 0, oldestDue: null, dead: 0, stuck: 0, sweep: "COMPLETED", ...o }, at);
+const ai = (o: Partial<AiReading>) => {
+  const r = { calls: 100, failed: 0, fellBack: 0, p95: 1_000, ...o };
+  return aiHealth({ answered: r.calls - r.failed - r.fellBack, ...r });
+};
+const jobs = (o: Partial<JobsReading>, at = now) => jobsHealth({ lastBeat: ago(0), workers: 1, due: 0, limited: 0, oldestDue: null, dead: 0, stuck: 0, sweep: "COMPLETED", ...o }, at);
 const email = (o: object) => emailHealth({ waiting: 0, failed: 0, notConfigured: 0, ...o });
 
 describe("what a reading means", () => {
@@ -30,12 +33,19 @@ describe("what a reading means", () => {
 
   it("AI under 10 calls only counts when every call failed", () => {
     expect(ai({ calls: 9, failed: 8 })).toMatchObject({ status: "ok", detail: expect.stringContaining("9 AI calls") });
-    expect(ai({ calls: 9, fellBack: 9 }).status).toBe("ok");
+    expect(ai({ calls: 9, fellBack: 4 }).status).toBe("ok");
+    expect(ai({ calls: 1, fellBack: 1 }).status).toBe("ok"); // its backup hasn't answered yet
     expect(ai({ calls: 9, failed: 9 }).status).toBe("down");
     expect(ai({ calls: 10, failed: 2 }).status).toBe("down");
   });
 
-  it("a backup model's answers are a warning, never down", () => {
+  it("AI is down when every request failed, counting the tries that went to a backup or were asked again", () => {
+    expect(ai({ calls: 8, failed: 4, fellBack: 4 })).toEqual({ status: "down", detail: "8 AI calls in the last hour. 4 failed. 4 moved on to a backup model. 95% finished within 1.0 s" });
+    expect(ai({ calls: 3, failed: 1, fellBack: 1, answered: 0 }).status).toBe("down");
+    expect(ai({ calls: 8, failed: 3, fellBack: 4 }).status).toBe("ok");
+  });
+
+  it("a backup model being tried is a warning, never down", () => {
     expect([19, 20, 100].map((fellBack) => ai({ fellBack }).status)).toEqual(["ok", "warn", "warn"]);
   });
 
@@ -54,6 +64,10 @@ describe("what a reading means", () => {
     expect([1.9, 2, 14.9, 15].map((min) => jobs({ due: 1, oldestDue: ago(min) }).status)).toEqual(["ok", "warn", "warn", "down"]);
   });
 
+  it("jobs waiting for a limited slot are told apart and don't set the status", () => {
+    expect(jobs({ limited: 2 })).toEqual({ status: "ok", detail: "1 worker running. No jobs overdue. 2 more waiting their turn (syncs, page reads and digests run a few at a time). Daily run done" });
+  });
+
   it("the daily run missing is a warning from 06:00 UTC, a failed one always", () => {
     expect(jobs({ sweep: null }).status).toBe("warn");
     const early = new Date("2026-12-15T05:59:00Z");
@@ -62,7 +76,7 @@ describe("what a reading means", () => {
   });
 
   it("cut off and given up jobs are told, without a verdict", () => {
-    expect(jobs({ stuck: 2, dead: 1 })).toEqual({ status: "ok", detail: "1 worker running. No jobs waiting. 2 jobs cut off and not picked up again. 1 job gave up in the last 24 hours. Daily run done" });
+    expect(jobs({ stuck: 2, dead: 1 })).toEqual({ status: "ok", detail: "1 worker running. No jobs overdue. 2 jobs cut off and not picked up again. 1 job gave up in the last 24 hours. Daily run done" });
   });
 
   it("e-mail by what is stuck or failed; mail not configured is never ok", () => {
@@ -103,6 +117,11 @@ describe("the checks", () => {
   it("storage that answers, the probe missing or not, is reachable", async () => {
     m.exists.mockResolvedValue(false);
     expect((await statuses()).storage).toBe("ok");
+  });
+
+  it("storage that refuses the check is a warning: it answered", async () => {
+    m.exists.mockRejectedValue(Object.assign(new Error(SECRET), { name: "403", $metadata: { httpStatusCode: 403 } }));
+    expect((await platformHealth()).rows.at(-1)).toMatchObject({ key: "storage", status: "warn", detail: "Storage answered but refused the check" });
   });
 
   it("keeps a row 30 seconds, an unknown one 10", async () => {

@@ -56,6 +56,15 @@ export const PAGES_RUNNING_MAX = 1;
 /** The weekly digests (digest.build, server/digest/job.ts) run one at a time, outside both pools. Same unlocked count. */
 export const DIGEST_RUNNING_MAX = 1;
 
+// Which jobs each limit covers. `type` is the Job row nearest the fragment: the one to claim, or the ones running.
+// 'catalog.pages' is CATALOG_PAGES_JOB (server/catalog/sync.ts) and 'seo.links' SEO_LINKS_JOB (server/seo/site-crawl.ts),
+// written out: queue.ts imports no job module.
+const DATA_JOBS = Prisma.sql`(type LIKE 'data.%')`;
+const PAGES_JOBS = Prisma.sql`(type IN ('catalog.pages', 'seo.links'))`;
+const DIGEST_JOBS = Prisma.sql`(type LIKE 'digest.%')`;
+/** Jobs that may be due and rightly wait, because their kind already has its share of runners (Health tells them apart). */
+export const LIMITED_JOBS = Prisma.sql`(${DATA_JOBS} OR ${PAGES_JOBS} OR ${DIGEST_JOBS})`;
+
 export async function claimNextJob(workerId: string): Promise<Job | null> {
   const rows = await prisma.$queryRaw<Job[]>`
     UPDATE "Job" SET
@@ -69,19 +78,18 @@ export async function claimNextJob(workerId: string): Promise<Job | null> {
       WHERE ((status = 'PENDING' AND "runAt" <= now())
          OR (status = 'RUNNING' AND "leasedUntil" < now()))
         -- Data syncs take at most DATA_RUNNING_MAX runners, so publishing and the rest are never starved by them.
-        AND (type NOT LIKE 'data.%' OR (
+        AND (NOT ${DATA_JOBS} OR (
           SELECT count(*) FROM "Job" r
-          WHERE r.type LIKE 'data.%' AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
+          WHERE ${DATA_JOBS} AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
         ) < ${DATA_RUNNING_MAX})
-        -- 'catalog.pages' is CATALOG_PAGES_JOB (server/catalog/sync.ts) and 'seo.links' SEO_LINKS_JOB
-        -- (server/seo/site-crawl.ts), written out: queue.ts imports no job module. They share one cap.
-        AND (type NOT IN ('catalog.pages', 'seo.links') OR (
+        -- The site reader and the weekly link check share one cap.
+        AND (NOT ${PAGES_JOBS} OR (
           SELECT count(*) FROM "Job" r
-          WHERE r.type IN ('catalog.pages', 'seo.links') AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
+          WHERE ${PAGES_JOBS} AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
         ) < ${PAGES_RUNNING_MAX})
-        AND (type NOT LIKE 'digest.%' OR (
+        AND (NOT ${DIGEST_JOBS} OR (
           SELECT count(*) FROM "Job" r
-          WHERE r.type LIKE 'digest.%' AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
+          WHERE ${DIGEST_JOBS} AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
         ) < ${DIGEST_RUNNING_MAX})
       ORDER BY "runAt"
       FOR UPDATE SKIP LOCKED

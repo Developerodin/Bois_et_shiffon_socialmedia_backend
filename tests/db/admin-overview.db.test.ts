@@ -80,9 +80,13 @@ describe("GET /admin/overview", () => {
   });
 
   it("counts as of a range's end when it is in the past", async () => {
-    const { figures } = await overview(`from=${addDays(today, -20)}&to=${addDays(today, -4)}`);
+    const { figures, topWorkspaces } = await overview(`from=${addDays(today, -20)}&to=${addDays(today, -4)}`);
     expect(figures.workspaces).toEqual({ value: 1, previous: 1, changePct: 0 });
     expect(figures.users.value).toBe(3); // olive, edge and the account deleted a day later
+    // Nothing from the days after the range.
+    expect(figures.aiCalls).toEqual({ value: 2, previous: 1, changePct: 100 });
+    expect(figures.aiUsd).toEqual({ value: 6, previous: 8, changePct: -25 });
+    expect(topWorkspaces).toMatchObject([{ id: "old", aiCalls: 2, usd: 6 }]);
   });
 
   it("lists the costliest workspaces with their active plan, without the test set or a deleted one", async () => {
@@ -234,9 +238,42 @@ describe("GET /admin/health", () => {
         job({ status: "DEAD_LETTER" }), job({ status: "DEAD_LETTER", updatedAt: at(-25 * 60) }),
       ],
     });
-    expect(await readJobs(now)).toMatchObject({ due: 2, oldestDue: at(-20), stuck: 1, dead: 1, sweep: null });
+    expect(await readJobs(now)).toMatchObject({ due: 2, limited: 0, oldestDue: at(-20), stuck: 1, dead: 1, sweep: null });
     await prisma.job.create({ data: { type: "x", payload: {}, status: "RUNNING", leasedUntil: at(4), idempotencyKey: `daily-sweep:${now.toISOString().slice(0, 10)}` } });
     expect((await readJobs(now)).sweep).toBe("RUNNING");
+  });
+
+  it("jobs held back by the queue's own limits don't make a working worker look down", async () => {
+    const at = (min: number) => new Date(Date.now() + min * 60_000);
+    await prisma.workerBeat.create({ data: { instance: "w", lastBeatAt: new Date(), loops: 4 } });
+    const job = (type: string, data: object = {}) => ({ type, payload: {}, runAt: at(-16), ...data });
+    await prisma.job.createMany({ data: [job("x", { status: "COMPLETED", idempotencyKey: `daily-sweep:${utcToday()}` }), job("catalog.pages", { status: "RUNNING", leasedUntil: at(4) }), ...["catalog.pages", "seo.links", "digest.build", "data.sync"].map((t) => job(t))] });
+    expect(await readJobs()).toMatchObject({ due: 0, limited: 4, oldestDue: null });
+    expect(await row("jobs")).toMatchObject({ status: "ok", detail: expect.stringContaining("4 more waiting their turn") });
+    await prisma.job.create({ data: job("email.send") });
+    expect((await row("jobs")).status).toBe("down");
+  });
+
+  it("a check that runs out of time leaves no query behind in the database", async () => {
+    let unlock!: () => void;
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => { locked = r; });
+    const held = prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`LOCK TABLE "Job" IN ACCESS EXCLUSIVE MODE`;
+      locked();
+      await new Promise<void>((r) => { unlock = r; });
+    }, { timeout: 20_000 });
+    await isLocked;
+    try {
+      expect(await row("jobs")).toMatchObject({ status: "unknown", detail: "The check took too long" });
+      await new Promise((r) => setTimeout(r, 500));
+      const left = await prisma.$queryRaw<unknown[]>`SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      expect(left).toEqual([]);
+    } finally {
+      unlock();
+      await held;
+    }
+    expect(await prisma.$queryRaw`SHOW statement_timeout`).toEqual([{ statement_timeout: "0" }]);
   });
 
   it("AI leaves out the test set and the mock model", async () => {
@@ -244,7 +281,7 @@ describe("GET /admin/health", () => {
     const made = [await call("old", now, 1, { latencyMs: 1_500 }), await call("old", now, 1, { status: "FELL_BACK", latencyMs: 500 }), await call("eval", now, 1, { status: "FAILED" }), await call("old", now, 1, { status: "FAILED", model: "mock" })];
     const r = await row("ai");
     await prisma.aiWorkflowRun.deleteMany({ where: { id: { in: made.map((c) => c.id) } } });
-    expect(r).toMatchObject({ status: "ok", detail: expect.stringMatching(/in the last hour\. 0 failed\. 1 answered by a backup model/) });
+    expect(r).toMatchObject({ status: "ok", detail: expect.stringMatching(/in the last hour\. 0 failed\. 1 moved on to a backup model/) });
   });
 
   it("reads the outbox", async () => {
