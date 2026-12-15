@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import { Prisma, type AuditEvent } from "@prisma/client";
 import { ADMIN_PAGE_SIZE, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
@@ -10,7 +10,7 @@ import { prisma } from "@/server/db/prisma";
  * cost aren't counted here (npm run usage prices them from tokens).
  * Test-set calls are logged under workspace "eval"; they're left out of customer figures unless asked for.
  * Lists filter, sort and page in SQL (People, Workspaces); logs page by keyset (`?before=`), so a deep page costs
- * what the first does. ponytail: the Overview still loads every workspace's totals; fine into the thousands.
+ * what the first does. The Overview's figures are in platform-overview.ts.
  */
 const DAY = 86_400_000;
 export const PAGE = ADMIN_PAGE_SIZE;
@@ -40,13 +40,11 @@ const since = (days: number | null) => (days ? new Date(Date.now() - days * DAY)
 
 type Spend = { aiUsd: number; aiUsd30: number; apiUsd: number; apiUsd30: number; calls: number; calls30: number; apiCalls: number; apiCalls30: number; tokens: number; lastCall: Date | null };
 const blankSpend = (): Spend => ({ aiUsd: 0, aiUsd30: 0, apiUsd: 0, apiUsd30: 0, calls: 0, calls30: 0, apiCalls: 0, apiCalls30: 0, tokens: 0, lastCall: null });
-const addSpend = (rows: Spend[]) =>
-  rows.reduce<Spend>((a, r) => ({ aiUsd: a.aiUsd + r.aiUsd, aiUsd30: a.aiUsd30 + r.aiUsd30, apiUsd: a.apiUsd + r.apiUsd, apiUsd30: a.apiUsd30 + r.apiUsd30, calls: a.calls + r.calls, calls30: a.calls30 + r.calls30, apiCalls: a.apiCalls + r.apiCalls, apiCalls30: a.apiCalls30 + r.apiCalls30, tokens: a.tokens + r.tokens, lastCall: null }), blankSpend());
 
-/** Spend and usage keyed by workspace id ("" = no workspace), all time and the last 30 days; every workspace, or these. */
-async function spendByWorkspace(ids?: string[]) {
+/** Spend and usage of these workspaces, keyed by id, all time and the last 30 days. */
+async function spendByWorkspace(ids: string[]) {
   const d30 = since(30);
-  const only = ids ? { workspaceId: { in: ids } } : {};
+  const only = { workspaceId: { in: ids } };
   const ai = (where: Prisma.AiWorkflowRunWhereInput) =>
     prisma.aiWorkflowRun.groupBy({ by: ["workspaceId"], where: { ...only, ...where }, _sum: { costUsd: true, inputTokens: true, outputTokens: true }, _count: { _all: true }, _max: { createdAt: true } });
   const api = (where: Prisma.ApiCallWhereInput) => prisma.apiCall.groupBy({ by: ["workspaceId"], where: { ...only, ...where }, _sum: { costUsd: true }, _count: { _all: true } });
@@ -58,40 +56,6 @@ async function spendByWorkspace(ids?: string[]) {
   for (const r of apiAll) Object.assign(get(r.workspaceId), { apiUsd: num(r._sum.costUsd), apiCalls: r._count._all });
   for (const r of api30) Object.assign(get(r.workspaceId), { apiUsd30: num(r._sum.costUsd), apiCalls30: r._count._all });
   return out;
-}
-
-/** Every workspace with its size, credits, spend and last activity, plus the platform totals. */
-export async function platformOverview() {
-  const [workspaces, spend, credits, users, audited, unpriced] = await Promise.all([
-    prisma.workspace.findMany({
-      orderBy: { createdAt: "desc" },
-      select: { id: true, name: true, slug: true, createdAt: true, owner: { select: { email: true, name: true } }, _count: { select: { members: true, brands: true } } },
-    }),
-    spendByWorkspace(),
-    prisma.creditEntry.groupBy({ by: ["workspaceId"], _sum: { delta: true } }),
-    prisma.user.count({ where: { deletedAt: null } }),
-    // Last activity: the newest AI call or audit entry (sign-ins, approvals, role changes), whichever is later.
-    prisma.auditEvent.groupBy({ by: ["workspaceId"], where: { workspaceId: { not: null } }, _max: { createdAt: true } }),
-    // Calls logged before costs were stored (2026-10-29) aren't in the sums; say how many.
-    prisma.aiWorkflowRun.count({ where: { costUsd: null, model: { not: "mock" }, status: { not: "FAILED" } } }),
-  ]);
-  const known = new Set(workspaces.map((w) => w.id));
-  const rows = workspaces.map((w) => {
-    const s = spend.get(w.id) ?? blankSpend();
-    const seen = audited.find((a) => a.workspaceId === w.id)?._max.createdAt ?? null;
-    const lastActive = [s.lastCall, seen].filter((d): d is Date => !!d).sort((a, b) => +b - +a)[0] ?? null;
-    return { ...w, spend: s, lastActive, credits: credits.find((c) => c.workspaceId === w.id)?._sum.delta ?? 0 };
-  });
-  return {
-    users,
-    unpriced,
-    workspaces: rows,
-    // What customers cost, kept apart from the test set (which can dwarf it).
-    customers: addSpend(rows.map((r) => r.spend)),
-    tests: spend.get(TEST_WORKSPACE) ?? blankSpend(),
-    // Spend no workspace owns: sign-in codes before an account has a workspace, and workspaces since deleted.
-    unowned: addSpend([...spend].filter(([id]) => !known.has(id) && id !== TEST_WORKSPACE).map(([, s]) => s)),
-  };
 }
 
 /**
@@ -360,7 +324,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
     const actionPrefix: Record<string, string[]> = { auth: ["auth."], platform: ["platform.", "ai_model.", "ai_tier.", "plan.set"], content: ["content.", "approval.", "publish"], member: ["member", "role", "invitation"] };
     const where: Prisma.AuditEventWhereInput = { ...wsFilter, ...period, ...(who ? { actorUserId: who } : {}), ...(s ? { OR: actionPrefix[s].map((p) => ({ action: { startsWith: p } })) } : {}) };
     const [r, n] = await Promise.all([prisma.auditEvent.findMany({ where: { AND: [where, olderThan(before)] }, orderBy, take }), prisma.auditEvent.count({ where })]);
-    rows = r.map((a) => ({ id: a.id, at: a.createdAt, workspaceId: a.workspaceId, brandId: a.brandId, userId: a.actorUserId, action: a.action, entityType: a.entityType, entityId: a.entityId }));
+    rows = r.map(auditRow);
     total = n;
   } else if (kind === "runs") {
     const where: Prisma.AgentRunWhereInput = { ...wsFilter, ...period, ...(who ? { triggeredByUserId: who } : {}), ...(s ? { status: s as "FAILED" } : {}) };
@@ -400,6 +364,15 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
   rows = rows.slice(0, PAGE);
   const names = await nameLookup(rows);
   return { total, hasMore, next: hasMore ? cursorOf(rows[rows.length - 1]) : undefined, rows: rows.map((r) => ({ ...r, ...names(r) })) };
+}
+
+const auditRow = (a: AuditEvent) => ({ id: a.id, at: a.createdAt, workspaceId: a.workspaceId, brandId: a.brandId, userId: a.actorUserId, action: a.action, entityType: a.entityType, entityId: a.entityId });
+
+/** The newest audit entries across the platform (the Overview), as the audit log shows them: no count, no pickers. */
+export async function recentAudit(take: number) {
+  const rows = (await prisma.auditEvent.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], take })).map(auditRow);
+  const names = await nameLookup(rows);
+  return rows.map((r) => ({ ...r, ...names(r) }));
 }
 
 type Named = { userId?: string | null; workspaceId?: string | null; brandId?: string | null };
