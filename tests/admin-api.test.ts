@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
   spendBreakdown: vi.fn(),
   recordWorkspaceView: vi.fn(),
   recordPersonView: vi.fn(),
+  pickerOptions: vi.fn(),
 }));
 vi.mock("@/server/auth/platform-admin", () => ({ platformAdmin: m.admin }));
 vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
@@ -24,6 +25,7 @@ vi.mock("@/server/services/platform-admin", async () => ({
   spendBreakdown: m.spendBreakdown,
   recordWorkspaceView: m.recordWorkspaceView,
   recordPersonView: m.recordPersonView,
+  pickerOptions: m.pickerOptions,
 }));
 
 import { GET as getLogs } from "@/app/api/v1/admin/logs/route";
@@ -42,6 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.recordWorkspaceView.mockResolvedValue(undefined);
   m.admin.mockResolvedValue("admin1");
+  m.pickerOptions.mockResolvedValue({ workspaces: [{ id: "w1", name: "One" }] });
   m.listPeople.mockResolvedValue({ total: 120, hasMore: true, rows: [] });
   m.listWorkspaces.mockResolvedValue({ total: 3, customers30: 1.5, hasMore: false, rows: [] });
   m.spendBreakdown.mockResolvedValue({ aiUsd: 1, apiUsd: 0, calls: 2, apiCalls: 0, input: 0, cached: 0, output: 0, days: [], byWorkspace: [], byBrand: [], byModel: [], byTier: [], byTask: [], byApi: [] });
@@ -72,7 +75,7 @@ describe("platform admin API", () => {
     const res = await getPeople(req("people?q=ann&page=2"));
     expect(res.status).toBe(200);
     expect(m.listPeople).toHaveBeenCalledWith({ q: "ann", page: 2 });
-    expect(await res.json()).toMatchObject({ page: 2, pages: 3, next: "3", total: 120, rows: [] });
+    expect(await res.json()).toMatchObject({ page: 2, pages: 3, next: "3", total: 120, rows: [], workspaces: [{ id: "w1", name: "One" }] });
   });
 
   it("reports no next page on the last one", async () => {

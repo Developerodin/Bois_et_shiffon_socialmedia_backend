@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { ACTIVE_USERS_DAYS, OVERVIEW_DEFAULT_DAYS, OVERVIEW_MAX_DAYS, type AdminFigure, type DateRange, type TrendMetric } from "@/shared";
 import { addDays, dayDate, dayOf, parseDayRange, previousRange, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { TEST_WORKSPACE } from "@/server/services/platform-admin";
+import { lastSeen, TEST_WORKSPACE } from "@/server/services/platform-admin";
 import { ttlCached } from "@/server/usage/ttl-cache";
 
 /**
@@ -106,20 +106,6 @@ async function readOverview(range: DateRange) {
     tests: totals(old.get(TEST_WORKSPACE), { calls: ai!.testCalls, aiUsd: ai!.testUsd, tokens: ai!.testTokens, apiCalls: api!.testCalls, apiUsd: api!.testUsd }),
     top: top.map((w) => ({ id: w.id, name: w.name, spend: totals(old.get(w.id), w, seen.get(w.id)?.call ?? null), lastActive: seen.get(w.id)?.active ?? null })),
   };
-}
-
-/**
- * The newest AI call and the newest customer action of each workspace. What admins did to it (opening it, setting its
- * plan) isn't the customer being active. One index row per workspace for the call; for the action, the rows from the
- * newest back to the first that isn't an admin's.
- */
-async function lastSeen(ids: string[]) {
-  const rows = await prisma.$queryRaw<{ id: string; call: Date | null; active: Date | null }[]>`
-    SELECT id, call, GREATEST(call, action) AS active FROM (
-      SELECT w.id, (SELECT MAX(a."createdAt") FROM "AiWorkflowRun" a WHERE a."workspaceId" = w.id) AS call,
-        (SELECT MAX(e."createdAt") FROM "AuditEvent" e WHERE e."workspaceId" = w.id AND e.action NOT LIKE 'platform.%' AND e.action <> 'plan.set') AS action
-      FROM unnest(${ids}::text[]) AS w(id)) x`;
-  return new Map(rows.map((r) => [r.id, r]));
 }
 
 // ── For the page before the date range (AdminOverviewOld): remove with it ───────────────────────────────────────────

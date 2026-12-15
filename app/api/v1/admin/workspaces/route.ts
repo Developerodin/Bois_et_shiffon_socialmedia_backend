@@ -2,7 +2,7 @@ import { WORKSPACE_SORTS, type AdminWorkspaces, type WorkspaceSort } from "@/sha
 import { adminOnly, nextPage, queryOf, usdInr, wire } from "@/server/api/admin-route";
 import { listWorkspaces, pageCount, pageNumber } from "@/server/services/platform-admin";
 
-/** Platform admin → workspaces with their size, credits and 30-day spend. Takes the Workspaces page's query (q, sort, page). */
+/** Platform admin → workspaces with their size, plan, credits and 30-day spend. Takes the Workspaces page's query (q, sort, page). */
 export async function GET(request: Request) {
   const admin = await adminOnly(request);
   if (admin instanceof Response) return admin;
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     pages: pageCount(w.total),
     next: nextPage(w.hasMore, page),
     customers30: w.customers30,
-    rows: w.rows.map(({ id, name, slug, createdAt, owner, _count, spend, lastActive, credits }) => ({ id, name, slug, createdAt, owner, _count: { members: _count.members, brands: _count.brands }, spend, lastActive, credits })),
+    rows: w.rows.map(({ id, name, slug, createdAt, owner, _count, spend, lastActive, credits, plan }) => ({ id, name, slug, createdAt, owner, _count: { members: _count.members, brands: _count.brands }, spend, lastActive, credits, plan })),
     usdInr: rate,
   }) satisfies AdminWorkspaces;
   return Response.json(body);

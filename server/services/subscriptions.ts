@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { hasUnlimitedCredits } from "@/server/services/credits";
 
@@ -12,7 +13,9 @@ export const PLANS = {
   professional: { credits: 200 },
 } as const;
 export type PlanId = keyof typeof PLANS;
-export const isPlanId = (v: string): v is PlanId => v in PLANS;
+export const isPlanId = (v: string): v is PlanId => Object.hasOwn(PLANS, v);
+/** The plans as the console offers them. */
+export const planOptions = () => Object.entries(PLANS).map(([id, p]) => ({ id, credits: p.credits }));
 
 const PERIOD_DAYS = 30;
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
@@ -35,13 +38,16 @@ export async function requirePlan(workspaceId: string) {
   if (!(await activePlan(workspaceId))) throw new PlanRequiredError();
 }
 
+/** The ledger key of a period's credits (UTC day). */
+const grantRef = (subscriptionId: string, planId: string, periodStart: Date) => `${subscriptionId}:${planId}:${periodStart.toISOString().slice(0, 10)}`;
+
 /**
  * A period's credits, once: keyed by subscription, plan and period start, so a retry can't add them twice while an
  * upgrade on the same day still gets its own grant. ponytail: an upgrade grants the new plan's full credits.
  */
 async function grantPeriod(workspaceId: string, subscriptionId: string, planId: PlanId, periodStart: Date) {
   await prisma.creditEntry
-    .create({ data: { workspaceId, delta: PLANS[planId].credits, reason: "plan-credits", refId: `${subscriptionId}:${planId}:${periodStart.toISOString().slice(0, 10)}` } })
+    .create({ data: { workspaceId, delta: PLANS[planId].credits, reason: "plan-credits", refId: grantRef(subscriptionId, planId, periodStart) } })
     .catch((e: { code?: string }) => {
       if (e.code !== "P2002") throw e; // already granted
     });
@@ -90,4 +96,36 @@ export async function renewDuePlans(now = new Date()) {
       console.error(`Plan renewal failed for ${sub.workspaceId}`, e);
     }
   }
+}
+
+/**
+ * For the console: these workspaces' plans (canceled ones too), the credits each added for its current period and the
+ * credits used since it began. A charge that was refunded doesn't count, whenever the refund came.
+ */
+export async function planUse(workspaceIds: string[]) {
+  const subs = await prisma.subscription.findMany({ where: { workspaceId: { in: workspaceIds } } });
+  if (!subs.length) return new Map<string, never>();
+  const ids = subs.map((s) => s.workspaceId);
+  const [grants, spends] = await Promise.all([
+    prisma.creditEntry.findMany({ where: { workspaceId: { in: ids }, reason: "plan-credits", refId: { in: subs.map((s) => grantRef(s.id, s.planId, s.periodStart)) } }, select: { workspaceId: true, delta: true } }),
+    prisma.$queryRaw<{ workspaceId: string; spent: number }[]>`
+      SELECT s."workspaceId", -SUM(e.delta)::int AS spent FROM "Subscription" s
+      JOIN "CreditEntry" e ON e."workspaceId" = s."workspaceId" AND e.delta < 0 AND e."createdAt" >= s."periodStart" AND e."createdAt" < s."periodEnd"
+      WHERE s."workspaceId" IN (${Prisma.join(ids)})
+        AND NOT EXISTS (SELECT 1 FROM "CreditEntry" r WHERE r."workspaceId" = e."workspaceId" AND r.reason = 'refund' AND r."refId" = e."refId")
+      GROUP BY 1`,
+  ]);
+  return new Map(
+    subs.map((s) => [
+      s.workspaceId,
+      {
+        plan: s.planId,
+        status: s.status,
+        periodStart: s.periodStart,
+        periodEnd: s.periodEnd,
+        granted: grants.find((g) => g.workspaceId === s.workspaceId)?.delta ?? 0,
+        spent: spends.find((x) => x.workspaceId === s.workspaceId)?.spent ?? 0,
+      },
+    ]),
+  );
 }

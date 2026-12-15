@@ -2,6 +2,7 @@ import { Prisma, type AuditEvent } from "@prisma/client";
 import { ADMIN_PAGE_SIZE, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
+import { planOptions, planUse } from "@/server/services/subscriptions";
 
 /**
  * The platform admin console (/admin): every workspace and person, their roles and permissions, spend, usage and
@@ -58,10 +59,25 @@ async function spendByWorkspace(ids: string[]) {
   return out;
 }
 
+/** What admins did to a workspace (opening it, setting its plan) isn't the customer being active. For AuditEvent `e`. */
+const CUSTOMER_ACTION = Prisma.sql`e.action NOT LIKE 'platform.%' AND e.action <> 'plan.set'`;
+
+/**
+ * The newest AI call and the newest customer action of each workspace. One index row per workspace for the call; for
+ * the action, the rows from the newest back to the first that isn't an admin's.
+ */
+export async function lastSeen(ids: string[]) {
+  const rows = await prisma.$queryRaw<{ id: string; call: Date | null; active: Date | null }[]>`
+    SELECT id, call, GREATEST(call, action) AS active FROM (
+      SELECT w.id, (SELECT MAX(a."createdAt") FROM "AiWorkflowRun" a WHERE a."workspaceId" = w.id) AS call,
+        (SELECT MAX(e."createdAt") FROM "AuditEvent" e WHERE e."workspaceId" = w.id AND ${CUSTOMER_ACTION}) AS action
+      FROM unnest(${ids}::text[]) AS w(id)) x`;
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
 /**
  * One page of workspaces, searched (name or owner email), sorted and paged in SQL; spend and last activity are
- * worked out for that page only. Spend is the last 30 days, AI calls plus other paid APIs; last activity is the
- * newer of the last AI call and the last audit entry.
+ * worked out for that page only. Spend is the last 30 days, AI calls plus other paid APIs; last activity is lastSeen's.
  */
 export async function listWorkspaces({ q = "", sort = "newest", page = 1 }: { q?: string; sort?: WorkspaceSort; page?: number }) {
   const d30 = since(30)!;
@@ -73,7 +89,9 @@ export async function listWorkspaces({ q = "", sort = "newest", page = 1 }: { q?
     spend: Prisma.sql`COALESCE((SELECT SUM(a."costUsd") FROM "AiWorkflowRun" a WHERE a."workspaceId" = w.id AND a."createdAt" >= ${d30}), 0)
       + COALESCE((SELECT SUM(c."costUsd") FROM "ApiCall" c WHERE c."workspaceId" = w.id AND c."createdAt" >= ${d30}), 0) DESC`,
     active: Prisma.sql`GREATEST((SELECT MAX(a."createdAt") FROM "AiWorkflowRun" a WHERE a."workspaceId" = w.id),
-      (SELECT MAX(e."createdAt") FROM "AuditEvent" e WHERE e."workspaceId" = w.id)) DESC NULLS LAST`,
+      (SELECT MAX(e."createdAt") FROM "AuditEvent" e WHERE e."workspaceId" = w.id AND ${CUSTOMER_ACTION})) DESC NULLS LAST`,
+    plan: Prisma.sql`array_position(${planOptions().sort((a, b) => b.credits - a.credits).map((p) => p.id)}::text[],
+      (SELECT s."planId" FROM "Subscription" s WHERE s."workspaceId" = w.id AND s.status = 'ACTIVE')) NULLS LAST, w."createdAt" DESC`,
   }[sort];
   const [found, [{ total }], [{ usd }]] = await Promise.all([
     prisma.$queryRaw<{ id: string }[]>`SELECT w.id FROM "Workspace" w LEFT JOIN "User" o ON o.id = w."ownerUserId" ${match}
@@ -85,23 +103,20 @@ export async function listWorkspaces({ q = "", sort = "newest", page = 1 }: { q?
       + COALESCE((SELECT SUM("costUsd") FROM "ApiCall" WHERE "createdAt" >= ${d30} AND "workspaceId" IN (SELECT id FROM "Workspace")), 0) AS usd`,
   ]);
   const ids = found.map((r) => r.id);
-  const [workspaces, spend, credits, audited] = await Promise.all([
+  const [workspaces, spend, credits, seen] = await Promise.all([
     prisma.workspace.findMany({
       where: { id: { in: ids } },
-      select: { id: true, name: true, slug: true, createdAt: true, owner: { select: { email: true, name: true } }, _count: { select: { members: true, brands: true } } },
+      select: { id: true, name: true, slug: true, createdAt: true, owner: { select: { email: true, name: true } }, subscription: { select: { planId: true, status: true } }, _count: { select: { members: true, brands: true } } },
     }),
     spendByWorkspace(ids),
     prisma.creditEntry.groupBy({ by: ["workspaceId"], where: { workspaceId: { in: ids } }, _sum: { delta: true } }),
-    prisma.auditEvent.groupBy({ by: ["workspaceId"], where: { workspaceId: { in: ids } }, _max: { createdAt: true } }),
+    lastSeen(ids),
   ]);
   const byId = new Map(workspaces.map((w) => [w.id, w]));
   const rows = ids.flatMap((id) => {
     const w = byId.get(id);
     if (!w) return []; // deleted between the two reads
-    const s = spend.get(id) ?? blankSpend();
-    const seen = audited.find((a) => a.workspaceId === id)?._max.createdAt ?? null;
-    const lastActive = [s.lastCall, seen].filter((d): d is Date => !!d).sort((a, b) => +b - +a)[0] ?? null;
-    return [{ ...w, spend: s, lastActive, credits: credits.find((c) => c.workspaceId === id)?._sum.delta ?? 0 }];
+    return [{ ...w, plan: w.subscription?.status === "ACTIVE" ? w.subscription.planId : null, spend: spend.get(id) ?? blankSpend(), lastActive: seen.get(id)?.active ?? null, credits: credits.find((c) => c.workspaceId === id)?._sum.delta ?? 0 }];
   });
   return { total: Number(total), customers30: num(usd), rows, hasMore: Number(total) > page * PAGE };
 }
@@ -116,7 +131,7 @@ const perms = (keys: string[], via: string): MemberPermissions => keys.map((key)
  * project.
  */
 export async function workspaceDetail(workspaceId: string) {
-  const [ws, credits, spend30, calls30] = await Promise.all([
+  const [ws, credits, plans, spend30, calls30] = await Promise.all([
     prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: {
@@ -132,6 +147,7 @@ export async function workspaceDetail(workspaceId: string) {
       },
     }),
     prisma.creditEntry.aggregate({ where: { workspaceId }, _sum: { delta: true } }),
+    planUse([workspaceId]),
     Promise.all([
       prisma.aiWorkflowRun.aggregate({ where: { workspaceId, createdAt: { gte: since(30) } }, _sum: { costUsd: true } }),
       prisma.apiCall.aggregate({ where: { workspaceId, createdAt: { gte: since(30) } }, _sum: { costUsd: true } }),
@@ -161,6 +177,8 @@ export async function workspaceDetail(workspaceId: string) {
   return {
     workspace: { id: ws.id, name: ws.name, slug: ws.slug, createdAt: ws.createdAt, owner: ws.owner },
     credits: credits._sum.delta ?? 0,
+    subscription: plans.get(workspaceId) ?? null,
+    plans: planOptions(),
     spend30: num(spend30[0]._sum.costUsd) + num(spend30[1]._sum.costUsd),
     calls30,
     members,
@@ -173,9 +191,9 @@ export type WorkspaceDetail = NonNullable<Awaited<ReturnType<typeof workspaceDet
 
 // ── People ──────────────────────────────────────────────────────────────────
 
-export async function listPeople({ q = "", page = 1 }: { q?: string; page?: number }) {
+export async function listPeople({ q = "", workspaceId, page = 1 }: { q?: string; workspaceId?: string; page?: number }) {
   const needle = q.trim();
-  const where: Prisma.UserWhereInput = { deletedAt: null, ...(needle ? { OR: [{ email: { contains: needle, mode: "insensitive" } }, { name: { contains: needle, mode: "insensitive" } }] } : {}) };
+  const where: Prisma.UserWhereInput = { deletedAt: null, ...(workspaceId ? { memberships: { some: { workspaceId } } } : {}), ...(needle ? { OR: [{ email: { contains: needle, mode: "insensitive" } }, { name: { contains: needle, mode: "insensitive" } }] } : {}) };
   const [total, users] = await Promise.all([
     prisma.user.count({ where }),
     prisma.user.findMany({
