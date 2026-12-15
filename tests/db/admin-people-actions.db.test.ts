@@ -16,6 +16,7 @@ import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { acceptInvitation, previewInvitation, requestPasswordReset, sendInvitationCode } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
+import { sendEmailCode, verifyEmailCode } from "@/server/services/mobile-auth";
 import { addMember, invitationRow, settingsWorkspace } from "./settings-helpers";
 
 /** Suspend, reactivate and the reset link: who they refuse, what they void, and where they are logged. */
@@ -99,6 +100,14 @@ describe("suspend", () => {
     expect((await user(ids.member!)).status).toBe("ACTIVE");
     expect(await asPhone()).toBeNull();
     expect(await prisma.emailOutbox.count()).toBe(0); // neither sends mail
+  });
+
+  it("the phone's sign-in with a code sent before says who can help", async () => {
+    const request = new Request("http://x", { headers: { "x-forwarded-for": "10.0.0.3" } });
+    await sendEmailCode({ email: "member@x.test" }, request);
+    const code = (await prisma.emailOutbox.findFirstOrThrow({ where: { to: "member@x.test" } })).subject.split(" ")[0]!;
+    await act("suspend", ids.member!);
+    await expect(verifyEmailCode({ email: "member@x.test", code }, request)).rejects.toMatchObject({ status: 400, message: "This account is suspended. Contact support to restore it." });
   });
 
   it("by two admins at once happens once", async () => {

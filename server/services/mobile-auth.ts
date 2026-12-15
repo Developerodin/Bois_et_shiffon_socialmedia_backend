@@ -210,7 +210,7 @@ export async function verifyGoogleSignIn(input: z.infer<typeof GoogleInput>, req
 /** Finds or creates the account for an email the caller has proven, and issues the mobile token. */
 async function signInVerifiedEmail({ email, name }: { email: string; name: string | null }, provider: string, request: Request) {
   let user = await findUserByEmail(email);
-  if (user && (user.status !== "ACTIVE" || user.deletedAt)) throw new AccountFlowError("This account is disabled. Ask a workspace owner to restore it.", 400);
+  if (user && (user.status !== "ACTIVE" || user.deletedAt)) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
   if (!user) {
     user = await prisma.user.create({ data: { email, name, emailVerified: new Date() } });
     await provisionGoogleUser({ id: user.id, email, name });
@@ -265,7 +265,7 @@ export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeI
     return { needsEmail: true as const, phoneTicket };
   }
   const user = linked.user;
-  if (user.status !== "ACTIVE" || user.deletedAt) throw new AccountFlowError("This account is disabled. Ask a workspace owner to restore it.", 400);
+  if (user.status !== "ACTIVE" || user.deletedAt) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
   await prisma.auditEvent.create({
     data: { actorUserId: user.id, action: "auth.login", entityType: "User", entityId: user.id, metadata: { provider: "mobile-phone-code", ip: clientIp(request) } },
   });
