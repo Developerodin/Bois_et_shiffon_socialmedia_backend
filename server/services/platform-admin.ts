@@ -326,6 +326,9 @@ export const LOG_FILTERS: Record<LogKind, { value: string; label: string }[]> = 
  * One page of a log, newest first, for the platform or one workspace, narrowed to some people (`actorIds`, from a
  * search) and a period (`days`). Keyset paged: `before` is the last row of the page before. `total` counts every
  * matching row.
+ * The texts of runs, agent log lines and AI calls can quote a customer's content, so they are sent only for one workspace
+ * (whose opening the route records); platform-wide, a row says just that it has one (`textHidden`). Audit rows carry
+ * none: an action, and the kind and id of what it was done to.
  */
 export async function platformLogs({ kind, workspaceId, actorIds, status, includeTests = false, days = null, before }: { kind: LogKind; workspaceId?: string; actorIds?: string[]; status?: string; includeTests?: boolean; days?: number | null; before?: Cursor }) {
   const take = PAGE + 1; // one extra tells whether there's an older page
@@ -335,6 +338,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
   const who = actorIds ? { in: actorIds } : undefined;
   const ok = (v: string | undefined) => (v && LOG_FILTERS[kind].some((f) => f.value === v) ? v : undefined);
   const s = ok(status);
+  const text = (field: string, value: string | null) => ({ [field]: workspaceId ? value : null, textHidden: !workspaceId && !!value });
 
   let rows: { id: string | number; at: Date; workspaceId: string | null; brandId: string | null; userId: string | null; [k: string]: unknown }[];
   let total: number;
@@ -353,7 +357,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
       }),
       prisma.agentRun.count({ where }),
     ]);
-    rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: x.triggeredByUserId, agent: x.agentKey, trigger: x.trigger, status: x.status, error: x.error, seconds: x.startedAt && x.finishedAt ? Math.round((+x.finishedAt - +x.startedAt) / 1000) : null }));
+    rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: x.triggeredByUserId, agent: x.agentKey, trigger: x.trigger, status: x.status, ...text("error", x.error), seconds: x.startedAt && x.finishedAt ? Math.round((+x.finishedAt - +x.startedAt) / 1000) : null }));
     total = n;
   } else if (kind === "events") {
     // The Agent Log's id rises with time, so it is the cursor on its own.
@@ -363,7 +367,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
       prisma.agentEvent.findMany({ where: { ...where, ...after }, orderBy: { id: "desc" }, take, select: { id: true, workspaceId: true, brandId: true, agentKey: true, level: true, message: true, createdAt: true } }),
       prisma.agentEvent.count({ where }),
     ]);
-    rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: null, agent: x.agentKey, level: x.level, message: x.message }));
+    rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: null, agent: x.agentKey, level: x.level, ...text("message", x.message) }));
     total = n;
   } else {
     const where: Prisma.AiWorkflowRunWhereInput = { ...(workspaceId ? { workspaceId } : includeTests ? {} : { NOT: { workspaceId: TEST_WORKSPACE } }), ...period, ...(who ? { userId: who } : {}), ...(s === "flagged" ? { evalPassed: false } : s ? { status: s } : {}) };
@@ -374,7 +378,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
       }),
       prisma.aiWorkflowRun.count({ where }),
     ]);
-    rows = r.map((c) => ({ id: c.id, at: c.createdAt, workspaceId: c.workspaceId, brandId: c.brandId, userId: c.userId, task: c.workflowId, tier: c.tier, model: c.model, status: c.status, usd: c.costUsd === null ? null : num(c.costUsd), ms: c.latencyMs, tokens: (c.inputTokens ?? 0) + (c.outputTokens ?? 0), checks: c.evalPassed, error: c.error }));
+    rows = r.map((c) => ({ id: c.id, at: c.createdAt, workspaceId: c.workspaceId, brandId: c.brandId, userId: c.userId, task: c.workflowId, tier: c.tier, model: c.model, status: c.status, usd: c.costUsd === null ? null : num(c.costUsd), ms: c.latencyMs, tokens: (c.inputTokens ?? 0) + (c.outputTokens ?? 0), checks: c.evalPassed, ...text("error", c.error) }));
     total = n;
   }
 

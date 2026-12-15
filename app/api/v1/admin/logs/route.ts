@@ -4,7 +4,7 @@ import { LOG_FILTERS, pageCount, parseCursor, peopleMatching, pickerOptions, pla
 
 /**
  * Platform admin → one log, newest first. Takes the Logs page's query (log, status, days, before, ws, who, tests);
- * `workspaceId` scopes it to one workspace (and then ws, who and tests don't apply). Narrowed to a workspace either way, it records that the admin opened it.
+ * `workspaceId` scopes it to one workspace (and then ws, who and tests don't apply). Narrowed to a workspace either way, it records that the admin opened it and sends the rows' texts, which platform-wide rows leave out (platformLogs).
  */
 export async function GET(request: Request) {
   const admin = await adminOnly(request);
