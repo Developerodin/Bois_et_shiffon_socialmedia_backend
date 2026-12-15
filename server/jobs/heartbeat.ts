@@ -5,16 +5,19 @@ import { prisma } from "@/server/db/prisma";
  * "The worker is alive": each worker process stamps its WorkerBeat row once a minute, on one timer outside the claim
  * loops, so a long job can't silence it. The console's Health reads the newest (server/services/platform-health.ts).
  * ponytail: a beat proves the process runs, not that every loop is unstuck; Health's oldest due job covers those.
+ * Every worker on this database counts, a developer's local one too: it does claim jobs.
+ * now() goes into a column without a zone, so this relies on the database running in UTC, as Neon does.
  * A beat that fails (the database is down, the migration hasn't run yet) is logged and tried again a minute later:
  * nothing here ever throws into the worker.
  */
 const BEAT_MS = 60_000;
 const KEEP_MS = 7 * 86_400_000;
 
-export async function beat(loops: number, instance = `${hostname()}-${process.pid}`) {
+export async function beat(loops: number, instance?: string) {
   try {
+    const id = instance ?? `${hostname()}-${process.pid}`;
     await prisma.$executeRaw`
-      INSERT INTO "WorkerBeat" (instance, "lastBeatAt", loops) VALUES (${instance}, now(), ${loops})
+      INSERT INTO "WorkerBeat" (instance, "lastBeatAt", loops) VALUES (${id}, now(), ${loops})
       ON CONFLICT (instance) DO UPDATE SET "lastBeatAt" = now(), loops = EXCLUDED.loops`;
   } catch (error) {
     console.error("[worker] heartbeat not written", error);

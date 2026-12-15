@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ run: vi.fn(), sweep: vi.fn(), write: vi.fn() }));
+const m = vi.hoisted(() => ({ run: vi.fn(), sweep: vi.fn(), write: vi.fn(), host: vi.fn(() => "host") }));
+vi.mock("node:os", async (orig) => ({ ...(await orig<object>()), hostname: m.host }));
 vi.mock("@/server/jobs/runner", () => ({ runDueJobs: m.run, enqueueDailySweep: m.sweep }));
 vi.mock("@/server/db/prisma", () => ({ prisma: { $executeRaw: m.write } }));
 
+import { beat } from "@/server/jobs/heartbeat";
 import { runWorker, workerSettings } from "@/worker/main";
 
 /** A clock the test moves by hand; each loop's sleep is the only thing that ticks it. */
@@ -205,6 +207,14 @@ describe("the worker's heartbeat", () => {
     expect(log).toHaveBeenCalledTimes(3);
     ac.abort();
     await p;
+    log.mockRestore();
+  });
+
+  it("a machine whose name can't be read doesn't stop the worker", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.host.mockImplementationOnce(() => { throw new Error("no name"); });
+    await expect(beat(4)).resolves.toBeUndefined();
+    expect(log).toHaveBeenCalledTimes(1);
     log.mockRestore();
   });
 
