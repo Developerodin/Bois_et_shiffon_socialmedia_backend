@@ -26,7 +26,7 @@ export const WORKSPACE_SORTS = ["newest", "spend", "active", "name", "plan"] as 
 export type WorkspaceSort = (typeof WORKSPACE_SORTS)[number];
 export const ACTIVITY_SORTS = ["active", "visits", "actions", "tasks", "spend"] as const;
 export type ActivitySort = (typeof ACTIVITY_SORTS)[number];
-export type LogKind = "audit" | "runs" | "events" | "calls";
+export type LogKind = "audit" | "runs" | "events" | "calls" | "jobs" | "email";
 
 /** What one role grants, and the role it comes from. */
 export type MemberPermissions = { key: PermissionKey; description: string; via: string }[];
@@ -140,6 +140,8 @@ export type AdminLogRow = Named & {
 };
 /** GET /admin/logs?log=&status=&days=&before=&ws=&who=&tests=&workspaceId= */
 export type AdminLogsResponse = Paged & Fx & {
+  /** `total` stopped at LOG_COUNT_MAX: there are more. */
+  capped: boolean;
   kind: LogKind;
   /** The status filter as understood: null when the one asked for isn't one of `filters`. */
   status: string | null;
@@ -376,3 +378,18 @@ export type AdminCredits = AdminPeriod<"added" | "used"> & {
   /** Where credits came from, most first ("plan-credits", "initial-grant"). */
   bySource: { reason: string; added: number }[];
 };
+
+// ── Logs ────────────────────────────────────────────────────────────────────
+
+/** The audit log's rows are counted up to here; past it, `capped` is true. */
+export const LOG_COUNT_MAX = 1000;
+/** Days the daily clean-up keeps these logs' rows; the others are kept for good, and so are jobs that gave up. */
+export const LOG_KEPT_DAYS = { events: 90, jobs: 30, email: 30 } as const;
+
+/**
+ * `log=jobs` rows add `job` (its type), `status` (PENDING, RUNNING, COMPLETED, DEAD_LETTER), `due`, `changed`, `tries`,
+ * `maxTries` and `error`, with `textHidden` as for agent runs. `log=email` rows add `to` (null once a digest is sent),
+ * `about` (EmailAbout), `status` (PENDING, SENT, FAILED, NOT_CONFIGURED), `tries`, `sentAt` and `error`; `who` matches
+ * the address. Errors are cut short, without keys or what follows a web address. Never a payload, subject or body.
+ */
+export type EmailAbout = "digest" | "code" | "invitation" | "password-reset" | "other";

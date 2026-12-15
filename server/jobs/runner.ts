@@ -45,6 +45,7 @@ import { runSeoDeclines, SEO_DECLINES_JOB } from "@/server/seo/declines";
 import { purgeStaleUploads } from "@/server/stories/uploads";
 import { onStoryRenderFailure, runStoryRender, STORY_RENDER_JOB } from "@/server/stories/service";
 import { onVoiceDeleteFailure, reclaimAbandonedClones, runVoiceDelete, VOICE_DELETE_JOB } from "@/server/reels/clones";
+import { LOG_KEPT_DAYS } from "@/shared";
 import { ReconnectNeeded, refreshExpiringTokens } from "@/server/services/connections";
 import { CLEAR_LOGIN_JOB, clearLogin } from "@/server/services/login-choice";
 import { executePublication, onPublishJobLost, PUBLISH_JOB, PublishingError } from "@/server/services/publishing";
@@ -275,11 +276,11 @@ export async function pruneOldRows() {
   await prisma.rateLimitBucket.deleteMany({ where: { windowStart: { lt: ago(2) } } });
   await prisma.transientEntry.deleteMany({ where: { expiresAt: { lt: new Date() } } });
   await prisma.oAuthStateTransaction.deleteMany({ where: { expiresAt: { lt: ago(2) } } });
-  await prisma.job.deleteMany({ where: { status: "COMPLETED", updatedAt: { lt: ago(30) } } });
+  await prisma.job.deleteMany({ where: { status: "COMPLETED", updatedAt: { lt: ago(LOG_KEPT_DAYS.jobs) } } });
   // FAILED too: a send that failed for 30 days won't go, and its text may still hold a link.
-  await prisma.emailOutbox.deleteMany({ where: { status: { in: ["SENT", "NOT_CONFIGURED", "FAILED"] }, createdAt: { lt: ago(30) } } });
+  await prisma.emailOutbox.deleteMany({ where: { status: { in: ["SENT", "NOT_CONFIGURED", "FAILED"] }, createdAt: { lt: ago(LOG_KEPT_DAYS.email) } } });
   await prisma.digest.deleteMany({ where: { createdAt: { lt: ago(12 * 7) } } });
-  await prisma.agentEvent.deleteMany({ where: { createdAt: { lt: ago(90) } } });
+  await prisma.agentEvent.deleteMany({ where: { createdAt: { lt: ago(LOG_KEPT_DAYS.events) } } });
   await prisma.pageView.deleteMany({ where: { createdAt: { lt: ago(180) } } });
   await prisma.searchQueryDay.deleteMany({ where: { day: { lt: ago(QUERY_RETENTION_DAYS) } } });
   await pruneBeats();

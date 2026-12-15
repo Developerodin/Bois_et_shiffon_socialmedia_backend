@@ -1,5 +1,5 @@
-import { Prisma, type AuditEvent } from "@prisma/client";
-import { ADMIN_PAGE_SIZE, type DateRange, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
+import { Prisma, type EmailStatus, type JobStatus } from "@prisma/client";
+import { ADMIN_PAGE_SIZE, LOG_COUNT_MAX, type DateRange, type EmailAbout, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { addDays, dayDate, dayOf, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
@@ -371,17 +371,47 @@ export const LOG_FILTERS: Record<LogKind, { value: string; label: string }[]> = 
   runs: [{ value: "FAILED", label: "Failed" }, { value: "SUCCEEDED", label: "Succeeded" }, { value: "RUNNING", label: "Running" }, { value: "QUEUED", label: "Queued" }],
   events: [{ value: "ERROR", label: "Errors" }, { value: "WARN", label: "Warnings" }, { value: "SUCCESS", label: "Successes" }, { value: "INFO", label: "Info" }],
   calls: [{ value: "FAILED", label: "Failed" }, { value: "ESCALATED", label: "Asked again" }, { value: "FELL_BACK", label: "Used a backup" }, { value: "flagged", label: "Checks flagged" }],
+  jobs: [{ value: "DEAD_LETTER", label: "Gave up" }, { value: "PENDING", label: "Waiting" }, { value: "RUNNING", label: "Running" }, { value: "COMPLETED", label: "Done" }],
+  email: [{ value: "FAILED", label: "Failed" }, { value: "PENDING", label: "Waiting" }, { value: "SENT", label: "Sent" }, { value: "NOT_CONFIGURED", label: "Mail not set up" }],
 };
+
+/**
+ * A stored error as the Jobs and E-mail logs show it, cut short. Provider and mail server texts aren't ours to trust:
+ * addresses lose everything after the host (tokens ride in paths and queries) and keys are masked. Of several lines,
+ * the first and the last: a database error prints the values it was given in between.
+ */
+export function safeError(error: string | null) {
+  if (!error) return null;
+  const lines = error.split("\n").map((l) => l.trim()).filter(Boolean);
+  const text = lines.length > 1 ? `${lines[0]} … ${lines.at(-1)}` : (lines[0] ?? "");
+  const safe = text
+    .replace(/\b(https?:\/\/)(?:[^\s/?#]*@)?([^\s/?#"'<>]+)[^\s"'<>]*/gi, "$1$2/…")
+    .replace(/\bsk-[\w-]+/g, "sk-…")
+    .replace(/\b(Bearer\s+|(?:access_token|token|key|secret|password)["']?\s*[=:]\s*["']?)[^\s"'&,;]+/gi, "$1…");
+  return safe.length > 200 ? `${safe.slice(0, 199)}…` : safe;
+}
+
+/** What an e-mail is, from its subject, which is never sent on: a sign-in mail's subject holds the code. */
+export function emailAbout({ subject, ref }: { subject: string; ref: string | null }): EmailAbout {
+  if (ref?.startsWith("digest:")) return "digest";
+  if (/^\d{6} /.test(subject)) return "code";
+  if (subject.startsWith("You're invited")) return "invitation";
+  return subject === "Reset your password" ? "password-reset" : "other";
+}
 
 /**
  * One page of a log, newest first, for the platform or one workspace, narrowed to some people (`actorIds`, from a
  * search) and a period (`days`). Keyset paged: `before` is the last row of the page before. `total` counts every
- * matching row.
+ * matching row, the audit log's up to LOG_COUNT_MAX (`capped`): it is never pruned.
  * The texts of runs, agent log lines and AI calls can quote a customer's content, so they are sent only for one workspace
  * (whose opening the route records); platform-wide, a row says just that it has one (`textHidden`). Audit rows carry
- * none: an action, and the kind and id of what it was done to.
+ * none: an action, and the kind and id of what it was done to. A job's error follows the same rule; one of a job that
+ * belongs to no workspace (mail, the daily run) is always sent, as there is nothing to pick. Never a job's payload, nor
+ * an e-mail's subject or body. E-mails belong to no workspace and carry no person, only an address, matched by `to`.
+ * ponytail: jobs and e-mails have no index on createdAt alone, so a page reads the whole table; finished ones go after
+ * 30 days, so that is fine to a few hundred thousand rows. Past that, add the index.
  */
-export async function platformLogs({ kind, workspaceId, actorIds, status, includeTests = false, days = null, before }: { kind: LogKind; workspaceId?: string; actorIds?: string[]; status?: string; includeTests?: boolean; days?: number | null; before?: Cursor }) {
+export async function platformLogs({ kind, workspaceId, actorIds, to, status, includeTests = false, days = null, before }: { kind: LogKind; workspaceId?: string; actorIds?: string[]; to?: string; status?: string; includeTests?: boolean; days?: number | null; before?: Cursor }) {
   const take = PAGE + 1; // one extra tells whether there's an older page
   const orderBy = [{ createdAt: "desc" as const }, { id: "desc" as const }];
   const wsFilter = workspaceId ? { workspaceId } : {};
@@ -393,12 +423,14 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
 
   let rows: { id: string | number; at: Date; workspaceId: string | null; brandId: string | null; userId: string | null; [k: string]: unknown }[];
   let total: number;
+  let capped = false;
   if (kind === "audit") {
     const actionPrefix: Record<string, string[]> = { auth: ["auth."], platform: ["platform.", "ai_model.", "ai_tier.", "plan.set"], content: ["content.", "approval.", "publish"], member: ["member", "role", "invitation"] };
     const where: Prisma.AuditEventWhereInput = { ...wsFilter, ...period, ...(who ? { actorUserId: who } : {}), ...(s ? { OR: actionPrefix[s].map((p) => ({ action: { startsWith: p } })) } : {}) };
-    const [r, n] = await Promise.all([prisma.auditEvent.findMany({ where: { AND: [where, olderThan(before)] }, orderBy, take }), prisma.auditEvent.count({ where })]);
+    const [r, n] = await Promise.all([prisma.auditEvent.findMany({ where: { AND: [where, olderThan(before)] }, orderBy, take, select: AUDIT_COLUMNS }), prisma.auditEvent.count({ where, take: LOG_COUNT_MAX + 1 })]);
     rows = r.map(auditRow);
-    total = n;
+    total = Math.min(n, LOG_COUNT_MAX);
+    capped = n > LOG_COUNT_MAX;
   } else if (kind === "runs") {
     const where: Prisma.AgentRunWhereInput = { ...wsFilter, ...period, ...(who ? { triggeredByUserId: who } : {}), ...(s ? { status: s as "FAILED" } : {}) };
     const [r, n] = await Promise.all([
@@ -420,6 +452,32 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
     ]);
     rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: null, agent: x.agentKey, level: x.level, ...text("message", x.message) }));
     total = n;
+  } else if (kind === "jobs") {
+    const where: Prisma.JobWhereInput = { ...wsFilter, ...period, ...(s ? { status: s as JobStatus } : {}) };
+    const [r, n] = await Promise.all([
+      prisma.job.findMany({
+        where: { AND: [where, olderThan(before)] }, orderBy, take,
+        select: { id: true, workspaceId: true, brandId: true, type: true, status: true, runAt: true, attempts: true, maxAttempts: true, lastError: true, createdAt: true, updatedAt: true },
+      }),
+      prisma.job.count({ where }),
+    ]);
+    rows = r.map((x) => {
+      const shown = !!workspaceId || !x.workspaceId;
+      // A job out of tries that is picked up once more to clean up counts one more try than it may have.
+      return { id: x.id, at: x.createdAt, workspaceId: x.workspaceId, brandId: x.brandId, userId: null, job: x.type, status: x.status, due: x.runAt, changed: x.updatedAt, tries: Math.min(x.attempts, x.maxAttempts), maxTries: x.maxAttempts, error: shown ? safeError(x.lastError) : null, textHidden: !shown && !!x.lastError };
+    });
+    total = n;
+  } else if (kind === "email") {
+    const where: Prisma.EmailOutboxWhereInput = { ...period, ...(to ? { to: { contains: to, mode: "insensitive" } } : {}), ...(s ? { status: s as EmailStatus } : {}) };
+    const [r, n] = await Promise.all([
+      prisma.emailOutbox.findMany({
+        where: { AND: [where, olderThan(before)] }, orderBy, take,
+        select: { id: true, to: true, subject: true, ref: true, status: true, attempts: true, error: true, sentAt: true, createdAt: true },
+      }),
+      prisma.emailOutbox.count({ where }),
+    ]);
+    rows = r.map((x) => ({ id: x.id, at: x.createdAt, workspaceId: null, brandId: null, userId: null, to: x.to || null, about: emailAbout(x), status: x.status, tries: x.attempts, sentAt: x.sentAt, error: safeError(x.error) }));
+    total = n;
   } else {
     const where: Prisma.AiWorkflowRunWhereInput = { ...(workspaceId ? { workspaceId } : includeTests ? {} : { NOT: { workspaceId: TEST_WORKSPACE } }), ...period, ...(who ? { userId: who } : {}), ...(s === "flagged" ? { evalPassed: false } : s ? { status: s } : {}) };
     const [r, n] = await Promise.all([
@@ -436,14 +494,15 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
   const hasMore = rows.length > PAGE;
   rows = rows.slice(0, PAGE);
   const names = await nameLookup(rows);
-  return { total, hasMore, next: hasMore ? cursorOf(rows[rows.length - 1]) : undefined, rows: rows.map((r) => ({ ...r, ...names(r) })) };
+  return { total, capped, hasMore, next: hasMore ? cursorOf(rows[rows.length - 1]) : undefined, rows: rows.map((r) => ({ ...r, ...names(r) })) };
 }
 
-const auditRow = (a: AuditEvent) => ({ id: a.id, at: a.createdAt, workspaceId: a.workspaceId, brandId: a.brandId, userId: a.actorUserId, action: a.action, entityType: a.entityType, entityId: a.entityId });
+const AUDIT_COLUMNS = { id: true, createdAt: true, workspaceId: true, brandId: true, actorUserId: true, action: true, entityType: true, entityId: true } satisfies Prisma.AuditEventSelect;
+const auditRow = (a: Prisma.AuditEventGetPayload<{ select: typeof AUDIT_COLUMNS }>) => ({ id: a.id, at: a.createdAt, workspaceId: a.workspaceId, brandId: a.brandId, userId: a.actorUserId, action: a.action, entityType: a.entityType, entityId: a.entityId });
 
 /** The newest audit entries across the platform (the Overview), as the audit log shows them: no count, no pickers. */
 export async function recentAudit(take: number) {
-  const rows = (await prisma.auditEvent.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], take })).map(auditRow);
+  const rows = (await prisma.auditEvent.findMany({ orderBy: [{ createdAt: "desc" }, { id: "desc" }], take, select: AUDIT_COLUMNS })).map(auditRow);
   const names = await nameLookup(rows);
   return rows.map((r) => ({ ...r, ...names(r) }));
 }
