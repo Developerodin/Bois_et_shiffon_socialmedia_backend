@@ -132,6 +132,15 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
 const optionalRows = async (token: string, siteUrl: string, range: DateRange, body: object) =>
   (await google<{ rows?: Row[] }>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, { refusedIs: {} })).rows ?? [];
 
+/** Clicks per page, split branded or not by Google, from `range.from`: one call, the 25,000 most clicked page-and-kind pairs. */
+export async function fetchBrandedPages(token: string, siteUrl: string, range: DateRange): Promise<{ page: string; branded: boolean; clicks: number }[]> {
+  const rows = await optionalRows(token, siteUrl, range, { dimensions: ["page", "brandedClassification"], rowLimit: 25_000 });
+  return rows.flatMap((r) => {
+    const [page, kind] = r.keys ?? [];
+    return page && (kind === "BRANDED" || kind === "NON_BRANDED") ? [{ page, branded: kind === "BRANDED", clicks: r.clicks ?? 0 }] : [];
+  });
+}
+
 /** Rows kept per AI list, and how many Google is asked for: it sorts by clicks, which AI results often have none of, and the lists are by impressions. */
 const AI_ROWS = 25;
 const AI_ASKED = 5_000;

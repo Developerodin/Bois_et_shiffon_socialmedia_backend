@@ -65,6 +65,36 @@ const SPLIT = ["sessions", "ecommercePurchases", "purchaseRevenue"];
 const n = (v: string | undefined) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : 0);
 const cents = (v: number) => Math.round(v * 100) / 100;
 
+export type LandingRow = { page: string; sessions: number; purchases: number; revenue: number };
+/**
+ * Visits from Google's unpaid search results and what they earned: in all, and per landing page (a path, no query string;
+ * the 10,000 that earned most). The total is its own report, so what the rows leave out can be told.
+ */
+export async function readGoogleLandings(token: string, property: string, range: DateRange): Promise<{ currency: string; total: Omit<LandingRow, "page">; rows: LandingRow[] }> {
+  if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
+  const is = (fieldName: string, value: string) => ({ filter: { fieldName, stringFilter: { matchType: "EXACT", value } } });
+  const common = {
+    dateRanges: [{ startDate: range.from, endDate: range.to }], metrics: names(...SPLIT),
+    dimensionFilter: { andGroup: { expressions: [is("sessionDefaultChannelGroup", "Organic Search"), is("sessionSource", "google")] } },
+  };
+  const { reports } = await google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, {
+    requests: [common, { ...common, dimensions: names("landingPage"), limit: "10000", orderBys: [{ metric: { metricName: "purchaseRevenue" }, desc: true }, { metric: { metricName: "sessions" }, desc: true }] }],
+  });
+  if (reports?.length !== 2) {
+    console.error("[google-analytics] a batch came back short");
+    throw new GoogleAnalyticsError("failed");
+  }
+  const values = (row: NonNullable<Report["rows"]>[number] | undefined) => {
+    const v = row?.metricValues?.map((m) => m.value) ?? [];
+    return { sessions: n(v[0]), purchases: n(v[1]), revenue: cents(n(v[2])) };
+  };
+  return {
+    currency: reports[0].metadata?.currencyCode ?? "EUR",
+    total: values(reports[0].rows?.[0]),
+    rows: (reports[1].rows ?? []).map((row) => ({ page: row.dimensionValues?.[0]?.value ?? "", ...values(row) })),
+  };
+}
+
 /** One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a batch). */
 export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date()): Promise<SiteAnalytics> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");

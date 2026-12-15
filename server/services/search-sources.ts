@@ -1,4 +1,4 @@
-import { fetchSearchAi, fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
+import { fetchBrandedPages, fetchSearchAi, fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { AdsPickerError, brandReadLimit } from "@/server/integrations/ads-picker";
@@ -46,6 +46,11 @@ async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (
 export async function searchSources(scope: Scope, range: DateRange): Promise<SearchSourcesDto> {
   const read = await liveSite(scope, "search-sources", range, (token, site) => fetchSearchSources(token, site, range));
   return read ? { hasSite: true, ...read.v } : { hasSite: false, branded: null, sources: [] };
+}
+
+/** Clicks per page, branded or not; null: no site chosen. */
+export async function brandedPages(scope: Scope, range: DateRange) {
+  return (await liveSite(scope, "search-branded-pages", range, (token, site) => fetchBrandedPages(token, site, range)))?.v ?? null;
 }
 
 /** The site in Google's generative AI results. */

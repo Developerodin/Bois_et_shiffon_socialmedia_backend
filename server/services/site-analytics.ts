@@ -1,5 +1,5 @@
 import type { IntegrationConnection } from "@prisma/client";
-import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readSiteAnalytics } from "@/server/data/google-analytics";
+import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readGoogleLandings, readSiteAnalytics } from "@/server/data/google-analytics";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
@@ -87,6 +87,18 @@ export function withoutSales(r: SiteAnalytics): SiteAnalytics {
     ...r, totals: figures(r.totals), previous: figures(r.previous), days: r.days.map((d) => ({ ...d, purchases: null, revenue: null })),
     channels: rows(r.channels), pages: rows(r.pages).map((p) => ({ ...p, name: withoutOrder(p.name) })), countries: rows(r.countries), devices: rows(r.devices), steps: null,
   };
+}
+
+/** What visits from Google's unpaid results earned per landing page, cached as the report; null: no property chosen. Sales figures: the caller checks crm.read. */
+export async function googleLandings(scope: Scope, range: DateRange) {
+  const choice = await getTransient<Choice>(choiceKey(scope.brandId));
+  if (!choice) return null;
+  const conn = await connection(scope, choice.connectionId);
+  if (!conn) throw new ReconnectNeeded("Google isn't connected");
+  return cachedRead(`read:google-landings:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+    await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
+    return live(scope, conn, (token) => readGoogleLandings(token, choice.propertyId, range));
+  });
 }
 
 /**

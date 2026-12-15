@@ -260,6 +260,22 @@ export type SearchSourcesDto = {
   sources: { type: SearchSourceType; clicks: number }[];
 };
 
+/** A page counts as branded (or not) when at least this share of its Google clicks is, out of at least BRANDED_MIN_CLICKS. */
+export const BRANDED_SHARE = 0.8;
+export const BRANDED_MIN_CLICKS = 10;
+export type BrandedRevenuePart = { revenue: number; purchases: number; pages: number };
+/**
+ * GET search/branded-revenue?from&to (analytics.read and crm.read): what visits from Google's unpaid results earned in
+ * Google Analytics, by who finds the page they landed on (Search Console's branded split of its clicks). Only whole
+ * pages' real revenue, never a page's split by a percentage: the three parts add up to `total`, and what can't be told
+ * is in `unknown` (a mixed page, too few clicks, no page known). Google links no sale to a search.
+ * `why` instead of `report`: no website or site chosen ("not-set-up"), Google doesn't split this site's searches
+ * ("no-split"), or the two don't look like the same website ("different-sites").
+ */
+export type BrandedRevenueDto =
+  | { why: "not-set-up" | "no-split" | "different-sites"; report: null }
+  | { why: null; report: { from: string; to: string; currency: string; total: { revenue: number; purchases: number }; branded: BrandedRevenuePart; nonBranded: BrandedRevenuePart; unknown: BrandedRevenuePart } };
+
 /** Google counts its generative AI results (AI Overviews, AI Mode) from this day on. */
 export const SEARCH_AI_SINCE = "2026-05-18";
 /** Google gives no position for AI results. */
