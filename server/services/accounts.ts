@@ -394,10 +394,28 @@ export async function ensurePersonalWorkspace(tx: Tx, user: { id: string; email:
 
 // ---------- password reset ----------
 
+/** Reset links per account: the public form's and a platform admin's (platform-people.ts) count together. */
+export const RESET_LIMIT = { kind: "forgot:email", limit: 3, windowMs: 60 * 60_000 };
+
+/** A new reset link, queued to the account's own address; older links stop working. The caller checks the account and logs who asked. */
+export async function issueResetLink(tx: Tx, user: { id: string; email: string }) {
+  const token = newToken();
+  const link = appUrl(`/reset-password?token=${token.raw}`);
+  await tx.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+  await tx.passwordResetToken.create({
+    data: { userId: user.id, tokenHash: token.hash, expiresAt: new Date(Date.now() + RESET_TTL_MS) },
+  });
+  await queueEmail(tx, {
+    to: user.email, // the address on the account, not the typed one
+    subject: "Reset your password",
+    text: `Someone asked to reset the password for this account.\n\nReset it here (valid for 1 hour): ${link}\n\nIf it wasn't you, ignore this email.`,
+  });
+}
+
 export async function requestPasswordReset(emailRaw: string, ip: string) {
   const email = normEmail(emailRaw);
   const [byEmail, byIp] = await Promise.all([
-    hitRateLimit(limitKey("forgot:email", email), 3, 60 * 60_000),
+    hitRateLimit(limitKey(RESET_LIMIT.kind, email), RESET_LIMIT.limit, RESET_LIMIT.windowMs),
     hitRateLimit(limitKey("forgot:ip", ip), 20, 60 * 60_000),
   ]);
   if (!byEmail.allowed || !byIp.allowed) throw new AccountFlowError("Too many requests", 429);
@@ -405,21 +423,8 @@ export async function requestPasswordReset(emailRaw: string, ip: string) {
   const user = await findUserByEmail(email);
   // Same response whether or not the account exists (no enumeration).
   if (!user || user.status !== "ACTIVE" || user.deletedAt) return;
-  const token = newToken();
-  const link = appUrl(`/reset-password?token=${token.raw}`);
   await prisma.$transaction(async (tx) => {
-    await tx.passwordResetToken.updateMany({
-      where: { userId: user.id, usedAt: null },
-      data: { usedAt: new Date() }, // older links stop working
-    });
-    await tx.passwordResetToken.create({
-      data: { userId: user.id, tokenHash: token.hash, expiresAt: new Date(Date.now() + RESET_TTL_MS) },
-    });
-    await queueEmail(tx, {
-      to: user.email, // the address on the account, not the typed one
-      subject: "Reset your password",
-      text: `Someone asked to reset the password for this account.\n\nReset it here (valid for 1 hour): ${link}\n\nIf it wasn't you, ignore this email.`,
-    });
+    await issueResetLink(tx, user);
     await tx.auditEvent.create({
       data: { actorUserId: user.id, action: "password.reset_requested", entityType: "User", entityId: user.id },
     });

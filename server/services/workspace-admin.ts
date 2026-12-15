@@ -310,10 +310,9 @@ export function lastActiveSince() {
 }
 
 /** Owners, counting legacy OWNER rows (no roleId) too. */
+export const OWNER_MEMBER = { OR: [{ roleRef: { isSystem: true, slug: "owner" } }, { roleId: null, role: "OWNER" }] } satisfies Prisma.WorkspaceMemberWhereInput;
 async function ownerCount(workspaceId: string, db: Prisma.TransactionClient = prisma) {
-  return db.workspaceMember.count({
-    where: { workspaceId, OR: [{ roleRef: { isSystem: true, slug: "owner" } }, { roleId: null, role: "OWNER" }] },
-  });
+  return db.workspaceMember.count({ where: { workspaceId, ...OWNER_MEMBER } });
 }
 
 async function assertNotPrimaryOwner(workspaceId: string, userId: string, db: Prisma.TransactionClient = prisma) {
