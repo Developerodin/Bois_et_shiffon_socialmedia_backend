@@ -26,6 +26,7 @@ let someone = "";
 const req = (path: string, method = "GET") => new Request(`http://x/api/v1/${path}`, { method });
 const ctx = <T extends Record<string, string>>(params: T) => ({ params: Promise.resolve(params) });
 const views = () => prisma.auditEvent.findMany({ where: { action: { endsWith: "_viewed" } } });
+const workspaceViews = async () => (await views()).filter((v) => v.action === "platform.workspace_viewed");
 
 beforeAll(async () => {
   w = await settingsWorkspace("w-views");
@@ -52,14 +53,14 @@ const reads: [string, () => Promise<Response>][] = [
 describe("opening a workspace", () => {
   it.each(reads)("reading %s records it once, and not again within 10 minutes", async (_, read) => {
     expect((await read()).status).toBe(200);
-    expect(await views()).toMatchObject([{ workspaceId: w.ws, actorUserId: admin, action: "platform.workspace_viewed", entityType: "Workspace", entityId: w.ws }]);
+    expect(await workspaceViews()).toMatchObject([{ workspaceId: w.ws, actorUserId: admin, action: "platform.workspace_viewed", entityType: "Workspace", entityId: w.ws }]);
     expect((await read()).status).toBe(200);
-    expect(await views()).toHaveLength(1);
+    expect(await workspaceViews()).toHaveLength(1);
   });
 
   it("one page load's reads at once leave one row", async () => {
     for (const res of await Promise.all(reads.map(([, read]) => read()))) expect(res.status).toBe(200);
-    expect(await views()).toHaveLength(1);
+    expect(await workspaceViews()).toHaveLength(1);
   });
 
   it("is recorded again after 10 minutes, and for another admin", async () => {
@@ -76,7 +77,6 @@ describe("opening a workspace", () => {
     await logs(req("admin/logs"));
     await spend(req("admin/spend"));
     await activity(req("admin/activity"));
-    await timeline(req("admin/activity/u?ws=none"), ctx({ userId: someone }));
     await logs(req("admin/logs?ws=nope"));
     expect((await header(req("admin/workspaces/nope/header"), ctx({ workspaceId: "nope" }))).status).toBe(404);
     expect((await detail(req("admin/workspaces/nope"), ctx({ workspaceId: "nope" }))).status).toBe(404);
@@ -110,7 +110,19 @@ describe("opening a person", () => {
     expect(await views()).toMatchObject([{ workspaceId: null, actorUserId: admin, action: "platform.person_viewed", entityType: "User", entityId: someone }]);
   });
 
+  it.each([["everywhere", ""], ["outside any workspace", "?ws=none"], ["in one workspace", "?ws="]])("their activity %s records it too, together with their page", async (_, q) => {
+    const read = () => timeline(req(`admin/activity/u${q}${q === "?ws=" ? w.ws : ""}`), ctx({ userId: someone }));
+    expect((await read()).status).toBe(200);
+    expect((await read()).status).toBe(200);
+    const personViews = async () => (await views()).filter((v) => v.action === "platform.person_viewed");
+    expect(await personViews()).toMatchObject([{ workspaceId: null, actorUserId: admin, entityId: someone }]);
+    await open(someone);
+    expect(await personViews()).toHaveLength(1);
+    expect(await workspaceViews()).toHaveLength(q === "?ws=" ? 1 : 0);
+  });
+
   it("a missing person is 404 and records nothing", async () => {
+    expect((await timeline(req("admin/activity/u"), ctx({ userId: "nope" }))).status).toBe(404);
     expect((await open("nope")).status).toBe(404);
     expect(await views()).toEqual([]);
   });
