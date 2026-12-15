@@ -36,9 +36,66 @@ describe("platformLogs filters every tab by person", () => {
 describe("what the Jobs and E-mail logs make of a stored text", () => {
   it("cuts an error short, without keys or what follows an address", () => {
     expect(safeError(null)).toBeNull();
-    expect(safeError("Error: 401 from https://user:pw@api.example.com/v1/invite/abc?access_token=zzz now")).toBe("Error: 401 from https://api.example.com/… now");
-    expect(safeError("bad key sk-proj-abc123 and Authorization: Bearer eyJabc.def access_token=zzz")).toBe("bad key sk-… and Authorization: Bearer … access_token=…");
-    expect(safeError(`${"x".repeat(500)}`)).toHaveLength(200);
+    expect(safeError("Error: 401 from https://user:pw@api.example.com/v1/invite/abc?access_token=zzz now")).toBe("Error: 401 from https://… now");
+    expect(safeError("bad key sk-proj-abc123 and Authorization: Bearer eyJabc.def access_token=zzz")).toBe("bad key … and Authorization: … access_token=…");
+    expect(safeError("word ".repeat(500))).toHaveLength(200);
+  });
+
+  it.each([
+    "400 Malformed access token EAAGm0PX4ZCpsBAKabc",
+    "Malformed access token Zq8rTbNwLk",
+    "refresh_token=Zq8rTbNwLk",
+    "client_secret=Zq8rTbNwLk",
+    "api_key=Zq8rTbNwLk",
+    '{"hf_secret":"Zq8rTbNwLk"}',
+    '{"body":"{\\"access_token\\":\\"Zq8rTbNwLk\\"}"}',
+    'password: "Zq8r TbNwLk"',
+    "apiKey: Zq8rTbNwLk",
+    "token: Bearer eyJhbGciOi.Zq8rTbNwLk",
+    "Authorization: Basic Zq8rTbNwLk",
+    "Authorization: Zq8rTbNwLk",
+    "refused shpat_Zq8rTbNwLk",
+    "refused AIzaZq8rTbNwLk",
+    "refused EAAZq8rTbNwLk",
+    "refused GOCSPX-Zq8rTbNwLk",
+    "refused AKIAZq8rTbNwLk",
+    "refused sk_live_Zq8rTbNwLk",
+    "refused Zq8rTbNwLkZq8rTbNwLkZq8rTbNwLkZq8r",
+    "refused Zq8r/TbNw+Lk9Zq8r/TbNw+Lk9Zq8r/TbNw+Lk==",
+    "postgresql://user:Zq8rTbNwLk@host/db refused",
+    "postgresql://user:Zq/8r?TbNwLk@host/db refused",
+    "https://user:Zq8rTbNwLk",
+    "redis://default:Zq8rTbNwLk@cache:6379",
+    "GET /invite/Zq8rTbNwLk failed",
+    "GET /reset/Zq8rTbNwLk failed",
+    "GET /reset-password/Zq8rTbNwLk failed",
+    "GET /callback?state=Zq8rTbNwLk failed",
+  ])("lets no secret through: %s", (stored) => {
+    expect(safeError(stored)).not.toMatch(/Zq|8r|TbN|wLk|9Zq/);
+  });
+
+  it.each([
+    '554 5.7.1 Message refused, Subject: 482913 is your Espanda sign-in code',
+    'Error: Email send failed: 554 "482913 is your Espanda sign-in code" looks like spam',
+  ])("never shows a sign-in code a mail server quotes: %s", (stored) => {
+    expect(safeError(stored)).not.toContain("482913");
+    expect(safeError(stored)).toContain("554");
+  });
+
+  it.each([
+    "550 5.1.1 The email account that you tried to reach does not exist",
+    "Error: Email send failed: 421 4.7.0 Try again later",
+    "(#190) The access token has expired. Reconnect the account.",
+    "Unsupported parameter: 'max_tokens' is not supported with this model",
+    "connect ECONNREFUSED 10.0.0.12:5432",
+    "Job cmb1x2y3z0001abcdefghijkl timed out after 240 s",
+    "Invalid API key provided",
+  ])("leaves an ordinary error as it is: %s", (stored) => {
+    expect(safeError(stored)).toBe(stored);
+  });
+
+  it("says what OpenAI answered when its answer spans lines", () => {
+    expect(safeError('AiProviderError: OpenAI 400: {\n  "error": {\n    "message": "Unsupported parameter.",\n    "code": null\n  }\n}')).toBe("AiProviderError: OpenAI 400: Unsupported parameter.");
   });
 
   it("leaves out the middle of a database error, which prints the values", () => {

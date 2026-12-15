@@ -381,18 +381,41 @@ export const LOG_FILTERS: Record<LogKind, { value: string; label: string }[]> = 
 };
 
 /**
- * A stored error as the Jobs and E-mail logs show it, cut short. Provider and mail server texts aren't ours to trust:
- * addresses lose everything after the host (tokens ride in paths and queries) and keys are masked. Of several lines,
- * the first and the last: a database error prints the values it was given in between.
+ * What safeError hides, in order. It would rather hide too much: a secret in a shape not listed here still goes when it
+ * is long, and any six digits in a row go, as a mail server's refusal can quote a subject that holds a sign-in code.
+ * ponytail: a pattern list, so a short secret without a name before it (a password in a sentence) gets through. The
+ * real fix for one that does is at the caller that stores it.
+ */
+const SECRETS: [RegExp, string][] = [
+  // Addresses: all of one with a login in it, else everything after the host (tokens ride in paths and queries).
+  [/([a-z][a-z0-9+.-]*:\/\/)\S*@\S*/gi, "$1…"],
+  [/([a-z][a-z0-9+.-]*:\/\/[^\s/?#"'<>:…]+)[^\s"'<>]*/gi, "$1/…"],
+  // Paths without a host: invitation and reset links, and any query.
+  [/(\/(?:invite|reset)[\w-]*\/)[^\s"'<>]+/gi, "$1…"],
+  [/(\/[^\s?"'<>]*\?)[^\s"'<>]+/g, "$1…"],
+  // Named values: `Authorization: Basic …`, `refresh_token=…`, `"hf_secret":"…"` (also inside quoted JSON), `apiKey: …`.
+  [/(authorization\\?["']?\s*[=:]\s*)(?:(?:bearer|basic|token|digest)\s+)?\S+/gi, "$1…"],
+  [/\b(bearer|basic)\s+\S+/gi, "$1 …"],
+  [/((?:token|key|secret|password)\\?["']?\s*[=:]\s*)(?:\\?"[^"]*"?|'[^']*'?|[^\s"'&,;]+)/gi, "$1…"],
+  // "access token EAAG…": the next word, when it looks like a key and not like English.
+  [/\b((?:[Tt]oken|[Kk]ey|[Ss]ecret|[Pp]assword)\s+)(?=\S*(?:\d|[a-z][A-Z]|[A-Z]{2}))\S{8,}/g, "$1…"],
+  // Keys known by how they start, then anything long enough to be one (job and run ids are 25).
+  [/(?<![A-Za-z0-9])(?:sk[-_]|EAA|IGA|shp[a-z]{2}_|AIza|GOCSPX-|ya29\.|eyJ|AKIA)[\w.-]{6,}/g, "…"],
+  [/[A-Za-z0-9]{32,}|(?=[\w+/=-]*\d)[\w+/=-]{32,}/g, "…"],
+  [/\d{6,}/g, "…"],
+];
+
+/**
+ * A stored error as the Jobs and E-mail logs show it: without secrets, and cut short. Of several lines, the first and
+ * the last: a database error prints the values it was given in between. OpenAI's JSON answer gives its message instead.
  */
 export function safeError(error: string | null) {
   if (!error) return null;
-  const lines = error.split("\n").map((l) => l.trim()).filter(Boolean);
-  const text = lines.length > 1 ? `${lines[0]} … ${lines.at(-1)}` : (lines[0] ?? "");
-  const safe = text
-    .replace(/\b(https?:\/\/)(?:[^\s/?#]*@)?([^\s/?#"'<>]+)[^\s"'<>]*/gi, "$1$2/…")
-    .replace(/\bsk-[\w-]+/g, "sk-…")
-    .replace(/\b(Bearer\s+|(?:access_token|token|key|secret|password)["']?\s*[=:]\s*["']?)[^\s"'&,;]+/gi, "$1…");
+  const lines = error.split("\n").map((l) => l.trim().slice(0, 500)).filter(Boolean);
+  const openai = /^(.*\bOpenAI \d{3}: )\{$/.exec(lines[0] ?? "")?.[1];
+  const message = openai && /"message":\s*"((?:[^"\\]|\\.)*)/.exec(error)?.[1]?.slice(0, 500);
+  const text = message ? openai + message : lines.length > 1 ? `${lines[0]} … ${lines.at(-1)}` : (lines[0] ?? "");
+  const safe = SECRETS.reduce((t, [find, by]) => t.replace(find, by), text);
   return safe.length > 200 ? `${safe.slice(0, 199)}…` : safe;
 }
 
