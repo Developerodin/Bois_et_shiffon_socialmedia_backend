@@ -184,6 +184,25 @@ describe("credits inside one 30-day period", () => {
     expect(+(await sub())!.periodEnd).toBe(+end - 7 * DAY);
   });
 
+  it("cancel, then a bigger plan: the difference, and the workspace's other credits don't count", async () => {
+    await prisma.creditEntry.create({ data: { workspaceId: "w", delta: 20, reason: "initial-grant", refId: "initial" } });
+    expect((await choose("starter")).credits).toBe(80);
+    await pass(10);
+    const { periodStart, periodEnd } = (await sub())!;
+    expect((await choose(null)).credits).toBe(80);
+    expect(await choose("professional")).toMatchObject({ credits: 220, subscription: { granted: 200 } });
+    expect(await sub()).toMatchObject({ planId: "professional", periodStart, periodEnd });
+  });
+
+  it("two full grants on one day, as plan changes once wrote them, both count", async () => {
+    await choose("professional");
+    const s = (await sub())!;
+    await prisma.creditEntry.create({ data: { workspaceId: "w", delta: 60, reason: "plan-credits", refId: `${s.id}:starter:${day(s.periodStart)}` } });
+    await choose(null);
+    expect(await choose("professional")).toMatchObject({ credits: 260, subscription: { granted: 260 } });
+    expect(await grants()).toHaveLength(2);
+  });
+
   it("down keeps what was granted, and the card shows it", async () => {
     await choose("professional");
     await prisma.creditEntry.create({ data: { workspaceId: "w", delta: -30, reason: "site-audit", refId: "a" } });
