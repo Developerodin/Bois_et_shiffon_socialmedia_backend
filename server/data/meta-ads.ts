@@ -483,6 +483,8 @@ type AdLook = {
     object_story_spec?: { link_data?: Story; video_data?: Story; template_data?: Story };
     asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[] };
   };
+  /** A catalogue ad's example: one product of its set (readLooks). */
+  product?: { name?: string; image_url?: string };
 };
 /** Every ad status, so ads archived or deleted since come back too (Meta leaves them out by default). */
 const AD_STATUSES = ["ACTIVE", "PAUSED", "DELETED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ARCHIVED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES"];
@@ -496,16 +498,21 @@ function lookOf(ad: AdLook | undefined): Pick<AdCreative, "on" | "format" | "pic
   const c = ad?.creative;
   const { link_data: link, video_data: video, template_data: template } = c?.object_story_spec ?? {};
   const feed = c?.asset_feed_spec;
-  const words = (max: number, ...v: (string | undefined)[]) => v.find((x) => typeof x === "string" && x.trim())?.trim().slice(0, max) ?? null;
+  // A catalogue ad's words hold Meta's codes ("{{product.name}}"): the example product's name fills that one, and words
+  // with any other code are left out.
+  const fill = (x: string | undefined) => (typeof x === "string" ? x.replace(/\{\{\s*product\.name\s*\}\}/g, () => ad?.product?.name ?? "{{}}") : "");
+  const words = (max: number, ...v: (string | undefined)[]) => v.map(fill).find((x) => x.trim() && !x.includes("{{"))?.trim().slice(0, max) ?? null;
+  const catalogue = !!(c?.product_set_id || template);
   return {
     on: ad?.effective_status === undefined ? null : META_RUNNING.has(ad.effective_status),
     format: !c ? null
-      : c.product_set_id || template ? "catalogue"
+      : catalogue ? "catalogue"
       : (link?.child_attachments?.length ?? 0) > 1 ? "carousel"
       : feed ? "flexible"
       : c.video_id || video || c.object_type === "VIDEO" ? "video"
       : c.image_url || link || c.object_type === "PHOTO" ? "image" : null,
-    picture: httpsUrl(c?.image_url) ?? httpsUrl(video?.image_url) ?? httpsUrl(c?.thumbnail_url),
+    // A catalogue ad's thumbnail is Meta's grey "no picture" symbol: never shown.
+    picture: httpsUrl(c?.image_url) ?? httpsUrl(video?.image_url) ?? httpsUrl(ad?.product?.image_url) ?? (catalogue ? null : httpsUrl(c?.thumbnail_url)),
     title: words(200, c?.title, link?.name, video?.title, template?.name, feed?.titles?.[0]?.text),
     text: words(1000, c?.body, link?.message, video?.message, template?.message, feed?.bodies?.[0]?.text),
     link: httpsUrl(ad?.preview_shareable_link),
@@ -540,6 +547,14 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
     creatives = Object.fromEntries(kept);
   }
   for (const look of looks.values()) look.creative = creatives[look.creative?.id ?? ""];
+  // A catalogue ad has no picture of its own (Meta picks the products per person): its set's first product stands in as
+  // the example. One small read per set, for at most CREATIVES_ONE_BY_ONE sets; a refused one leaves that ad without one.
+  const sets = [...new Set([...looks.values()].flatMap((l) => l.creative?.product_set_id ?? []))].filter((id) => META_ID.test(id)).slice(0, CREATIVES_ONE_BY_ONE);
+  await Promise.allSettled(sets.map(async (id) => {
+    const { body } = await graph(token, `${GRAPH}/${id}/products?${new URLSearchParams({ fields: "name,image_url", limit: "1" })}`, once());
+    const product = (body as { data?: AdLook["product"][] } | null)?.data?.[0];
+    for (const look of looks.values()) if (look.creative?.product_set_id === id) look.product = product;
+  }));
   return looks;
 }
 

@@ -382,13 +382,14 @@ describe("fetchAdCreatives", () => {
       page([{ id: "1", effective_status: "ACTIVE", preview_shareable_link: "https://fb.me/x", creative: { id: "71" } }, { id: "2", effective_status: "ADSET_PAUSED", creative: { id: "72" } }, { id: "9", creative: { id: "79" } }]),
       [200, {
         "71": { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" },
-        "72": { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}" } } },
+        "72": { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}", name: "{{product.price}}" } } },
       }],
+      page([{ id: "5", name: "Oak table", image_url: "https://cdn/oak.jpg" }]),
     ]);
     const r = await read();
     expect(r).toMatchObject({ currency: "EUR", more: 0, looks: true, spend: "31.5" });
     expect(r.ads[0]).toEqual({ adId: "1", name: "Ad 1", adSet: "Set", on: true, format: "image", picture: "https://cdn/x.jpg", title: "Table", text: "Hello", link: "https://fb.me/x", spend: "10.50", impressions: 100, clicks: 7, purchases: 2, purchaseValue: "300.00" });
-    expect(r.ads[1]).toMatchObject({ on: false, format: "catalogue", picture: "https://cdn/t.jpg", text: "Shop {{product.name}}" });
+    expect(r.ads[1]).toMatchObject({ on: false, format: "catalogue", picture: "https://cdn/oak.jpg", title: null, text: "Shop Oak table" });
     expect(r.ads[2]).toMatchObject({ on: null, format: null, picture: null, spend: "10.50" });
     const q = new URL(urls[0]).searchParams;
     expect(urls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
@@ -396,7 +397,12 @@ describe("fetchAdCreatives", () => {
     expect(urls[1].startsWith(`${GRAPH}/111/ads?`)).toBe(true);
     const c = new URL(urls[2]).searchParams;
     expect([c.get("ids"), c.get("thumbnail_width"), c.get("thumbnail_height")]).toEqual(["71,72", "480", "480"]);
+    expect(urls[3].startsWith(`${GRAPH}/9/products?`)).toBe(true);
     expect(urls.join()).not.toContain(TOKEN);
+  });
+  it("a catalogue ad whose products Meta refuses has no picture: never its grey symbol, nor Meta's codes", async () => {
+    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [200, { "71": { product_set_id: "9", title: "{{product.name}}", body: "Hello", thumbnail_url: "https://cdn/t.jpg" } }], [400, { error: { code: 100 } }]]);
+    expect(await read()).toMatchObject({ looks: true, ads: [{ format: "catalogue", picture: null, title: null, text: "Hello" }] });
   });
   it("keeps the figures when Meta won't say what the ads look like, and drops a link that isn't https", async () => {
     stub([page([row("1")]), [400, { error: { code: 100 } }]]);

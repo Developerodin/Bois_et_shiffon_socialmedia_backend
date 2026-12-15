@@ -36,7 +36,7 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "META_ADS", status: { not: "REVOKED" } } })
     : null;
   if (!conn) throw new ReconnectNeeded("Meta Ads isn't connected");
-  const read = await cachedRead(`read:ads-creatives3:${scope.brandId}:${source.externalId}:${ref.campaignId}:${held.from}:${held.to}`, TTL_MS, async () => {
+  const read = await cachedRead(`read:ads-creatives4:${scope.brandId}:${source.externalId}:${ref.campaignId}:${held.from}:${held.to}`, TTL_MS, async () => {
     await adsPickerLimit(`ads-creatives:${scope.brandId}:${scope.userId}`, READS_PER_MIN, "Meta");
     await brandReadLimit(`ads-creatives:${scope.brandId}`, "Meta", "Ads have been asked for too often. Try again in an hour.");
     await adsLiveLimit(source.externalId, 3);
