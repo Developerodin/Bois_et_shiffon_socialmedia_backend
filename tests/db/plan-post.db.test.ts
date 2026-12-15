@@ -8,6 +8,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(a
 import type { ContentWorkflowStatus, IntegrationProvider, OpportunityStatus, Prisma } from "@prisma/client";
 import { GET as START, POST as PLAN } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/plan/route";
 import { GET as LIST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
+import { POST as ACT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as CONTENT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { briefAgent } from "@/server/agents/definitions/brief";
 import { creatorAgent } from "@/server/agents/definitions/creator";
@@ -157,6 +158,9 @@ describe("planning an idea by hand", () => {
       [[slot(), slot({ channel: "PINTEREST_PIN", connectionId: "nope" })], "bad_account"],
       [[slot({ connectionId: accounts.oak! }), slot({ connectionId: accounts.oak!, scheduledFor: soon(5) })], "same_twice"],
       [[slot(), slot()], "same_twice"],
+      [[slot(), slot({ connectionId: accounts.oak! })], "same_twice"],
+      [[slot({ scheduledFor: "9999-12-31T23:59:59-12:00" })], undefined],
+      [[slot({ connectionId: "a\0b" })], undefined],
       [[], undefined],
       [Array.from({ length: 10 }, () => slot()), undefined],
       [[slot({ scheduledFor: "tomorrow" })], undefined],
@@ -311,6 +315,68 @@ describe("the monthly plan with nothing shortlisted", () => {
     expect(await made(o.id)).toEqual([]);
     expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: o.id } })).status).toBe("NEW");
     expect(await prisma.agentRun.count({ where: { brandId: brand, agentKey: { not: "planner" } } })).toBe(0);
+  });
+});
+
+describe("Remove from calendar", () => {
+  const remove = async (contentId: string, b = brand) => {
+    const res = await ACT(new Request("http://x", { method: "POST", headers: { "x-user": who.userId }, body: JSON.stringify({ action: "remove" }) }), { params: Promise.resolve({ workspaceId: ws, brandId: b, contentId }) });
+    return { status: res.status, code: res.status === 204 ? undefined : ((await res.json()) as { code?: string }).code };
+  };
+  const statusOf = async (id: string) => (await prisma.opportunity.findUniqueOrThrow({ where: { id } })).status;
+  const posts = async (n = 1) => {
+    const o = await idea("NEW");
+    return { o, made: (await plan(o.id, ["INSTAGRAM_POST", "FACEBOOK_POST"].slice(0, n).map((channel) => slot({ channel })))).body.posts };
+  };
+
+  it("gives the idea back to plan again with its last post, recorded as the person's", async () => {
+    const { o, made: [a, b] } = await posts(2);
+    expect(await remove(a!.id)).toEqual({ status: 204, code: undefined });
+    expect(await statusOf(o.id)).toBe("PLANNED");
+    expect((await start(o.id)).posts.map((p) => p.id)).toEqual([b!.id]);
+    expect((await remove(b!.id)).status).toBe(204);
+    expect((await remove(b!.id)).status).toBe(204);
+    expect(await statusOf(o.id)).toBe("SHORTLISTED");
+    expect(await prisma.auditEvent.count({ where: { entityId: o.id, action: "opportunity.shortlisted", actorUserId: users.editor } })).toBe(1);
+    expect(await prisma.auditEvent.count({ where: { entityId: b!.id, action: "content.removed" } })).toBe(1);
+    expect((await plan(o.id, [slot({ channel: "PINTEREST_PIN" })])).status).toBe(201);
+  });
+
+  it("takes one that has only its brief, and the Brief writer doesn't bring a removed one back", async () => {
+    const { made: [a] } = await posts();
+    const ai = { generateObject: async ({ mock }: { mock: unknown }) => { await remove(a!.id); return mock; } };
+    await briefAgent.run(ctx({ ai }), {});
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: a!.id } })).status).toBe("CANCELLED");
+    const { made: [b] } = await posts();
+    await briefAgent.run(ctx(), {});
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: b!.id } })).status).toBe("BRIEF_READY");
+    expect((await remove(b!.id)).status).toBe(204);
+  });
+
+  it("refuses a written post, one in a running workflow, a paid story, and people who can't", async () => {
+    const { o, made: [a] } = await posts();
+    const row = (data: object) => prisma.contentItem.update({ where: { id: a!.id }, data });
+    expect((await remove(a!.id, other)).status).toBe(404);
+    who.userId = users.reviewer!;
+    expect((await remove(a!.id)).status).toBe(403);
+    who.userId = users.editor!;
+    const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: randomUUID(), source: "web-wizard", status: "REVIEW_PLAN", input: {} } });
+    await row({ workflowId: wf.id });
+    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.inWorkflow" });
+    await row({ workflowId: null, channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { requestId: "story-request" } });
+    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.paidStory" });
+    await row({ status: "DRAFT_REVIEW", versions: { create: { version: 1, body: {}, createdBy: "agent" } } });
+    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.written" });
+    expect(await statusOf(o.id)).toBe("PLANNED");
+  });
+
+  it("removed and planned at the same moment: one live plan at most, never an idea shortlisted with a post", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { o, made: [a] } = await posts();
+      const [, again] = await Promise.all([remove(a!.id), plan(o.id, [slot({ channel: "THREADS_POST" })])]);
+      const live = (await made(o.id)).filter((p) => p.status !== "CANCELLED").length;
+      expect([live, await statusOf(o.id)]).toEqual(again.status === 201 ? [1, "PLANNED"] : [0, "SHORTLISTED"]);
+    }
   });
 });
 

@@ -8,7 +8,12 @@ import type { PostChannel } from "./data-sources";
  * POST opportunities/{id}/plan (content.create), body IdeaPlanRequest → 201 IdeaPlanned (200 when `requestId` was
  * answered before: the same posts, nothing made twice). Refusals are problem+json with `code` (IdeaPlanRefusal):
  * 409 already_planned (with `posts`), in_workflow, planner_running, not_plannable (dismissed, snoozed, out of its
- * window…); 422 past_date, bad_channel, bad_account, same_twice. A 404 for an idea the brand doesn't have.
+ * window…); 422 past_date (a minute's grace), bad_channel, bad_account, same_twice (also one channel both with and without
+ * an account), and 422 with no code for a body that doesn't parse. A 404 for an idea the brand doesn't have.
+ *
+ * Taking one back: POST content/{id} { action: "remove" } (content.create) → 204, for a post not written yet (PLANNED or
+ * BRIEF_READY with no version, not a studio or paid story, not in a running workflow; else 409). The idea is SHORTLISTED
+ * again once it has no other live post.
  */
 export const IDEA_PLAN_CHANNELS = [
   "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN",

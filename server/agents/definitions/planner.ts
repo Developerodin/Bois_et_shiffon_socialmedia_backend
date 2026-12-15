@@ -319,6 +319,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const names = [...allowed].map((c) => c.replace(/_/g, " ").toLowerCase()).join(", ");
       throw new NothingToDoError(`Nothing to plan on ${names}: the ideas left don't suit these channels. Pick more channels, or plan on all of them.`);
     }
+    // A plain run the same, but not a retry whose first attempt made the posts: that one delivered, and its chain goes on.
+    if (!wf && !planned && !already.size) throw new NothingToDoError(lost ? LOST_IDEAS : "Nothing to plan: no suitable post for these ideas. Plan one by hand, or shortlist others.");
     if (unscheduled) await ctx.log("WARN", `${unscheduled} post(s) had no free slot in the next 30 days`);
     if (wf) {
       if (await workflowCancelled(brand, wf.id)) {

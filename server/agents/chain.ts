@@ -18,7 +18,6 @@ export const plannableChannels = (hand = handChannelsOn()): readonly string[] =>
  * mark (made before it, or in New post) are handled as before.
  */
 export const HAND_REEL = { handReel: true } as const;
-export const isHandReel = (brief: unknown) => (brief as { handReel?: unknown } | null)?.handReel === true;
 /** Every other post: the mark is absent (DbNull on a path is SQL NULL, so a post with no brief counts too). */
 export const NOT_HAND_REEL = { brief: { path: ["handReel"], equals: Prisma.DbNull } } satisfies Prisma.ContentItemWhereInput;
 

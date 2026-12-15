@@ -66,6 +66,16 @@ export async function notHeldIdeas(scope: Scope) {
 export const releaseIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string, keep: string[] = []) =>
   db.opportunity.updateMany({ where: { workflowId, brandId: scope.brandId, status: { in: ["NEW", "SHORTLISTED"] }, ...(keep.length ? { id: { notIn: keep } } : {}) }, data: { workflowId: null } });
 
+/**
+ * Holds the ideas a workflow planned, before reopenIdeas in the same transaction: a person planning one of them by hand
+ * (idea-plan.ts) finishes first, and reopenIdeas, a later statement, then sees their post. In id order, as the sweep.
+ */
+export const lockPlannedIdeas = (db: Pick<typeof prisma, "$executeRaw">, scope: Scope, workflowId: string) =>
+  db.$executeRaw`
+    SELECT o.id FROM "Opportunity" o WHERE o."workspaceId" = ${scope.workspaceId} AND o."brandId" = ${scope.brandId}
+      AND EXISTS (SELECT 1 FROM "ContentItem" i WHERE i."opportunityId" = o.id AND i."workflowId" = ${workflowId} AND i."brandId" = o."brandId")
+    ORDER BY o.id FOR UPDATE`;
+
 /** The audit actions an idea's status moves are recorded under (idea-lifecycle.ts), all but its planning. */
 const MOVES = IDEA_STATUSES.filter((s) => s !== "PLANNED").map((s) => `opportunity.${s.toLowerCase()}`);
 

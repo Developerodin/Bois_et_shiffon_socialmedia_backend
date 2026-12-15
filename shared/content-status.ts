@@ -46,3 +46,6 @@ export function inNextWeek(scheduledFor: string | Date | null, now: Date): boole
  */
 export const paidStoryUnwritten = (p: { channel: string; brief?: unknown; written: boolean }) =>
   p.channel === "INSTAGRAM_STORY" && !p.written && typeof (p.brief as { requestId?: unknown } | null | undefined)?.requestId === "string";
+
+/** A Reel a person planned from an idea and writes and films themselves (its brief is marked): the agents leave it alone. */
+export const isHandReel = (brief: unknown): boolean => (brief as { handReel?: unknown } | null | undefined)?.handReel === true;

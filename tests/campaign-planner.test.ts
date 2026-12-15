@@ -330,6 +330,16 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     expect(vi.mocked(db.opportunity.updateMany).mock.calls.map((c) => c[0].where.id.in)).toEqual([["o1", "o3"]]);
   });
 
+  it("a plain run that plans nothing has nothing to do (refunded, no chain), but not a retry that made its posts before", async () => {
+    db.opportunity.findMany.mockResolvedValue([idea("o1")]);
+    ai = vi.fn(async () => ({ posts: [] }));
+    await expect(plannerAgent.run(ctx(), { chain: true })).rejects.toThrow("no suitable post for these ideas");
+    expect(startAgentRun).not.toHaveBeenCalled();
+    done = [{ opportunityId: "o1" }];
+    await expect(plannerAgent.run(ctx(), { chain: true })).resolves.toMatchObject({ planned: 0 });
+    expect(startAgentRun).toHaveBeenCalled();
+  });
+
   it("stays scoped when a plannable channel is missing", async () => {
     ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "", channel: "PINTEREST_PIN" })] }));
     await plannerAgent.run(ctx(), { channels: ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST"] });
@@ -397,7 +407,7 @@ describe("Planner step events (the workflow dialog's feed)", () => {
   it("no free-dates step when the model planned nothing", async () => {
     ai = vi.fn(async () => ({ posts: [] }));
     const c = ctx();
-    await plannerAgent.run(c, {});
+    await expect(plannerAgent.run(c, {})).rejects.toThrow("Nothing to plan");
     expect(said(c)).toEqual(["Checking campaigns and priorities", "Analysing business context", "Planning 0 idea(s) and 1 campaign(s) or priorities"]);
   });
 

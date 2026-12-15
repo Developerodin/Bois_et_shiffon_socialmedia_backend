@@ -5,7 +5,7 @@ import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
 import { destinationOf, type WorkflowInput } from "@/server/content/workflow-context";
-import { ideasInWorkflow, liveIdea, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
+import { ideasInWorkflow, liveIdea, releaseIdeas, lockPlannedIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
 import { zoneToday } from "@/server/data/sources";
@@ -502,6 +502,7 @@ export async function cancelWorkflow(scope: Scope, workflowId: string, actorId?:
       prisma.contentWorkflow.update({ where: { id: wf.id }, data: { status: "CANCELLED" } }),
       prisma.contentItem.updateMany({ where: { workflowId: wf.id, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: release ? { workflowId: null } : { status: "CANCELLED" } }),
       releaseIdeas(prisma, scope, wf.id),
+      lockPlannedIdeas(prisma, scope, wf.id),
       reopenIdeas(prisma, scope, wf.id),
     ]);
     // Whoever started it hears, unless they cancelled it (`actorId`: who did; once, by its key).
@@ -733,7 +734,10 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
     }
     const { count } = await tx.contentItem.updateMany({ where: { id: edit.postId, workflowId, brandId: scope.brandId, status: "PLANNED" }, data });
     if (!count) throw new WorkflowError("That post is no longer in the plan", 409);
-    if (edit.action === "remove-post") await reopenIdeas(tx, scope, workflowId);
+    if (edit.action === "remove-post") {
+      await lockPlannedIdeas(tx, scope, workflowId);
+      await reopenIdeas(tx, scope, workflowId);
+    }
   });
   return workflowStatus(scope, workflowId);
 }

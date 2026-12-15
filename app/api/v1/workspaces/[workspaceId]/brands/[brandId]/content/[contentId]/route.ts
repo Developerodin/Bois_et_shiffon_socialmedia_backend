@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { CAPTION_STORAGE_MAX, YOUTUBE_PRIVACY } from "@/shared";
+import { CAPTION_STORAGE_MAX, isHandReel, YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { isHandReel } from "@/server/agents/chain";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
@@ -11,6 +10,7 @@ import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { removePlanned } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
@@ -83,9 +83,11 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
+  // "Remove from calendar": a post not written yet; its idea goes back to Ready to plan (removePlanned).
+  z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -148,6 +150,10 @@ export async function POST(request: Request, context: Params) {
     }
     if (body.action === "delete") {
       await deleteStory(scope, itemId);
+      return new Response(null, { status: 204 });
+    }
+    if (body.action === "remove") {
+      await removePlanned(scope, itemId);
       return new Response(null, { status: 204 });
     }
     if (body.action === "editStory") {

@@ -24,7 +24,7 @@ export async function GET(request: Request, context: Params) {
       select: {
         ...IDEA_READER_SELECT,
         ...(decider ? IDEA_DECIDER_SELECT : {}),
-        items: { where: { brandId: scope.brandId }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
+        items: { where: { brandId: scope.brandId, status: { not: "CANCELLED" } }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
       },
     });
     if (!idea) return problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });

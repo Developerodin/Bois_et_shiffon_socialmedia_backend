@@ -7,9 +7,9 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { heldWorkflowIds, plannerLockKey } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
-import { CHANNEL_PROVIDER, TX } from "@/server/services/publishing";
+import { CHANNEL_PROVIDER, lock, PublishingError, TX } from "@/server/services/publishing";
 import {
-  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, parsePostingSlots,
+  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, paidStoryUnwritten, parsePostingSlots,
   type IdeaPlanned, type IdeaPlanRefusal, type IdeaPlanStart, type IdeaPost,
 } from "@/shared";
 
@@ -37,9 +37,13 @@ export class IdeaPlanError extends Error {
   }
 }
 
+/** Postgres stores no NUL in text, and no date past its own range: both are refused here, not left to fail there. */
+const id = (min: number) => z.string().trim().min(min).max(100).refine((s) => !s.includes("\0"));
+const LAST_DAY = Date.parse("2100-01-01T00:00:00Z");
+
 const Body = z.object({
-  requestId: z.string().trim().min(8).max(100),
-  posts: z.array(z.object({ channel: z.string().max(40), connectionId: z.string().min(1).max(100).nullable(), scheduledFor: z.string().datetime({ offset: true }) })).min(1).max(IDEA_PLAN_MAX),
+  requestId: id(8),
+  posts: z.array(z.object({ channel: z.string().max(40), connectionId: id(1).nullable(), scheduledFor: z.string().datetime({ offset: true }).refine((s) => Date.parse(s) < LAST_DAY) })).min(1).max(IDEA_PLAN_MAX),
 });
 type Channel = (typeof IDEA_PLAN_CHANNELS)[number];
 const isChannel = (c: string): c is Channel => (IDEA_PLAN_CHANNELS as readonly string[]).includes(c);
@@ -91,6 +95,10 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
     return { channel: p.channel, connectionId: p.connectionId, scheduledFor: new Date(p.scheduledFor) };
   });
   if (new Set(asked.map((p) => `${p.channel}|${p.connectionId ?? ""}`)).size !== asked.length) throw new IdeaPlanError("The same channel and account is there twice", 422, "same_twice");
+
+  // No account goes out on the channel's first one when auto-publish is on: beside a named account, perhaps the same one.
+  if (asked.some((p) => !p.connectionId && asked.some((q) => q.channel === p.channel && q.connectionId))) throw new IdeaPlanError("Choose an account for every post on the same channel", 422, "same_twice");
+  if (ideaId.includes("\0")) throw notFound();
 
   return prisma.$transaction(async (tx) => {
     const [idea] = await tx.$queryRaw<{ id: string; title: string; angle: string; status: OpportunityStatus; validUntil: Date | null; workflowId: string | null; productIds: string[] }[]>`
@@ -146,5 +154,40 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
       },
     });
     return { posts: made, repeated: false };
+  }, TX);
+}
+
+/**
+ * "Remove from calendar": a post nobody has written yet (planned, or with only its brief) is cancelled, and its idea
+ * goes back to the shortlist, ready to plan again, once no other live post is left. The person who removes it makes that
+ * shortlist move, so it is recorded as theirs. Doing it twice changes nothing more.
+ *
+ * The idea's row first, then the post's lock: planIdea's order, so the two can't deadlock. An agent writing the post
+ * meanwhile checks its status before saving (brief.ts, creator.ts), so what it wrote is dropped.
+ */
+export async function removePlanned(input: Scope & { userId: string }, itemId: string, now = new Date()): Promise<void> {
+  const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
+  await prisma.$transaction(async (tx) => {
+    const found = await tx.contentItem.findFirst({ where: { id: itemId, ...scope }, select: { opportunityId: true } });
+    if (!found) throw new PublishingError("Post not found", 404);
+    const [idea] = found.opportunityId
+      ? await tx.$queryRaw<{ id: string; status: OpportunityStatus }[]>`
+          SELECT id, status FROM "Opportunity" WHERE id = ${found.opportunityId} AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} FOR UPDATE`
+      : [];
+    await lock(tx, itemId);
+    const post = await tx.contentItem.findFirst({ where: { id: itemId, ...scope }, select: { status: true, channel: true, studio: true, brief: true, scheduledFor: true, workflowId: true, _count: { select: { versions: true } } } });
+    if (!post) throw new PublishingError("Post not found", 404);
+    if (post.status === "CANCELLED") return;
+    if (post.studio || post._count.versions || !["PLANNED", "BRIEF_READY"].includes(post.status)) throw new PublishingError("Only a post that isn't written yet can be removed.", 409, "post.written");
+    if (paidStoryUnwritten({ channel: post.channel, brief: post.brief, written: false })) throw new PublishingError("This story is paid for. Delete it in Stories instead.", 409, "post.paidStory");
+    if (post.workflowId && (await tx.contentWorkflow.count({ where: { id: post.workflowId, ...scope, status: { notIn: ["CANCELLED", "DONE"] } } }))) throw new PublishingError("This post is part of a workflow. Remove it there.", 409, "post.inWorkflow");
+    // The status again: cancelWorkflow and the Brief writer don't take the post's lock.
+    const { count } = await tx.contentItem.updateMany({ where: { id: itemId, ...scope, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: { status: "CANCELLED" } });
+    if (!count) throw new PublishingError("This post just changed. Reload it.", 409, "post.written");
+    const audit = { ...scope, actorUserId: input.userId };
+    await tx.auditEvent.create({ data: { ...audit, action: "content.removed", entityType: "ContentItem", entityId: itemId, metadata: { channel: post.channel, scheduledFor: post.scheduledFor?.toISOString() ?? null } } });
+    if (idea?.status !== "PLANNED" || (await livePosts(tx, scope, idea.id)).length) return;
+    await tx.opportunity.update({ where: { id: idea.id }, data: { status: "SHORTLISTED", statusAt: now, statusByUserId: input.userId, workflowId: null } });
+    await tx.auditEvent.create({ data: { ...audit, action: "opportunity.shortlisted", entityType: "Opportunity", entityId: idea.id, metadata: { from: "PLANNED", to: "SHORTLISTED", removedPostId: itemId } } });
   }, TX);
 }
