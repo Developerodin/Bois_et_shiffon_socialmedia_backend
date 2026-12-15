@@ -767,7 +767,7 @@ export type AdCreative = {
   picture: string | null; title: string | null; text: string | null; link: string | null;
   spend: string; impressions: number; clicks: number; purchases: number; purchaseValue: string;
 };
-export type AdsCreativesDto = { creatives: { range: DateRange; readAt: string; currency: string | null; ads: AdCreative[]; more: number; /** False: Meta gave the figures but not what the ads look like. */ looks: boolean } | null };
+export type AdsCreativesDto = { creatives: { range: DateRange; readAt: string; currency: string | null; ads: AdCreative[]; more: number; /** False: Meta gave the figures but not what the ads look like. */ looks: boolean; /** The ads Meta lists cost what the campaign did: none is missing. */ whole: boolean } | null };
 
 /**
  * GET ads/targeting?platform&accountId&campaignId (ads.read): who one campaign is shown to, read live from Meta or

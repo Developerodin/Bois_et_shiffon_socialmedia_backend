@@ -36,7 +36,7 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
     ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "META_ADS", status: { not: "REVOKED" } } })
     : null;
   if (!conn) throw new ReconnectNeeded("Meta Ads isn't connected");
-  const read = await cachedRead(`read:ads-creatives2:${scope.brandId}:${source.externalId}:${ref.campaignId}:${held.from}:${held.to}`, TTL_MS, async () => {
+  const read = await cachedRead(`read:ads-creatives3:${scope.brandId}:${source.externalId}:${ref.campaignId}:${held.from}:${held.to}`, TTL_MS, async () => {
     await adsPickerLimit(`ads-creatives:${scope.brandId}:${scope.userId}`, READS_PER_MIN, "Meta");
     await brandReadLimit(`ads-creatives:${scope.brandId}`, "Meta", "Ads have been asked for too often. Try again in an hour.");
     await adsLiveLimit(source.externalId, 3);
@@ -48,8 +48,15 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
       metaReadError(e);
     }
   });
+  // The campaign's own stored cost says whether an ad is missing; a cent or a late correction isn't one.
+  const stored = await prisma.adDay.aggregate({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", accountId: source.externalId, campaignId: ref.campaignId, day: { gte: new Date(`${held.from}T00:00:00Z`), lte: new Date(`${held.to}T00:00:00Z`) } },
+    _sum: { spend: true },
+  });
+  const { spend, ...shown } = read;
+  const whole = D(spend).gte(D(stored._sum.spend).mul(0.99));
   const factor = read.currency && read.currency !== REPORT_CURRENCY ? await eurFactor(scope, source.externalId, held, ref.campaignId) : null;
-  if (!factor) return { creatives: { range: held, ...read } };
+  if (!factor) return { creatives: { range: held, ...shown, whole } };
   const eur = (v: string) => D(v).mul(factor).toFixed(2);
-  return { creatives: { range: held, ...read, currency: REPORT_CURRENCY, ads: read.ads.map((ad) => ({ ...ad, spend: eur(ad.spend), purchaseValue: eur(ad.purchaseValue) })) } };
+  return { creatives: { range: held, ...shown, whole, currency: REPORT_CURRENCY, ads: read.ads.map((ad) => ({ ...ad, spend: eur(ad.spend), purchaseValue: eur(ad.purchaseValue) })) } };
 }

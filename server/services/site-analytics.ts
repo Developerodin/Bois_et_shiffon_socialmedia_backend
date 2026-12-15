@@ -95,7 +95,7 @@ export async function googleLandings(scope: Scope, range: DateRange) {
   if (!choice) return null;
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  return cachedRead(`read:google-landings:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+  return cachedRead(`read:google-landings2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
     await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
     return live(scope, conn, (token) => readGoogleLandings(token, choice.propertyId, range));
   });

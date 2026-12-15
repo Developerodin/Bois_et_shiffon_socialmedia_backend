@@ -6,6 +6,8 @@ import { BRANDED_MIN_CLICKS, BRANDED_SHARE, SEARCH_BRANDED_SINCE, type BrandedRe
 /** Fewer than this share of the visits landing on a page Search Console knows: not the same website. */
 const SAME_SITE = 0.5;
 
+const hostOf = (host: string) => host.toLowerCase().replace(/^www\./, "");
+
 /** A URL's or a path's path, spelled one way: decoded, no query, no slash at the end. Null for Analytics' "(not set)" and "". */
 function pathOf(raw: string): string | null {
   if (!/^(https?:\/\/|\/)/.test(raw) || !URL.canParse(raw, "https://x")) return null;
@@ -21,16 +23,19 @@ function pathOf(raw: string): string | null {
 
 /**
  * Whole pages' real revenue, sorted by who finds the page: never a page's revenue split by a percentage, as nobody knows
- * which search a sale came from. Null: the pages don't match, so the two aren't the same website. Ceiling: the same path on
- * two hosts of a domain property is one page (Analytics' landing page has no host).
+ * which search a sale came from. Only Search Console's pages on hosts Analytics saw count (www and bare are one); null:
+ * none, or the pages don't match, so the two aren't the same website. Analytics' landing page has no host, so a path
+ * with clicks on two of those hosts can't be told apart and goes to `unknown`.
  */
-export function splitRevenue(pages: readonly { page: string; branded: boolean; clicks: number }[], landings: { total: Omit<LandingRow, "page">; rows: readonly LandingRow[] }) {
-  const clicks = new Map<string, { branded: number; all: number }>();
+export function splitRevenue(pages: readonly { page: string; branded: boolean; clicks: number }[], landings: { total: Omit<LandingRow, "page">; rows: readonly LandingRow[]; hosts: readonly string[] }) {
+  const hosts = new Set(landings.hosts.map(hostOf));
+  const clicks = new Map<string, { branded: number; all: number; host: string; several: boolean }>();
   for (const p of pages) {
     const path = pathOf(p.page);
-    if (path === null) continue;
-    const c = clicks.get(path) ?? { branded: 0, all: 0 };
-    clicks.set(path, { branded: c.branded + (p.branded ? p.clicks : 0), all: c.all + p.clicks });
+    const host = path === null ? "" : hostOf(new URL(p.page).host);
+    if (path === null || !hosts.has(host)) continue;
+    const c = clicks.get(path) ?? { branded: 0, all: 0, host, several: false };
+    clicks.set(path, { branded: c.branded + (p.branded ? p.clicks : 0), all: c.all + p.clicks, host: c.host, several: c.several || (p.clicks > 0 && c.host !== host) });
   }
   const part = (): BrandedRevenuePart => ({ revenue: 0, purchases: 0, pages: 0 });
   const [branded, nonBranded] = [part(), part()];
@@ -41,7 +46,7 @@ export function splitRevenue(pages: readonly { page: string; branded: boolean; c
     landed += row.sessions;
     const c = clicks.get(path);
     if (c) known += row.sessions;
-    const enough = c && c.all >= BRANDED_MIN_CLICKS ? c : null;
+    const enough = c && !c.several && c.all >= BRANDED_MIN_CLICKS ? c : null;
     const into = !enough ? null : enough.branded / enough.all >= BRANDED_SHARE ? branded : (enough.all - enough.branded) / enough.all >= BRANDED_SHARE ? nonBranded : null;
     if (!into) {
       if (row.revenue || row.purchases) mixed++;
@@ -53,11 +58,12 @@ export function splitRevenue(pages: readonly { page: string; branded: boolean; c
   }
   if (landed && known / landed < SAME_SITE) return null;
   const cents = (v: number) => Math.round(v * 100) / 100;
-  const { revenue, purchases } = landings.total;
+  const purchases = landings.total.purchases;
+  const revenue = cents(landings.total.revenue);
   branded.revenue = cents(branded.revenue);
   nonBranded.revenue = cents(nonBranded.revenue);
   // The rest of the total, so the three always add up to what Analytics says.
-  const unknown = { revenue: cents(revenue - branded.revenue - nonBranded.revenue), purchases: purchases - branded.purchases - nonBranded.purchases, pages: mixed };
+  const unknown = { revenue: cents(revenue - branded.revenue - nonBranded.revenue) + 0, purchases: purchases - branded.purchases - nonBranded.purchases, pages: mixed };
   return { total: { revenue, purchases }, branded, nonBranded, unknown };
 }
 

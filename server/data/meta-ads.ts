@@ -484,6 +484,8 @@ type AdLook = {
     asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[] };
   };
 };
+/** Every ad status, so ads archived or deleted since come back too (Meta leaves them out by default). */
+const AD_STATUSES = ["ACTIVE", "PAUSED", "DELETED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ARCHIVED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES"];
 const CREATIVE_FIELDS = "title,body,image_url,thumbnail_url,object_type,video_id,product_set_id,object_story_spec,asset_feed_spec";
 /** Creatives read one by one when Meta refuses to read them together. */
 const CREATIVES_ONE_BY_ONE = 8;
@@ -545,24 +547,33 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
  * One campaign's ads over a range, highest spend first: an insights read (level=ad, asked of the account with the
  * campaign as a filter, so another account's campaign gives nothing), then what the AD_CREATIVES_SHOWN highest spenders
  * look like (readLooks). That failing for a reason of its own (one ad gone, a field refused) keeps the
- * figures with `looks` false; a login or rate problem is an error. Ads deleted since can be missing (Meta leaves them
- * out), so the rows may add up to less than the campaign.
+ * figures with `looks` false; a login or rate problem is an error. Deleted ads are asked for too (AD_STATUSES); if Meta
+ * refuses that, without them, so the rows may add up to less than the campaign: `spend` is their sum, unrounded.
  */
 export async function fetchAdCreatives(token: string, accountId: string, campaignId: string, range: DateRange, deadline: number) {
   if (!META_ID.test(campaignId)) throw new Error("not a Meta campaign id");
-  const rows: AdRow[] = [];
-  try {
-    await graphPages<AdRow>(token, `${accountPath(accountId)}/insights`, {
+  let rows: AdRow[] = [];
+  const read = (filters: object[]) => {
+    rows = [];
+    return graphPages<AdRow>(token, `${accountPath(accountId)}/insights`, {
       level: "ad",
       time_range: JSON.stringify({ since: range.from, until: range.to }),
       fields: "ad_id,ad_name,adset_name,spend,impressions,clicks,actions,action_values,account_currency",
-      filtering: JSON.stringify([{ field: "campaign.id", operator: "IN", value: [campaignId] }]),
+      filtering: JSON.stringify([{ field: "campaign.id", operator: "IN", value: [campaignId] }, ...filters]),
       sort: "spend_descending",
       [PURCHASE_ATTRIBUTION.param]: "true",
     }, (page) => {
       for (const r of page) if (!r.ad_id || !META_ID.test(r.ad_id)) throw new Stop("failed");
       rows.push(...page);
     }, { deadline, requireData: true, graph: LIVE });
+  };
+  try {
+    try {
+      await read([{ field: "ad.effective_status", operator: "IN", value: AD_STATUSES }]);
+    } catch (e) {
+      if (!(e instanceof Stop) || e.reason !== "failed") throw e;
+      await read([]);
+    }
     const top = rows.slice(0, AD_CREATIVES_SHOWN);
     let found: Map<string, AdLook> | null = new Map();
     if (top.length) {
@@ -575,6 +586,7 @@ export async function fetchAdCreatives(token: string, accountId: string, campaig
     }
     return {
       currency: rows[0]?.account_currency ?? null,
+      spend: rows.reduce((sum, r) => sum.plus(decimal(r.spend)), new Prisma.Decimal(0)).toString(),
       more: rows.length - top.length,
       looks: found !== null,
       ads: top.map((r): AdCreative => ({

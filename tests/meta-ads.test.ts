@@ -386,13 +386,13 @@ describe("fetchAdCreatives", () => {
       }],
     ]);
     const r = await read();
-    expect(r).toMatchObject({ currency: "EUR", more: 0, looks: true });
+    expect(r).toMatchObject({ currency: "EUR", more: 0, looks: true, spend: "31.5" });
     expect(r.ads[0]).toEqual({ adId: "1", name: "Ad 1", adSet: "Set", on: true, format: "image", picture: "https://cdn/x.jpg", title: "Table", text: "Hello", link: "https://fb.me/x", spend: "10.50", impressions: 100, clicks: 7, purchases: 2, purchaseValue: "300.00" });
     expect(r.ads[1]).toMatchObject({ on: false, format: "catalogue", picture: "https://cdn/t.jpg", text: "Shop {{product.name}}" });
     expect(r.ads[2]).toMatchObject({ on: null, format: null, picture: null, spend: "10.50" });
     const q = new URL(urls[0]).searchParams;
     expect(urls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
-    expect(JSON.parse(q.get("filtering")!)).toEqual([{ field: "campaign.id", operator: "IN", value: ["111"] }]);
+    expect(JSON.parse(q.get("filtering")!)).toMatchObject([{ field: "campaign.id", operator: "IN", value: ["111"] }, { field: "ad.effective_status", operator: "IN" }]);
     expect(urls[1].startsWith(`${GRAPH}/111/ads?`)).toBe(true);
     const c = new URL(urls[2]).searchParams;
     expect([c.get("ids"), c.get("thumbnail_width"), c.get("thumbnail_height")]).toEqual(["71,72", "480", "480"]);
@@ -403,6 +403,11 @@ describe("fetchAdCreatives", () => {
     expect(await read()).toMatchObject({ looks: false, ads: [{ spend: "10.50", picture: null }] });
     stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [200, { "71": { image_url: "javascript:alert(1)" } }]]);
     expect((await read()).ads[0].picture).toBeNull();
+  });
+  it("asks again without the deleted ads when Meta refuses that filter", async () => {
+    stub([[400, { error: { code: 100 } }], page([row("1")]), page([])]);
+    expect((await read()).ads).toHaveLength(1);
+    expect(JSON.parse(new URL(urls[1]).searchParams.get("filtering")!)).toHaveLength(1);
   });
   it("reads the creatives one by one when Meta refuses them together", async () => {
     stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [400, { error: { code: 100 } }], [200, { body: "Hello", thumbnail_url: "https://cdn/t.jpg" }]]);

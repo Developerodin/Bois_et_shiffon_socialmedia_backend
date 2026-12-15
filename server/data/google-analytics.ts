@@ -68,9 +68,9 @@ const cents = (v: number) => Math.round(v * 100) / 100;
 export type LandingRow = { page: string; sessions: number; purchases: number; revenue: number };
 /**
  * Visits from Google's unpaid search results and what they earned: in all, and per landing page (a path, no query string;
- * the 10,000 that earned most). The total is its own report, so what the rows leave out can be told.
+ * the 10,000 that earned most), amounts unrounded, and the hosts they happened on. The total is its own report, so what the rows leave out can be told.
  */
-export async function readGoogleLandings(token: string, property: string, range: DateRange): Promise<{ currency: string; total: Omit<LandingRow, "page">; rows: LandingRow[] }> {
+export async function readGoogleLandings(token: string, property: string, range: DateRange): Promise<{ currency: string; total: Omit<LandingRow, "page">; rows: LandingRow[]; hosts: string[] }> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
   const is = (fieldName: string, value: string) => ({ filter: { fieldName, stringFilter: { matchType: "EXACT", value } } });
   const common = {
@@ -78,20 +78,22 @@ export async function readGoogleLandings(token: string, property: string, range:
     dimensionFilter: { andGroup: { expressions: [is("sessionDefaultChannelGroup", "Organic Search"), is("sessionSource", "google")] } },
   };
   const { reports } = await google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, {
-    requests: [common, { ...common, dimensions: names("landingPage"), limit: "10000", orderBys: [{ metric: { metricName: "purchaseRevenue" }, desc: true }, { metric: { metricName: "sessions" }, desc: true }] }],
+    requests: [common, { ...common, dimensions: names("landingPage"), limit: "10000", orderBys: [{ metric: { metricName: "purchaseRevenue" }, desc: true }, { metric: { metricName: "sessions" }, desc: true }] },
+      { ...common, dimensions: names("hostName"), limit: "100", orderBys: [{ metric: { metricName: "sessions" }, desc: true }] }],
   });
-  if (reports?.length !== 2) {
+  if (reports?.length !== 3) {
     console.error("[google-analytics] a batch came back short");
     throw new GoogleAnalyticsError("failed");
   }
   const values = (row: NonNullable<Report["rows"]>[number] | undefined) => {
     const v = row?.metricValues?.map((m) => m.value) ?? [];
-    return { sessions: n(v[0]), purchases: n(v[1]), revenue: cents(n(v[2])) };
+    return { sessions: n(v[0]), purchases: n(v[1]), revenue: n(v[2]) };
   };
   return {
     currency: reports[0].metadata?.currencyCode ?? "EUR",
     total: values(reports[0].rows?.[0]),
     rows: (reports[1].rows ?? []).map((row) => ({ page: row.dimensionValues?.[0]?.value ?? "", ...values(row) })),
+    hosts: (reports[2].rows ?? []).map((row) => row.dimensionValues?.[0]?.value ?? "").filter(Boolean),
   };
 }
 
