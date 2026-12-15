@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   subscription: { findUnique: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-  creditEntry: { createMany: vi.fn() },
+  creditEntry: { createMany: vi.fn(), aggregate: vi.fn() },
   auditEvent: { create: vi.fn() },
   $executeRaw: vi.fn(),
   $queryRaw: vi.fn(),
@@ -16,6 +16,7 @@ const day = 86_400_000;
 beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  db.creditEntry.aggregate.mockResolvedValue({ _sum: { delta: null } }); // nothing granted in the period yet
   db.$queryRaw.mockResolvedValue([{ id: "w1" }]); // the workspace's row, locked
   db.$transaction.mockImplementation((run: (tx: typeof db) => unknown) => run(db));
 });

@@ -38,17 +38,26 @@ export async function requirePlan(workspaceId: string) {
   if (!(await activePlan(workspaceId))) throw new PlanRequiredError();
 }
 
-/** The ledger key of a period's credits (UTC day). */
-const grantRef = (subscriptionId: string, planId: string, periodStart: Date) => `${subscriptionId}:${planId}:${periodStart.toISOString().slice(0, 10)}`;
+const dayKey = (d: Date) => d.toISOString().slice(0, 10);
+/**
+ * A period's plan credits in the ledger: every row of this subscription whose key ends in the day (UTC) the period began,
+ * whichever plan added it. Periods are 30 days, so no two begin on one day, and the rows are never deleted.
+ */
+const periodGrants = (s: { workspaceId: string; id: string; periodStart: Date }) =>
+  ({ workspaceId: s.workspaceId, reason: "plan-credits", AND: [{ refId: { startsWith: `${s.id}:` } }, { refId: { endsWith: `:${dayKey(s.periodStart)}` } }] }) satisfies Prisma.CreditEntryWhereInput;
 
 /**
- * A period's credits, once: keyed by subscription, plan and period start, so a retry can't add them twice while an
- * upgrade on the same day still gets its own grant. ponytail: an upgrade grants the new plan's full credits.
+ * Brings a period's credits up to this plan's: in full for a new period, the difference after moving up, nothing after
+ * moving down or when they are there already. So a period never gets more than the biggest plan it has had (owner,
+ * 2026-12-15). The caller holds lockPlan; the key (subscription, plan, day) also stops a second row for the same plan.
  */
-async function grantPeriod(tx: Prisma.TransactionClient, workspaceId: string, subscriptionId: string, planId: PlanId, periodStart: Date) {
+async function grantPeriod(tx: Prisma.TransactionClient, period: { workspaceId: string; id: string; periodStart: Date }, planId: PlanId) {
+  const { _sum } = await tx.creditEntry.aggregate({ where: periodGrants(period), _sum: { delta: true } });
+  const delta = PLANS[planId].credits - (_sum.delta ?? 0);
+  if (delta <= 0) return;
   await tx.creditEntry.createMany({
-    data: [{ workspaceId, delta: PLANS[planId].credits, reason: "plan-credits", refId: grantRef(subscriptionId, planId, periodStart) }],
-    skipDuplicates: true, // already granted (a caught duplicate error would abort the transaction)
+    data: [{ workspaceId: period.workspaceId, delta, reason: "plan-credits", refId: `${period.id}:${planId}:${dayKey(period.periodStart)}` }],
+    skipDuplicates: true,
   });
 }
 
@@ -70,10 +79,10 @@ async function lockPlan(tx: Prisma.TransactionClient, workspaceId: string) {
 const TX = { maxWait: 10_000, timeout: 10_000 };
 
 /**
- * A platform admin (`actorUserId`; none for the script) turns a plan on, with this period's credits, or off (null). The
- * plan, its credits and the audit row are written together or not at all. Setting the plan a workspace already has
- * changes nothing (no second grant inside a paid period). A canceled plan set again starts a new period: the same UTC
- * day it grants nothing more, from the next day on it grants the plan's credits again.
+ * A platform admin (`actorUserId`; none for the script) turns a plan on or off (null). The plan, its credits
+ * and the audit row are written together or not at all. While the last period hasn't ended, canceled or not, it goes on
+ * with its dates and grantPeriod adds only what it lacks; after it, or without one, a new period starts with the plan's
+ * full credits. Setting the plan a workspace already has changes nothing (one that is due waits for the renewal).
  */
 export async function setPlan(workspaceId: string, planId: PlanId | null, actorUserId?: string) {
   return prisma.$transaction(async (tx) => {
@@ -88,12 +97,13 @@ export async function setPlan(workspaceId: string, planId: PlanId | null, actorU
     }
     if (current?.status === "ACTIVE" && current.planId === planId) return current;
     const now = new Date();
+    const period = current && current.periodEnd > now ? {} : { periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) };
     const sub = await tx.subscription.upsert({
       where: { workspaceId },
-      update: { planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
+      update: { planId, status: "ACTIVE", ...period },
       create: { workspaceId, planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
     });
-    await grantPeriod(tx, workspaceId, sub.id, planId, sub.periodStart);
+    await grantPeriod(tx, sub, planId);
     await audit(planId);
     return sub;
   }, TX);
@@ -112,7 +122,7 @@ export async function renewDuePlans(now = new Date()) {
         // Catch up period by period if the sweep missed some days (each start is keyed, so nothing doubles).
         let start = sub.periodEnd;
         while (start <= now) {
-          await grantPeriod(tx, workspaceId, sub.id, sub.planId, start);
+          await grantPeriod(tx, { workspaceId, id: sub.id, periodStart: start }, sub.planId);
           start = addDays(start, PERIOD_DAYS);
         }
         await tx.subscription.update({ where: { id: sub.id }, data: { periodStart: addDays(start, -PERIOD_DAYS), periodEnd: start } });
@@ -125,7 +135,7 @@ export async function renewDuePlans(now = new Date()) {
 }
 
 /**
- * For the console: these workspaces' plans (canceled ones too), the credits each added for its current period and the
+ * For the console: these workspaces' plans (canceled ones too), the plan credits added in the current period and the
  * credits used since it began. A charge that was refunded doesn't count, whenever the refund came.
  */
 export async function planUse(workspaceIds: string[]) {
@@ -133,7 +143,7 @@ export async function planUse(workspaceIds: string[]) {
   if (!subs.length) return new Map<string, never>();
   const ids = subs.map((s) => s.workspaceId);
   const [grants, spends] = await Promise.all([
-    prisma.creditEntry.findMany({ where: { workspaceId: { in: ids }, reason: "plan-credits", refId: { in: subs.map((s) => grantRef(s.id, s.planId, s.periodStart)) } }, select: { workspaceId: true, delta: true } }),
+    prisma.creditEntry.groupBy({ by: ["workspaceId"], where: { OR: subs.map(periodGrants) }, _sum: { delta: true } }),
     prisma.$queryRaw<{ workspaceId: string; spent: number }[]>`
       SELECT s."workspaceId", -SUM(e.delta)::int AS spent FROM "Subscription" s
       JOIN "CreditEntry" e ON e."workspaceId" = s."workspaceId" AND e.delta < 0 AND e."createdAt" >= s."periodStart" AND e."createdAt" < s."periodEnd"
@@ -149,7 +159,7 @@ export async function planUse(workspaceIds: string[]) {
         status: s.status,
         periodStart: s.periodStart,
         periodEnd: s.periodEnd,
-        granted: grants.find((g) => g.workspaceId === s.workspaceId)?.delta ?? 0,
+        granted: grants.find((g) => g.workspaceId === s.workspaceId)?._sum.delta ?? 0,
         spent: spends.find((x) => x.workspaceId === s.workspaceId)?.spent ?? 0,
       },
     ]),

@@ -60,7 +60,7 @@ describe("POST /admin/workspaces/:id/plan", () => {
     expect(await changes()).toHaveLength(1); // the others changed nothing
   });
 
-  it("two admins choosing different plans at once: both logged, one plan left, each granted once", async () => {
+  it("two admins choosing different plans at once: both logged, one plan left, the bigger plan's credits", async () => {
     const one = set("w", { planId: "starter" });
     who.userId = admin2;
     await Promise.all([one, set("w", { planId: "professional" })]);
@@ -69,10 +69,11 @@ describe("POST /admin/workspaces/:id/plan", () => {
     const [first, last] = [...log].sort((a, b) => Number((a.metadata as { from: unknown }).from !== null) - Number((b.metadata as { from: unknown }).from !== null));
     expect((first!.metadata as { to: string }).to).toBe((last!.metadata as { from: string }).from); // one after the other
     expect((await sub())!.planId).toBe((last!.metadata as { to: string }).to);
-    expect((await grants()).map((g) => g.delta).sort()).toEqual([200, 60]);
+    // Either order ends at the bigger plan's credits.
+    expect((await grants()).reduce((n, g) => n + g.delta, 0)).toBe(200);
   });
 
-  it("cancels, keeping the credits, and undoing that the same day grants nothing more", async () => {
+  it("cancels, keeping the credits, and can be undone", async () => {
     await set("w", { planId: "starter" });
     expect(await set("w", { planId: null })).toMatchObject({ status: 200, body: { credits: 60, subscription: { plan: "starter", status: "CANCELED" } } });
     expect(await set("w", { planId: "starter" })).toMatchObject({ status: 200, body: { credits: 60, subscription: { status: "ACTIVE" } } });
@@ -146,6 +147,99 @@ describe("POST /admin/workspaces/:id/plan", () => {
   });
 });
 
+describe("credits inside one 30-day period", () => {
+  /** Days pass: the plan's period, its ledger rows and their keys move back together. */
+  const pass = async (days: number) => {
+    const s = (await sub())!;
+    const back = (d: Date) => new Date(+d - days * DAY);
+    const dated = /\d{4}-\d\d-\d\d$/;
+    for (const g of await grants()) await prisma.creditEntry.update({ where: { id: g.id }, data: { createdAt: back(g.createdAt), refId: g.refId!.replace(dated, (d) => day(back(new Date(d)))) } });
+    await prisma.subscription.update({ where: { id: s.id }, data: { periodStart: back(s.periodStart), periodEnd: back(s.periodEnd) } });
+  };
+  const choose = async (planId: string | null) => {
+    const res = await set("w", { planId });
+    expect(res.status).toBe(200);
+    return res.body;
+  };
+
+  it("cancel and the same plan again ten days later: same dates, no credits", async () => {
+    await choose("professional");
+    await pass(10);
+    const before = (await sub())!;
+    await choose(null);
+    const after = await choose("professional");
+    expect(after).toMatchObject({ credits: 200, subscription: { status: "ACTIVE", granted: 200, periodStart: before.periodStart.toISOString(), periodEnd: before.periodEnd.toISOString() } });
+  });
+
+  it("up adds the difference once; down, and up again, add nothing, on whatever day", async () => {
+    await choose("starter");
+    const end = (await sub())!.periodEnd;
+    await pass(4);
+    const seen = [];
+    for (const p of ["professional", "starter", "professional", "starter"]) seen.push((await choose(p)).credits);
+    await pass(3);
+    for (const p of ["professional", null, "starter", null, "professional"]) seen.push((await choose(p)).credits);
+    expect(seen).toEqual(Array(9).fill(200));
+    expect((await grants()).map((g) => g.delta)).toEqual([60, 140]);
+    expect(+(await sub())!.periodEnd).toBe(+end - 7 * DAY);
+  });
+
+  it("down keeps what was granted, and the card shows it", async () => {
+    await choose("professional");
+    await prisma.creditEntry.create({ data: { workspaceId: "w", delta: -30, reason: "site-audit", refId: "a" } });
+    expect(await choose("starter")).toMatchObject({ credits: 170, subscription: { plan: "starter", granted: 200, spent: 30 } });
+  });
+
+  it("the next period grants the plan they are on then, in full", async () => {
+    await choose("professional");
+    await choose("starter");
+    await pass(31);
+    await renewDuePlans();
+    expect((await grants()).map((g) => g.delta)).toEqual([200, 60]);
+    expect((await choose("professional")).credits).toBe(400); // the new period's 60, then 140
+  });
+
+  it("a canceled plan set again after its period ended starts a new one with full credits", async () => {
+    await choose("starter");
+    await choose(null);
+    await pass(30);
+    const r = await choose("starter");
+    expect(r.credits).toBe(120);
+    expect(day(new Date(r.subscription!.periodStart))).toBe(day(new Date()));
+  });
+
+  it("a renewal that ran a day late isn't granted again by cancel and undo", async () => {
+    await choose("starter");
+    await pass(31);
+    await renewDuePlans();
+    const renewed = (await sub())!;
+    await choose(null);
+    expect((await choose("starter")).credits).toBe(120);
+    expect(await sub()).toMatchObject({ periodStart: renewed.periodStart, periodEnd: renewed.periodEnd });
+  });
+
+  it("two admins moving up at once add the difference once", async () => {
+    await choose("starter");
+    await pass(2);
+    const one = choose("professional");
+    who.userId = admin2;
+    await Promise.all([one, choose("professional"), choose("professional")]);
+    expect((await grants()).map((g) => g.delta)).toEqual([60, 140]);
+  });
+
+  it("a renewal and an admin moving up at the same moment: one new period, the bigger plan's credits", async () => {
+    for (let i = 0; i < 6; i++) {
+      await prisma.subscription.deleteMany();
+      await prisma.creditEntry.deleteMany();
+      await choose("starter");
+      await pass(31);
+      await Promise.all(i % 2 ? [renewDuePlans(), choose("professional")] : [choose("professional"), renewDuePlans()]);
+      expect((await grants()).reduce((n, g) => n + g.delta, 0)).toBe(60 + 200);
+      expect((await sub())!.planId).toBe("professional");
+    }
+  });
+});
+
 describe("the daily renewal", () => {
   const due = (planId: string) => prisma.subscription.create({ data: { workspaceId: "w", planId, periodStart: new Date(Date.now() - 31 * DAY), periodEnd: new Date(Date.now() - DAY) } });
 
@@ -185,7 +279,11 @@ describe("npm run set-plan", () => {
     expect(await grants()).toMatchObject([{ delta: 200 }]);
     expect(script("none")).toContain("W: no plan");
     expect((await sub())!.status).toBe("CANCELED");
-    expect((await changes()).map((c) => c.actorUserId)).toEqual([null, null]);
+    const { periodEnd } = (await sub())!;
+    script("professional");
+    expect(await sub()).toMatchObject({ status: "ACTIVE", periodEnd });
+    expect(await grants()).toHaveLength(1);
+    expect((await changes()).map((c) => c.actorUserId)).toEqual([null, null, null]);
   }, 60_000);
 });
 
