@@ -20,8 +20,7 @@ export async function adminOnly(request: Request): Promise<string | Response> {
 export type Wire<T> = T extends Date ? string : T extends (infer U)[] ? Wire<U>[] : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;
 export const wire = <T>(value: T) => value as unknown as Wire<T>;
 
-/** The request's query as the pages receive it: the first value of each key. */
-/** The query without NUL characters, which the database refuses. */
+/** The request's query as the pages receive it: the first value of each key, without NUL characters, which the database refuses. */
 export const queryOf = (request: Request): Record<string, string | undefined> => Object.fromEntries([...new URL(request.url).searchParams].map(([k, v]) => [k, v.replaceAll("\0", "")]));
 
 /** USD to INR for spend-bearing responses; null when no rate is available (callers show USD only). */
