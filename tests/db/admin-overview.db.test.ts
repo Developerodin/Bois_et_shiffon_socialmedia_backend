@@ -79,6 +79,14 @@ describe("GET /admin/overview", () => {
     });
   });
 
+  it("compares no AI spend with a period that holds calls without a recorded cost", async () => {
+    const { id } = await call("old", new Date(`${addDays(from, -2)}T12:00:00Z`), null);
+    const { figures } = await overview();
+    expect(figures.aiUsd).toEqual({ value: 24, previous: 4, changePct: null });
+    expect(figures.aiCalls).toEqual({ value: 4, previous: 2, changePct: 100 });
+    await prisma.aiWorkflowRun.delete({ where: { id } });
+  });
+
   it("counts as of a range's end when it is in the past", async () => {
     const { figures, topWorkspaces } = await overview(`from=${addDays(today, -20)}&to=${addDays(today, -4)}`);
     expect(figures.workspaces).toEqual({ value: 1, previous: 1, changePct: 0 });

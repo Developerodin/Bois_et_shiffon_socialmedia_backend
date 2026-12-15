@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { ACTIVE_USERS_DAYS, OVERVIEW_DEFAULT_DAYS, OVERVIEW_MAX_DAYS, period, type AdminFigure, type DateRange, type TrendMetric } from "@/shared";
 import { addDays, dayDate, dayOf, parseDayRange, previousRange, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { lastSeen, TEST_WORKSPACE, UNPRICED } from "@/server/services/platform-admin";
+import { callsWithoutCost, lastSeen, TEST_WORKSPACE, UNPRICED } from "@/server/services/platform-admin";
 import { ttlCached } from "@/server/usage/ttl-cache";
 
 /**
@@ -47,7 +47,7 @@ async function readOverview(range: DateRange) {
   const [start, end, before] = [dayDate(range.from), dayDate(addDays(range.to, 1)), dayDate(previous.from)];
   const customer = Prisma.sql`"workspaceId" IN (SELECT id FROM "Workspace")`;
   const inRange = Prisma.sql`"createdAt" >= ${start}`;
-  const [[workspaces], [users], [ai], [api], top, old, unpriced] = await Promise.all([
+  const [[workspaces], [users], [ai], [api], top, old, unpriced, unpricedBefore] = await Promise.all([
     prisma.$queryRaw<{ now: number; before: number }[]>`
       SELECT COUNT(*)::int AS now, (COUNT(*) FILTER (WHERE "createdAt" < ${start}))::int AS before FROM "Workspace" WHERE "createdAt" < ${end}`,
     // Past counts use today's status: no history of it is kept.
@@ -85,6 +85,7 @@ async function readOverview(range: DateRange) {
       ORDER BY COALESCE(a.usd, 0) + COALESCE(c.usd, 0) DESC, w."createdAt" DESC, w.id LIMIT 5`,
     spentBefore(range.from),
     unpricedCalls(),
+    callsWithoutCost({ range: previous }),
   ]);
   const seen = await lastSeen(top.map((w) => w.id));
 
@@ -101,7 +102,7 @@ async function readOverview(range: DateRange) {
       workspaces: figure(workspaces!.now, workspaces!.before),
       users: figure(users!.now, users!.before),
       aiCalls: figure(ai!.calls, ai!.callsBefore),
-      aiUsd: figure(num(ai!.usd), num(ai!.usdBefore)),
+      aiUsd: figure(num(ai!.usd), num(ai!.usdBefore), unpricedBefore),
       revenue: null, // no payments are recorded anywhere
     },
     topWorkspaces: top.map((w) => ({ id: w.id, name: w.name, plan: w.plan, members: w.members, aiCalls: w.calls, usd: num(w.aiUsd) + num(w.apiUsd), lastActive: seen.get(w.id)?.active ?? null })),
