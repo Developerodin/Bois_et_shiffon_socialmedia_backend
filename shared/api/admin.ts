@@ -286,7 +286,7 @@ export type AdminPlans = Paged & {
   page: number;
   /** Every plan with the number of workspaces on it now. */
   plans: (AdminPlanOption & { workspaces: number })[];
-  /** Workspaces without an active plan (never had one, or it was canceled). */
+  /** Workspaces without an active plan (never had one, or it was canceled), those with unlimited credits left out. */
   withoutPlan: number;
   /** Every workspace that has or had a plan: active ones first, soonest period end first. `credits` is the balance. */
   rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number; unlimited: boolean })[];
@@ -296,8 +296,10 @@ export type AdminPlans = Paged & {
  * POST /admin/workspaces/:workspaceId/plan: `planId` is an AdminPlanOption id, or null to cancel. Without a running
  * period (no earlier plan, or periodEnd has passed) a new one starts now, with the plan's full credits. While periodEnd is
  * ahead, canceled or not, the period keeps its dates and only what its plan credits (`granted`) lack up to the new plan's
- * is added, so the same plan again or a smaller one adds nothing. 400 for anything else as planId, 404 for no
- * such workspace, 429 for too many changes (shared with the People actions); `detail` is the sentence to show.
+ * is added, so the same plan again or a smaller one adds nothing. The plan it
+ * already has changes nothing, even when its renewal is due. 400 for anything else as planId, 404 for no such workspace,
+ * 409 (`code` "plan.busy") while someone else is changing it, 429 for too many changes (shared with the People actions);
+ * `detail` is the sentence to show.
  */
 export type AdminPlanRequest = { planId: string | null };
 export type AdminPlanResult = {
