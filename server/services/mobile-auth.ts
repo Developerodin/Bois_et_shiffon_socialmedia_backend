@@ -1,10 +1,11 @@
 import { createHash, randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
-import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
 import { canUsePassword, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { issueMobileToken } from "@/server/auth/request-user";
 import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { readTicket, signTicket } from "@/server/auth/ticket";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
@@ -232,9 +233,6 @@ async function signInVerifiedEmail({ email, name }: { email: string; name: strin
 export const PhoneInput = z.object({ phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, "Enter a valid mobile number") });
 export const PhoneCodeInput = PhoneInput.extend({ code: Code });
 
-const TICKET_TTL = "20m";
-const ticketKey = () => createHash("sha256").update(`phone-ticket:${process.env.AUTH_SECRET}`).digest();
-
 export async function sendPhoneCode({ phone }: z.infer<typeof PhoneInput>, request: Request) {
   // Every text costs money, and X-Forwarded-For can be faked off Vercel, so there's also a cap for everyone together.
   // ponytail: 300/hour total; raise it with real traffic, and limit Twilio's SMS countries (Geo Permissions) to launch markets.
@@ -261,7 +259,7 @@ export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeI
 
   const linked = await prisma.account.findUnique({ where: { provider_providerAccountId: { provider: "phone", providerAccountId: phone } }, include: { user: true } });
   if (!linked) {
-    const phoneTicket = await new SignJWT({ phone }).setProtectedHeader({ alg: "HS256" }).setAudience("phone-link").setExpirationTime(TICKET_TTL).sign(ticketKey());
+    const phoneTicket = await signTicket("phone", { phone });
     return { needsEmail: true as const, phoneTicket };
   }
   const user = linked.user;
@@ -273,10 +271,9 @@ export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeI
 }
 
 async function readPhoneTicket(ticket: string) {
-  const { payload } = await jwtVerify(ticket, ticketKey(), { audience: "phone-link" }).catch(() => {
-    throw new AccountFlowError("Your mobile number check expired. Start again with your number.", 400);
-  });
-  return String(payload.phone);
+  const claims = await readTicket("phone", ticket);
+  if (!claims) throw new AccountFlowError("Your mobile number check expired. Start again with your number.", 400);
+  return String(claims.phone);
 }
 
 /** First link wins: a number already on another account stays there (skipDuplicates). */
