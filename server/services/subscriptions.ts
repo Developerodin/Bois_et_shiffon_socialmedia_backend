@@ -5,7 +5,7 @@ import { hasUnlimitedCredits } from "@/server/services/credits";
 /**
  * Plans (mobile "06 No subscription"): a workspace's plan unlocks making videos (reel renders) and generating the
  * posts calendar, and adds its credits every month. No payments yet: a platform admin activates a plan
- * (`npm run set-plan -w server`); store purchases plug in here later. Workspaces with unlimited credits count as planned.
+ * (the console, or `npm run set-plan -w server`); store purchases plug in here later. Workspaces with unlimited credits count as planned.
  * ponytail: prices aren't set, so the app shows "Pricing is not available yet" instead of a purchase button.
  */
 export const PLANS = {
@@ -45,55 +45,76 @@ const grantRef = (subscriptionId: string, planId: string, periodStart: Date) => 
  * A period's credits, once: keyed by subscription, plan and period start, so a retry can't add them twice while an
  * upgrade on the same day still gets its own grant. ponytail: an upgrade grants the new plan's full credits.
  */
-async function grantPeriod(workspaceId: string, subscriptionId: string, planId: PlanId, periodStart: Date) {
-  await prisma.creditEntry
-    .create({ data: { workspaceId, delta: PLANS[planId].credits, reason: "plan-credits", refId: grantRef(subscriptionId, planId, periodStart) } })
-    .catch((e: { code?: string }) => {
-      if (e.code !== "P2002") throw e; // already granted
-    });
+async function grantPeriod(tx: Prisma.TransactionClient, workspaceId: string, subscriptionId: string, planId: PlanId, periodStart: Date) {
+  await tx.creditEntry.createMany({
+    data: [{ workspaceId, delta: PLANS[planId].credits, reason: "plan-credits", refId: grantRef(subscriptionId, planId, periodStart) }],
+    skipDuplicates: true, // already granted (a caught duplicate error would abort the transaction)
+  });
 }
 
+export class UnknownWorkspaceError extends Error {}
+
 /**
- * A platform admin turns a plan on (with this period's credits) or off (null). Setting the plan a workspace already
- * has changes nothing (no second grant inside a paid period). Every change is in the audit log.
+ * One plan change at a time per workspace: the rest of the transaction holds the workspace's row, so a second admin, or
+ * the daily renewal, waits (5 s at most) and then sees what the first one did. False when there is no such workspace.
  */
-export async function setPlan(workspaceId: string, planId: PlanId | null) {
-  const current = await prisma.subscription.findUnique({ where: { workspaceId } });
-  const audit = (metadata: object) =>
-    prisma.auditEvent.create({ data: { workspaceId, action: "plan.set", entityType: "Subscription", entityId: workspaceId, metadata: { from: current?.status === "ACTIVE" ? current.planId : null, ...metadata } } });
-  if (!planId) {
-    await prisma.subscription.updateMany({ where: { workspaceId }, data: { status: "CANCELED" } });
-    await audit({ to: null });
-    return null;
-  }
-  if (current?.status === "ACTIVE" && current.planId === planId) return current;
-  const now = new Date();
-  const sub = await prisma.subscription.upsert({
-    where: { workspaceId },
-    update: { planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
-    create: { workspaceId, planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
-  });
-  await grantPeriod(workspaceId, sub.id, planId, sub.periodStart);
-  await audit({ to: planId });
-  return sub;
+async function lockPlan(tx: Prisma.TransactionClient, workspaceId: string) {
+  await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+  return (await tx.$queryRaw<unknown[]>`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR NO KEY UPDATE`).length === 1;
+}
+const TX = { maxWait: 10_000, timeout: 10_000 };
+
+/**
+ * A platform admin (`actorUserId`; none for the script) turns a plan on, with this period's credits, or off (null). The
+ * plan, its credits and the audit row are written together or not at all. Setting the plan a workspace already has
+ * changes nothing (no second grant inside a paid period). A canceled plan set again starts a new period: the same UTC
+ * day it grants nothing more, from the next day on it grants the plan's credits again.
+ */
+export async function setPlan(workspaceId: string, planId: PlanId | null, actorUserId?: string) {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockPlan(tx, workspaceId))) throw new UnknownWorkspaceError(`No workspace ${workspaceId}`);
+    const current = await tx.subscription.findUnique({ where: { workspaceId } });
+    const audit = (to: PlanId | null) =>
+      tx.auditEvent.create({ data: { workspaceId, actorUserId, action: "plan.set", entityType: "Subscription", entityId: workspaceId, metadata: { from: current?.status === "ACTIVE" ? current.planId : null, to } } });
+    if (!planId) {
+      await tx.subscription.updateMany({ where: { workspaceId }, data: { status: "CANCELED" } });
+      await audit(null);
+      return null;
+    }
+    if (current?.status === "ACTIVE" && current.planId === planId) return current;
+    const now = new Date();
+    const sub = await tx.subscription.upsert({
+      where: { workspaceId },
+      update: { planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
+      create: { workspaceId, planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
+    });
+    await grantPeriod(tx, workspaceId, sub.id, planId, sub.periodStart);
+    await audit(planId);
+    return sub;
+  }, TX);
 }
 
 /** Daily sweep: plans whose period ended start the next one, with its credits. */
 export async function renewDuePlans(now = new Date()) {
-  const due = await prisma.subscription.findMany({ where: { status: "ACTIVE", periodEnd: { lte: now } } });
-  for (const sub of due) {
-    if (!isPlanId(sub.planId)) continue;
+  const due = await prisma.subscription.findMany({ where: { status: "ACTIVE", periodEnd: { lte: now } }, select: { workspaceId: true } });
+  for (const { workspaceId } of due) {
     try {
-      // Catch up period by period if the sweep missed some days (each start is keyed, so nothing doubles).
-      let start = sub.periodEnd;
-      while (start <= now) {
-        await grantPeriod(sub.workspaceId, sub.id, sub.planId, start);
-        start = addDays(start, PERIOD_DAYS);
-      }
-      await prisma.subscription.update({ where: { id: sub.id }, data: { periodStart: addDays(start, -PERIOD_DAYS), periodEnd: start } });
+      await prisma.$transaction(async (tx) => {
+        await lockPlan(tx, workspaceId);
+        // Read again under the lock: an admin may have changed or canceled it since.
+        const sub = await tx.subscription.findUnique({ where: { workspaceId } });
+        if (!sub || sub.status !== "ACTIVE" || sub.periodEnd > now || !isPlanId(sub.planId)) return;
+        // Catch up period by period if the sweep missed some days (each start is keyed, so nothing doubles).
+        let start = sub.periodEnd;
+        while (start <= now) {
+          await grantPeriod(tx, workspaceId, sub.id, sub.planId, start);
+          start = addDays(start, PERIOD_DAYS);
+        }
+        await tx.subscription.update({ where: { id: sub.id }, data: { periodStart: addDays(start, -PERIOD_DAYS), periodEnd: start } });
+      }, TX);
     } catch (e) {
       // One workspace's failure mustn't stop the others (or the rest of the daily sweep); tomorrow retries it.
-      console.error(`Plan renewal failed for ${sub.workspaceId}`, e);
+      console.error(`Plan renewal failed for ${workspaceId}`, e);
     }
   }
 }
