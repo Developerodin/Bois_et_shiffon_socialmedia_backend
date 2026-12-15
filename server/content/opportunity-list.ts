@@ -311,7 +311,7 @@ export type IdeaRowViewMatches = Assert<Same<keyof IdeaRowView, keyof IdeaRow>>;
 /**
  * The page's rows as the caller may see them: whether a workflow holds each, the catalogue products it features (this
  * brand's, not archived, in the idea's order, with Scout's reason; ids that don't resolve are dropped, never shown),
- * its signals (shared/idea-signals.ts), postIds for planned ideas, and the decider fields only for deciders. One query
+ * its signals (shared/idea-signals.ts), postIds for planned ideas (not the cancelled posts), and the decider fields only for deciders. One query
  * each for holds, products and posts per page, run together.
  */
 async function toRows(s: Scope, rows: ListRow[], decider: boolean): Promise<IdeaRow[]> {
@@ -322,7 +322,7 @@ async function toRows(s: Scope, rows: ListRow[], decider: boolean): Promise<Idea
     ids.length
       ? prisma.product.findMany({ where: { ...brandOnly(s), id: { in: ids }, archivedAt: null }, select: { id: true, title: true, sku: true, imageUrl: true } })
       : [],
-    planned.length ? prisma.contentItem.findMany({ where: { brandId: s.brandId, opportunityId: { in: planned } }, select: { id: true, opportunityId: true } }) : [],
+    planned.length ? prisma.contentItem.findMany({ where: { brandId: s.brandId, opportunityId: { in: planned }, status: { not: "CANCELLED" } }, select: { id: true, opportunityId: true } }) : [],
   ]);
   const byId = new Map(products.map((p) => [p.id, p]));
   return rows.map(({ dismissReason, statusByUserId, workflowId, ...r }) => {
