@@ -9,12 +9,13 @@ const db = vi.hoisted(() => {
   };
 });
 const sweep = vi.hoisted(() => ({
-  claim: vi.fn(), complete: vi.fn(), catalog: vi.fn(async () => undefined), data: vi.fn(), overdue: vi.fn(async () => 0), noop: vi.fn(async () => undefined), digest: vi.fn(async () => undefined),
+  claim: vi.fn(), complete: vi.fn(), catalog: vi.fn(async () => undefined), data: vi.fn(), overdue: vi.fn(async () => 0), noop: vi.fn(async () => undefined), digest: vi.fn(async () => undefined), support: vi.fn(async () => 0),
 }));
 vi.mock("@/server/digest/job", async (orig) => ({ ...(await orig<object>()), enqueueWeeklyDigests: sweep.digest }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("next/server", async (orig) => ({ ...(await orig<object>()), after: vi.fn() }));
 vi.mock("@/server/jobs/queue", async (orig) => ({ ...(await orig<object>()), claimNextJob: sweep.claim, completeJob: sweep.complete, holdLease: () => () => {} }));
+vi.mock("@/server/services/support-requests", () => ({ pruneSupportRequests: sweep.support }));
 vi.mock("@/server/services/subscriptions", () => ({ renewDuePlans: sweep.noop }));
 vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), refreshExpiringTokens: sweep.noop }));
 vi.mock("@/server/services/automations", () => ({ runMonthlyPlans: sweep.noop }));
@@ -98,6 +99,17 @@ describe("daily sweep", () => {
     sweep.overdue.mockRejectedValueOnce(new Error("bad time zone"));
     await runDueJobs({ budgetMs: 5_000 });
     expect(sweep.data).toHaveBeenCalledTimes(1);
+    expect(sweep.complete).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failing support request cleanup stops neither the renewals before it nor the steps after it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sweep.data.mockResolvedValue(0);
+    sweep.support.mockRejectedValueOnce(new Error("no such table"));
+    await runDueJobs({ budgetMs: 5_000 });
+    expect(sweep.support).toHaveBeenCalledWith(expect.any(Date));
+    expect(sweep.catalog.mock.invocationCallOrder[0]).toBeLessThan(sweep.support.mock.invocationCallOrder[0]!);
+    expect(sweep.digest).toHaveBeenCalledTimes(1);
     expect(sweep.complete).toHaveBeenCalledTimes(1);
   });
 });

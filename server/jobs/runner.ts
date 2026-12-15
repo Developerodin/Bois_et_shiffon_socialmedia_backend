@@ -52,6 +52,7 @@ import { executePublication, onPublishJobLost, PUBLISH_JOB, PublishingError } fr
 import { runMonthlyPlans } from "@/server/services/automations";
 import { AUDIT_ALL_JOB, runAuditAllJob } from "@/server/services/competitor-audits";
 import { renewDuePlans } from "@/server/services/subscriptions";
+import { pruneSupportRequests } from "@/server/services/support-requests";
 import { expireStaleWrites } from "@/server/shopify/writes";
 
 type Handler = {
@@ -205,7 +206,7 @@ async function dailySweep() {
   // read (server/data/fx.ts), one short job outside the data cap; "story reads" queues reads the publish paths missed.
   // "digest" queues Monday's digests for after those syncs, last: a workspace-wide insert that must never hold up the
   // steps before it.
-  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["digest", enqueueWeeklyDigests]] as const) {
+  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
     try {
       await step(now);
     } catch (e) {

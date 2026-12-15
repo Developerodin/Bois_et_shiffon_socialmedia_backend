@@ -59,6 +59,7 @@ model User {
   ownedProjects   WorkProject[]        @relation("WorkProjectOwner")
   notifications   Notification[]
   digests         Digest[]
+  supportRequests SupportRequest[]
 }
 
 /// A phone that gets push notifications (reel ready / couldn't be made). messages: the notification texts in the
@@ -136,6 +137,7 @@ model Workspace {
   voices       Voice[]
   subscription Subscription?
   digests      Digest[]
+  supportRequests SupportRequest[]
 }
 
 /// One reader's weekly digest for one workspace (server/digest/build.ts). Re-filtered by current permissions on read and
@@ -2899,4 +2901,28 @@ model Deal {
   @@index([companyId])
   @@index([conversationId])
   @@index([updatedAt])
+}
+
+/// A problem a customer described to the platform admins (server/services/support-requests.ts). Their own words: never
+/// in logs or audit metadata. Deleted by pruneSupportRequests.
+model SupportRequest {
+  id               String    @id @default(cuid())
+  userId           String
+  /// The one open when they wrote; null when suspended or in none
+  workspaceId      String?
+  /// Path only, no query
+  page             String?
+  message          String
+  createdAt        DateTime  @default(now())
+  resolvedAt       DateTime?
+  /// A plain id, like AuditEvent.actorUserId
+  resolvedByUserId String?
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  // Both lists, the open count, the cleanup
+  @@index([resolvedAt, createdAt])
+  // Duplicates, the cascade
+  @@index([userId])
 }

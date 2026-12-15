@@ -12,6 +12,7 @@ export * from "./languages";
 export * from "./api/shell";
 export * from "./permissions";
 export * from "./api/admin";
+export * from "./api/support";
 export * from "./contract";
 export * from "./brand-look";
 export * from "./photoshoot";
