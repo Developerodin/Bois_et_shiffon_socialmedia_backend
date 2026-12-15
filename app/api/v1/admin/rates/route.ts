@@ -12,7 +12,7 @@ import type { AdminCurrencyRates } from "@/shared";
 export async function GET(request: Request) {
   const admin = await adminOnly(request);
   if (admin instanceof Response) return admin;
-  return Response.json({ currencies: await listCurrencyRates() } satisfies AdminCurrencyRates, { headers: { "Cache-Control": "private, no-store" } });
+  return Response.json({ currencies: await listCurrencyRates() } satisfies AdminCurrencyRates);
 }
 
 export async function POST(request: Request) {
