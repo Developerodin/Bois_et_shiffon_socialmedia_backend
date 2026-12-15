@@ -250,7 +250,7 @@ export type DataSourcesDto = { sources: DataSourceDto[] } & BrandZoneDto;
 export type DateRange = { from: string; to: string };
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-const isDay = (s: string) => ISO_DAY.test(s) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
+const isDay = (s: string) => ISO_DAY.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) === s;
 
 /** `?from&to` as real YYYY-MM-DD days, from ≤ to, at most `maxDays` long (both ends counted); else null. */
 export function parseRange(from: string | null | undefined, to: string | null | undefined, maxDays: number): DateRange | null {
