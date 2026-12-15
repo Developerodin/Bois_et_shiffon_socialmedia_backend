@@ -189,6 +189,28 @@ export async function workspaceDetail(workspaceId: string) {
 }
 export type WorkspaceDetail = NonNullable<Awaited<ReturnType<typeof workspaceDetail>>>;
 
+/** One page of the workspaces that have or had a plan (active first, soonest period end first), and how many are on each. */
+export async function listPlans(page: number) {
+  const [total, workspaces, counts, subs] = await Promise.all([
+    prisma.subscription.count(),
+    prisma.workspace.count(),
+    prisma.subscription.groupBy({ by: ["planId"], where: { status: "ACTIVE" }, _count: { _all: true } }),
+    prisma.subscription.findMany({ orderBy: [{ status: "asc" }, { periodEnd: "asc" }, { id: "asc" }], skip: (page - 1) * PAGE, take: PAGE, select: { workspaceId: true, workspace: { select: { name: true } } } }),
+  ]);
+  const ids = subs.map((s) => s.workspaceId);
+  const [use, balances] = await Promise.all([planUse(ids), prisma.creditEntry.groupBy({ by: ["workspaceId"], where: { workspaceId: { in: ids } }, _sum: { delta: true } })]);
+  return {
+    total,
+    hasMore: total > page * PAGE,
+    plans: planOptions().map((p) => ({ ...p, workspaces: counts.find((c) => c.planId === p.id)?._count._all ?? 0 })),
+    withoutPlan: workspaces - counts.reduce((n, c) => n + c._count._all, 0),
+    rows: subs.flatMap((s) => {
+      const u = use.get(s.workspaceId);
+      return u ? [{ workspaceId: s.workspaceId, workspace: s.workspace.name, credits: balances.find((b) => b.workspaceId === s.workspaceId)?._sum.delta ?? 0, ...u }] : []; // gone between the two reads
+    }),
+  };
+}
+
 // ── People ──────────────────────────────────────────────────────────────────
 
 export async function listPeople({ q = "", workspaceId, page = 1 }: { q?: string; workspaceId?: string; page?: number }) {
