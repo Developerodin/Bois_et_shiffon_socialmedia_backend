@@ -111,6 +111,30 @@ describe("POST /admin/workspaces/:id/plan", () => {
     expect((await activityList({ workspaceId: "w" })).rows).toMatchObject([{ userId: admin, actions: 1 }]);
   });
 
+  it("says someone else is changing it when the workspace stays busy, and changes nothing", async () => {
+    let release!: () => void;
+    let locked!: () => void;
+    const holding = new Promise<void>((r) => (locked = r));
+    const other = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Workspace" WHERE id = 'w' FOR NO KEY UPDATE`;
+        locked();
+        await new Promise<void>((r) => (release = r));
+      },
+      { timeout: 15_000 },
+    );
+    await holding;
+    try {
+      expect(await set("w", { planId: "starter" })).toMatchObject({ status: 409, body: { detail: "Someone else is changing this plan right now. Try again in a moment." } });
+    } finally {
+      release();
+      await other;
+    }
+    expect(await sub()).toBeNull();
+    expect(await grants()).toEqual([]);
+    expect((await set("w", { planId: "starter" })).status).toBe(200);
+  }, 20_000);
+
   it("shares the 30 changes an hour with the People actions", async () => {
     for (let i = 0; i < 30; i++) expect((await set("w", { planId: i % 2 ? null : "starter" })).status).toBe(200);
     expect((await set("w", { planId: "starter" })).status).toBe(429);

@@ -53,14 +53,19 @@ async function grantPeriod(tx: Prisma.TransactionClient, workspaceId: string, su
 }
 
 export class UnknownWorkspaceError extends Error {}
+/** The workspace's row stayed locked: nothing was changed, so trying again is safe. */
+export class PlanBusyError extends Error {}
 
 /**
  * One plan change at a time per workspace: the rest of the transaction holds the workspace's row, so a second admin, or
- * the daily renewal, waits (5 s at most) and then sees what the first one did. False when there is no such workspace.
+ * the daily renewal, waits (5 s at most, then PlanBusyError) and then sees what the first one did. False when there is no such workspace.
  */
 async function lockPlan(tx: Prisma.TransactionClient, workspaceId: string) {
   await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-  return (await tx.$queryRaw<unknown[]>`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR NO KEY UPDATE`).length === 1;
+  const rows = await tx.$queryRaw<unknown[]>`SELECT id FROM "Workspace" WHERE id = ${workspaceId} FOR NO KEY UPDATE`.catch((e: { meta?: { code?: string } }) => {
+    throw e.meta?.code === "55P03" ? new PlanBusyError(`The plan of ${workspaceId} is being changed`) : e; // 55P03: lock_not_available
+  });
+  return rows.length === 1;
 }
 const TX = { maxWait: 10_000, timeout: 10_000 };
 
