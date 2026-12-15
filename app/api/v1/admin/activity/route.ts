@@ -1,9 +1,9 @@
 import { ACTIVITY_SORTS, period, type ActivitySort, type AdminActivityList } from "@/shared";
 import { adminOnly, nextPage, queryOf, usdInr, wire } from "@/server/api/admin-route";
 import { activityList } from "@/server/services/activity";
-import { pageCount, pageNumber, peopleMatching, pickerOptions } from "@/server/services/platform-admin";
+import { pageCount, pageNumber, peopleMatching, pickerOptions, recordWorkspaceView } from "@/server/services/platform-admin";
 
-/** Platform admin → what each person does in each workspace. Takes the Activity page's query (ws, who, days, sort, page). */
+/** Platform admin → what each person does in each workspace. Takes the Activity page's query (ws, who, days, sort, page). With ws, it records that the admin opened that workspace. */
 export async function GET(request: Request) {
   const admin = await adminOnly(request);
   if (admin instanceof Response) return admin;
@@ -15,6 +15,7 @@ export async function GET(request: Request) {
     peopleMatching(who).then((userIds) => activityList({ workspaceId: q.ws || undefined, userIds, days: period(q.days).days, sort, page })),
     pickerOptions(),
     usdInr(),
+    q.ws && recordWorkspaceView(q.ws, admin),
   ]);
   const body = wire({ page, total: a.total, pages: pageCount(a.total), next: nextPage(a.hasMore, page), rows: a.rows, workspaces: options.workspaces, usdInr: rate }) satisfies AdminActivityList;
   return Response.json(body);

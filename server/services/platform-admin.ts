@@ -443,10 +443,35 @@ export async function peopleMatching(who?: string) {
 
 // ── Audit of admin views ────────────────────────────────────────────────────
 
-/** Opening someone's workspace is recorded in its audit log, so platform-admin access to customer data leaves a trace. */
+const VIEW_COLLAPSE_MS = 10 * 60_000;
+type View = { actorUserId: string; action: string; entityType: string; entityId: string; workspaceId?: string };
+
+/**
+ * One row per admin and thing opened per 10 minutes. The reads themselves call this and wait for it: if the record can't
+ * be written the read fails too (a 500), because customer data must not be shown without a trace.
+ * One workspace page makes about five reads at once, so the first writer holds a lock and the rest find its row.
+ */
+async function recordView(view: View, exists: () => Promise<unknown>) {
+  const { actorUserId, action, entityId } = view;
+  const recorded = (db: Pick<typeof prisma, "auditEvent">) =>
+    db.auditEvent.findFirst({ where: { actorUserId, action, entityId, createdAt: { gt: new Date(Date.now() - VIEW_COLLAPSE_MS) } }, select: { id: true } });
+  if ((await recorded(prisma)) || !(await exists())) return;
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`admin-view:${actorUserId}:${entityId}`}))`;
+    if (!(await recorded(tx))) await tx.auditEvent.create({ data: view });
+  }, { maxWait: 10_000, timeout: 10_000 });
+}
+
+/**
+ * Opening someone's workspace is recorded in its audit log, so platform-admin access to customer data leaves a trace.
+ * Every read of one workspace's rows calls it. An id with no workspace (a typo, the test set's "eval") records nothing;
+ * the app never deletes a workspace, so no customer's rows are read that way.
+ */
 export const recordWorkspaceView = (workspaceId: string, viewerUserId: string) =>
-  prisma.auditEvent.create({ data: { workspaceId, actorUserId: viewerUserId, action: "platform.workspace_viewed", entityType: "Workspace", entityId: workspaceId } });
+  recordView({ workspaceId, actorUserId: viewerUserId, action: "platform.workspace_viewed", entityType: "Workspace", entityId: workspaceId }, () =>
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true } }));
 
 /** Opening a person's page is recorded too (no workspace: it spans them). */
 export const recordPersonView = (userId: string, viewerUserId: string) =>
-  prisma.auditEvent.create({ data: { actorUserId: viewerUserId, action: "platform.person_viewed", entityType: "User", entityId: userId } });
+  recordView({ actorUserId: viewerUserId, action: "platform.person_viewed", entityType: "User", entityId: userId }, () =>
+    prisma.user.findUnique({ where: { id: userId }, select: { id: true } }));

@@ -1,10 +1,10 @@
 import { period, type AdminLogsResponse, type LogKind } from "@/shared";
 import { adminOnly, queryOf, usdInr, wire } from "@/server/api/admin-route";
-import { LOG_FILTERS, pageCount, parseCursor, peopleMatching, pickerOptions, platformLogs } from "@/server/services/platform-admin";
+import { LOG_FILTERS, pageCount, parseCursor, peopleMatching, pickerOptions, platformLogs, recordWorkspaceView } from "@/server/services/platform-admin";
 
 /**
  * Platform admin → one log, newest first. Takes the Logs page's query (log, status, days, before, ws, who, tests);
- * `workspaceId` scopes it to one workspace (and then ws, who and tests don't apply).
+ * `workspaceId` scopes it to one workspace (and then ws, who and tests don't apply). Narrowed to a workspace either way, it records that the admin opened it.
  */
 export async function GET(request: Request) {
   const admin = await adminOnly(request);
@@ -16,10 +16,12 @@ export async function GET(request: Request) {
   const tests = !scoped && kind === "calls" && q.tests === "1";
   const ws = scoped ? undefined : q.ws || undefined;
   const who = scoped ? undefined : q.who?.trim() || undefined;
+  const opened = scoped ?? ws;
   const [l, workspaces, rate] = await Promise.all([
-    peopleMatching(who).then((actorIds) => platformLogs({ kind, workspaceId: scoped ?? ws, actorIds, status: status ?? undefined, includeTests: tests, days: period(q.days).days, before: parseCursor(q.before) })),
+    peopleMatching(who).then((actorIds) => platformLogs({ kind, workspaceId: opened, actorIds, status: status ?? undefined, includeTests: tests, days: period(q.days).days, before: parseCursor(q.before) })),
     scoped ? null : pickerOptions().then((o) => o.workspaces),
     usdInr(),
+    opened && recordWorkspaceView(opened, admin),
   ]);
   const body = wire({ kind, status, filters: LOG_FILTERS[kind], total: l.total, pages: pageCount(l.total), next: l.next ?? null, rows: l.rows, workspaces, usdInr: rate }) satisfies AdminLogsResponse;
   return Response.json(body);

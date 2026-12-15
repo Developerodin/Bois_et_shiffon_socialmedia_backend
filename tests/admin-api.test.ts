@@ -10,11 +10,9 @@ const m = vi.hoisted(() => ({
   spendBreakdown: vi.fn(),
   recordWorkspaceView: vi.fn(),
   recordPersonView: vi.fn(),
-  workspaceFind: vi.fn(),
-  userFind: vi.fn(),
 }));
 vi.mock("@/server/auth/platform-admin", () => ({ platformAdmin: m.admin }));
-vi.mock("@/server/db/prisma", () => ({ prisma: { workspace: { findUnique: m.workspaceFind }, user: { findUnique: m.userFind } } }));
+vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/usage/fx", () => ({ usdInrRate: async () => ({ rate: 84.5, from: "test" }) }));
 vi.mock("@/server/services/platform-admin", async () => ({
   ...(await vi.importActual<object>("@/server/services/platform-admin")),
@@ -42,13 +40,12 @@ const denied = () => new Response(null, { status: 403 });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  m.recordWorkspaceView.mockResolvedValue(undefined);
   m.admin.mockResolvedValue("admin1");
   m.listPeople.mockResolvedValue({ total: 120, hasMore: true, rows: [] });
   m.listWorkspaces.mockResolvedValue({ total: 3, customers30: 1.5, hasMore: false, rows: [] });
   m.spendBreakdown.mockResolvedValue({ aiUsd: 1, apiUsd: 0, calls: 2, apiCalls: 0, input: 0, cached: 0, output: 0, days: [], byWorkspace: [], byBrand: [], byModel: [], byTier: [], byTask: [], byApi: [] });
   m.workspaceDetail.mockResolvedValue({ workspace: { id: "w1", createdAt: new Date("2026-01-01T00:00:00Z") }, members: [], brands: [], roles: [], invitations: [] });
-  m.workspaceFind.mockResolvedValue({ id: "w1" });
-  m.userFind.mockResolvedValue({ id: "u1" });
 });
 
 describe("platform admin API", () => {
@@ -56,7 +53,7 @@ describe("platform admin API", () => {
     ["people", () => getPeople(req("people"))],
     ["spend", () => getSpend(req("spend"))],
     ["workspaces/[id]", () => getWorkspace(req("workspaces/w1"), ws("w1"))],
-    ["workspaces/[id]/visit", () => visitWorkspace(req("workspaces/w1/visit", { method: "POST" }), ws("w1"))],
+    ["workspaces/[id]/visit", () => visitWorkspace(req("workspaces/w1/visit", { method: "POST" }))],
   ])("answers 404 to a signed-in non-admin on %s, and runs nothing", async (_name, call) => {
     m.admin.mockResolvedValue(denied());
     expect((await call()).status).toBe(404);
@@ -100,9 +97,14 @@ describe("platform admin API", () => {
     expect(body.workspace.createdAt).toBe("2026-01-01T00:00:00.000Z");
   });
 
-  it("reading a workspace does not record a view", async () => {
+  it("reading a workspace records the view, as the admin", async () => {
     expect((await getWorkspace(req("workspaces/w1"), ws("w1"))).status).toBe(200);
-    expect(m.recordWorkspaceView).not.toHaveBeenCalled();
+    expect(m.recordWorkspaceView.mock.calls).toEqual([["w1", "admin1"]]);
+  });
+
+  it("fails the read when the view can't be recorded", async () => {
+    m.recordWorkspaceView.mockRejectedValue(new Error("database down"));
+    await expect(getWorkspace(req("workspaces/w1"), ws("w1"))).rejects.toThrow("database down");
   });
 
   it("is 404 for a workspace that does not exist", async () => {
@@ -110,24 +112,11 @@ describe("platform admin API", () => {
     expect((await getWorkspace(req("workspaces/nope"), ws("nope"))).status).toBe(404);
   });
 
-  it("records a workspace view once, as the admin, on POST visit", async () => {
-    const res = await visitWorkspace(req("workspaces/w1/visit", { method: "POST" }), ws("w1"));
-    expect(res.status).toBe(200);
-    expect(m.recordWorkspaceView).toHaveBeenCalledTimes(1);
-    expect(m.recordWorkspaceView).toHaveBeenCalledWith("w1", "admin1");
-  });
-
-  it("records nothing for a workspace that does not exist", async () => {
-    m.workspaceFind.mockResolvedValue(null);
-    expect((await visitWorkspace(req("workspaces/nope/visit", { method: "POST" }), ws("nope"))).status).toBe(404);
+  it("the old visit calls still answer, and record nothing", async () => {
+    expect((await visitWorkspace(req("workspaces/w1/visit", { method: "POST" }))).status).toBe(200);
+    expect((await visitPerson(req("people/u1/visit", { method: "POST" }))).status).toBe(200);
     expect(m.recordWorkspaceView).not.toHaveBeenCalled();
-  });
-
-  it("records a person view once, as the admin", async () => {
-    const res = await visitPerson(req("people/u1/visit", { method: "POST" }), { params: Promise.resolve({ userId: "u1" }) });
-    expect(res.status).toBe(200);
-    expect(m.recordPersonView).toHaveBeenCalledTimes(1);
-    expect(m.recordPersonView).toHaveBeenCalledWith("u1", "admin1");
+    expect(m.recordPersonView).not.toHaveBeenCalled();
   });
 
   it("reads a log over all time for days=all (the overviews' latest rows), and the last 30 days by default", async () => {
