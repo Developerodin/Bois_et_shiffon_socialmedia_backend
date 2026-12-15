@@ -13,8 +13,10 @@ import { briefAgent } from "@/server/agents/definitions/brief";
 import { creatorAgent } from "@/server/agents/definitions/creator";
 import { plannerAgent } from "@/server/agents/definitions/planner";
 import { qualityAgent } from "@/server/agents/definitions/quality";
-import { NothingToDoError } from "@/server/agents/engine";
+import { executeAgentRun, NothingToDoError, onAgentRunFailure } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
+import { runMonthlyPlans } from "@/server/services/automations";
+import { creditBalance } from "@/server/services/credits";
 import type { IdeaPlanned, IdeaPlanStart } from "@/shared";
 
 /** "Plan post": a person puts an idea on the calendar, through the real routes, with the races it can lose. */
@@ -284,6 +286,31 @@ describe("races", () => {
       const status = (await prisma.opportunity.findUniqueOrThrow({ where: { id: o.id } })).status;
       expect([p.status, status, (await made(o.id)).length]).toEqual(p.status === 201 ? [201, "PLANNED", 1] : [409, "DISMISSED", 0]);
     }
+  });
+});
+
+describe("the monthly plan with nothing shortlisted", () => {
+  it("plans no idea nobody chose: it ends as nothing to do, and the credits come back", async () => {
+    await prisma.subscription.create({ data: { workspaceId: ws, planId: "starter", periodStart: new Date(Date.now() - DAY), periodEnd: new Date(Date.now() + 20 * DAY) } });
+    await prisma.creditEntry.create({ data: { workspaceId: ws, delta: 50, reason: "plan-credits", refId: "monthly-test" } });
+    await prisma.brandProfile.update({ where: { brandId: brand }, data: { automations: { monthlyPlan: true } } });
+    const o = await idea("NEW");
+    await runMonthlyPlans(new Date("2026-12-01T03:00:00Z"));
+    await prisma.brandProfile.update({ where: { brandId: brand }, data: { automations: {} } });
+    const run = await prisma.agentRun.findFirstOrThrow({ where: { brandId: brand, agentKey: "planner", trigger: "schedule" } });
+    expect(await prisma.creditEntry.count({ where: { workspaceId: ws, delta: -5, reason: "agent-run:planner" } })).toBe(1);
+    const charged = await creditBalance(ws);
+
+    // As the job runner: nothing to do isn't retried.
+    const payload = { runId: run.id, workspaceId: ws, brandId: brand };
+    const error = await executeAgentRun(payload).then(() => null, (e: unknown) => e);
+    expect(error).toBeInstanceOf(NothingToDoError);
+    await onAgentRunFailure(payload, error, true);
+    expect(await prisma.agentEvent.findFirstOrThrow({ where: { runId: run.id }, orderBy: { id: "desc" } })).toMatchObject({ level: "INFO", message: "Shortlist an idea first" });
+    expect(await creditBalance(ws)).toBe(charged + 5);
+    expect(await made(o.id)).toEqual([]);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: o.id } })).status).toBe("NEW");
+    expect(await prisma.agentRun.count({ where: { brandId: brand, agentKey: { not: "planner" } } })).toBe(0);
   });
 });
 

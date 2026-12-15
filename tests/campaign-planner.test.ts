@@ -205,28 +205,35 @@ describe("Planner and campaigns", () => {
 
   it("has nothing to do with no ideas and no campaign needs", async () => {
     counted = [{ campaignId: "c1" }, { campaignId: "c1" }];
-    await expect(plannerAgent.run(ctx(), {})).rejects.toThrow("No ideas to plan");
+    await expect(plannerAgent.run(ctx(), {})).rejects.toThrow("Shortlist an idea first");
     expect(ai).not.toHaveBeenCalled();
   });
 
-  it("started by a person with nothing shortlisted: plans no idea nobody chose, only what campaigns need", async () => {
-    const byPerson = () => ({ ...(ctx() as object), userId: "u1" }) as never;
+  it.each([["a person", { userId: "u1" }], ["the monthly plan", {}]])("started by %s with nothing shortlisted: plans no idea nobody chose, only what campaigns need", async (_who, by) => {
+    const run = () => ({ ...(ctx() as object), ...by }) as never;
     const recommended = [{ id: "o1", title: "Idea", angle: "a", channels: [], timing: null, productIds: [] }];
     db.opportunity.findMany.mockImplementation(async ({ where }: { where: { status: string } }) => (where.status === "NEW" ? recommended : []));
     planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
-    await expect(plannerAgent.run(byPerson(), {})).rejects.toThrow("Shortlist an idea first");
+    await expect(plannerAgent.run(run(), { chain: true })).rejects.toThrow("Shortlist an idea first");
     expect(ai).not.toHaveBeenCalled();
+    expect(db.opportunity.updateMany).not.toHaveBeenCalled();
+    expect(startAgentRun).not.toHaveBeenCalled();
 
     planning.mockResolvedValue({ campaigns: [campaign()], timeZone: "Europe/Paris" });
-    await plannerAgent.run(byPerson(), {});
+    await plannerAgent.run(run(), {});
     expect(created().map((p) => [p.opportunityId, p.campaignId])).toEqual([[null, "c1"], [null, "c1"]]);
   });
 
-  it("started by the monthly plan with nothing shortlisted: still plans the top recommended ideas", async () => {
-    db.opportunity.findMany.mockImplementation(async ({ where }: { where: { status: string } }) => (where.status === "NEW" ? [{ id: "o1", title: "Idea", angle: "a", channels: [], timing: null, productIds: [] }] : []));
-    planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
-    await plannerAgent.run(ctx(), { chain: true });
-    expect(created().map((p) => p.opportunityId)).toEqual(["o1", "o1"]);
+  it("never plans a Reel, even for an idea that suggests one or when the model returns one", async () => {
+    db.opportunity.findMany.mockResolvedValue([{ id: "o1", title: "Idea", angle: "a", channels: ["INSTAGRAM_REEL"], timing: null, productIds: [] }]);
+    ai = vi.fn(async (input: { mock: unknown; prompt?: string; schema?: { safeParse: (v: unknown) => { success: boolean } } }) => {
+      expect(input.schema!.safeParse({ posts: [post({ channel: "INSTAGRAM_REEL" })] }).success).toBe(false);
+      expect(input.schema!.safeParse({ posts: [post()] }).success).toBe(true);
+      return input.mock;
+    });
+    await plannerAgent.run(ctx(), {});
+    expect(created().length).toBeGreaterThan(0);
+    expect(created().map((p) => p.channel)).not.toContain("INSTAGRAM_REEL");
   });
 
   it("offers LinkedIn and X only when PLANNER_HAND_CHANNELS=on", async () => {

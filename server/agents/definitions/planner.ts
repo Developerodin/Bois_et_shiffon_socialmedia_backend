@@ -39,8 +39,8 @@ const PLAN_LOCK_TIMEOUT_MS = 10 * 60_000;
  * calendar. The AI proposes posts and channels; dates come from the deterministic cadence (server/content/calendar.ts),
  * inside the window for a dated campaign. Each campaign needs 2 posts dated in the next 30 days minus those it has;
  * the cap is applied here, not trusted to the model.
- * Nothing shortlisted: a run a person started plans no idea (only what campaigns need) and says to shortlist one first.
- * One nobody started (the monthly plan the owner turned on) falls back to the top RECOMMEND ideas, and says so.
+ * Only ideas a person chose (shortlisted, or picked in the workflow) are ever planned, whoever started the run, the
+ * monthly plan included: with none, it plans what campaigns need, else there is nothing to do (refunded, not a failure).
  * Two runs for one brand (different channels, or chain on and off, which the engine doesn't fold) take turns on a
  * per-brand advisory lock from the first read to the last write: the second sees the first's posts and PLANNED ideas.
  * ponytail: the lock lives in a transaction (so a pooled connection never keeps it) that holds one connection idle
@@ -113,7 +113,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const needs = new Map(campaigns.map((c) => [c.id, Math.max(0, POSTS_PER_CAMPAIGN - counted.filter((i) => i.campaignId === c.id).length)]));
     const wanted = campaigns.filter((c) => needs.get(c.id)! > 0);
     const ideaIds = wf?.input.ideaIds;
-    let opps = await prisma.opportunity.findMany({
+    const opps = await prisma.opportunity.findMany({
       // A workflow's chosen ideas (checked against the brand when it started; one dismissed since stays out). Else the
       // shortlist, but not ideas another workflow holds for review (notHeldIdeas). Either way only ideas still in their
       // window (an idea past it is History, even before the sweep marks it EXPIRED).
@@ -123,20 +123,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       orderBy: { score: "desc" },
       take: MAX_OPPORTUNITIES,
     });
-    if (ideaIds?.length) {
-      if (!opps.length && !wanted.length) throw new NothingToDoError("None of the chosen ideas can be planned any more");
-    } else if (!opps.length && ctx.userId) {
-      if (!wanted.length) throw new NothingToDoError("Shortlist an idea first");
-    } else if (!opps.length) {
-      opps = await prisma.opportunity.findMany({
-        // Not a workflow's ideas: they wait for their person's review (REVIEW_IDEAS) or were left out by it.
-        where: { brandId: brand.brandId, status: "NEW", decision: "RECOMMEND", workflowId: null, AND: [liveIdea(now)] },
-        orderBy: { score: "desc" },
-        take: 3,
-      });
-      if (!opps.length && !wanted.length) throw new NothingToDoError("No ideas to plan: run Opportunities, then shortlist the ideas you like");
-      if (opps.length) await ctx.log("WARN", "Nothing shortlisted yet: planning the top recommended ideas. Shortlist ideas to choose yourself.");
-    }
+    if (!opps.length && !wanted.length) throw new NothingToDoError(ideaIds?.length ? "None of the chosen ideas can be planned any more" : "Shortlist an idea first");
 
     // Manual products: the posts feature only these (checked against the brand when the workflow started).
     const chosenIds = wf?.input.productMode === "manual" ? wf.input.productIds : [];
