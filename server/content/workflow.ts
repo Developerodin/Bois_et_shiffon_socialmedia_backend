@@ -490,7 +490,7 @@ export async function listWorkflows(scope: Scope, take = 20) {
 /**
  * Cancels a workflow: its posts not yet written (planned or briefed, no version) are cancelled, drafts already written
  * stay, and so do the ideas Scout found (in the brand's ideas, no longer this workflow's, so any plan can take them:
- * releaseIdeas). Ideas it planned with nothing written go back to the shortlist (reopenIdeas). A "brief" start's unwritten posts existed before it,
+ * releaseIdeas). Ideas it planned with nothing written go back to what they were, shortlisted or new (reopenIdeas). A "brief" start's unwritten posts existed before it,
  * so they go back to the calendar as they were instead. Its running stages stop before their next AI call and chain
  * nothing (they read the workflow's status). Idempotent. `actorId`: who cancelled it (named in the notice to whoever started it).
  */
@@ -692,7 +692,7 @@ export async function approveStage(
  * an ACTIVE connection of this brand for the post's channel, or null (draft only; the channel stays).
  * Removing the last post leaves the plan empty: approving it is refused ("No posts are left to approve") and the person
  * cancels instead, as when a gate's posts were cancelled some other way. An idea left with no post but cancelled ones
- * goes back to the shortlist at once (reopenIdeas), as a cancel would do.
+ * goes back to what it was, shortlisted or new, at once (reopenIdeas), as a cancel would do.
  * ponytail: null on a channel whose target has draftOnly false (started by a role that couldn't read connections) is
  * bound to no account, so auto-publish still takes the brand's first active one (automations.autoPublish). A changed
  * account isn't counted against the schedule's posts per destination (the Planner's cap, applied when it planned).

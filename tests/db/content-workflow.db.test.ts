@@ -260,7 +260,8 @@ describe("review findings", () => {
 
   it("a cancel gives back the ideas it planned with nothing written; an idea with a draft stays planned", async () => {
     const idea = (key: string) =>
-      prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: key, title: `Idea ${key}`, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "SHORTLISTED" } });
+      prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: key, title: `Idea ${key}`, summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 10, status: "NEW" } });
+    const decide = async (id: string, action: "shortlist" | "restore") => expect(await applyIdeaAction({ workspaceId: ws, brandId: brand, userId: owner.id }, [id], { action })).toMatchObject({ ok: true });
     const plan = async (ideaId: string) => {
       const { workflow } = (await (await post(request({ ideaIds: [ideaId], productMode: "catalogue", productIds: [] }))).json()) as { workflow: View };
       await plannerAgent.run(ctx(async ({ mock }) => mock), { chain: true, workflowId: workflow.id });
@@ -270,13 +271,31 @@ describe("review findings", () => {
     };
 
     const unwritten = await idea("cancel-free");
+    await decide(unwritten.id, "shortlist");
     const first = await plan(unwritten.id);
     expect((await act(first, { action: "cancel" })).status).toBe(200);
     const back = await prisma.opportunity.findUniqueOrThrow({ where: { id: unwritten.id } });
     expect(back).toMatchObject({ status: "SHORTLISTED", workflowId: null });
     // Offered again: no workflow holds it, and a new one can plan it.
     expect((await ideasInWorkflow({ workspaceId: ws, brandId: brand }, [back])).size).toBe(0);
-    await plan(unwritten.id);
+    const again = await plan(unwritten.id);
+    expect((await act(again, { action: "cancel" })).status).toBe(200);
+    expect((await prisma.opportunity.findUniqueOrThrow({ where: { id: unwritten.id } })).status).toBe("SHORTLISTED");
+
+    // Never shortlisted, only picked in the workflow: new again. So is one taken off the shortlist before that, one the
+    // system shortlisted (no person), and one whose status nothing recorded.
+    const picked = await idea("cancel-picked");
+    const takenOff = await idea("cancel-taken-off");
+    await decide(takenOff.id, "shortlist");
+    await decide(takenOff.id, "restore");
+    const unrecorded = await idea("cancel-unrecorded");
+    await prisma.opportunity.update({ where: { id: unrecorded.id }, data: { status: "SHORTLISTED" } });
+    const bySystem = await idea("cancel-by-system");
+    await prisma.auditEvent.create({ data: { workspaceId: ws, brandId: brand, actorUserId: null, action: "opportunity.shortlisted", entityType: "Opportunity", entityId: bySystem.id } });
+    for (const { id } of [picked, takenOff, unrecorded, bySystem]) {
+      expect((await act(await plan(id), { action: "cancel" })).status).toBe(200);
+      expect(await prisma.opportunity.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "NEW", workflowId: null });
+    }
 
     const drafted = await idea("cancel-drafted");
     const second = await plan(drafted.id);

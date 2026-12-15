@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { IDEA_STATUSES } from "@/shared";
 
 /**
  * A content workflow's hold on the ideas Scout found for it (Opportunity.workflowId). Its own module importing only the
@@ -65,17 +66,24 @@ export async function notHeldIdeas(scope: Scope) {
 export const releaseIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string, keep: string[] = []) =>
   db.opportunity.updateMany({ where: { workflowId, brandId: scope.brandId, status: { in: ["NEW", "SHORTLISTED"] }, ...(keep.length ? { id: { notIn: keep } } : {}) }, data: { workflowId: null } });
 
+/** The audit actions an idea's status moves are recorded under (idea-lifecycle.ts), all but its planning. */
+const MOVES = IDEA_STATUSES.filter((s) => s !== "PLANNED").map((s) => `opportunity.${s.toLowerCase()}`);
+
 /**
  * Once a workflow is cancelled (after its unwritten posts were): the ideas it planned that have no post left but
- * cancelled ones go back to the shortlist, free of any workflow, so "Use ideas you have" offers them again. An idea with
- * a post still going (a draft or beyond, or one planned elsewhere) stays PLANNED. A "brief" start's posts left the
- * workflow on cancel, so it finds none of its own and changes nothing.
+ * cancelled ones go back to what they were, free of any workflow: SHORTLISTED when the last move recorded before the
+ * planning is a person's shortlist, else NEW (one picked in the workflow, or with nothing recorded), so nothing is
+ * shortlisted that nobody shortlisted. An idea with a post still going (a draft or beyond, or one planned elsewhere)
+ * stays PLANNED. A "brief" start's posts left the workflow on cancel, so it finds none of its own and changes nothing.
+ * The Planner's own move isn't audited and needn't be: every move to or from the shortlist is, by whoever made it.
  */
-export const reopenIdeas = (db: Pick<typeof prisma, "opportunity">, scope: Scope, workflowId: string) =>
-  db.opportunity.updateMany({
-    where: {
-      workspaceId: scope.workspaceId, brandId: scope.brandId, status: "PLANNED",
-      AND: [{ items: { some: { workflowId, brandId: scope.brandId } } }, { items: { none: { status: { not: "CANCELLED" } } } }],
-    },
-    data: { status: "SHORTLISTED", workflowId: null },
-  });
+export const reopenIdeas = (db: Pick<typeof prisma, "$executeRaw">, scope: Scope, workflowId: string) =>
+  db.$executeRaw`
+    UPDATE "Opportunity" AS o SET "workflowId" = NULL, "updatedAt" = CURRENT_TIMESTAMP, status = CASE WHEN (
+      SELECT e.action = 'opportunity.shortlisted' AND e."actorUserId" IS NOT NULL FROM "AuditEvent" e
+      WHERE e."entityType" = 'Opportunity' AND e."entityId" = o.id AND e."workspaceId" = o."workspaceId" AND e."brandId" = o."brandId" AND e.action = ANY(${MOVES}::text[])
+      ORDER BY e."createdAt" DESC, e.id DESC LIMIT 1
+    ) THEN 'SHORTLISTED' ELSE 'NEW' END::"OpportunityStatus"
+    WHERE o."workspaceId" = ${scope.workspaceId} AND o."brandId" = ${scope.brandId} AND o.status = 'PLANNED'
+      AND EXISTS (SELECT 1 FROM "ContentItem" i WHERE i."opportunityId" = o.id AND i."workflowId" = ${workflowId} AND i."brandId" = o."brandId")
+      AND NOT EXISTS (SELECT 1 FROM "ContentItem" i WHERE i."opportunityId" = o.id AND i.status <> 'CANCELLED')`;

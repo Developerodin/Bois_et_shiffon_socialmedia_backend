@@ -106,7 +106,7 @@ describe("removing a planned post", () => {
     expect(approve.status).toBe(409);
     expect(((await approve.json()) as { detail: string }).detail).toMatch(/No posts are left to approve/);
     expect(await prisma.agentRun.count({ where: { workflowId: wf.id, agentKey: "brief" } })).toBe(0);
-    expect(await prisma.opportunity.findUniqueOrThrow({ where: { id: wf.idea } })).toMatchObject({ status: "SHORTLISTED", workflowId: null });
+    expect(await prisma.opportunity.findUniqueOrThrow({ where: { id: wf.idea } })).toMatchObject({ status: "NEW", workflowId: null }); // nobody shortlisted it
     // Cancel still works.
     expect((await act(wf.id, { action: "cancel" })).status).toBe(200);
   });
