@@ -2904,7 +2904,8 @@ model Deal {
 }
 
 /// A problem a customer described to the platform admins (server/services/support-requests.ts). Their own words: never
-/// in logs or audit metadata. Deleted by pruneSupportRequests.
+/// in logs or audit metadata. Deleted by pruneSupportRequests. No CHECK constraints on this table: Postgres puts the
+/// whole failing row in that error, and the Prisma client prints it.
 model SupportRequest {
   id               String    @id @default(cuid())
   userId           String
