@@ -31,6 +31,8 @@ beforeAll(async () => {
   admin2 = await make("admin2@x.test");
 });
 beforeEach(async () => {
+  vi.unstubAllEnvs();
+  vi.stubEnv("UNLIMITED_CREDIT_WORKSPACES", "");
   who.userId = admin;
   for (const t of ["workspace", "auditEvent", "rateLimitBucket"] as const) await (prisma[t] as typeof prisma.workspace).deleteMany();
   await prisma.workspace.create({ data: { id: "w", name: "W", slug: "w" } });
@@ -205,5 +207,8 @@ describe("GET /admin/plans", () => {
     expect(p.rows[0]).toMatchObject({ workspace: "B", plan: "professional", credits: 42, granted: 0, spent: 8 });
     expect(await prisma.auditEvent.count()).toBe(0); // names and sums only: not an opening
     expect((await read("?page=2")).rows).toEqual([]);
+    expect(p.rows.map((r) => r.unlimited)).toEqual([false, false, false]);
+    vi.stubEnv("UNLIMITED_CREDIT_WORKSPACES", "a");
+    expect((await read()).rows.map((r) => [r.workspaceId, r.unlimited])).toEqual([["b", false], ["a", true], ["c", false]]);
   });
 });

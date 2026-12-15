@@ -262,6 +262,8 @@ export type AdminWorkspaces = Paged & Fx & {
     credits: number;
     /** The active plan's id (starter, professional); null without one. */
     plan: string | null;
+    /** Credits are never charged and every plan feature works, with or without a plan (a workspace used for testing). Shown as "Unlimited". */
+    unlimited: boolean;
   }[];
 };
 
@@ -287,12 +289,14 @@ export type AdminPlans = Paged & {
   /** Workspaces without an active plan (never had one, or it was canceled). */
   withoutPlan: number;
   /** Every workspace that has or had a plan: active ones first, soonest period end first. `credits` is the balance. */
-  rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number })[];
+  rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number; unlimited: boolean })[];
 };
 
 /**
- * POST /admin/workspaces/:workspaceId/plan: `planId` is an AdminPlanOption id, or null to cancel. A new plan starts its period
- * now, with its credits; the plan a workspace already has changes nothing. 400 for anything else as planId, 404 for no
+ * POST /admin/workspaces/:workspaceId/plan: `planId` is an AdminPlanOption id, or null to cancel. Without a running
+ * period (no earlier plan, or periodEnd has passed) a new one starts now, with the plan's full credits. While periodEnd is
+ * ahead, canceled or not, the period keeps its dates and only what its plan credits (`granted`) lack up to the new plan's
+ * is added, so the same plan again or a smaller one adds nothing. 400 for anything else as planId, 404 for no
  * such workspace, 429 for too many changes (shared with the People actions); `detail` is the sentence to show.
  */
 export type AdminPlanRequest = { planId: string | null };
@@ -312,6 +316,8 @@ export type AdminWorkspaceDetail = {
   subscription: AdminSubscription | null;
   /** The plans it can be given. */
   plans: AdminPlanOption[];
+  /** As on the Workspaces list. */
+  unlimited: boolean;
   spend30: number;
   calls30: number;
   members: {

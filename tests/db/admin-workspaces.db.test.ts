@@ -44,6 +44,14 @@ describe("plans on the Workspaces list", () => {
     expect(Object.fromEntries((await list()).rows.map((r) => [r.slug, r.plan]))).toEqual({ "w-main": null, canceled: null, starter: "starter", "pro-old": "professional", "pro-new": "professional" });
   });
 
+  it("marks the workspaces with unlimited credits, on the list and on their page", async () => {
+    vi.stubEnv("UNLIMITED_CREDIT_WORKSPACES", `other, ${w.ws}`);
+    expect((await list()).rows.filter((r) => r.unlimited).map((r) => r.slug)).toEqual(["w-main"]);
+    expect((await list()).rows.find((r) => r.slug === "starter")!.unlimited).toBe(false);
+    expect([(await detail(w.ws)).unlimited, (await detail("starter")).unlimited]).toEqual([true, false]);
+    vi.unstubAllEnvs();
+  });
+
   it("sorts by the bigger plan, then the newest", async () => {
     expect((await list("sort=plan")).rows.map((r) => r.slug)).toEqual(["pro-new", "pro-old", "starter", "w-main", "canceled"]);
   });

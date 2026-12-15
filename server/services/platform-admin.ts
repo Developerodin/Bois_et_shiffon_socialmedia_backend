@@ -2,6 +2,7 @@ import { Prisma, type AuditEvent } from "@prisma/client";
 import { ADMIN_PAGE_SIZE, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
+import { hasUnlimitedCredits } from "@/server/services/credits";
 import { planOptions, planUse } from "@/server/services/subscriptions";
 
 /**
@@ -116,7 +117,7 @@ export async function listWorkspaces({ q = "", sort = "newest", page = 1 }: { q?
   const rows = ids.flatMap((id) => {
     const w = byId.get(id);
     if (!w) return []; // deleted between the two reads
-    return [{ ...w, plan: w.subscription?.status === "ACTIVE" ? w.subscription.planId : null, spend: spend.get(id) ?? blankSpend(), lastActive: seen.get(id)?.active ?? null, credits: credits.find((c) => c.workspaceId === id)?._sum.delta ?? 0 }];
+    return [{ ...w, plan: w.subscription?.status === "ACTIVE" ? w.subscription.planId : null, unlimited: hasUnlimitedCredits(id), spend: spend.get(id) ?? blankSpend(), lastActive: seen.get(id)?.active ?? null, credits: credits.find((c) => c.workspaceId === id)?._sum.delta ?? 0 }];
   });
   return { total: Number(total), customers30: num(usd), rows, hasMore: Number(total) > page * PAGE };
 }
@@ -179,6 +180,7 @@ export async function workspaceDetail(workspaceId: string) {
     credits: credits._sum.delta ?? 0,
     subscription: plans.get(workspaceId) ?? null,
     plans: planOptions(),
+    unlimited: hasUnlimitedCredits(workspaceId),
     spend30: num(spend30[0]._sum.costUsd) + num(spend30[1]._sum.costUsd),
     calls30,
     members,
@@ -206,7 +208,7 @@ export async function listPlans(page: number) {
     withoutPlan: workspaces - counts.reduce((n, c) => n + c._count._all, 0),
     rows: subs.flatMap((s) => {
       const u = use.get(s.workspaceId);
-      return u ? [{ workspaceId: s.workspaceId, workspace: s.workspace.name, credits: balances.find((b) => b.workspaceId === s.workspaceId)?._sum.delta ?? 0, ...u }] : []; // gone between the two reads
+      return u ? [{ workspaceId: s.workspaceId, workspace: s.workspace.name, credits: balances.find((b) => b.workspaceId === s.workspaceId)?._sum.delta ?? 0, unlimited: hasUnlimitedCredits(s.workspaceId), ...u }] : []; // gone between the two reads
     }),
   };
 }

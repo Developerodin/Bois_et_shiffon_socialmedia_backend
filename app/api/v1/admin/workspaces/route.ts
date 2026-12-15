@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     pages: pageCount(w.total),
     next: nextPage(w.hasMore, page),
     customers30: w.customers30,
-    rows: w.rows.map(({ id, name, slug, createdAt, owner, _count, spend, lastActive, credits, plan }) => ({ id, name, slug, createdAt, owner, _count: { members: _count.members, brands: _count.brands }, spend, lastActive, credits, plan })),
+    rows: w.rows.map(({ id, name, slug, createdAt, owner, _count, spend, lastActive, credits, plan, unlimited }) => ({ id, name, slug, createdAt, owner, _count: { members: _count.members, brands: _count.brands }, spend, lastActive, credits, plan, unlimited })),
     usdInr: rate,
   }) satisfies AdminWorkspaces;
   return Response.json(body);
