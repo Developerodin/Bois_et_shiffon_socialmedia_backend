@@ -1,11 +1,13 @@
 import "server-only";
+import type { User } from "@prisma/client";
 import NextAuth, { CredentialsSignin } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { authConfig } from "@/auth.config";
 import { prisma } from "@/server/db/prisma";
-import { checkPassword, LoginRateLimited } from "@/server/auth/password-check";
+import { AccountSuspended, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
+import { canReportSuspension, setReportCookie } from "@/server/auth/suspended-report";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { claimUnverifiedAccount } from "@/server/services/accounts";
 import { assertGoogleLinkMatches, markGoogleEmailVerified } from "@/server/auth/google-link";
@@ -15,6 +17,10 @@ const baseAdapter = PrismaAdapter(prisma);
 
 class TooManyAttempts extends CredentialsSignin {
   code = "rate_limited";
+}
+
+class Suspended extends CredentialsSignin {
+  code = "disabled";
 }
 
 /** The session couldn't be checked (database unreachable). Pages show their error page; API routes fail. */
@@ -52,12 +58,21 @@ const nextAuth = NextAuth({
   callbacks: {
     ...authConfig.callbacks,
     /** Google: only verified emails, and never a disabled or deleted account. */
-    async signIn({ account, profile }) {
+    async signIn({ user, account, profile }) {
       if (account?.provider !== "google") return true;
       const email = typeof profile?.email === "string" ? profile.email.toLowerCase() : null;
       if (!email || profile?.email_verified !== true) return "/login?error=google_unverified";
       const existing = await findUserByEmail(email);
-      if (existing && (existing.status !== "ACTIVE" || existing.deletedAt)) return "/login?error=disabled";
+      // The account this Google account is already linked to, which Auth.js signs in whatever address it has now. It comes
+      // as the database row; someone not linked yet comes as Google's profile, which has no status.
+      const linked = "status" in user ? (user as User) : null;
+      const refused = [existing, linked].filter((u) => u !== null).filter((u) => u.status !== "ACTIVE" || u.deletedAt);
+      const suspended = refused.find(canReportSuspension);
+      if (suspended) {
+        await setReportCookie(suspended);
+        return "/login?error=disabled";
+      }
+      if (refused.length) return "/login?error=AccessDenied";
       // Runs before Auth.js links and loads the user, so the new session picks up the bumped sessionVersion.
       if (existing && !existing.emailVerified) await claimUnverifiedAccount(existing.id, "google");
       return true;
@@ -135,8 +150,12 @@ const nextAuth = NextAuth({
           return null;
         }
 
-        const user = await checkPassword(email, String(password), request).catch((e: unknown) => {
+        const user = await checkPassword(email, String(password), request).catch(async (e: unknown) => {
           if (e instanceof LoginRateLimited) throw new TooManyAttempts();
+          if (e instanceof AccountSuspended) {
+            await setReportCookie(e.user);
+            throw new Suspended();
+          }
           throw e;
         });
         if (!user) return null;

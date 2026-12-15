@@ -2,7 +2,7 @@ import { createHash, randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
-import { canUsePassword, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
+import { AccountSuspended, canUsePassword, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { issueMobileToken } from "@/server/auth/request-user";
 import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
 import { readTicket, signTicket } from "@/server/auth/ticket";
@@ -154,6 +154,7 @@ export const RegisterVerifyInput = RegisterInput.extend({ code: Code });
 export async function passwordSignIn(input: z.infer<typeof PasswordSignInInput>, request: Request) {
   const user = await checkPassword(input.email, input.password, request).catch((e: unknown) => {
     if (e instanceof LoginRateLimited) throw new AccountFlowError("Too many attempts. Try again in 15 minutes, or sign in with an email code.", 429);
+    if (e instanceof AccountSuspended) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
     throw e;
   });
   if (!user) throw new AccountFlowError("Wrong email or password.", 400); // not 401: the app reads 401 as "session expired"

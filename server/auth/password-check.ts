@@ -2,6 +2,7 @@ import type { User } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/server/db/prisma";
 import { clientIp, hitRateLimit, limitKey, LOGIN_LIMITS, resetRateLimit } from "@/server/auth/rate-limit";
+import { canReportSuspension } from "@/server/auth/suspended-report";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 
 /**
@@ -13,13 +14,21 @@ const DUMMY_PASSWORD_HASH = "$2b$12$UkddbF/86alJWNEWq7F2ju4bDGe23vdxWL6PsTYN8jA7
 
 export class LoginRateLimited extends Error {}
 
+/** The right password on a suspended account. Only someone who holds the password ever learns this. */
+export class AccountSuspended extends Error {
+  constructor(readonly user: User) {
+    super("This account is suspended");
+  }
+}
+
 /** Who can sign in with a password: the one rule web sign-in, mobile sign-in and the app's email step share. */
 export const canUsePassword = (user: Pick<User, "passwordHash" | "status" | "deletedAt"> | null) =>
   Boolean(user?.passwordHash && user.status === "ACTIVE" && !user.deletedAt);
 
 /**
  * Email + password check shared by web sign-in (Auth.js credentials) and the mobile app.
- * Returns the user, or null for a wrong/unknown/disabled account (same timing either way).
+ * Returns the user, or null for a wrong/unknown/ineligible account (same timing either way). The right password on a
+ * suspended account throws AccountSuspended; a wrong one there is null like any other.
  */
 export async function checkPassword(emailRaw: string, password: string, request: Request | undefined): Promise<User | null> {
   const email = emailRaw.trim().toLowerCase();
@@ -36,7 +45,8 @@ export async function checkPassword(emailRaw: string, password: string, request:
 
   const user = await findUserByEmail(email);
   const eligible = canUsePassword(user);
-  const valid = await bcrypt.compare(String(password), eligible && user?.passwordHash ? user.passwordHash : DUMMY_PASSWORD_HASH);
+  const suspended = Boolean(user && canReportSuspension(user));
+  const valid = await bcrypt.compare(String(password), (eligible || suspended) && user?.passwordHash ? user.passwordHash : DUMMY_PASSWORD_HASH);
   if (!eligible || !user || !valid) {
     await prisma.auditEvent.create({
       data: {
@@ -47,6 +57,10 @@ export async function checkPassword(emailRaw: string, password: string, request:
         metadata: { ip },
       },
     });
+    if (user?.passwordHash && suspended && valid) {
+      await resetRateLimit(emailKey); // as after a sign-in, so writing to us again doesn't lock them out
+      throw new AccountSuspended(user);
+    }
     return null;
   }
 
