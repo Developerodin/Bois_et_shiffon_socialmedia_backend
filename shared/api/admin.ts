@@ -21,7 +21,8 @@ export function period(v?: string) {
   return { value, days: value === "all" ? null : Number(value), param: value === "30" ? undefined : value, span: value === "all" ? "all time" : `last ${value} days` };
 }
 
-export const WORKSPACE_SORTS = ["newest", "spend", "active", "name"] as const;
+/** "plan": the plan with the most credits first, workspaces without one last. */
+export const WORKSPACE_SORTS = ["newest", "spend", "active", "name", "plan"] as const;
 export type WorkspaceSort = (typeof WORKSPACE_SORTS)[number];
 export const ACTIVITY_SORTS = ["active", "visits", "actions", "tasks", "spend"] as const;
 export type ActivitySort = (typeof ACTIVITY_SORTS)[number];
@@ -129,6 +130,12 @@ export type AdminLogRow = Named & {
   workspaceId: string | null;
   brandId: string | null;
   userId: string | null;
+  /**
+   * Agent runs, agent log and AI calls: true when the row has a text (`error`, `message`) that isn't sent, because it can
+   * quote a customer's content and no workspace is chosen; that field is then null. Read the log with `ws` set to this
+   * row's workspaceId to get it, which records the opening.
+   */
+  textHidden?: boolean;
   [field: string]: unknown;
 };
 /** GET /admin/logs?log=&status=&days=&before=&ws=&who=&tests=&workspaceId= */
@@ -188,9 +195,11 @@ export type AdminPersonTimeline = Paged & Fx & {
   workspaces: { id: string; name: string }[];
 };
 
-/** GET /admin/people?q=&page= */
+/** GET /admin/people?q=&ws=&page= (`ws`: only that workspace's members; reading it records that the admin opened the workspace). */
 export type AdminPeople = Paged & {
   page: number;
+  /** The workspace picker's options. */
+  workspaces: { id: string; name: string }[];
   rows: {
     id: string;
     email: string;
@@ -204,8 +213,22 @@ export type AdminPeople = Paged & {
   }[];
 };
 
+/**
+ * POST /admin/people/:userId/suspend, /reactivate, /password-reset (no body): what an admin can do to an account. Success is
+ * AdminPersonActionResult. Refused: 409 (the account can't take it, now or ever: yourself, a platform admin, a deleted or
+ * invited account, the wrong status, or mail isn't set up) or 429 (too many). `detail` is the sentence to show, and
+ * `code` is "person.notPossible", "person.suspended" (a reset link for a suspended account) or "email.notConfigured".
+ */
+export const PERSON_ACTIONS = ["suspend", "reactivate", "password-reset"] as const;
+export type AdminPersonAction = (typeof PERSON_ACTIONS)[number];
+export type AdminPersonActionResult = { ok: true };
+
 /** GET /admin/people/:userId */
 export type AdminPerson = {
+  /** The actions this account can take from this admin now; empty for yourself, platform admins, invited and deleted accounts. */
+  actions: AdminPersonAction[];
+  /** Workspaces that would have no active owner left if this person were suspended (their scheduled work keeps running). 0 unless they are active. */
+  soleOwnerOf: number;
   user: { id: string; email: string; name: string | null; status: string; isPlatformAdmin: boolean; createdAt: string; signIn: string[] };
   lastSignIn: string | null;
   runsStarted: number;
@@ -234,15 +257,61 @@ export type AdminWorkspaces = Paged & Fx & {
     owner: { email: string; name: string | null } | null;
     _count: { members: number; brands: number };
     spend: AdminSpendTotals;
+    /** The newest AI call or customer action; admin visits and plan changes don't count. */
     lastActive: string | null;
     credits: number;
+    /** The active plan's id (starter, professional); null without one. */
+    plan: string | null;
   }[];
+};
+
+/** A plan that can be given to a workspace, and the credits it adds each period. */
+export type AdminPlanOption = { id: string; credits: number };
+/** A workspace's plan and what its credits did in the current 30-day period. A canceled one keeps its last period. */
+export type AdminSubscription = {
+  plan: string;
+  status: "ACTIVE" | "CANCELED";
+  periodStart: string;
+  periodEnd: string;
+  /** Credits the plan added for this period. */
+  granted: number;
+  /** Credits used since the period began, refunded charges left out. */
+  spent: number;
+};
+
+/** GET /admin/plans?page= */
+export type AdminPlans = Paged & {
+  page: number;
+  /** Every plan with the number of workspaces on it now. */
+  plans: (AdminPlanOption & { workspaces: number })[];
+  /** Workspaces without an active plan (never had one, or it was canceled). */
+  withoutPlan: number;
+  /** Every workspace that has or had a plan: active ones first, soonest period end first. `credits` is the balance. */
+  rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number })[];
+};
+
+/**
+ * POST /admin/workspaces/:workspaceId/plan: `planId` is an AdminPlanOption id, or null to cancel. A new plan starts its period
+ * now, with its credits; the plan a workspace already has changes nothing. 400 for anything else as planId, 404 for no
+ * such workspace, 429 for too many changes (shared with the People actions); `detail` is the sentence to show.
+ */
+export type AdminPlanRequest = { planId: string | null };
+export type AdminPlanResult = {
+  /** Null when the workspace never had a plan. */
+  subscription: AdminSubscription | null;
+  /** The credit balance after the change. */
+  credits: number;
 };
 
 /** GET /admin/workspaces/:workspaceId */
 export type AdminWorkspaceDetail = {
   workspace: { id: string; name: string; slug: string; createdAt: string; owner: { email: string; name: string | null } | null };
+  /** The credit balance. */
   credits: number;
+  /** Null when the workspace never had a plan. */
+  subscription: AdminSubscription | null;
+  /** The plans it can be given. */
+  plans: AdminPlanOption[];
   spend30: number;
   calls30: number;
   members: {
