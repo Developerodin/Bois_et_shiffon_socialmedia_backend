@@ -474,15 +474,19 @@ export async function fetchAdReach(token: string, accountId: string, range: Date
 type AdRow = Row & { ad_id?: string; ad_name?: string };
 type Story = { message?: string; name?: string; title?: string; image_url?: string; child_attachments?: unknown[] };
 type AdLook = {
+  id?: string;
   effective_status?: string;
   preview_shareable_link?: string;
   creative?: {
+    id?: string;
     title?: string; body?: string; image_url?: string; thumbnail_url?: string; object_type?: string; video_id?: string; product_set_id?: string;
     object_story_spec?: { link_data?: Story; video_data?: Story; template_data?: Story };
     asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[] };
   };
 };
-const AD_LOOK_FIELDS = "effective_status,preview_shareable_link,creative.thumbnail_width(480).thumbnail_height(480){title,body,image_url,thumbnail_url,object_type,video_id,product_set_id,object_story_spec,asset_feed_spec}";
+const CREATIVE_FIELDS = "title,body,image_url,thumbnail_url,object_type,video_id,product_set_id,object_story_spec,asset_feed_spec";
+/** Creatives read one by one when Meta refuses to read them together. */
+const CREATIVES_ONE_BY_ONE = 8;
 const httpsUrl = (v: unknown) => (typeof v === "string" && URL.canParse(v) && new URL(v).protocol === "https:" ? v : null);
 
 /** What an ad looks like, from Meta's creative: its parts sit in different places for each kind of ad. */
@@ -507,9 +511,40 @@ function lookOf(ad: AdLook | undefined): Pick<AdCreative, "on" | "format" | "pic
 }
 
 /**
+ * What these ads of one campaign look like, by ad id: the campaign's ads with their creative's id, then the creatives.
+ * Two plain reads, as Meta's reference has the thumbnail's size only as parameters of the creative's own read. The
+ * creatives are asked together (`ids`, which the reference doesn't describe); refused, the first CREATIVES_ONE_BY_ONE
+ * are read in the documented form. Archived ads aren't in the list, so they have no look.
+ */
+async function readLooks(token: string, campaignId: string, adIds: string[], deadline: number): Promise<Map<string, AdLook>> {
+  const once = () => ({ retries: 0, timeoutMs: Math.max(1, deadline - Date.now()) });
+  const wanted = new Set(adIds);
+  const looks = new Map<string, AdLook>();
+  await graphPages<AdLook>(token, `${GRAPH}/${campaignId}/ads`, { fields: "id,effective_status,preview_shareable_link,creative" }, (page) => {
+    for (const ad of page) if (ad.id && wanted.has(ad.id)) looks.set(ad.id, ad);
+  }, { deadline, requireData: true, graph: LIVE });
+  const creativeIds = [...new Set(adIds.flatMap((id) => looks.get(id)?.creative?.id ?? []))].filter((id) => META_ID.test(id));
+  if (!creativeIds.length) return looks;
+  const params = { fields: CREATIVE_FIELDS, thumbnail_width: "480", thumbnail_height: "480" };
+  let creatives: Record<string, AdLook["creative"]>;
+  try {
+    creatives = (await graph(token, `${GRAPH}/?${new URLSearchParams({ ids: creativeIds.join(","), ...params })}`, once())).body as typeof creatives;
+  } catch (e) {
+    if (!(e instanceof Stop) || e.reason !== "failed") throw e;
+    const one = async (id: string) => [id, (await graph(token, `${GRAPH}/${id}?${new URLSearchParams(params)}`, once())).body as AdLook["creative"]] as const;
+    const read = await Promise.allSettled(creativeIds.slice(0, CREATIVES_ONE_BY_ONE).map(one));
+    const kept = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    if (!kept.length) throw e;
+    creatives = Object.fromEntries(kept);
+  }
+  for (const look of looks.values()) look.creative = creatives[look.creative?.id ?? ""];
+  return looks;
+}
+
+/**
  * One campaign's ads over a range, highest spend first: an insights read (level=ad, asked of the account with the
- * campaign as a filter, so another account's campaign gives nothing), then one read of what the AD_CREATIVES_SHOWN
- * highest spenders look like. The second failing for a reason of its own (one ad gone, a field refused) keeps the
+ * campaign as a filter, so another account's campaign gives nothing), then what the AD_CREATIVES_SHOWN highest spenders
+ * look like (readLooks). That failing for a reason of its own (one ad gone, a field refused) keeps the
  * figures with `looks` false; a login or rate problem is an error. Ads deleted since can be missing (Meta leaves them
  * out), so the rows may add up to less than the campaign.
  */
@@ -529,11 +564,10 @@ export async function fetchAdCreatives(token: string, accountId: string, campaig
       rows.push(...page);
     }, { deadline, requireData: true, graph: LIVE });
     const top = rows.slice(0, AD_CREATIVES_SHOWN);
-    let found: Record<string, AdLook> | null = {};
+    let found: Map<string, AdLook> | null = new Map();
     if (top.length) {
       try {
-        const q = new URLSearchParams({ ids: top.map((r) => r.ad_id!).join(","), fields: AD_LOOK_FIELDS });
-        found = (await graph(token, `${GRAPH}/?${q}`, { retries: 0, timeoutMs: Math.max(1, deadline - Date.now()) })).body as Record<string, AdLook>;
+        found = await readLooks(token, campaignId, top.map((r) => r.ad_id!), deadline);
       } catch (e) {
         if (!(e instanceof Stop) || e.reason === "reconnect" || e.reason === "rate_limited") throw e;
         found = null;
@@ -544,7 +578,7 @@ export async function fetchAdCreatives(token: string, accountId: string, campaig
       more: rows.length - top.length,
       looks: found !== null,
       ads: top.map((r): AdCreative => ({
-        adId: r.ad_id!, name: r.ad_name ?? "", adSet: r.adset_name ?? "", ...lookOf(found?.[r.ad_id!]),
+        adId: r.ad_id!, name: r.ad_name ?? "", adSet: r.adset_name ?? "", ...lookOf(found?.get(r.ad_id!)),
         spend: decimal(r.spend), impressions: count(r.impressions), clicks: count(r.clicks),
         purchases: count(purchaseOf(r.actions)), purchaseValue: decimal(purchaseOf(r.action_values)),
       })),

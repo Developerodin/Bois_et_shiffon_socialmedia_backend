@@ -379,9 +379,10 @@ describe("fetchAdCreatives", () => {
   it("joins each ad's figures with what it looks like, asking the account for that campaign only", async () => {
     stub([
       page([row("1"), row("2"), row("3")]),
+      page([{ id: "1", effective_status: "ACTIVE", preview_shareable_link: "https://fb.me/x", creative: { id: "71" } }, { id: "2", effective_status: "ADSET_PAUSED", creative: { id: "72" } }, { id: "9", creative: { id: "79" } }]),
       [200, {
-        "1": { effective_status: "ACTIVE", preview_shareable_link: "https://fb.me/x", creative: { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" } },
-        "2": { effective_status: "ADSET_PAUSED", creative: { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}" } } } },
+        "71": { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" },
+        "72": { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}" } } },
       }],
     ]);
     const r = await read();
@@ -392,14 +393,21 @@ describe("fetchAdCreatives", () => {
     const q = new URL(urls[0]).searchParams;
     expect(urls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
     expect(JSON.parse(q.get("filtering")!)).toEqual([{ field: "campaign.id", operator: "IN", value: ["111"] }]);
-    expect(new URL(urls[1]).searchParams.get("ids")).toBe("1,2,3");
+    expect(urls[1].startsWith(`${GRAPH}/111/ads?`)).toBe(true);
+    const c = new URL(urls[2]).searchParams;
+    expect([c.get("ids"), c.get("thumbnail_width"), c.get("thumbnail_height")]).toEqual(["71,72", "480", "480"]);
     expect(urls.join()).not.toContain(TOKEN);
   });
   it("keeps the figures when Meta won't say what the ads look like, and drops a link that isn't https", async () => {
     stub([page([row("1")]), [400, { error: { code: 100 } }]]);
     expect(await read()).toMatchObject({ looks: false, ads: [{ spend: "10.50", picture: null }] });
-    stub([page([row("1")]), [200, { "1": { creative: { image_url: "javascript:alert(1)" } } }]]);
+    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [200, { "71": { image_url: "javascript:alert(1)" } }]]);
     expect((await read()).ads[0].picture).toBeNull();
+  });
+  it("reads the creatives one by one when Meta refuses them together", async () => {
+    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [400, { error: { code: 100 } }], [200, { body: "Hello", thumbnail_url: "https://cdn/t.jpg" }]]);
+    expect(await read()).toMatchObject({ looks: true, ads: [{ text: "Hello", picture: "https://cdn/t.jpg" }] });
+    expect(urls[3].startsWith(`${GRAPH}/71?`)).toBe(true);
   });
   it("a lost login is an error, and a campaign without ads asks nothing more", async () => {
     stub([page([row("1")]), [401, { error: { code: 190 } }]]);

@@ -57,12 +57,13 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
  * The period's average rate (C-M4): Σ(spend ÷ perEur) ÷ Σ spend over this account's stored Meta days in `held`, each
  * at the admin-set rate in effect that day (eurList). Null when nothing was spent, or when any day with spend has no
  * rate: then the slices stay in the account's currency with a note (the owner's no-rate rule), never a partial
- * average applied to unrated money. One AdDay groupBy and one CurrencyRate read per request.
+ * average applied to unrated money. `campaignId`: over that campaign's days only, so its ads' cost adds up to its own
+ * total. One AdDay groupBy and one CurrencyRate read per request.
  */
-async function eurFactor(scope: { workspaceId: string; brandId: string }, accountId: string, held: DateRange): Promise<Prisma.Decimal | null> {
+export async function eurFactor(scope: { workspaceId: string; brandId: string }, accountId: string, held: DateRange, campaignId?: string): Promise<Prisma.Decimal | null> {
   const rows = await prisma.adDay.groupBy({
     by: ["currency", "day"],
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", accountId, day: { gte: new Date(`${held.from}T00:00:00Z`), lte: new Date(`${held.to}T00:00:00Z`) } },
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", accountId, ...(campaignId ? { campaignId } : {}), day: { gte: new Date(`${held.from}T00:00:00Z`), lte: new Date(`${held.to}T00:00:00Z`) } },
     _sum: { spend: true },
   });
   const rate = new Map((await eurList(rows.map((r) => r.currency), held)).map((e) => [`${e.currency}|${e.day}`, D(e.perEur)]));
