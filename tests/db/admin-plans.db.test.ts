@@ -325,6 +325,11 @@ describe("GET /admin/plans", () => {
     expect(await prisma.auditEvent.count()).toBe(0); // names and sums only: not an opening
     expect((await read("?page=2")).rows).toEqual([]);
     expect(p.rows.map((r) => r.unlimited)).toEqual([false, false, false]);
+    // Unlimited: w and c (no active plan) aren't "without a plan"; a has one, and a stray id changes nothing.
+    for (const [ids, n] of [["a", 2], ["w", 1], ["w, c,a,gone", 0]] as const) {
+      vi.stubEnv("UNLIMITED_CREDIT_WORKSPACES", ids);
+      expect([ids, (await read()).withoutPlan]).toEqual([ids, n]);
+    }
     vi.stubEnv("UNLIMITED_CREDIT_WORKSPACES", "a");
     expect((await read()).rows.map((r) => [r.workspaceId, r.unlimited])).toEqual([["b", false], ["a", true], ["c", false]]);
   });

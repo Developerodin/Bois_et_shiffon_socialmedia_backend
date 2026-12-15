@@ -16,8 +16,8 @@ export const FREE_MANUAL_AGENTS: ReadonlySet<string> = new Set(["quality"]);
  * Testing override via env (comma-separated workspace ids): never charged, and counted as having a plan
  * (subscriptions.ts requirePlan). ponytail: a flag on Workspace if testing workspaces need managing from the app.
  */
-export const hasUnlimitedCredits = (workspaceId: string) =>
-  (process.env.UNLIMITED_CREDIT_WORKSPACES ?? "").split(",").map((s) => s.trim()).includes(workspaceId);
+export const unlimitedWorkspaceIds = () => (process.env.UNLIMITED_CREDIT_WORKSPACES ?? "").split(",").map((s) => s.trim());
+export const hasUnlimitedCredits = (workspaceId: string) => unlimitedWorkspaceIds().includes(workspaceId);
 export const AUDIT_FRESH_DAYS = 30;
 
 export class InsufficientCreditsError extends Error {
