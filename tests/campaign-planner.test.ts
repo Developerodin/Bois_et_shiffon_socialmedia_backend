@@ -209,6 +209,26 @@ describe("Planner and campaigns", () => {
     expect(ai).not.toHaveBeenCalled();
   });
 
+  it("started by a person with nothing shortlisted: plans no idea nobody chose, only what campaigns need", async () => {
+    const byPerson = () => ({ ...(ctx() as object), userId: "u1" }) as never;
+    const recommended = [{ id: "o1", title: "Idea", angle: "a", channels: [], timing: null, productIds: [] }];
+    db.opportunity.findMany.mockImplementation(async ({ where }: { where: { status: string } }) => (where.status === "NEW" ? recommended : []));
+    planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
+    await expect(plannerAgent.run(byPerson(), {})).rejects.toThrow("Shortlist an idea first");
+    expect(ai).not.toHaveBeenCalled();
+
+    planning.mockResolvedValue({ campaigns: [campaign()], timeZone: "Europe/Paris" });
+    await plannerAgent.run(byPerson(), {});
+    expect(created().map((p) => [p.opportunityId, p.campaignId])).toEqual([[null, "c1"], [null, "c1"]]);
+  });
+
+  it("started by the monthly plan with nothing shortlisted: still plans the top recommended ideas", async () => {
+    db.opportunity.findMany.mockImplementation(async ({ where }: { where: { status: string } }) => (where.status === "NEW" ? [{ id: "o1", title: "Idea", angle: "a", channels: [], timing: null, productIds: [] }] : []));
+    planning.mockResolvedValue({ campaigns: [], timeZone: "Europe/Paris" });
+    await plannerAgent.run(ctx(), { chain: true });
+    expect(created().map((p) => p.opportunityId)).toEqual(["o1", "o1"]);
+  });
+
   it("offers LinkedIn and X only when PLANNER_HAND_CHANNELS=on", async () => {
     type Call = { system: string; promptVersion: string; schema: { safeParse: (v: unknown) => { success: boolean } } };
     const offered = (call: Call, channel: string) => call.schema.safeParse({ posts: [post({ channel })] }).success;
@@ -290,9 +310,17 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     const all = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "INSTAGRAM_STORY", "INSTAGRAM_REEL"];
     await plannerAgent.run(ctx(), { chain: true, channels: all });
     expect(String((ai.mock.calls[0] as unknown as [{ prompt: string }])[0].prompt)).not.toContain("Use only these channels");
-    // Both ideas marked, as an unscoped run does; the chain is unscoped too.
-    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1", "o2"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
+    // Only the idea that got a post is marked; the chain is unscoped.
+    expect(db.opportunity.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["o1"] }, brandId: "b1", status: { in: ["NEW", "SHORTLISTED"] } }, data: { status: "PLANNED" } });
     expect(vi.mocked(startAgentRun).mock.calls[0]![0].input).toEqual({ chain: true });
+  });
+
+  it("a plain run marks only the ideas it made a post for, and those an earlier run did", async () => {
+    db.opportunity.findMany.mockResolvedValue([idea("o1"), idea("o2"), idea("o3")]);
+    done = [{ opportunityId: "o3" }];
+    ai = vi.fn(async () => ({ posts: [post({ opportunityId: "o1", campaignId: "" })] }));
+    await plannerAgent.run(ctx(), {});
+    expect(vi.mocked(db.opportunity.updateMany).mock.calls.map((c) => c[0].where.id.in)).toEqual([["o1", "o3"]]);
   });
 
   it("stays scoped when a plannable channel is missing", async () => {

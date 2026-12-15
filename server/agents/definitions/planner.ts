@@ -39,7 +39,8 @@ const PLAN_LOCK_TIMEOUT_MS = 10 * 60_000;
  * calendar. The AI proposes posts and channels; dates come from the deterministic cadence (server/content/calendar.ts),
  * inside the window for a dated campaign. Each campaign needs 2 posts dated in the next 30 days minus those it has;
  * the cap is applied here, not trusted to the model.
- * Falls back to the top RECOMMEND ideas when nobody has shortlisted yet, and says so.
+ * Nothing shortlisted: a run a person started plans no idea (only what campaigns need) and says to shortlist one first.
+ * One nobody started (the monthly plan the owner turned on) falls back to the top RECOMMEND ideas, and says so.
  * Two runs for one brand (different channels, or chain on and off, which the engine doesn't fold) take turns on a
  * per-brand advisory lock from the first read to the last write: the second sees the first's posts and PLANNED ideas.
  * ponytail: the lock lives in a transaction (so a pooled connection never keeps it) that holds one connection idle
@@ -124,6 +125,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     });
     if (ideaIds?.length) {
       if (!opps.length && !wanted.length) throw new NothingToDoError("None of the chosen ideas can be planned any more");
+    } else if (!opps.length && ctx.userId) {
+      if (!wanted.length) throw new NothingToDoError("Shortlist an idea first");
     } else if (!opps.length) {
       opps = await prisma.opportunity.findMany({
         // Not a workflow's ideas: they wait for their person's review (REVIEW_IDEAS) or were left out by it.
@@ -305,9 +308,9 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       if (p.opportunityId) ideasPlanned.add(p.opportunityId);
       await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${wallTime(when, timeZone).slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: item.id });
     }
-    // A run limited to some channels, or by a workflow's posts per destination, marks only the ideas it planned a post
-    // for, or an earlier (retried) run did: the others stay to plan another time.
-    const marked = allowed || perDestination ? opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id)) : opps;
+    // Only the ideas this run planned a post for, or an earlier (retried) run did: one the model left out stays to plan
+    // another time.
+    const marked = opps.filter((o) => ideasPlanned.has(o.id) || already.has(o.id));
     // Only ideas still new or shortlisted: one a person snoozed, dismissed or archived while this ran keeps that decision.
     if (marked.length) await prisma.opportunity.updateMany({ where: { id: { in: marked.map((o) => o.id) }, brandId: brand.brandId, status: { in: [...IDEA_PLANNABLE] } }, data: { status: "PLANNED" } });
     // That idea's posts this run just wrote go the way a cancelled workflow's do (still PLANNED, nothing written yet):
