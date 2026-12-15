@@ -35,10 +35,11 @@ export async function forgetPushDevice(userId: string, token: string) {
 /**
  * "Your reel is ready" / "couldn't be made" to every phone of the person who started the render. Never throws: a
  * notification that can't be sent must not fail or retry the render. Phones Expo says no longer exist are dropped.
+ * A suspended or deleted account gets nothing; its phones stay registered, so a reactivated one gets them again.
  */
 export async function notifyReelFinished(userId: string, reel: { itemId: string; title: string; ok: boolean }) {
   try {
-    const devices = await prisma.pushDevice.findMany({ where: { userId } });
+    const devices = await prisma.pushDevice.findMany({ where: { userId, user: { status: "ACTIVE", deletedAt: null } } });
     if (!devices.length) return;
     const fill = (s: string) => s.replace("{title}", reel.title).slice(0, 200);
     const sent = devices.map((d) => {

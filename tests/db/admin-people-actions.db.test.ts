@@ -14,6 +14,7 @@ import { POST as suspend } from "@/app/api/v1/admin/people/[userId]/suspend/rout
 import { issueMobileToken, requestUserId } from "@/server/auth/request-user";
 import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
+import { notifyReelFinished } from "@/server/notifications/push";
 import { acceptInvitation, previewInvitation, requestPasswordReset, sendInvitationCode } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { sendEmailCode, verifyEmailCode } from "@/server/services/mobile-auth";
@@ -108,6 +109,26 @@ describe("suspend", () => {
     const code = (await prisma.emailOutbox.findFirstOrThrow({ where: { to: "member@x.test" } })).subject.split(" ")[0]!;
     await act("suspend", ids.member!);
     await expect(verifyEmailCode({ email: "member@x.test", code }, request)).rejects.toMatchObject({ status: 400, message: "This account is suspended. Contact support to restore it." });
+  });
+
+  it("stops their phone's notifications until they are reactivated", async () => {
+    await prisma.pushDevice.create({ data: { userId: ids.member!, token: "ExponentPushToken[aaaaaaaaaaaa]", platform: "ios", messages: { ready: { title: "t", body: "b" }, failed: { title: "t", body: "b" } } } });
+    const send = vi.fn(async () => Response.json({ data: [{ status: "ok" }] }));
+    vi.stubGlobal("fetch", send);
+    const sentNow = async () => {
+      send.mockClear();
+      await notifyReelFinished(ids.member!, { itemId: "i", title: "Reel", ok: true });
+      return send.mock.calls.length;
+    };
+    try {
+      expect(await sentNow()).toBe(1);
+      await act("suspend", ids.member!);
+      expect(await sentNow()).toBe(0);
+      await act("reactivate", ids.member!);
+      expect(await sentNow()).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("by two admins at once happens once", async () => {
