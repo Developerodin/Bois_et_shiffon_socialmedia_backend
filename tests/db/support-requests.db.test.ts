@@ -29,13 +29,13 @@ describe("deletion", () => {
         { userId, message: "new", createdAt: ago(1) },
         { userId, message: "open, 363 days", createdAt: ago(363) },
         { userId, message: "open, a year", createdAt: ago(365) },
-        { userId, message: "resolved 89 days ago", createdAt: ago(100), resolvedAt: ago(89) },
-        { userId, message: "resolved 91 days ago", createdAt: ago(100), resolvedAt: ago(91) },
+        { userId, message: "resolved 88 days ago", createdAt: ago(100), resolvedAt: ago(88) },
+        { userId, message: "resolved 90 days ago", createdAt: ago(100), resolvedAt: ago(90) },
         { userId, message: "resolved yesterday, sent a year ago", createdAt: ago(365), resolvedAt: ago(1) },
         { userId: deleted.id, message: "deleted account", createdAt: ago(1) },
       ],
     });
     expect(await pruneSupportRequests(now)).toBe(4);
-    expect((await prisma.supportRequest.findMany({ orderBy: { createdAt: "desc" } })).map((r) => r.message)).toEqual(["new", "resolved 89 days ago", "open, 363 days"]);
+    expect((await prisma.supportRequest.findMany({ orderBy: { createdAt: "desc" } })).map((r) => r.message)).toEqual(["new", "resolved 88 days ago", "open, 363 days"]);
   });
 });

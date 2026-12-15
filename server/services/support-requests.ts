@@ -10,9 +10,9 @@ import { AccountFlowError } from "@/server/services/accounts";
 
 /**
  * How long a message is kept: 90 days after it is resolved, and never more than 12 months after it was sent, whichever
- * ends first (the privacy page says so). 364, not 365: the sweep runs once a day, so a message can outlast this by a day.
+ * ends first (the privacy page says so). One day less here: the sweep runs once a day, so a message can outlast these by a day.
  */
-const KEEP_RESOLVED_DAYS = 90;
+const KEEP_RESOLVED_DAYS = 89;
 const KEEP_SENT_DAYS = 364;
 
 /** Daily sweep: messages past either limit, and those of deleted accounts. */

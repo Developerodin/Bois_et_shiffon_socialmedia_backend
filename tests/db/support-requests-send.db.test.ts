@@ -12,6 +12,7 @@ import { POST as sendSuspended } from "@/app/api/v1/auth/suspended-report/route"
 import { POST as sendSignedIn } from "@/app/api/v1/support-requests/route";
 import { signTicket } from "@/server/auth/ticket";
 import { prisma } from "@/server/db/prisma";
+import { createSupportRequest } from "@/server/services/support-requests";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 let w: Awaited<ReturnType<typeof settingsWorkspace>>;
@@ -51,9 +52,10 @@ describe("the message", () => {
 
   it("drops a workspace that isn't theirs and a page that isn't a path", async () => {
     const other = await settingsWorkspace("w-other");
-    for (const [message, page] of [["a", "https://evil.example/x"], ["b", "/admin/people"], ["c", "/x\u0000y"]]) expect(await signedIn({ message, page, workspaceId: other.ws })).toEqual(OK);
+    for (const [message, page] of [["a", "https://evil.example/x"], ["b", "/admin/people"], ["c", "/x\u0000y"], ["e", "/x\ud83d"]]) expect(await signedIn({ message, page, workspaceId: other.ws })).toEqual(OK);
     expect(await signedIn({ message: "d", page: null, workspaceId: null })).toEqual(OK);
-    expect((await stored()).map((r) => [r.page, r.workspaceId])).toEqual(Array(4).fill([null, null]));
+    for (const [message, workspaceId] of [["f", "a\u0000b"], ["g", "a\ud83d"]]) expect(await signedIn({ message, workspaceId })).toEqual(OK);
+    expect((await stored()).map((r) => [r.page, r.workspaceId])).toEqual(Array(7).fill([null, null]));
   });
 
   it("keeps line breaks and both joiners, and survives NUL and half an emoji", async () => {
@@ -133,6 +135,13 @@ describe("duplicates and limits", () => {
     await prisma.supportRequest.updateMany({ data: { resolvedAt: new Date() } });
     expect(await signedIn({ message: "same" })).toEqual(OK);
     expect(await stored()).toHaveLength(2);
+  });
+
+  it("makes one row of a burst of the same words, and counts it once", async () => {
+    // Straight to the service and in rounds: two sends through the route rarely overlap, and would pass without the lock.
+    for (const message of ["a", "b", "c", "d", "e"]) await Promise.all(Array.from({ length: 8 }, () => createSupportRequest({ userId: member, message })));
+    expect((await stored()).map((r) => r.message)).toEqual(["a", "b", "c", "d", "e"]);
+    expect(await prisma.rateLimitBucket.findMany()).toMatchObject([{ count: 5 }]);
   });
 
   it("doesn't take another person's same words for a duplicate", async () => {
