@@ -164,6 +164,8 @@ export async function executeAgentRun(rawPayload: unknown, lease?: Lease) {
   if (!agent) throw new Error(`Agent ${run.agentKey} no longer registered`);
 
   const log: AgentContext["log"] = async (level, message, entity, data) => {
+    // A post deleted while the agent worked on it (idea-plan.ts deletePost) isn't named in the run's output again.
+    if (entity?.type === "ContentItem" && !(await prisma.contentItem.findUnique({ where: { id: entity.id }, select: { id: true } }))) return;
     await prisma.agentEvent.create({
       data: {
         workspaceId: run.workspaceId,

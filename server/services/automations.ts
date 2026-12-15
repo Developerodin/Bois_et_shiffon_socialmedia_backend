@@ -110,7 +110,8 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
   } catch (e) {
     // The person can still schedule it by hand. Once a booking was tried, its refusal is kept so they hear why
     // (releaseState's autoPublishProblem, and the bell).
-    if (booking) await autoPublishFailed(scope, itemId, booking, e).catch(() => null);
+    // A post deleted meanwhile (404) has nothing to tell.
+    if (booking && !(e instanceof PublishingError && e.status === 404)) await autoPublishFailed(scope, itemId, booking, e).catch(() => null);
   }
 }
 

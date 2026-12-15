@@ -502,9 +502,9 @@ export async function cancelWorkflow(scope: Scope, workflowId: string, actorId?:
     const release = (wf.input as WorkflowInput).start === "brief";
     await prisma.$transaction([
       prisma.contentWorkflow.update({ where: { id: wf.id }, data: { status: "CANCELLED" } }),
+      lockPlannedIdeas(prisma, scope, wf.id), // the ideas before their posts: deletePost's order
       prisma.contentItem.updateMany({ where: { workflowId: wf.id, brandId: scope.brandId, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: release ? { workflowId: null } : { status: "CANCELLED" } }),
       releaseIdeas(prisma, scope, wf.id),
-      lockPlannedIdeas(prisma, scope, wf.id),
       reopenIdeas(prisma, scope, wf.id),
     ]);
     // Whoever started it hears, unless they cancelled it (`actorId`: who did; once, by its key).
@@ -734,12 +734,10 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
       }
       if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;
     }
+    if (edit.action === "remove-post") await lockPlannedIdeas(tx, scope, workflowId); // the idea before its post: deletePost's order
     const { count } = await tx.contentItem.updateMany({ where: { id: edit.postId, workflowId, brandId: scope.brandId, status: "PLANNED" }, data });
     if (!count) throw new WorkflowError("That post is no longer in the plan", 409);
-    if (edit.action === "remove-post") {
-      await lockPlannedIdeas(tx, scope, workflowId);
-      await reopenIdeas(tx, scope, workflowId);
-    }
+    if (edit.action === "remove-post") await reopenIdeas(tx, scope, workflowId);
   });
   return workflowStatus(scope, workflowId);
 }

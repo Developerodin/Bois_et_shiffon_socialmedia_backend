@@ -11,9 +11,9 @@ import type { PostChannel } from "./data-sources";
  * window…); 422 past_date (a minute's grace), bad_channel, bad_account, same_twice (also one channel both with and without
  * an account), and 422 with no code for a body that doesn't parse. A 404 for an idea the brand doesn't have.
  *
- * Taking one back: POST content/{id} { action: "remove" } (content.create) → 204, for a post not written yet (PLANNED or
- * BRIEF_READY with no version, not a studio or paid story, not in a running workflow; else 409). The idea is SHORTLISTED
- * again once it has no other live post.
+ * Deleting one: POST content/{id} { action: "remove" } (content.create; publish.execute too when it is scheduled) → 204,
+ * for good, for a post at any step that hasn't gone out (else 409 post.published). The idea is SHORTLISTED again once it
+ * has no other live post.
  */
 export const IDEA_PLAN_CHANNELS = [
   "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN",

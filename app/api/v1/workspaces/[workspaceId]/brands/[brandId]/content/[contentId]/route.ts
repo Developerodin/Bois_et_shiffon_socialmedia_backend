@@ -10,7 +10,7 @@ import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
-import { removePlanned } from "@/server/services/idea-plan";
+import { deletePost } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
@@ -83,7 +83,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
-  // "Remove from calendar": a post not written yet; its idea goes back to Ready to plan (removePlanned).
+  // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.
   z.object({ action: z.literal("remove") }),
 ]);
 
@@ -153,7 +153,7 @@ export async function POST(request: Request, context: Params) {
       return new Response(null, { status: 204 });
     }
     if (body.action === "remove") {
-      await removePlanned(scope, itemId);
+      await deletePost(scope, itemId);
       return new Response(null, { status: 204 });
     }
     if (body.action === "editStory") {

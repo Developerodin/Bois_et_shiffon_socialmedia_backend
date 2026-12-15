@@ -51,7 +51,7 @@ beforeAll(async () => {
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "Oak & Co" } })).id;
   other = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "Other" } })).id;
   await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: brand, timeZone: "Europe/Paris" } });
-  const roles = { editor: ["brand.read", "content.create"], second: ["brand.read", "content.create"], reviewer: ["brand.read"] };
+  const roles = { editor: ["brand.read", "content.create"], second: ["brand.read", "content.create"], reviewer: ["brand.read"], publisher: ["brand.read", "content.create", "publish.execute"] };
   for (const [k, permissions] of Object.entries(roles)) {
     const role = await prisma.role.create({ data: { workspaceId: ws, slug: k, name: k, permissions } });
     users[k] = (await prisma.user.create({ data: { email: `${k}@plan-post.test`, name: k } })).id;
@@ -318,7 +318,7 @@ describe("the monthly plan with nothing shortlisted", () => {
   });
 });
 
-describe("Remove from calendar", () => {
+describe("Delete post", () => {
   const remove = async (contentId: string, b = brand) => {
     const res = await ACT(new Request("http://x", { method: "POST", headers: { "x-user": who.userId }, body: JSON.stringify({ action: "remove" }) }), { params: Promise.resolve({ workspaceId: ws, brandId: b, contentId }) });
     return { status: res.status, code: res.status === 204 ? undefined : ((await res.json()) as { code?: string }).code };
@@ -335,38 +335,66 @@ describe("Remove from calendar", () => {
     expect(await statusOf(o.id)).toBe("PLANNED");
     expect((await start(o.id)).posts.map((p) => p.id)).toEqual([b!.id]);
     expect((await remove(b!.id)).status).toBe(204);
-    expect((await remove(b!.id)).status).toBe(204);
+    expect((await remove(b!.id)).status).toBe(404);
+    expect(await made(o.id)).toEqual([]);
     expect(await statusOf(o.id)).toBe("SHORTLISTED");
     expect(await prisma.auditEvent.count({ where: { entityId: o.id, action: "opportunity.shortlisted", actorUserId: users.editor } })).toBe(1);
-    expect(await prisma.auditEvent.count({ where: { entityId: b!.id, action: "content.removed" } })).toBe(1);
+    expect(await prisma.auditEvent.count({ where: { entityId: b!.id, action: "content.delete" } })).toBe(1);
     expect((await plan(o.id, [slot({ channel: "PINTEREST_PIN" })])).status).toBe(201);
   });
 
-  it("takes one that has only its brief, and the Brief writer doesn't bring a removed one back", async () => {
+  it("an agent writing it meanwhile doesn't bring it back, and its lines in the run go", async () => {
     const { made: [a] } = await posts();
+    await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: "planner", trigger: "manual", status: "SUCCEEDED", events: { create: { workspaceId: ws, brandId: brand, agentKey: "planner", message: "Planned", entityType: "ContentItem", entityId: a!.id } } } });
     const ai = { generateObject: async ({ mock }: { mock: unknown }) => { await remove(a!.id); return mock; } };
     await briefAgent.run(ctx({ ai }), {});
-    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: a!.id } })).status).toBe("CANCELLED");
-    const { made: [b] } = await posts();
-    await briefAgent.run(ctx(), {});
-    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: b!.id } })).status).toBe("BRIEF_READY");
-    expect((await remove(b!.id)).status).toBe(204);
+    expect(await prisma.contentItem.count({ where: { id: a!.id } })).toBe(0);
+    expect(await prisma.agentEvent.count({ where: { entityId: a!.id } })).toBe(0);
   });
 
-  it("refuses a written post, one in a running workflow, a paid story, and people who can't", async () => {
+  it("isn't named again by an agent that was working on it when it was deleted", async () => {
+    const { made: [a] } = await posts();
+    const run = await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: "brief", trigger: "manual" } });
+    const spy = vi.spyOn(briefAgent, "run").mockImplementation(async (c) => {
+      await c.log("INFO", "Writing", { type: "ContentItem", id: a!.id });
+      expect(await prisma.agentEvent.count({ where: { entityId: a!.id } })).toBe(1);
+      await remove(a!.id);
+      await c.log("INFO", "Skipped", { type: "ContentItem", id: a!.id });
+      return { summary: "Done" } as never;
+    });
+    await executeAgentRun({ runId: run.id, workspaceId: ws, brandId: brand }).finally(() => spy.mockRestore());
+    expect(await prisma.agentEvent.count({ where: { entityId: a!.id } })).toBe(0);
+  });
+
+  it("deletes a written and a scheduled post with its booking, for who may publish", async () => {
     const { o, made: [a] } = await posts();
-    const row = (data: object) => prisma.contentItem.update({ where: { id: a!.id }, data });
+    await prisma.contentItem.update({ where: { id: a!.id }, data: { status: "SCHEDULED", versions: { create: { version: 1, body: {}, createdBy: "agent" } } } });
+    const v = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: a!.id } });
+    const attempt = await prisma.publicationAttempt.create({ data: { workspaceId: ws, brandId: brand, contentItemId: a!.id, contentVersionId: v.id, connectionId: accounts.oak!, provider: "INSTAGRAM", packageHash: "h", target: {}, runAt: new Date(Date.now() + DAY), createdByUserId: users.editor! } });
+    await prisma.job.create({ data: { type: "publish", payload: {}, runAt: new Date(Date.now() + DAY), idempotencyKey: `publish:${attempt.id}` } as never });
+    expect(await remove(a!.id)).toEqual({ status: 403, code: "post.scheduled" });
+    expect((await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: attempt.id } })).status).toBe("SCHEDULED");
+    who.userId = users.publisher!;
+    for (const status of ["PUBLISHING", "PENDING_VERIFY", "PARTIAL", "PUBLISHED"] as const) {
+      await prisma.publicationAttempt.update({ where: { id: attempt.id }, data: { status } });
+      expect(await remove(a!.id)).toEqual({ status: 409, code: "post.published" });
+    }
+    await prisma.publicationAttempt.update({ where: { id: attempt.id }, data: { status: "SCHEDULED" } });
+    expect((await remove(a!.id)).status).toBe(204);
+    expect(await prisma.contentVersion.count({ where: { id: v.id } })).toBe(0);
+    expect(await prisma.publicationAttempt.count({ where: { id: attempt.id } })).toBe(0);
+    expect((await prisma.job.findFirstOrThrow({ where: { idempotencyKey: `publish:${attempt.id}` } })).status).toBe("COMPLETED");
+    expect(await statusOf(o.id)).toBe("SHORTLISTED");
+  });
+
+  it("refuses a published post, another brand's, and people who can't", async () => {
+    const { o, made: [a] } = await posts();
     expect((await remove(a!.id, other)).status).toBe(404);
     who.userId = users.reviewer!;
     expect((await remove(a!.id)).status).toBe(403);
     who.userId = users.editor!;
-    const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: randomUUID(), source: "web-wizard", status: "REVIEW_PLAN", input: {} } });
-    await row({ workflowId: wf.id });
-    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.inWorkflow" });
-    await row({ workflowId: null, channel: "INSTAGRAM_STORY", status: "BRIEF_READY", brief: { requestId: "story-request" } });
-    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.paidStory" });
-    await row({ status: "DRAFT_REVIEW", versions: { create: { version: 1, body: {}, createdBy: "agent" } } });
-    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.written" });
+    await prisma.contentItem.update({ where: { id: a!.id }, data: { status: "PUBLISHED" } });
+    expect(await remove(a!.id)).toEqual({ status: 409, code: "post.published" });
     expect(await statusOf(o.id)).toBe("PLANNED");
   });
 

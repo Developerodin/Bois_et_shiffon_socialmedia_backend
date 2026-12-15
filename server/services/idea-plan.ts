@@ -7,9 +7,9 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { heldWorkflowIds, plannerLockKey } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
-import { CHANNEL_PROVIDER, lock, PublishingError, TX } from "@/server/services/publishing";
+import { CHANNEL_PROVIDER, lock, postedCount, PublishingError, storyTargetOf, TX } from "@/server/services/publishing";
 import {
-  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, paidStoryUnwritten, parsePostingSlots,
+  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, parsePostingSlots,
   type IdeaPlanned, type IdeaPlanRefusal, type IdeaPlanStart, type IdeaPost,
 } from "@/shared";
 
@@ -157,15 +157,22 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
   }, TX);
 }
 
+/** Nothing of it has gone out, or may have: no attempt is going, done, partly done or unconfirmed. */
+const OUT = ["PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] as const;
+
 /**
- * "Remove from calendar": a post nobody has written yet (planned, or with only its brief) is cancelled, and its idea
- * goes back to the shortlist, ready to plan again, once no other live post is left. The person who removes it makes that
- * shortlist move, so it is recorded as theirs. Doing it twice changes nothing more.
+ * "Delete post": a post that hasn't gone out, whatever its step, is deleted for good with its drafts, checks, approvals
+ * and bookings, its lines in the agents' runs and its notices; only the audit log keeps that it was there and who deleted
+ * it. Its idea goes back to the shortlist, ready to plan again, once no other live post is left (the person's own move,
+ * recorded as theirs). Its task stays, without the post. Files in storage stay too, as the library may use them;
+ * but a story that took its photo or video from this post can no longer be edited (sources.ts looks it up through the post).
  *
- * The idea's row first, then the post's lock: planIdea's order, so the two can't deadlock. An agent writing the post
- * meanwhile checks its status before saving (brief.ts, creator.ts), so what it wrote is dropped.
+ * Failure modes: the worker's claim takes no lock, so a booking is cancelled by compare-and-set first; one the worker
+ * already has refuses the delete and everything rolls back. The idea's row, then the post's lock: planIdea's order, so the
+ * two can't deadlock. An agent writing the post reads it again before saving (brief.ts, creator.ts, quality.ts) and drops
+ * its work. A second delete is a 404, which the web takes as done.
  */
-export async function removePlanned(input: Scope & { userId: string }, itemId: string, now = new Date()): Promise<void> {
+export async function deletePost(input: Scope & { userId: string; perms: ReadonlySet<string> }, itemId: string, now = new Date()): Promise<void> {
   const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
   await prisma.$transaction(async (tx) => {
     const found = await tx.contentItem.findFirst({ where: { id: itemId, ...scope }, select: { opportunityId: true } });
@@ -175,19 +182,28 @@ export async function removePlanned(input: Scope & { userId: string }, itemId: s
           SELECT id, status FROM "Opportunity" WHERE id = ${found.opportunityId} AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} FOR UPDATE`
       : [];
     await lock(tx, itemId);
-    const post = await tx.contentItem.findFirst({ where: { id: itemId, ...scope }, select: { status: true, channel: true, studio: true, brief: true, scheduledFor: true, workflowId: true, _count: { select: { versions: true } } } });
+    const post = await tx.contentItem.findFirst({
+      where: { id: itemId, ...scope },
+      select: { status: true, byHand: true, channel: true, title: true, scheduledFor: true, publications: { select: { id: true, status: true, target: true } }, renders: { where: { step: { notIn: ["DONE", "FAILED"] } }, select: { id: true } } },
+    });
     if (!post) throw new PublishingError("Post not found", 404);
-    if (post.status === "CANCELLED") return;
-    if (post.studio || post._count.versions || !["PLANNED", "BRIEF_READY"].includes(post.status)) throw new PublishingError("Only a post that isn't written yet can be removed.", 409, "post.written");
-    if (paidStoryUnwritten({ channel: post.channel, brief: post.brief, written: false })) throw new PublishingError("This story is paid for. Delete it in Stories instead.", 409, "post.paidStory");
-    if (post.workflowId && (await tx.contentWorkflow.count({ where: { id: post.workflowId, ...scope, status: { notIn: ["CANCELLED", "DONE"] } } }))) throw new PublishingError("This post is part of a workflow. Remove it there.", 409, "post.inWorkflow");
-    // The status again: cancelWorkflow and the Brief writer don't take the post's lock.
-    const { count } = await tx.contentItem.updateMany({ where: { id: itemId, ...scope, status: { in: ["PLANNED", "BRIEF_READY"] }, versions: { none: {} } }, data: { status: "CANCELLED" } });
-    if (!count) throw new PublishingError("This post just changed. Reload it.", 409, "post.written");
+    const out = post.publications.some((a) => (OUT as readonly string[]).includes(a.status) || postedCount(storyTargetOf(a.target)?.progress ?? []) > 0);
+    if (out || post.status === "PUBLISHED" || post.status === "REVIEWED") throw new PublishingError("This post is published or going out, so it can't be deleted.", 409, "post.published");
+    if (post.renders.length) throw new PublishingError("Its video is being made. Delete it when that is done.", 409, "post.rendering");
+    const booked = post.publications.filter((a) => a.status === "SCHEDULED").map((a) => a.id);
+    if ((booked.length || post.byHand) && !input.perms.has("publish.execute")) throw new PublishingError("This post is scheduled. Ask someone who can publish to delete it.", 403, "post.scheduled");
+    if (booked.length) {
+      const { count } = await tx.publicationAttempt.updateMany({ where: { id: { in: booked }, status: "SCHEDULED" }, data: { status: "CANCELLED" } });
+      if (count !== booked.length) throw new PublishingError("This post is published or going out, so it can't be deleted.", 409, "post.published");
+      await tx.job.updateMany({ where: { idempotencyKey: { in: booked.map((id) => `publish:${id}`) }, status: "PENDING" }, data: { status: "COMPLETED", lastError: "The post was deleted", updatedAt: now } });
+    }
+    await tx.contentItem.delete({ where: { id: itemId } });
+    await tx.agentEvent.deleteMany({ where: { ...scope, entityType: "ContentItem", entityId: itemId } });
+    await tx.notification.deleteMany({ where: { ...scope, data: { path: ["itemId"], equals: itemId } } });
     const audit = { ...scope, actorUserId: input.userId };
-    await tx.auditEvent.create({ data: { ...audit, action: "content.removed", entityType: "ContentItem", entityId: itemId, metadata: { channel: post.channel, scheduledFor: post.scheduledFor?.toISOString() ?? null } } });
+    await tx.auditEvent.create({ data: { ...audit, action: "content.delete", entityType: "ContentItem", entityId: itemId, metadata: { title: post.title, channel: post.channel, status: post.status, scheduledFor: post.scheduledFor?.toISOString() ?? null } } });
     if (idea?.status !== "PLANNED" || (await livePosts(tx, scope, idea.id)).length) return;
     await tx.opportunity.update({ where: { id: idea.id }, data: { status: "SHORTLISTED", statusAt: now, statusByUserId: input.userId, workflowId: null } });
-    await tx.auditEvent.create({ data: { ...audit, action: "opportunity.shortlisted", entityType: "Opportunity", entityId: idea.id, metadata: { from: "PLANNED", to: "SHORTLISTED", removedPostId: itemId } } });
+    await tx.auditEvent.create({ data: { ...audit, action: "opportunity.shortlisted", entityType: "Opportunity", entityId: idea.id, metadata: { from: "PLANNED", to: "SHORTLISTED", deletedPostId: itemId } } });
   }, TX);
 }
