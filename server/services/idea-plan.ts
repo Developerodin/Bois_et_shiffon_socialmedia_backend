@@ -1,5 +1,6 @@
 import type { OpportunityStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
+import { HAND_REEL } from "@/server/agents/chain";
 import { brandZone } from "@/server/brand-zone";
 import { linkedProducts } from "@/server/catalog/linked";
 import { nextSlot, takenKey } from "@/server/content/calendar";
@@ -14,7 +15,7 @@ import {
 
 /**
  * "Plan post" (contract: shared/idea-plan.ts): a person puts one idea on the calendar, with no AI. The posts are as the
- * Planner's (PLANNED, the angle as their brief, tied to the idea), so the Brief writer, Creator and Quality take them.
+ * Planner's (PLANNED, the angle as their brief, tied to the idea), so the Brief writer, Creator and Quality take them. A Reel is the person's to write and film (HAND_REEL).
  *
  * Failure modes: everything happens in one transaction holding the idea's row, so a double click, a second person, a
  * dismissal or the sweep waits and then reads what the first one did. A repeated requestId is found on the idea's
@@ -128,7 +129,7 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
     const made: IdeaPost[] = [];
     for (const p of asked) {
       const item = await tx.contentItem.create({
-        data: { ...scope, ...p, opportunityId: idea.id, title: idea.title, brief: { angle: idea.angle }, productIds: [...new Set(productIds)].slice(0, MAX_IDEA_PRODUCTS), ownerId: input.userId },
+        data: { ...scope, ...p, opportunityId: idea.id, title: idea.title, brief: { angle: idea.angle, ...(p.channel === "INSTAGRAM_REEL" ? HAND_REEL : {}) }, productIds: [...new Set(productIds)].slice(0, MAX_IDEA_PRODUCTS), ownerId: input.userId },
         select: POST_SELECT,
       });
       await tx.auditEvent.create({

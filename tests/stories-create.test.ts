@@ -209,8 +209,8 @@ describe("rewrite of a story", () => {
   });
 
   it("route: reopens a blocked story, prepays the run, and refunds if it can't start", async () => {
-    db.contentItem.findFirst.mockImplementation(async (a: { select?: { studio?: boolean; brief?: boolean } }) =>
-      a.select?.brief ? { brief: { requestId: REQ } } : { ...story(), versions: [], decisions: [] },
+    db.contentItem.findFirst.mockImplementation(async (a: { select?: { decisions?: object; brief?: boolean } }) =>
+      a.select?.brief && !a.select.decisions ? { brief: { requestId: REQ } } : { ...story(), versions: [], decisions: [] },
     );
     db.creditEntry.findFirst.mockResolvedValue({ id: "refund" });
     await rewrite();

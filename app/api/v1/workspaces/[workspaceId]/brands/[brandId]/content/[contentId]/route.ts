@@ -2,6 +2,7 @@ import { z } from "zod";
 import { CAPTION_STORAGE_MAX, YOUTUBE_PRIVACY } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
+import { isHandReel } from "@/server/agents/chain";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
@@ -169,6 +170,7 @@ export async function POST(request: Request, context: Params) {
         select: {
           status: true,
           channel: true,
+          brief: true,
           versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
           decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } },
         },
@@ -183,6 +185,8 @@ export async function POST(request: Request, context: Params) {
       const unchecked = item.status === "DRAFT_REVIEW" && latest && !latest.checks[0];
       // The writer leaves YouTube posts alone (creator.ts): only their missing check can be asked for again.
       if (item.channel === "YOUTUBE_VIDEO" && !unchecked) throw new PublishingError("Edit the YouTube post to fix it.", 409);
+      // So does it a reel a person planned (HAND_REEL): its text and video are theirs.
+      if (isHandReel(item.brief) && !unchecked) throw new PublishingError("Edit the reel to fix it.", 409);
       // Blockers only a person can fix (or a story's media): the Creator would skip it. Not when an approver sent it
       // back: the Creator rewrites that from their note.
       const sentBack = item.decisions[0]?.verdict === "CHANGES_REQUESTED" && item.decisions[0].contentVersionId === latest?.id;
@@ -201,10 +205,10 @@ export async function POST(request: Request, context: Params) {
       kickRunner();
     } else if (body.action === "decide") {
       // Sent back: the Creator rewrites the post (studio reels are rewritten in the app's chat instead; a YouTube post's
-      // settings and video are the person's, so they edit it themselves).
+      // settings and video, and a hand-planned reel, are the person's, so they edit it themselves).
       let rewrite = false;
-      const beforeWrite = async (item: { studio: boolean; channel: string }) => {
-        rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO";
+      const beforeWrite = async (item: { studio: boolean; channel: string; brief: unknown }) => {
+        rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO" && !isHandReel(item.brief);
         if (rewrite) await aiCap();
       };
       const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, beforeWrite });

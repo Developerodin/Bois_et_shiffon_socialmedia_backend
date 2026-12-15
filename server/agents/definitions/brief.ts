@@ -1,6 +1,6 @@
 import type { ContentChannel } from "@prisma/client";
 import { z } from "zod";
-import { CHAIN_ROUNDS, chainChannels } from "@/server/agents/chain";
+import { CHAIN_ROUNDS, chainChannels, NOT_HAND_REEL } from "@/server/agents/chain";
 import { NothingToDoError, startAgentRun } from "@/server/agents/engine";
 import { postAiAllowed } from "@/server/services/publishing";
 import { BRIEF_SYSTEM, CONTENT_PROMPT_VERSION } from "@/server/agents/prompts/content";
@@ -35,7 +35,7 @@ const PER_RUN = 8;
  * workflow's posts (they wait for its approval gates).
  */
 const WAITING = (brandId: string, channels?: ContentChannel[], workflowId?: string) => ({
-  brandId, status: { in: [...STAGE_WAITING_STATUSES.brief] }, studio: false, versions: { none: {} }, ...(channels ? { channel: { in: channels } } : {}), workflowId: workflowId ?? null,
+  brandId, status: { in: [...STAGE_WAITING_STATUSES.brief] }, studio: false, versions: { none: {} }, ...NOT_HAND_REEL, ...(channels ? { channel: { in: channels } } : {}), workflowId: workflowId ?? null,
 });
 
 /** Brief writer: each PLANNED post gets a production brief → BRIEF_READY. */
@@ -52,7 +52,7 @@ export const briefAgent: AgentDefinition = {
     const { chain, round = 0, channels, workflowId } = input as { chain?: boolean; round?: number; channels?: ContentChannel[]; workflowId?: string };
     if (workflowId) await activeWorkflow(brand, workflowId); // gone or cancelled: nothing to do
     const items = await prisma.contentItem.findMany({
-      where: WAITING(brand.brandId, channels, workflowId), // studio reels plan themselves
+      where: WAITING(brand.brandId, channels, workflowId), // studio reels plan themselves; a hand-planned one is its person's
       orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
       take: PER_RUN,
       include: { opportunity: { select: { title: true, summary: true, angle: true, reason: true } } },

@@ -1,6 +1,6 @@
 import { ContentChannel, Prisma, type AgentRunStatus } from "@prisma/client";
 import { z } from "zod";
-import { plannableChannels } from "@/server/agents/chain";
+import { NOT_HAND_REEL, plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
@@ -210,10 +210,10 @@ async function startPaid(scope: Scope, userId: string | undefined, workflowId: s
 
 /**
  * The posts a "brief" start carries on: waiting for a brief (no version yet) or a draft, in no workflow, not a studio
- * reel. A paid story not yet written is also left out (paidStoryUnwritten, checked on the rows: its brief is JSON).
+ * reel nor a reel a person planned (the agents leave it, NOT_HAND_REEL). A paid story not yet written is also left out (paidStoryUnwritten, checked on the rows: its brief is JSON).
  */
 const continuable = (scope: Scope): Prisma.ContentItemWhereInput => ({
-  workspaceId: scope.workspaceId, brandId: scope.brandId, workflowId: null, studio: false,
+  workspaceId: scope.workspaceId, brandId: scope.brandId, workflowId: null, studio: false, ...NOT_HAND_REEL,
   OR: [{ status: "PLANNED", versions: { none: {} } }, { status: "BRIEF_READY" }],
 });
 

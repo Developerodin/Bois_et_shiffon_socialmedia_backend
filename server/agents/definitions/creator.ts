@@ -1,6 +1,6 @@
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { z } from "zod";
-import { CHAIN_ROUNDS, chainChannels } from "@/server/agents/chain";
+import { CHAIN_ROUNDS, chainChannels, NOT_HAND_REEL } from "@/server/agents/chain";
 import { NothingToDoError, startAgentRun } from "@/server/agents/engine";
 import { CONTENT_PROMPT_VERSION, CREATOR_SYSTEM } from "@/server/agents/prompts/content";
 import type { AgentDefinition } from "@/server/agents/types";
@@ -65,8 +65,8 @@ export const creatorAgent: AgentDefinition = {
     // A run without a workflow leaves workflow posts to their workflow (its gates); one post asked for by id is taken.
     const onChannels = { ...(channels ? { channel: { in: channels } } : {}), ...(workflowId ? { workflowId } : itemId ? {} : { workflowId: null }) };
     const items = await prisma.contentItem.findMany({
-      // studio reels are written in the app; a YouTube post is its person's (its video and settings aren't the writer's)
-      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.creator] }, studio: false, NOT: { channel: "YOUTUBE_VIDEO" }, ...onChannels, ...(itemId ? { id: itemId } : {}) },
+      // studio reels are written in the app; a YouTube post (its video and settings) and a hand-planned reel are their person's
+      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.creator] }, studio: false, NOT: { channel: "YOUTUBE_VIDEO" }, ...NOT_HAND_REEL, ...onChannels, ...(itemId ? { id: itemId } : {}) },
       orderBy: [{ scheduledFor: "asc" }, { createdAt: "asc" }],
       include: {
         versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } },

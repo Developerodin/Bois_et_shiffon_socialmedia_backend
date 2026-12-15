@@ -719,7 +719,7 @@ export async function decide(input: {
    * anything is written: the route spends the workspace's post-AI allowance here, so a made-up id or a send-back that
    * can't happen spends nothing. Throw to refuse.
    */
-  beforeWrite?: (item: { studio: boolean; channel: ContentChannel }) => Promise<void>;
+  beforeWrite?: (item: { studio: boolean; channel: ContentChannel; brief: unknown }) => Promise<void>;
 }) {
   const note = input.note?.trim() || null;
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);

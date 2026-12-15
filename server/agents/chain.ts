@@ -1,4 +1,4 @@
-import { ContentChannel } from "@prisma/client";
+import { ContentChannel, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { HAND_CHANNELS } from "@/server/agents/prompts/content";
 
@@ -10,6 +10,17 @@ export const PLANNER_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "FACEBO
 export const handChannelsOn = () => process.env.PLANNER_HAND_CHANNELS === "on";
 /** The channels the Planner can plan on now. */
 export const plannableChannels = (hand = handChannelsOn()): readonly string[] => (hand ? [...PLANNER_CHANNELS, ...HAND_CHANNELS] : PLANNER_CHANNELS);
+
+/**
+ * A Reel a person planned from an idea ("Plan post", services/idea-plan.ts), marked in its brief: theirs to write and
+ * film, so the Brief writer, the Creator and a workflow carrying on waiting posts leave it alone, as they do a studio
+ * reel. Quality still checks what the person writes (its pass is what sends a draft to approval). Reels without the
+ * mark (made before it, or in New post) are handled as before.
+ */
+export const HAND_REEL = { handReel: true } as const;
+export const isHandReel = (brief: unknown) => (brief as { handReel?: unknown } | null)?.handReel === true;
+/** Every other post: the mark is absent (DbNull on a path is SQL NULL, so a post with no brief counts too). */
+export const NOT_HAND_REEL = { brief: { path: ["handReel"], equals: Prisma.DbNull } } satisfies Prisma.ContentItemWhereInput;
 
 /**
  * The posts chain ("Generate calendar"): Brief writer and Creator work in batches (8 and 5 per run), so each starts

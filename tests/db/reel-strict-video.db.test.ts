@@ -25,6 +25,9 @@ import { startAgentRun } from "@/server/agents/engine";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { executePublication, packageHash, releaseState } from "@/server/services/publishing";
 import { setPostDate } from "@/server/services/post-date";
+import { POST as PLAN } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/plan/route";
+import { POST as startWorkflow } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/route";
+import { briefAgent } from "@/server/agents/definitions/brief";
 import { creatorAgent } from "@/server/agents/definitions/creator";
 import { qualityAgent } from "@/server/agents/definitions/quality";
 import { personOnlyBlockers } from "@/server/content/rewrite-cap";
@@ -457,5 +460,75 @@ describe("Quality on a reel with no video", () => {
     const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: item.id } } });
     expect(check.overall).toBe("BLOCKER");
     expect(check.results).toContainEqual(expect.objectContaining({ check: "Video", status: "blocker", person: true }));
+  });
+});
+
+describe("a reel a person planned from an idea", () => {
+  const statusOf = async (id: string) => (await prisma.contentItem.findUniqueOrThrow({ where: { id } })).status;
+  const versionsOf = (id: string) => prisma.contentVersion.count({ where: { contentItemId: id } });
+  async function planned() {
+    const idea = await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: `hand-reel-${++n}`, title: "Oiling a table", summary: "s", angle: "One cloth", reason: "r", decision: "RECOMMEND", channels: ["INSTAGRAM_REEL"], score: 50, status: "SHORTLISTED" } });
+    const res = await PLAN(new Request("http://x", { method: "POST", body: JSON.stringify({ requestId: `hand-reel-request-${n}`, posts: [{ channel: "INSTAGRAM_REEL", connectionId: conn, scheduledFor: new Date(Date.now() + 3 * 86_400_000).toISOString() }] }) }), {
+      params: Promise.resolve({ workspaceId: ws, brandId: brand, opportunityId: idea.id }) as never,
+    });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return ((await res.json()) as { posts: { id: string }[] }).posts[0]!.id;
+  }
+  const row = (id: string) => prisma.contentItem.findUniqueOrThrow({ where: { id } });
+
+  it("is finished by the person alone: text, video, check, approval, schedule; the Brief writer and Creator leave it", async () => {
+    const id = await planned();
+    await briefAgent.run(agentCtx(), {}).catch(() => null); // other posts of this file may be waiting, or none
+    expect(await statusOf(id)).toBe("PLANNED");
+    // Nor does a workflow carrying on the waiting posts take it.
+    await prisma.contentItem.deleteMany({ where: { brandId: brand, status: { in: ["PLANNED", "BRIEF_READY"] }, id: { not: id } } });
+    const carry = await startWorkflow(new Request("http://x", { method: "POST", body: JSON.stringify({ requestId: `hand-reel-carry-${n}`, source: "web-chain", start: "brief", targets: [], productMode: "catalogue" }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand }) as never });
+    expect(carry.status, await carry.clone().text()).toBe(409);
+    expect((await row(id)).workflowId).toBeNull();
+
+    // The person's text, with a problem a rewrite could fix: the check names it and the missing video, and nobody rewrites it.
+    const tooMany = Array.from({ length: 9 }, (_, i) => `#oak${i}`);
+    expect((await edit(id, 0, { hashtags: tooMany })).status).toBe(200);
+    await qualityAgent.run(agentCtx(), { itemId: id });
+    const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: id } } });
+    expect((check.results as { check: string; status: string }[]).filter((r) => r.status === "blocker").map((r) => r.check)).toEqual(expect.arrayContaining(["Video", "Hashtags"]));
+    expect(await statusOf(id)).toBe("DRAFT_REVIEW");
+    await expect(creatorAgent.run(agentCtx(), { itemId: id })).rejects.toThrow("Nothing to write");
+    expect((await problem(await post(id, { action: "rewrite", version: 1 }))).title).toBe("Edit the reel to fix it.");
+    expect(await versionsOf(id)).toBe(1);
+
+    const key = await clip();
+    expect((await edit(id, 1, { videoKey: key })).status).toBe(200);
+    await qualityAgent.run(agentCtx(), { itemId: id });
+    expect(await statusOf(id)).toBe("AWAITING_APPROVAL");
+    const { scheduledFor } = await row(id);
+    who.userId = approver.id;
+    const decided = await post(id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: scheduledFor!.toISOString(), noAutoPublish: true });
+    expect(decided.status, await decided.clone().text()).toBe(200);
+    const scheduled = await publish(id, 2, { runAt: scheduledFor!.toISOString() });
+    expect(scheduled.status, await scheduled.clone().text()).toBe(200);
+    expect(await statusOf(id)).toBe("SCHEDULED");
+    expect((await attempts(id))[0]!.target).toMatchObject({ videoKey: key });
+  });
+
+  it("sent back by the approver, it waits for the person: no Creator run starts", async () => {
+    const id = await planned();
+    expect((await edit(id, 0, { videoKey: await clip() })).status).toBe(200);
+    await qualityAgent.run(agentCtx(), { itemId: id });
+    vi.mocked(startAgentRun).mockClear();
+    who.userId = approver.id;
+    expect((await post(id, { action: "decide", version: 1, verdict: "CHANGES_REQUESTED", note: "Warmer, please" })).status).toBe(200);
+    expect(startAgentRun).not.toHaveBeenCalled();
+    expect(await statusOf(id)).toBe("DRAFT_REVIEW");
+    await creatorAgent.run(agentCtx(), {}).catch(() => null);
+    expect(await versionsOf(id)).toBe(1);
+  });
+
+  it("a reel already on the calendar, without the mark, is briefed and written as before", async () => {
+    const old = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST old reel", channel: "INSTAGRAM_REEL", brief: { angle: "a" }, scheduledFor: new Date(Date.now() + 1000) } });
+    await briefAgent.run(agentCtx(), {});
+    expect(await statusOf(old.id)).toBe("BRIEF_READY");
+    await creatorAgent.run(agentCtx(), { itemId: old.id });
+    expect(await versionsOf(old.id)).toBe(1);
   });
 });
