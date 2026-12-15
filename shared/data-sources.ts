@@ -243,6 +243,23 @@ export type SearchQueriesDto = {
   since: string | null;
 };
 
+/** Google Search results outside the ordinary web results, by Google's own names; webMultimodal: Lens, Circle to Search and searches with a picture. */
+export const SEARCH_SOURCE_TYPES = ["image", "webMultimodal", "video", "news", "googleNews", "discover"] as const;
+export type SearchSourceType = (typeof SEARCH_SOURCE_TYPES)[number];
+/** Google splits branded searches from this day on. */
+export const SEARCH_BRANDED_SINCE = "2026-02-21";
+/**
+ * GET search/sources?from&to (Google's days): clicks read live from Search Console, kept an hour on the server.
+ * `hasSite` false: no site chosen yet. `branded`: web search clicks split by Google itself, from `from` (later than
+ * asked when the range starts before SEARCH_BRANDED_SINCE); null when Google doesn't split this site's searches.
+ * `sources`: those with clicks, most first.
+ */
+export type SearchSourcesDto = {
+  hasSite: boolean;
+  branded: { branded: number; nonBranded: number; from: string } | null;
+  sources: { type: SearchSourceType; clicks: number }[];
+};
+
 /** GET data-sources. `timeZone`: the brand's zone (dates we bucket ourselves); a provider's own is `reportsInZone`. */
 export type DataSourcesDto = { sources: DataSourceDto[] } & BrandZoneDto;
 

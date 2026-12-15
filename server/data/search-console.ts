@@ -1,5 +1,6 @@
 import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
+import { SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type DateRange, type SearchSourcesDto } from "@/shared";
 
 /**
  * Search Console API client (webmasters v3). Pure: it takes an access token (from `accessToken(conn)`) and returns
@@ -96,7 +97,8 @@ function reasonOf(e: ProviderError): StopReason {
   return "failed";
 }
 
-async function google<T>(token: string, url: string, body?: unknown): Promise<T> {
+/** `refusedIs`: what a 400 (Google doesn't offer this for the site) answers instead of failing. */
+async function google<T>(token: string, url: string, body?: unknown, opts: { refusedIs?: T } = {}): Promise<T> {
   try {
     return await call<T>(url, {
       method: body ? "POST" : "GET",
@@ -112,6 +114,7 @@ async function google<T>(token: string, url: string, body?: unknown): Promise<T>
     if (!(e instanceof ProviderError)) throw e;
     const reason = reasonOf(e);
     console.error("[search-console]", reason, e.message.split(token).join("[token]"));
+    if (e.status === 400 && opts.refusedIs !== undefined) return opts.refusedIs;
     throw new SearchConsoleError(reason);
   }
 }
@@ -121,6 +124,30 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
   if (!grantedScopes.includes(SEARCH_CONSOLE_SCOPE)) throw new SearchConsoleError("reconnect");
   const r = await google<{ siteEntry?: { siteUrl: string; permissionLevel: string }[] }>(token, `${API}/sites`);
   return (r.siteEntry ?? []).filter((s) => s.permissionLevel !== "siteUnverifiedUser");
+}
+
+/**
+ * Clicks over the whole range, split branded or not, and from each result type beside the web's (one call each, no page
+ * or query grouping, so cheap on Google's load quota). Names and dates read from Google's query reference on 2026-12-15:
+ * `brandedClassification` has data from SEARCH_BRANDED_SINCE and only for main properties with enough searches.
+ * A 400 is Google not offering that split for this site: it counts as none, and is logged. Any other failure throws, so
+ * a half-read answer is never kept.
+ */
+export async function fetchSearchSources(token: string, siteUrl: string, range: DateRange): Promise<Omit<SearchSourcesDto, "hasSite">> {
+  const url = `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
+  const rows = async (from: string, body: object) =>
+    (await google<{ rows?: Row[] }>(token, url, { startDate: from, endDate: range.to, dataState: "all", ...body }, { refusedIs: {} })).rows ?? [];
+  const from = range.from < SEARCH_BRANDED_SINCE ? SEARCH_BRANDED_SINCE : range.from;
+  const [split, ...types] = await Promise.all([
+    from > range.to ? [] : rows(from, { dimensions: ["brandedClassification"] }),
+    ...SEARCH_SOURCE_TYPES.map(async (type) => ({ type, clicks: (await rows(range.from, { type }))[0]?.clicks ?? 0 })),
+  ]);
+  const of = (key: string) => split.find((r) => r.keys?.[0] === key)?.clicks ?? 0;
+  const branded = { branded: of("BRANDED"), nonBranded: of("NON_BRANDED"), from };
+  return {
+    branded: branded.branded + branded.nonBranded ? branded : null,
+    sources: types.filter((t) => t.clicks > 0).sort((a, b) => b.clicks - a.clicks),
+  };
 }
 
 const metrics = (r: Row): Metrics => {
