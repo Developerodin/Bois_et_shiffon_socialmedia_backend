@@ -252,6 +252,7 @@ export async function sendInvitationCode(rawToken: string, request: Request) {
  * existing ACTIVE account needs that account's own session: whoever holds the link (the inviter too) can't add
  * someone's account to a workspace. 403, not 401: the web sends every API 401 to the login page and would drop the
  * invite page. New accounts prove the address with the emailed code instead, signed in or not.
+ * A platform admin's account joins no workspace (scripts/platform-admin.ts refuses to make a member one).
  */
 export async function acceptInvitation(
   input: { token: string; name?: string; password?: string; code?: string; signedInUserId?: string | null },
@@ -278,6 +279,8 @@ export async function acceptInvitation(
     const { spendCode } = await import("@/server/services/mobile-auth");
     await spendCode(inv.email, input.code, request, "invite");
   }
+  // Checked last: only someone who has proven the account is theirs learns that it's a platform admin's.
+  if (existing?.isPlatformAdmin) throw new AccountFlowError("Use your everyday account to join a workspace", 409, { code: "invitation.platformAdmin" });
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
   await prisma.$transaction(async (tx) => {

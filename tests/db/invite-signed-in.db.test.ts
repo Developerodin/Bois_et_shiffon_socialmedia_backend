@@ -62,4 +62,18 @@ describe("accepting into an existing account needs that account's session", () =
     const code = (await prisma.emailOutbox.findFirstOrThrow({ where: { to: "brand.new@x.test" }, orderBy: { createdAt: "desc" } })).subject.split(" ")[0]!;
     expect(await acceptInvitation({ token, password: "a-long-password-1", code, signedInUserId: null }, new Request("http://localhost/x", { headers: { "x-forwarded-for": "10.7.0.1" } }))).toMatchObject({ workspaceId: w.ws });
   });
+
+  it("a platform admin can't join: 409, only once signed in as that account, and the invitation stays open", async () => {
+    const admin = await prisma.user.create({ data: { email: "platform@x.test", status: "ACTIVE", isPlatformAdmin: true, passwordHash: "x" } });
+    const { row, token } = await invitationRow(w.ws, w.roles.member!, "platform@x.test", w.owner.id);
+    // Whoever else holds the link isn't told that the address is a platform admin's.
+    who.userId = null;
+    expect(await (await accept(token)).json()).toMatchObject({ code: "invitation.signInRequired" });
+    who.userId = admin.id;
+    const res = await accept(token);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ detail: "Use your everyday account to join a workspace", code: "invitation.platformAdmin" });
+    expect((await prisma.invitation.findUniqueOrThrow({ where: { id: row.id } })).acceptedAt).toBeNull();
+    expect(await prisma.workspaceMember.count({ where: { userId: admin.id } })).toBe(0);
+  });
 });
