@@ -9,6 +9,7 @@ import { GET as plansRoute } from "@/app/api/v1/admin/plans/route";
 import { POST as suspend } from "@/app/api/v1/admin/people/[userId]/suspend/route";
 import { POST as planRoute } from "@/app/api/v1/admin/workspaces/[workspaceId]/plan/route";
 import { prisma } from "@/server/db/prisma";
+import { activityList, personTimeline } from "@/server/services/activity";
 import { renewDuePlans } from "@/server/services/subscriptions";
 
 /** Changing a workspace's plan in the console: one grant per period, whole or not at all, with the admin's name on it. */
@@ -100,6 +101,14 @@ describe("POST /admin/workspaces/:id/plan", () => {
     }
     expect(await sub()).toBeNull();
     expect(await grants()).toEqual([]);
+  });
+
+  it("doesn't make the admin look active in the customer's workspace", async () => {
+    await set("w", { planId: "starter" });
+    expect((await activityList({ workspaceId: "w" })).rows).toEqual([]);
+    expect((await personTimeline({ userId: admin, workspaceId: "w" })).items).toEqual([]);
+    await prisma.auditEvent.create({ data: { workspaceId: "w", actorUserId: admin, action: "content.created", entityType: "X", entityId: "x" } });
+    expect((await activityList({ workspaceId: "w" })).rows).toMatchObject([{ userId: admin, actions: 1 }]);
   });
 
   it("shares the 30 changes an hour with the People actions", async () => {

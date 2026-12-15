@@ -39,8 +39,8 @@ export async function recordPageView({ userId, platform, path, workspaceId, bran
 
 // ── Activity list: one row per person per workspace ─────────────────────────
 
-/** Admin console actions (viewing a workspace or person) are the admin's audit trail, in Logs › Audit; not customer activity. */
-const NOT_ADMIN_CONSOLE = { NOT: { action: { startsWith: "platform." } } };
+/** Admin console actions (viewing a workspace or person, setting a plan) are the admin's audit trail, in Logs › Audit; not customer activity. */
+const NOT_ADMIN_CONSOLE = { NOT: { OR: [{ action: { startsWith: "platform." } }, { action: "plan.set" }] } };
 
 /** userId null: unattributed (system and scheduled runs, and AI calls from before people were recorded). */
 type Counted = { userId: string | null; workspaceId: string | null; n?: number; usd?: number; last: Date };

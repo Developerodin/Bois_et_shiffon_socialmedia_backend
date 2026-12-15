@@ -34,7 +34,7 @@ describe("activity outside any workspace (workspaceId: null)", () => {
   it("timeline keeps only rows with no workspace; agent tasks and AI calls always have one", async () => {
     await personTimeline({ userId: "u1", workspaceId: null });
     expect(filter(m.visits)).toEqual({ userId: "u1", workspaceId: null });
-    expect(filter(m.audit)).toEqual({ actorUserId: "u1", workspaceId: null, NOT: { action: { startsWith: "platform." } } });
+    expect(filter(m.audit)).toEqual({ actorUserId: "u1", workspaceId: null, NOT: { OR: [{ action: { startsWith: "platform." } }, { action: "plan.set" }] } });
     expect(m.runs).not.toHaveBeenCalled();
     expect(m.calls).not.toHaveBeenCalled();
   });
@@ -56,12 +56,12 @@ describe("activity outside any workspace (workspaceId: null)", () => {
 describe("admin console actions stay in Logs, not Activity", () => {
   it("the list leaves out platform.* audit events", async () => {
     await activityList({});
-    expect(m.auditGroups.mock.calls[0][0].where).toEqual(expect.objectContaining({ NOT: { action: { startsWith: "platform." } } }));
+    expect(m.auditGroups.mock.calls[0][0].where).toEqual(expect.objectContaining({ NOT: { OR: [{ action: { startsWith: "platform." } }, { action: "plan.set" }] } }));
   });
 
   it("the timeline leaves them out too", async () => {
     await personTimeline({ userId: "u1" });
-    expect(filter(m.audit)).toEqual(expect.objectContaining({ NOT: { action: { startsWith: "platform." } } }));
+    expect(filter(m.audit)).toEqual(expect.objectContaining({ NOT: { OR: [{ action: { startsWith: "platform." } }, { action: "plan.set" }] } }));
   });
 });
 
