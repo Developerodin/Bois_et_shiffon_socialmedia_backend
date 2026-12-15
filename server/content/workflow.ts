@@ -446,7 +446,9 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
           return {
             id: i.id, title: i.title, channel: i.channel, status: i.status, scheduledFor: i.scheduledFor?.toISOString() ?? null, connectionId: i.connectionId,
             ideaTitle: i.opportunity?.title ?? null, productIds: i.productIds,
-            brief: b ? { goal: text("goal"), keyMessage: text("keyMessage"), cta: text("cta"), angle: text("angle") } : null,
+            brief: b
+              ? { goal: text("goal"), audience: text("audience"), keyMessage: text("keyMessage"), cta: text("cta"), visual: text("visual"), angle: text("angle"), questions: Array.isArray(b.questions) ? b.questions.filter((q): q is string => typeof q === "string") : undefined }
+              : null,
           };
         });
   // At the plan, a manual workflow's own products too: the only ones a post can be changed to (editPlannedPost).

@@ -193,6 +193,7 @@ describe("Planner and Brief writer", () => {
     db.opportunity.findMany.mockResolvedValue([{ id: "o1", title: "Milo", angle: "a", channels: [], timing: null }]);
     db.contentItem.findMany.mockResolvedValue([]);
     db.contentItem.create.mockImplementation(async ({ data }: { data: object }) => ({ id: "n1", ...data }));
+    db.contentItem.updateMany.mockResolvedValueOnce({ count: 0 }); // none of its posts lost their idea meanwhile
     answer = { posts: [{ opportunityId: "o1", campaignId: "", title: "Milo en story", channel: "INSTAGRAM_STORY", pillar: "Produit", angle: "a" }] };
     await plannerAgent.run(ctx(), {});
     const data = db.contentItem.create.mock.calls[0][0].data;

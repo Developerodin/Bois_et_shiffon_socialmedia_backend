@@ -120,8 +120,8 @@ export type WorkflowIdeaView = {
 export type WorkflowPostView = {
   id: string; title: string; channel: string; status: string; scheduledFor: string | null; connectionId: string | null;
   ideaTitle: string | null; productIds: string[];
-  /** The brief's main lines, once written. */
-  brief: { goal?: string; keyMessage?: string; cta?: string; angle?: string } | null;
+  /** What the person approves: the planned angle, and the whole brief once written. */
+  brief: { goal?: string; audience?: string; keyMessage?: string; cta?: string; visual?: string; angle?: string; questions?: string[] } | null;
 };
 /** What a gate asks a person to approve: the workflow's ideas, or its posts (the plan, the briefs). Sent only at a gate
  * and only to a role that may read the brand's ideas, posts and products. */

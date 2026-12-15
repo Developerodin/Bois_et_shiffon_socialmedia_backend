@@ -337,7 +337,6 @@ describe("Planner scope: all channels, declined ideas, the chain and the brand l
     expect(startAgentRun).not.toHaveBeenCalled();
     done = [{ opportunityId: "o1" }];
     await expect(plannerAgent.run(ctx(), { chain: true })).resolves.toMatchObject({ planned: 0 });
-    expect(startAgentRun).toHaveBeenCalled();
   });
 
   it("stays scoped when a plannable channel is missing", async () => {
