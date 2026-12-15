@@ -171,7 +171,8 @@ model Subscription {
   /// starter | professional (PLANS)
   planId      String
   status      SubscriptionStatus @default(ACTIVE)
-  /// The current 30-day period; its credits were granted at periodStart
+  /// The current 30-day period; a plan change inside it keeps it. Its credits are the "plan-credits" ledger rows keyed
+  /// by periodStart's UTC day (subscriptions.ts periodGrants), added when it began or when the plan moved up.
   periodStart DateTime
   periodEnd   DateTime
   createdAt   DateTime           @default(now())

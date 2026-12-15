@@ -6,6 +6,8 @@ import { hasUnlimitedCredits } from "@/server/services/credits";
  * Plans (mobile "06 No subscription"): a workspace's plan unlocks making videos (reel renders) and generating the
  * posts calendar, and adds its credits every month. No payments yet: a platform admin activates a plan
  * (the console, or `npm run set-plan -w server`); store purchases plug in here later. Workspaces with unlimited credits count as planned.
+ * Raising a plan's credits here reaches a workspace with its next period. Setting its plan again inside the running one
+ * adds nothing when that plan already added credits in it: the ledger key (grantPeriod) is taken.
  * ponytail: prices aren't set, so the app shows "Pricing is not available yet" instead of a purchase button.
  */
 export const PLANS = {
@@ -41,7 +43,8 @@ export async function requirePlan(workspaceId: string) {
 const dayKey = (d: Date) => d.toISOString().slice(0, 10);
 /**
  * A period's plan credits in the ledger: every row of this subscription whose key ends in the day (UTC) the period began,
- * whichever plan added it. Periods are 30 days, so no two begin on one day, and the rows are never deleted.
+ * whichever plan added it. Until 2026-12-15 every plan change began a period, so one day can hold two plans' full credits:
+ * both count, so nothing more is added. Since then no two periods begin on one day. The rows are never deleted.
  */
 const periodGrants = (s: { workspaceId: string; id: string; periodStart: Date }) =>
   ({ workspaceId: s.workspaceId, reason: "plan-credits", AND: [{ refId: { startsWith: `${s.id}:` } }, { refId: { endsWith: `:${dayKey(s.periodStart)}` } }] }) satisfies Prisma.CreditEntryWhereInput;
@@ -85,6 +88,8 @@ const TX = { maxWait: 10_000, timeout: 10_000 };
  * and the audit row are written together or not at all. While the last period hasn't ended, canceled or not, it goes on
  * with its dates and grantPeriod adds only what it lacks; after it, or without one, a new period starts with the plan's
  * full credits. Setting the plan a workspace already has changes nothing (one that is due waits for the renewal).
+ * A change to another plan, or a cancel, before a long-overdue renewal drops the periods it missed: only the sweep
+ * catches those up.
  */
 export async function setPlan(workspaceId: string, planId: PlanId | null, actorUserId?: string) {
   return prisma.$transaction(async (tx) => {
