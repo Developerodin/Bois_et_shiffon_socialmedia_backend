@@ -7,6 +7,7 @@
  * ponytail: the ceiling is N long jobs at once; with every loop busy a short job waits for the first one to finish.
  * Raise WORKER_CONCURRENCY or add worker instances (claims use SKIP LOCKED, the sweep is idempotent) when that bites.
  */
+import { startHeartbeat } from "@/server/jobs/heartbeat";
 import { enqueueDailySweep, runDueJobs } from "@/server/jobs/runner";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { googleAdsApi } from "@/server/integrations/google-ads-api";
@@ -48,6 +49,7 @@ export function workerSettings(env: Record<string, string | undefined> = process
 }
 
 export async function runWorker({ intervalMs, signal, concurrency = 4, dailySweep = true, production = false, now = () => new Date() }: { intervalMs: number; signal: AbortSignal; concurrency?: number; dailySweep?: boolean; production?: boolean; now?: () => Date }) {
+  startHeartbeat(concurrency, signal);
   let sweptDay = "";
   // Each loop is sequential. An abort claims nothing new (runDueJobs sees the signal) and waits for the job in flight.
   const loop = async () => {

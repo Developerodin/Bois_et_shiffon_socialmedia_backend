@@ -374,6 +374,15 @@ model Job {
   @@index([status, leasedUntil])
 }
 
+/// One row per worker process, stamped once a minute (server/jobs/heartbeat.ts); the console's Health reads the newest.
+model WorkerBeat {
+  /// hostname-pid
+  instance   String   @id
+  lastBeatAt DateTime
+  /// Claim loops the process runs (WORKER_CONCURRENCY)
+  loops      Int
+}
+
 enum AgentRunStatus {
   QUEUED
   RUNNING

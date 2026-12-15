@@ -30,6 +30,7 @@ import { notifyDisconnected } from "@/server/content/disconnected";
 import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { purgeStaleTaskFiles } from "@/server/tasks/files";
 import type { Job } from "@prisma/client";
+import { pruneBeats } from "@/server/jobs/heartbeat";
 import { claimNextJob, completeJob, deadLetterJob, enqueueJob, failJob, holdLease, type Lease, releaseJob } from "@/server/jobs/queue";
 import { onShootFailure, PHOTOSHOOT_JOB, runShoot } from "@/server/photoshoot/shoot";
 import { advanceRender, failRender, REEL_RENDER_JOB } from "@/server/reels/render";
@@ -281,6 +282,7 @@ export async function pruneOldRows() {
   await prisma.agentEvent.deleteMany({ where: { createdAt: { lt: ago(90) } } });
   await prisma.pageView.deleteMany({ where: { createdAt: { lt: ago(180) } } });
   await prisma.searchQueryDay.deleteMany({ where: { day: { lt: ago(QUERY_RETENTION_DAYS) } } });
+  await pruneBeats();
 }
 
 export async function enqueueDailySweep() {

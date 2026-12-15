@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ run: vi.fn(), sweep: vi.fn() }));
+const m = vi.hoisted(() => ({ run: vi.fn(), sweep: vi.fn(), write: vi.fn() }));
 vi.mock("@/server/jobs/runner", () => ({ runDueJobs: m.run, enqueueDailySweep: m.sweep }));
+vi.mock("@/server/db/prisma", () => ({ prisma: { $executeRaw: m.write } }));
 
 import { runWorker, workerSettings } from "@/worker/main";
 
@@ -15,6 +16,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   m.run.mockResolvedValue({ processed: 0, workerId: "w" });
   m.sweep.mockResolvedValue(undefined);
+  m.write.mockResolvedValue(1);
 });
 
 /** Run `loops` iterations (advancing the fake clock `stepMs` per loop), then abort. */
@@ -160,5 +162,59 @@ describe("runWorker with the daily sweep off", () => {
     });
     await runWorker({ intervalMs: 1, signal: ac.signal, concurrency: 1, dailySweep: false, now: () => new Date("2026-11-16T06:00:00Z") });
     expect(m.sweep).not.toHaveBeenCalled();
+  });
+});
+
+describe("the worker's heartbeat", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("beats at once and every minute while a job keeps every loop busy, and stops on abort", async () => {
+    const ac = new AbortController();
+    let finish!: () => void;
+    m.run.mockImplementation(() => new Promise((r) => { finish = () => r({ processed: 1, workerId: "w" }); }));
+    const p = runWorker({ intervalMs: 1, signal: ac.signal, concurrency: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.write).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(m.write).toHaveBeenCalledTimes(4);
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(m.write).toHaveBeenCalledTimes(4);
+    finish();
+    await p;
+  });
+
+  it("one timer per process, however many loops", async () => {
+    const ac = new AbortController();
+    const p = runWorker({ intervalMs: 1_000, signal: ac.signal, concurrency: 4 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(m.write).toHaveBeenCalledTimes(2);
+    ac.abort();
+    await p;
+  });
+
+  it("a failing beat is logged, tried again, and never stops the loops", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.write.mockRejectedValue(new Error("no such table"));
+    const ac = new AbortController();
+    const p = runWorker({ intervalMs: 30_000, signal: ac.signal, concurrency: 1 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(m.write).toHaveBeenCalledTimes(3);
+    expect(m.run.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(log).toHaveBeenCalledTimes(3);
+    ac.abort();
+    await p;
+    log.mockRestore();
+  });
+
+  it("doesn't pile up beats behind one that hangs", async () => {
+    m.write.mockReturnValue(new Promise(() => {}));
+    const ac = new AbortController();
+    const p = runWorker({ intervalMs: 30_000, signal: ac.signal, concurrency: 1 });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(m.write).toHaveBeenCalledTimes(1);
+    ac.abort();
+    await p;
   });
 });
