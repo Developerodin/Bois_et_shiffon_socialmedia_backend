@@ -232,8 +232,9 @@ export const creatorAgent: AgentDefinition = {
       const schema: z.ZodType<z.infer<typeof Draft> & { productIds?: string[] }> = switchNow ? SwitchDraft : Draft;
       if (!examples.has(item.channel)) examples.set(item.channel, await approvedExamples(scope, item.channel));
       const voice = examplesBlock(examples.get(item.channel) ?? [], item.id);
-      // Step event (web lib/workflow-events.ts whitelists it).
-      await ctx.log("INFO", `${last ? "Revising" : "Writing"} the ${item.channel.replace(/_/g, " ").toLowerCase()}: ${item.title}`);
+      // Step event (web lib/workflow-events.ts whitelists it). Its data says which post it has now (idea-track.ts); it
+      // names no entity, as the runs' lists read that as a post already made.
+      await ctx.log("INFO", `${last ? "Revising" : "Writing"} the ${item.channel.replace(/_/g, " ").toLowerCase()}: ${item.title}`, undefined, { writing: item.id });
       const out = await ctx.ai.generateObject({
         workflowId: last ? "creator.revise" : "creator.draft",
         promptVersion: CONTENT_PROMPT_VERSION,
