@@ -42,10 +42,13 @@ export async function assertCanGive(workspaceId: string, actorUserId: string, ro
 
 /**
  * An invitation holds only while its inviter is still a member who could still give its role (assertCanGive, so owners
- * are never blocked): a demoted or removed inviter's open invitations stop working. No inviter on record counts as gone.
+ * are never blocked): a demoted or removed inviter's open invitations stop working. A suspended or deleted one's too, or
+ * they could come back through an invitation to another address of theirs; reactivating them makes it work again. No
+ * inviter on record counts as gone.
  */
 export async function inviterCanStillGive(inv: { workspaceId: string; brandId: string | null; invitedByUserId: string | null; role: { isSystem: boolean; slug: string; permissions: string[] } }) {
   if (!inv.invitedByUserId || !(await memberRole(inv.workspaceId, inv.invitedByUserId))) return false;
+  if (!(await prisma.user.count({ where: { id: inv.invitedByUserId, status: "ACTIVE", deletedAt: null } }))) return false;
   try {
     await assertCanGive(inv.workspaceId, inv.invitedByUserId, inv.role, inv.brandId ?? undefined);
     return true;

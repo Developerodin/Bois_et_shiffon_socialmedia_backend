@@ -14,8 +14,9 @@ import { POST as suspend } from "@/app/api/v1/admin/people/[userId]/suspend/rout
 import { issueMobileToken, requestUserId } from "@/server/auth/request-user";
 import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
-import { requestPasswordReset } from "@/server/services/accounts";
-import { addMember, settingsWorkspace } from "./settings-helpers";
+import { acceptInvitation, previewInvitation, requestPasswordReset, sendInvitationCode } from "@/server/services/accounts";
+import { provisionGoogleUser } from "@/server/services/google-signup";
+import { addMember, invitationRow, settingsWorkspace } from "./settings-helpers";
 
 /** Suspend, reactivate and the reset link: who they refuse, what they void, and where they are logged. */
 let w: Awaited<ReturnType<typeof settingsWorkspace>>;
@@ -118,6 +119,35 @@ describe("suspend", () => {
       await prisma.$executeRaw`ALTER TABLE "AuditEvent" DROP CONSTRAINT no_suspend`;
     }
     expect((await user(ids.member!)).status).toBe("ACTIVE");
+  });
+});
+
+describe("a suspended person's invitations", () => {
+  it("stop working everywhere with a clear refusal, and work again once they are reactivated", async () => {
+    const second = await prisma.user.create({ data: { email: "second-address@x.test", status: "ACTIVE" } });
+    const { row, token } = await invitationRow(w.ws, w.roles.owner!, second.email, w.owner.id);
+    const accept = () => acceptInvitation({ token, signedInUserId: second.id });
+    const gone = { status: 409, message: "This invitation is no longer valid. Ask for a new one." };
+    const joined = (userId: string) => prisma.workspaceMember.count({ where: { workspaceId: w.ws, userId } });
+
+    await act("suspend", w.owner.id);
+    await expect(previewInvitation(token, second.id)).rejects.toMatchObject(gone);
+    await expect(sendInvitationCode(token, new Request("http://x"))).rejects.toMatchObject(gone);
+    await expect(accept()).rejects.toMatchObject(gone);
+    // A new Google account still gets its own workspace, just not the inviter's.
+    const google = await prisma.user.create({ data: { email: "new-google@x.test", status: "ACTIVE" } });
+    const viaGoogle = await invitationRow(w.ws, w.roles.owner!, google.email, w.owner.id);
+    expect(await provisionGoogleUser(google)).toMatchObject({ joined: 0, workspaceId: expect.any(String) });
+    expect([await joined(second.id), await joined(google.id)]).toEqual([0, 0]);
+    expect(await prisma.invitation.count({ where: { id: { in: [row.id, viaGoogle.row.id] }, acceptedAt: null, revokedAt: null } })).toBe(2);
+
+    await act("reactivate", w.owner.id);
+    await prisma.user.update({ where: { id: w.owner.id }, data: { deletedAt: new Date() } });
+    await expect(accept()).rejects.toMatchObject(gone);
+    await prisma.user.update({ where: { id: w.owner.id }, data: { deletedAt: null } });
+    await expect(accept()).resolves.toMatchObject({ workspaceId: w.ws });
+    expect(await joined(second.id)).toBe(1);
+    await prisma.workspaceMember.deleteMany({ where: { workspaceId: w.ws, userId: second.id } });
   });
 });
 
