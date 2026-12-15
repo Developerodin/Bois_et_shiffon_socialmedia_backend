@@ -360,7 +360,7 @@ describe("the rest of the chain in a Scout workflow", () => {
     for (const p of prompts) expect(p).toContain("Products: none");
   });
 
-  it("the plain Planner's fallback never plans ideas waiting in a workflow", async () => {
+  it("the plain Planner never plans ideas waiting in a workflow", async () => {
     await prisma.contentItem.deleteMany({ where: { brandId: brand } });
     await prisma.opportunity.updateMany({ where: { brandId: brand, workflowId: null }, data: { status: "DISMISSED" } });
     // Only workflow ideas are NEW RECOMMEND now: nothing for the plain Planner to fall back on.
