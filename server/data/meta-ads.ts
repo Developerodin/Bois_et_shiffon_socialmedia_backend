@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
+import { AD_CREATIVES_SHOWN, type AdCreative } from "@/shared";
 import type { AdsBreakdown, AdsPlace, AdsReach, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
 import { mergeGroups, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
 import type { AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
@@ -464,6 +465,90 @@ export async function fetchAdReach(token: string, accountId: string, range: Date
       for (const r of page) account = { reach: numberOf(r.reach, true), frequency: numberOf(r.frequency, false) };
     }, { deadline, requireData: true, graph: LIVE });
     return { campaigns, adSets, account };
+  } catch (e) {
+    if (!(e instanceof Stop)) throw e;
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+  }
+}
+
+type AdRow = Row & { ad_id?: string; ad_name?: string };
+type Story = { message?: string; name?: string; title?: string; image_url?: string; child_attachments?: unknown[] };
+type AdLook = {
+  effective_status?: string;
+  preview_shareable_link?: string;
+  creative?: {
+    title?: string; body?: string; image_url?: string; thumbnail_url?: string; object_type?: string; video_id?: string; product_set_id?: string;
+    object_story_spec?: { link_data?: Story; video_data?: Story; template_data?: Story };
+    asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[] };
+  };
+};
+const AD_LOOK_FIELDS = "effective_status,preview_shareable_link,creative.thumbnail_width(480).thumbnail_height(480){title,body,image_url,thumbnail_url,object_type,video_id,product_set_id,object_story_spec,asset_feed_spec}";
+const httpsUrl = (v: unknown) => (typeof v === "string" && URL.canParse(v) && new URL(v).protocol === "https:" ? v : null);
+
+/** What an ad looks like, from Meta's creative: its parts sit in different places for each kind of ad. */
+function lookOf(ad: AdLook | undefined): Pick<AdCreative, "on" | "format" | "picture" | "title" | "text" | "link"> {
+  const c = ad?.creative;
+  const { link_data: link, video_data: video, template_data: template } = c?.object_story_spec ?? {};
+  const feed = c?.asset_feed_spec;
+  const words = (max: number, ...v: (string | undefined)[]) => v.find((x) => typeof x === "string" && x.trim())?.trim().slice(0, max) ?? null;
+  return {
+    on: ad?.effective_status === undefined ? null : META_RUNNING.has(ad.effective_status),
+    format: !c ? null
+      : c.product_set_id || template ? "catalogue"
+      : (link?.child_attachments?.length ?? 0) > 1 ? "carousel"
+      : feed ? "flexible"
+      : c.video_id || video || c.object_type === "VIDEO" ? "video"
+      : c.image_url || link || c.object_type === "PHOTO" ? "image" : null,
+    picture: httpsUrl(c?.image_url) ?? httpsUrl(video?.image_url) ?? httpsUrl(c?.thumbnail_url),
+    title: words(200, c?.title, link?.name, video?.title, template?.name, feed?.titles?.[0]?.text),
+    text: words(1000, c?.body, link?.message, video?.message, template?.message, feed?.bodies?.[0]?.text),
+    link: httpsUrl(ad?.preview_shareable_link),
+  };
+}
+
+/**
+ * One campaign's ads over a range, highest spend first: an insights read (level=ad, asked of the account with the
+ * campaign as a filter, so another account's campaign gives nothing), then one read of what the AD_CREATIVES_SHOWN
+ * highest spenders look like. The second failing for a reason of its own (one ad gone, a field refused) keeps the
+ * figures with `looks` false; a login or rate problem is an error. Ads deleted since can be missing (Meta leaves them
+ * out), so the rows may add up to less than the campaign.
+ */
+export async function fetchAdCreatives(token: string, accountId: string, campaignId: string, range: DateRange, deadline: number) {
+  if (!META_ID.test(campaignId)) throw new Error("not a Meta campaign id");
+  const rows: AdRow[] = [];
+  try {
+    await graphPages<AdRow>(token, `${accountPath(accountId)}/insights`, {
+      level: "ad",
+      time_range: JSON.stringify({ since: range.from, until: range.to }),
+      fields: "ad_id,ad_name,adset_name,spend,impressions,clicks,actions,action_values,account_currency",
+      filtering: JSON.stringify([{ field: "campaign.id", operator: "IN", value: [campaignId] }]),
+      sort: "spend_descending",
+      [PURCHASE_ATTRIBUTION.param]: "true",
+    }, (page) => {
+      for (const r of page) if (!r.ad_id || !META_ID.test(r.ad_id)) throw new Stop("failed");
+      rows.push(...page);
+    }, { deadline, requireData: true, graph: LIVE });
+    const top = rows.slice(0, AD_CREATIVES_SHOWN);
+    let found: Record<string, AdLook> | null = {};
+    if (top.length) {
+      try {
+        const q = new URLSearchParams({ ids: top.map((r) => r.ad_id!).join(","), fields: AD_LOOK_FIELDS });
+        found = (await graph(token, `${GRAPH}/?${q}`, { retries: 0, timeoutMs: Math.max(1, deadline - Date.now()) })).body as Record<string, AdLook>;
+      } catch (e) {
+        if (!(e instanceof Stop) || e.reason === "reconnect" || e.reason === "rate_limited") throw e;
+        found = null;
+      }
+    }
+    return {
+      currency: rows[0]?.account_currency ?? null,
+      more: rows.length - top.length,
+      looks: found !== null,
+      ads: top.map((r): AdCreative => ({
+        adId: r.ad_id!, name: r.ad_name ?? "", adSet: r.adset_name ?? "", ...lookOf(found?.[r.ad_id!]),
+        spend: decimal(r.spend), impressions: count(r.impressions), clicks: count(r.clicks),
+        purchases: count(purchaseOf(r.actions)), purchaseValue: decimal(purchaseOf(r.action_values)),
+      })),
+    };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
     throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);

@@ -754,6 +754,22 @@ export type AdsReachDto = {
 };
 
 /**
+ * GET ads/creatives?platform=META&accountId&campaignId&from&to (ads.read): a Meta campaign's ads with what people see
+ * and what each one did, highest spend first, read live and kept 15 minutes. `picture` is Meta's own link and stops
+ * working after a while. `format` "catalogue": Meta picks the products per person, so the picture is one example.
+ * `format`, `on`, `picture`, `title`, `text` and `link` are null where Meta didn't say. `more`: ads that ran past the
+ * ones listed. `creatives` null: the account isn't connected, or nothing is synced in the range.
+ */
+export const AD_CREATIVES_SHOWN = 24;
+export type AdCreative = {
+  adId: string; name: string; adSet: string; on: boolean | null;
+  format: "image" | "video" | "carousel" | "catalogue" | "flexible" | null;
+  picture: string | null; title: string | null; text: string | null; link: string | null;
+  spend: string; impressions: number; clicks: number; purchases: number; purchaseValue: string;
+};
+export type AdsCreativesDto = { creatives: { range: DateRange; readAt: string; currency: string | null; ads: AdCreative[]; more: number; /** False: Meta gave the figures but not what the ads look like. */ looks: boolean } | null };
+
+/**
  * GET ads/targeting?platform&accountId&campaignId (ads.read): who one campaign is shown to, read live from Meta or
  * Google and kept 15 minutes per ad account. Never stored in a table; the app never changes targeting.
  */

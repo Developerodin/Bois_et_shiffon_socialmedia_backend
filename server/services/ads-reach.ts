@@ -19,7 +19,7 @@ type KeptReach = { readAt: string; campaigns: Record<string, AdsReach>; adSets: 
 export const reachKey = (brandId: string, accountId: string, held: DateRange) => `read:ads-reach:${brandId}:${accountId}:${held.from}:${held.to}`;
 
 /** The brand's live Meta source and the days of the range it holds; null before its first synced day. */
-async function reachSource(scope: Scope, range: DateRange) {
+export async function reachSource(scope: Scope, range: DateRange) {
   // One per brand: choosing an ad account switches the brand's others off (saveAdSource).
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } },

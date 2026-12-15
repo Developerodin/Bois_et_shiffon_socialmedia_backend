@@ -1,7 +1,7 @@
 // recorded 2026-11-23, Marketing API v23.0 (shape from docs)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GRAPH } from "@/server/integrations/providers";
-import { fetchAdReach, fetchAdWindow, PURCHASE_ATTRIBUTION, stepCount } from "@/server/data/meta-ads";
+import { fetchAdCreatives, fetchAdReach, fetchAdWindow, PURCHASE_ATTRIBUTION, stepCount } from "@/server/data/meta-ads";
 
 const TOKEN = "EAAB.secret-token-value";
 const ACCT = "1234567890";
@@ -368,5 +368,44 @@ describe("fetchAdReach", () => {
     stub([graphError(400, 190, `bad ${TOKEN}`)]);
     await expect(fetchAdReach(TOKEN, ACCT, range, far())).rejects.toMatchObject({ reason: "reconnect" });
     expect(JSON.stringify(logs.mock.calls)).not.toContain(TOKEN);
+  });
+});
+
+describe("fetchAdCreatives", () => {
+  const range = { from: "2026-11-01", to: "2026-11-30" };
+  const row = (ad_id: string, more = {}) => ({ ad_id, ad_name: `Ad ${ad_id}`, adset_name: "Set", spend: "10.50", impressions: "100", clicks: "7", account_currency: "EUR", actions: [{ action_type: "omni_purchase", value: "2" }], action_values: [{ action_type: "omni_purchase", value: "300.00" }], ...more });
+  const read = () => fetchAdCreatives(TOKEN, ACCT, "111", range, Date.now() + 60_000);
+
+  it("joins each ad's figures with what it looks like, asking the account for that campaign only", async () => {
+    stub([
+      page([row("1"), row("2"), row("3")]),
+      [200, {
+        "1": { effective_status: "ACTIVE", preview_shareable_link: "https://fb.me/x", creative: { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" } },
+        "2": { effective_status: "ADSET_PAUSED", creative: { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}" } } } },
+      }],
+    ]);
+    const r = await read();
+    expect(r).toMatchObject({ currency: "EUR", more: 0, looks: true });
+    expect(r.ads[0]).toEqual({ adId: "1", name: "Ad 1", adSet: "Set", on: true, format: "image", picture: "https://cdn/x.jpg", title: "Table", text: "Hello", link: "https://fb.me/x", spend: "10.50", impressions: 100, clicks: 7, purchases: 2, purchaseValue: "300.00" });
+    expect(r.ads[1]).toMatchObject({ on: false, format: "catalogue", picture: "https://cdn/t.jpg", text: "Shop {{product.name}}" });
+    expect(r.ads[2]).toMatchObject({ on: null, format: null, picture: null, spend: "10.50" });
+    const q = new URL(urls[0]).searchParams;
+    expect(urls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
+    expect(JSON.parse(q.get("filtering")!)).toEqual([{ field: "campaign.id", operator: "IN", value: ["111"] }]);
+    expect(new URL(urls[1]).searchParams.get("ids")).toBe("1,2,3");
+    expect(urls.join()).not.toContain(TOKEN);
+  });
+  it("keeps the figures when Meta won't say what the ads look like, and drops a link that isn't https", async () => {
+    stub([page([row("1")]), [400, { error: { code: 100 } }]]);
+    expect(await read()).toMatchObject({ looks: false, ads: [{ spend: "10.50", picture: null }] });
+    stub([page([row("1")]), [200, { "1": { creative: { image_url: "javascript:alert(1)" } } }]]);
+    expect((await read()).ads[0].picture).toBeNull();
+  });
+  it("a lost login is an error, and a campaign without ads asks nothing more", async () => {
+    stub([page([row("1")]), [401, { error: { code: 190 } }]]);
+    await expect(read()).rejects.toMatchObject({ reason: "reconnect" });
+    stub([page([])]);
+    expect((await read()).ads).toEqual([]);
+    expect(urls).toHaveLength(1);
   });
 });
