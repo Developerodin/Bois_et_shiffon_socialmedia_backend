@@ -357,7 +357,7 @@ export async function platformLogs({ kind, workspaceId, actorIds, status, includ
   let rows: { id: string | number; at: Date; workspaceId: string | null; brandId: string | null; userId: string | null; [k: string]: unknown }[];
   let total: number;
   if (kind === "audit") {
-    const actionPrefix: Record<string, string[]> = { auth: ["auth."], platform: ["platform."], content: ["content.", "approval.", "publish"], member: ["member", "role", "invitation"] };
+    const actionPrefix: Record<string, string[]> = { auth: ["auth."], platform: ["platform.", "ai_model.", "ai_tier.", "plan.set"], content: ["content.", "approval.", "publish"], member: ["member", "role", "invitation"] };
     const where: Prisma.AuditEventWhereInput = { ...wsFilter, ...period, ...(who ? { actorUserId: who } : {}), ...(s ? { OR: actionPrefix[s].map((p) => ({ action: { startsWith: p } })) } : {}) };
     const [r, n] = await Promise.all([prisma.auditEvent.findMany({ where: { AND: [where, olderThan(before)] }, orderBy, take }), prisma.auditEvent.count({ where })]);
     rows = r.map((a) => ({ id: a.id, at: a.createdAt, workspaceId: a.workspaceId, brandId: a.brandId, userId: a.actorUserId, action: a.action, entityType: a.entityType, entityId: a.entityId }));
