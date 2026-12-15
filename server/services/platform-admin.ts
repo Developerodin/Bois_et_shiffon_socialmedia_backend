@@ -1,6 +1,7 @@
 import { Prisma, type AuditEvent } from "@prisma/client";
-import { ADMIN_PAGE_SIZE, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
+import { ADMIN_PAGE_SIZE, type DateRange, type LogKind, type MemberPermissions, type WorkspaceSort } from "@/shared";
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
+import { addDays, dayDate, dayOf, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { hasUnlimitedCredits, unlimitedWorkspaceIds } from "@/server/services/credits";
 import { planOptions, planUse } from "@/server/services/subscriptions";
@@ -9,7 +10,7 @@ import { planOptions, planUse } from "@/server/services/subscriptions";
  * The platform admin console (/admin): every workspace and person, their roles and permissions, spend, usage and
  * logs. Read-only, except the audit records that an admin opened a workspace or a person (record*View).
  * Spend is the ledger's stored cost (AiWorkflowRun, ApiCall). Calls from before 2026-10-29 that have no stored
- * cost aren't counted here (npm run usage prices them from tokens).
+ * cost aren't in any sum here (npm run usage prices them from tokens); Usage & Spend says how many there were.
  * Test-set calls are logged under workspace "eval"; they're left out of customer figures unless asked for.
  * Lists filter, sort and page in SQL (People, Workspaces); logs page by keyset (`?before=`), so a deep page costs
  * what the first does. The Overview's figures are in platform-overview.ts.
@@ -274,22 +275,49 @@ export type PersonDetail = NonNullable<Awaited<ReturnType<typeof personDetail>>>
 
 // ── Spend ───────────────────────────────────────────────────────────────────
 
-export type SpendScope = { days: number | null; workspaceId?: string; includeTests?: boolean };
+/** `range`: UTC days, both ends counted; null is all time. */
+export type SpendScope = { range: DateRange | null; workspaceId?: string; includeTests?: boolean };
+
+/** The range as instants: from the start of its first day to the end of its last. */
+const bounds = ({ from, to }: DateRange) => ({ gte: dayDate(from), lt: dayDate(addDays(to, 1)) });
+/** `AND "createdAt"` within the range, for raw SQL; nothing for all time. */
+export const createdWithin = (range: DateRange | null) => (range ? Prisma.sql`AND "createdAt" >= ${bounds(range).gte} AND "createdAt" < ${bounds(range).lt}` : Prisma.empty);
+/** Every day of a range, oldest first; for all time, from the first day that has a row until today. */
+export function daysOf(range: DateRange | null, rows: { day: Date }[]) {
+  const { from, to } = range ?? { from: rows.map((r) => dayOf(r.day)).sort()[0] ?? utcToday(), to: utcToday() };
+  const days: string[] = [];
+  for (let day = from; day <= to; day = addDays(day, 1)) days.push(day);
+  return days;
+}
+
+/** AI calls logged before costs were stored (2026-10-29), which no sum holds. Bounded by that day, so only those are read. */
+const COSTS_STORED = "2026-10-30";
+export const UNPRICED = { createdAt: { lt: dayDate(COSTS_STORED) }, costUsd: null, model: { not: "mock" }, status: { not: "FAILED" } } satisfies Prisma.AiWorkflowRunWhereInput;
 
 /** The ledger rows a scope covers: a period, one workspace or all, with or without the test set. */
-function scopeWhere({ days, workspaceId, includeTests }: SpendScope) {
-  const from = since(days);
+function scopeWhere({ range, workspaceId, includeTests }: SpendScope) {
+  const period = range ? { createdAt: bounds(range) } : {};
   return {
-    ai: { ...(from ? { createdAt: { gte: from } } : {}), ...(workspaceId ? { workspaceId } : includeTests ? {} : { NOT: { workspaceId: TEST_WORKSPACE } }) } satisfies Prisma.AiWorkflowRunWhereInput,
-    api: { ...(from ? { createdAt: { gte: from } } : {}), ...(workspaceId ? { workspaceId } : includeTests ? {} : { OR: [{ workspaceId: null }, { NOT: { workspaceId: TEST_WORKSPACE } }] }) } satisfies Prisma.ApiCallWhereInput,
-    sql: Prisma.sql`${from ? Prisma.sql`AND "createdAt" >= ${from}` : Prisma.empty} ${workspaceId ? Prisma.sql`AND "workspaceId" = ${workspaceId}` : includeTests ? Prisma.empty : Prisma.sql`AND "workspaceId" IS DISTINCT FROM ${TEST_WORKSPACE}`}`,
+    ai: { ...period, ...(workspaceId ? { workspaceId } : includeTests ? {} : { NOT: { workspaceId: TEST_WORKSPACE } }) } satisfies Prisma.AiWorkflowRunWhereInput,
+    api: { ...period, ...(workspaceId ? { workspaceId } : includeTests ? {} : { OR: [{ workspaceId: null }, { NOT: { workspaceId: TEST_WORKSPACE } }] }) } satisfies Prisma.ApiCallWhereInput,
+    sql: Prisma.sql`${createdWithin(range)} ${workspaceId ? Prisma.sql`AND "workspaceId" = ${workspaceId}` : includeTests ? Prisma.empty : Prisma.sql`AND "workspaceId" IS DISTINCT FROM ${TEST_WORKSPACE}`}`,
   };
+}
+
+/** A scope's totals only, to compare a period with the one before it. */
+export async function spendTotals(scope: SpendScope) {
+  const w = scopeWhere(scope);
+  const [ai, api] = await Promise.all([
+    prisma.aiWorkflowRun.aggregate({ where: w.ai, _sum: { costUsd: true }, _count: { _all: true } }),
+    prisma.apiCall.aggregate({ where: w.api, _sum: { costUsd: true }, _count: { _all: true } }),
+  ]);
+  return { usd: num(ai._sum.costUsd) + num(api._sum.costUsd), calls: ai._count._all, apiCalls: api._count._all };
 }
 
 /** Spend and usage for a scope, broken down every way the console shows it, with one total per day. */
 export async function spendBreakdown(scope: SpendScope) {
   const w = scopeWhere(scope);
-  const [aiTotal, apiTotal, byWorkspace, byBrand, byModel, byTier, byTask, byApi, aiDays, apiDays] = await Promise.all([
+  const [aiTotal, apiTotal, byWorkspace, byBrand, byModel, byTier, byTask, byApi, aiDays, apiDays, unpriced] = await Promise.all([
     prisma.aiWorkflowRun.aggregate({ where: w.ai, _sum: { costUsd: true, inputTokens: true, cachedInputTokens: true, outputTokens: true }, _count: { _all: true } }),
     prisma.apiCall.aggregate({ where: w.api, _sum: { costUsd: true }, _count: { _all: true } }),
     scope.workspaceId ? Promise.resolve([]) : prisma.aiWorkflowRun.groupBy({ by: ["workspaceId"], where: w.ai, _sum: { costUsd: true }, _count: { _all: true } }),
@@ -300,6 +328,7 @@ export async function spendBreakdown(scope: SpendScope) {
     prisma.apiCall.groupBy({ by: ["provider", "operation"], where: w.api, _sum: { costUsd: true }, _count: { _all: true } }),
     prisma.$queryRaw<{ day: Date; usd: Prisma.Decimal | null; calls: bigint }[]>`SELECT date_trunc('day', "createdAt") AS day, SUM("costUsd") AS usd, COUNT(*) AS calls FROM "AiWorkflowRun" WHERE TRUE ${w.sql} GROUP BY 1`,
     prisma.$queryRaw<{ day: Date; usd: Prisma.Decimal | null; calls: bigint }[]>`SELECT date_trunc('day', "createdAt") AS day, SUM("costUsd") AS usd, COUNT(*) AS calls FROM "ApiCall" WHERE TRUE ${w.sql} GROUP BY 1`,
+    scope.range && scope.range.from >= COSTS_STORED ? 0 : prisma.aiWorkflowRun.count({ where: { AND: [w.ai, UNPRICED] } }),
   ]);
   // Names for the ids.
   const [workspaces, brands] = await Promise.all([
@@ -307,13 +336,10 @@ export async function spendBreakdown(scope: SpendScope) {
     prisma.brand.findMany({ where: { id: { in: byBrand.map((r) => r.brandId).filter((x): x is string => !!x) } }, select: { id: true, displayName: true } }),
   ]);
   // One row per day of the period (empty days included, so the chart's gaps are real), oldest first.
-  const dayKey = (d: Date) => d.toISOString().slice(0, 10);
-  const first = scope.days ? new Date(Date.now() - (scope.days - 1) * DAY) : ([...aiDays, ...apiDays].map((r) => r.day).sort((a, b) => +a - +b)[0] ?? new Date());
-  const days: { day: string; aiUsd: number; apiUsd: number; calls: number }[] = [];
-  for (let t = Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), first.getUTCDate()); t <= Date.now(); t += DAY) days.push({ day: dayKey(new Date(t)), aiUsd: 0, apiUsd: 0, calls: 0 });
+  const days = daysOf(scope.range, [...aiDays, ...apiDays]).map((day) => ({ day, aiUsd: 0, apiUsd: 0, calls: 0 }));
   const at = new Map(days.map((d) => [d.day, d]));
-  for (const r of aiDays) Object.assign(at.get(dayKey(r.day)) ?? {}, { aiUsd: num(r.usd), calls: Number(r.calls) });
-  for (const r of apiDays) Object.assign(at.get(dayKey(r.day)) ?? {}, { apiUsd: num(r.usd) });
+  for (const r of aiDays) Object.assign(at.get(dayOf(r.day)) ?? {}, { aiUsd: num(r.usd), calls: Number(r.calls) });
+  for (const r of apiDays) Object.assign(at.get(dayOf(r.day)) ?? {}, { apiUsd: num(r.usd) });
 
   const wsName = new Map(workspaces.map((x) => [x.id, x.name]));
   const brandName = new Map(brands.map((x) => [x.id, x.displayName]));
@@ -326,6 +352,7 @@ export async function spendBreakdown(scope: SpendScope) {
     input: aiTotal._sum.inputTokens ?? 0,
     cached: aiTotal._sum.cachedInputTokens ?? 0,
     output: aiTotal._sum.outputTokens ?? 0,
+    unpriced,
     days,
     byWorkspace: sortUsd(byWorkspace.map((r) => ({ id: r.workspaceId, name: r.workspaceId === TEST_WORKSPACE ? "Test runs" : r.workspaceId ? (wsName.get(r.workspaceId) ?? "Deleted workspace") : "No workspace", usd: num(r._sum.costUsd), calls: r._count._all }))),
     byBrand: sortUsd(byBrand.map((r) => ({ name: (r.brandId && brandName.get(r.brandId)) ?? "Deleted project or none", usd: num(r._sum.costUsd), calls: r._count._all }))),

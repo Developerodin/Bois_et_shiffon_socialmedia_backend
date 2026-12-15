@@ -149,8 +149,8 @@ export type AdminLogsResponse = Paged & Fx & {
   workspaces: { id: string; name: string }[] | null;
 };
 
-/** GET /admin/spend?days=&tests=&workspaceId= */
-export type AdminSpend = Fx & {
+/** GET /admin/spend?from=&to=&days=&tests=&workspaceId= (AdminPeriod) */
+export type AdminSpend = Fx & AdminPeriod<"usd" | "calls" | "apiCalls"> & {
   aiUsd: number;
   apiUsd: number;
   calls: number;
@@ -158,6 +158,8 @@ export type AdminSpend = Fx & {
   input: number;
   cached: number;
   output: number;
+  /** AI calls in the period from before costs were stored (2026-10-29): counted as calls, but in no sum. */
+  unpriced: number;
   days: { day: string; aiUsd: number; apiUsd: number; calls: number }[];
   byWorkspace: { id: string | null; name: string; usd: number; calls: number }[];
   byBrand: { name: string; usd: number; calls: number }[];
@@ -340,4 +342,37 @@ export type AdminWorkspaceHeader = {
   createdAt: string;
   owner: { email: string } | null;
   _count: { members: number; brands: number; roles: number };
+};
+
+// ── Usage & Spend ───────────────────────────────────────────────────────────
+
+/**
+ * The period of /admin/spend and /admin/credits: `from` and `to` (both or neither, the Overview's rules, 422 otherwise),
+ * else `days` as in PERIODS, whose days are whole UTC days with today included.
+ */
+export type AdminPeriod<Figure extends string> = {
+  /** Null for all time. */
+  range: DateRange | null;
+  /** Against the same number of days right before; null for all time. */
+  change: Record<Figure, AdminFigure> | null;
+};
+
+/**
+ * GET /admin/credits?from=&to=&days=&workspaceId=: the credit ledger over a period. Reading it for one workspace records
+ * the opening. A charge given back (a refund) is left out of every "used" and "uses", whenever the refund came.
+ */
+export type AdminCredits = AdminPeriod<"added" | "used"> & {
+  /** Credits that plans, starter grants and top-ups put in. */
+  added: number;
+  used: number;
+  /** Charges made. A workspace with unlimited credits is charged 0, so it has uses but nothing used. */
+  uses: number;
+  /** Credits used on each day, oldest first, empty days as 0. */
+  days: { day: string; value: number }[];
+  /** The 100 that used most. `balance` is today's. Empty when one workspace is asked for. */
+  byWorkspace: { id: string; name: string; added: number; used: number; uses: number; balance: number; unlimited: boolean }[];
+  /** What credits were used on, most first: the ledger's reason ("site-audit", "agent-run:planner"). */
+  byReason: { reason: string; used: number; uses: number }[];
+  /** Where credits came from, most first ("plan-credits", "initial-grant"). */
+  bySource: { reason: string; added: number }[];
 };

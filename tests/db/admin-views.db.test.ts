@@ -6,6 +6,7 @@ vi.mock("@/server/usage/fx", () => ({ usdInrRate: async () => null }));
 
 import { GET as activity } from "@/app/api/v1/admin/activity/route";
 import { GET as timeline } from "@/app/api/v1/admin/activity/[userId]/route";
+import { GET as credits } from "@/app/api/v1/admin/credits/route";
 import { GET as logs } from "@/app/api/v1/admin/logs/route";
 import { GET as person } from "@/app/api/v1/admin/people/[userId]/route";
 import { POST as visitPerson } from "@/app/api/v1/admin/people/[userId]/visit/route";
@@ -46,6 +47,7 @@ const reads: [string, () => Promise<Response>][] = [
   ["its logs", () => logs(req(`admin/logs?workspaceId=${w.ws}`))],
   ["the platform logs narrowed to it", () => logs(req(`admin/logs?ws=${w.ws}`))],
   ["its spend", () => spend(req(`admin/spend?workspaceId=${w.ws}`))],
+  ["its credits", () => credits(req(`admin/credits?workspaceId=${w.ws}`))],
   ["its activity", () => activity(req(`admin/activity?ws=${w.ws}`))],
   ["a person's timeline in it", () => timeline(req(`admin/activity/u?ws=${w.ws}`), ctx({ userId: someone }))],
 ];
@@ -76,6 +78,7 @@ describe("opening a workspace", () => {
   it("platform-wide reads, a missing workspace and the old visit calls record nothing", async () => {
     await logs(req("admin/logs"));
     await spend(req("admin/spend"));
+    await credits(req("admin/credits"));
     await activity(req("admin/activity"));
     await logs(req("admin/logs?ws=nope"));
     expect((await header(req("admin/workspaces/nope/header"), ctx({ workspaceId: "nope" }))).status).toBe(404);

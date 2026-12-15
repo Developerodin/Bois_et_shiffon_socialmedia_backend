@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
-import { ACTIVE_USERS_DAYS, OVERVIEW_DEFAULT_DAYS, OVERVIEW_MAX_DAYS, type AdminFigure, type DateRange, type TrendMetric } from "@/shared";
+import { ACTIVE_USERS_DAYS, OVERVIEW_DEFAULT_DAYS, OVERVIEW_MAX_DAYS, period, type AdminFigure, type DateRange, type TrendMetric } from "@/shared";
 import { addDays, dayDate, dayOf, parseDayRange, previousRange, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { lastSeen, TEST_WORKSPACE } from "@/server/services/platform-admin";
+import { lastSeen, TEST_WORKSPACE, UNPRICED } from "@/server/services/platform-admin";
 import { ttlCached } from "@/server/usage/ttl-cache";
 
 /**
@@ -21,6 +21,12 @@ export function overviewRange(params: URLSearchParams, today = utcToday()): Date
   if (!params.get("from") && !params.get("to")) return { from: addDays(today, 1 - OVERVIEW_DEFAULT_DAYS), to: today };
   const range = parseDayRange(params, OVERVIEW_MAX_DAYS);
   return range && range.to <= today ? range : null;
+}
+/** Usage & Spend's range: `?from&to` as above, else `?days=` 7, 30 (the default), 90 or "all". Null for dates it can't take. */
+export function spendRange(params: URLSearchParams, today = utcToday()): DateRange | "all" | null {
+  if (params.get("from") || params.get("to")) return overviewRange(params, today);
+  const { days } = period(params.get("days") ?? undefined);
+  return days ? { from: addDays(today, 1 - days), to: today } : "all";
 }
 export const OVERVIEW_RANGE_DETAIL = `from and to must be YYYY-MM-DD days, from not after to, to not after today (UTC), at most ${OVERVIEW_MAX_DAYS} days.`;
 
@@ -136,10 +142,8 @@ const spentBefore = (day: string) =>
     return out;
   });
 
-/** Calls logged before costs were stored (2026-10-29), which no sum holds. Bounded by that day, so only those are read. */
 const unpricedCalls = () =>
-  ttlCached("overview-unpriced", HOUR_MS, () =>
-    prisma.aiWorkflowRun.count({ where: { createdAt: { lt: dayDate("2026-10-30") }, costUsd: null, model: { not: "mock" }, status: { not: "FAILED" } } }));
+  ttlCached("overview-unpriced", HOUR_MS, () => prisma.aiWorkflowRun.count({ where: UNPRICED }));
 
 // ── Trend ───────────────────────────────────────────────────────────────────
 

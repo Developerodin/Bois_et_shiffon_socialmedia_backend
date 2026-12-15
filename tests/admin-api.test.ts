@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
   personDetail: vi.fn(),
   platformLogs: vi.fn(),
   spendBreakdown: vi.fn(),
+  spendTotals: vi.fn(),
   recordWorkspaceView: vi.fn(),
   recordPersonView: vi.fn(),
   pickerOptions: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("@/server/services/platform-admin", async () => ({
   personDetail: m.personDetail,
   platformLogs: m.platformLogs,
   spendBreakdown: m.spendBreakdown,
+  spendTotals: m.spendTotals,
   recordWorkspaceView: m.recordWorkspaceView,
   recordPersonView: m.recordPersonView,
   pickerOptions: m.pickerOptions,
@@ -48,6 +50,7 @@ beforeEach(() => {
   m.listPeople.mockResolvedValue({ total: 120, hasMore: true, rows: [] });
   m.listWorkspaces.mockResolvedValue({ total: 3, customers30: 1.5, hasMore: false, rows: [] });
   m.spendBreakdown.mockResolvedValue({ aiUsd: 1, apiUsd: 0, calls: 2, apiCalls: 0, input: 0, cached: 0, output: 0, days: [], byWorkspace: [], byBrand: [], byModel: [], byTier: [], byTask: [], byApi: [] });
+  m.spendTotals.mockResolvedValue({ usd: 2, calls: 0, apiCalls: 0 });
   m.workspaceDetail.mockResolvedValue({ workspace: { id: "w1", createdAt: new Date("2026-01-01T00:00:00Z") }, members: [], brands: [], roles: [], invitations: [] });
 });
 
@@ -90,9 +93,20 @@ describe("platform admin API", () => {
   });
 
   it("answers spend with the exchange rate, for one workspace when asked", async () => {
-    const body = await (await getSpend(req("spend?days=7&workspaceId=w1&tests=1"))).json();
-    expect(m.spendBreakdown).toHaveBeenCalledWith({ days: 7, workspaceId: "w1", includeTests: false });
-    expect(body).toMatchObject({ aiUsd: 1, usdInr: 84.5 });
+    const body = await (await getSpend(req("spend?from=2026-11-08&to=2026-11-14&workspaceId=w1&tests=1"))).json();
+    const range = { from: "2026-11-08", to: "2026-11-14" };
+    expect(m.spendBreakdown).toHaveBeenCalledWith({ range, workspaceId: "w1", includeTests: false });
+    expect(m.spendTotals).toHaveBeenCalledWith({ range: { from: "2026-11-01", to: "2026-11-07" }, workspaceId: "w1", includeTests: false });
+    expect(body).toMatchObject({ aiUsd: 1, usdInr: 84.5, range, change: { usd: { value: 1, previous: 2, changePct: -50 }, calls: { changePct: "new" } } });
+  });
+
+  it("compares all time with nothing, and refuses dates it can't take without reading anything", async () => {
+    expect(await (await getSpend(req("spend?days=all"))).json()).toMatchObject({ range: null, change: null });
+    expect(m.spendTotals).not.toHaveBeenCalled();
+    m.spendBreakdown.mockClear();
+    expect((await getSpend(req("spend?from=2026-11-14&to=2026-11-08&workspaceId=w1"))).status).toBe(422);
+    expect(m.spendBreakdown).not.toHaveBeenCalled();
+    expect(m.recordWorkspaceView).not.toHaveBeenCalled();
   });
 
   it("sends dates as ISO strings", async () => {
