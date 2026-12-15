@@ -28,7 +28,8 @@ import {
  *   sweep    NEW|SHORTLISTED|SNOOZED|NEEDS_REFRESH with validUntil passed → EXPIRED (IDEA_EXPIRABLE; PLANNED never)
  *   sweep    SNOOZED with snoozedUntil passed → NEW                     (the lists read it as To review before that)
  *   sweep    NEW, EVERGREEN, evidenceAt older than REFRESH_AFTER_DAYS → NEEDS_REFRESH (UNKNOWN timing never)
- *   Planner  NEW|SHORTLISTED in their window → PLANNED (planner.ts)
+ *   Planner  NEW|SHORTLISTED in their window, that got a post → PLANNED (planner.ts)
+ *   person   NEW|SHORTLISTED in their window, or PLANNED with no live post left → PLANNED ("Plan post", services/idea-plan.ts)
  *   workflow PLANNED → SHORTLISTED when a cancelled workflow leaves it no live post (workflow-ideas.ts reopenIdeas)
  *   Scout    found again: a NEW idea this run may rewrite is refreshed; a NEW one another workflow has gets at most the
  *            new sources, its evidenceAt kept; SHORTLISTED|SNOOZED get evidenceAt = now (reworded: with new sources),

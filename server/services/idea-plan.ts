@@ -1,0 +1,149 @@
+import type { OpportunityStatus, Prisma } from "@prisma/client";
+import { z } from "zod";
+import { brandZone } from "@/server/brand-zone";
+import { linkedProducts } from "@/server/catalog/linked";
+import { nextSlot, takenKey } from "@/server/content/calendar";
+import { heldWorkflowIds, plannerLockKey } from "@/server/content/workflow-ideas";
+import { prisma } from "@/server/db/prisma";
+import { recordDateChange } from "@/server/services/date-history";
+import { CHANNEL_PROVIDER, TX } from "@/server/services/publishing";
+import {
+  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, parsePostingSlots,
+  type IdeaPlanned, type IdeaPlanRefusal, type IdeaPlanStart, type IdeaPost,
+} from "@/shared";
+
+/**
+ * "Plan post" (contract: shared/idea-plan.ts): a person puts one idea on the calendar, with no AI. The posts are as the
+ * Planner's (PLANNED, the angle as their brief, tied to the idea), so the Brief writer, Creator and Quality take them.
+ *
+ * Failure modes: everything happens in one transaction holding the idea's row, so a double click, a second person, a
+ * dismissal or the sweep waits and then reads what the first one did. A repeated requestId is found on the idea's
+ * opportunity.planned audit row, not in the posts' briefs: a story whose brief has a requestId reads as a paid one the
+ * Creator must leave alone (paidStoryUnwritten). A Planner run and this keep out of each other's way on the brand's
+ * planning lock: this shares it (people don't block each other) and never waits for a run that has it; a run starting
+ * meanwhile waits for this, then finds the idea PLANNED.
+ * ponytail: a Planner run stuck QUEUED blocks this for PLANNER_STUCK_MS, as it does a second Run of the Planner.
+ */
+type Scope = { workspaceId: string; brandId: string };
+
+/** As startAgentRun: a run older than this no longer counts as going. One really still planning holds the lock. */
+const PLANNER_STUCK_MS = 30 * 60_000;
+const DAY = 86_400_000;
+
+export class IdeaPlanError extends Error {
+  constructor(message: string, readonly status: 404 | 409 | 422, readonly code?: IdeaPlanRefusal, readonly posts?: IdeaPost[]) {
+    super(message);
+  }
+}
+
+const Body = z.object({
+  requestId: z.string().trim().min(8).max(100),
+  posts: z.array(z.object({ channel: z.string().max(40), connectionId: z.string().min(1).max(100).nullable(), scheduledFor: z.string().datetime({ offset: true }) })).min(1).max(IDEA_PLAN_MAX),
+});
+type Channel = (typeof IDEA_PLAN_CHANNELS)[number];
+const isChannel = (c: string): c is Channel => (IDEA_PLAN_CHANNELS as readonly string[]).includes(c);
+
+const POST_SELECT = { id: true, title: true, channel: true, status: true, scheduledFor: true } as const satisfies Prisma.ContentItemSelect;
+const view = (p: Prisma.ContentItemGetPayload<{ select: typeof POST_SELECT }>): IdeaPost => ({ ...p, channel: p.channel as Channel, scheduledFor: p.scheduledFor?.toISOString() ?? null });
+/** The idea's posts that still count: the Planner and reopenIdeas leave out the cancelled ones too. */
+const livePosts = async (db: Prisma.TransactionClient, scope: Scope, opportunityId: string) =>
+  (await db.contentItem.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, opportunityId, status: { not: "CANCELLED" } }, select: POST_SELECT, orderBy: [{ createdAt: "asc" }, { id: "asc" }] })).map(view);
+
+const notFound = () => new IdeaPlanError("Idea not found", 404);
+
+/** What the window starts with; `next` as the Planner dates posts: from tomorrow, on the brand's posting days and time. */
+export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date()): Promise<IdeaPlanStart> {
+  const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
+  const idea = await prisma.opportunity.findFirst({ where: { id: ideaId, ...scope }, select: { id: true, title: true, angle: true, channels: true } });
+  if (!idea) throw notFound();
+  const [{ timeZone }, profile, connections, dated, posts] = await Promise.all([
+    brandZone(scope),
+    prisma.brandProfile.findFirst({ where: scope, select: { postingSlots: true } }),
+    prisma.integrationConnection.findMany({ where: { ...scope, status: "ACTIVE" }, select: { id: true, provider: true, displayName: true }, orderBy: { createdAt: "asc" } }),
+    prisma.contentItem.findMany({ where: { ...scope, scheduledFor: { gte: now }, status: { notIn: ["CANCELLED", "REJECTED"] } }, select: { channel: true, scheduledFor: true } }),
+    livePosts(prisma, scope, idea.id),
+  ]);
+  const prefs = parsePostingSlots(profile?.postingSlots);
+  const taken = new Set(dated.map((d) => takenKey(d.channel, d.scheduledFor!, timeZone)));
+  const { channels, ...shown } = idea;
+  return {
+    idea: shown,
+    timeZone,
+    channels: IDEA_PLAN_CHANNELS.map((channel) => ({
+      channel,
+      suggested: channels.includes(channel),
+      accounts: connections.filter((c) => c.provider === CHANNEL_PROVIDER[channel]).map((c) => ({ connectionId: c.id, name: c.displayName })),
+      next: nextSlot(channel, new Date(now.getTime() + DAY), taken, 30, undefined, timeZone, prefs)?.toISOString() ?? null,
+    })),
+    posts,
+  };
+}
+
+/** Plans the idea, or throws IdeaPlanError. `repeated`: this requestId was answered before, with these posts. */
+export async function planIdea(input: Scope & { userId: string }, ideaId: string, raw: unknown, now = new Date()): Promise<IdeaPlanned & { repeated: boolean }> {
+  const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
+  const parsed = Body.safeParse(raw);
+  if (!parsed.success) throw new IdeaPlanError(`Choose 1 to ${IDEA_PLAN_MAX} posts, each with a channel, an account or none, and a date and time`, 422);
+  const { requestId } = parsed.data;
+  const asked = parsed.data.posts.map((p) => {
+    if (!isChannel(p.channel)) throw new IdeaPlanError("An idea can't be planned on that channel", 422, "bad_channel");
+    return { channel: p.channel, connectionId: p.connectionId, scheduledFor: new Date(p.scheduledFor) };
+  });
+  if (new Set(asked.map((p) => `${p.channel}|${p.connectionId ?? ""}`)).size !== asked.length) throw new IdeaPlanError("The same channel and account is there twice", 422, "same_twice");
+
+  return prisma.$transaction(async (tx) => {
+    const [idea] = await tx.$queryRaw<{ id: string; title: string; angle: string; status: OpportunityStatus; validUntil: Date | null; workflowId: string | null; productIds: string[] }[]>`
+      SELECT id, title, angle, status, "validUntil", "workflowId", "productIds" FROM "Opportunity"
+      WHERE id = ${ideaId} AND "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}
+      FOR UPDATE`;
+    if (!idea) throw notFound();
+    const before = await tx.auditEvent.findFirst({
+      where: { ...scope, entityType: "Opportunity", entityId: idea.id, action: "opportunity.planned", metadata: { path: ["requestId"], equals: requestId } },
+      select: { metadata: true },
+    });
+    if (before) {
+      const ids = (before.metadata as { postIds: string[] }).postIds;
+      const rows = await tx.contentItem.findMany({ where: { ...scope, id: { in: ids } }, select: POST_SELECT });
+      return { posts: ids.flatMap((id) => rows.filter((r) => r.id === id).map(view)), repeated: true };
+    }
+
+    // The lock before the idea's posts are read: once it is ours, no Planner run is writing any.
+    const [{ free }] = await tx.$queryRaw<[{ free: boolean }]>`SELECT pg_try_advisory_xact_lock_shared(hashtext(${plannerLockKey(scope.brandId)})) AS free`;
+    const posts = await livePosts(tx, scope, idea.id);
+    if (posts.length) throw new IdeaPlanError("This idea is already planned", 409, "already_planned", posts);
+    const pending = (IDEA_PLANNABLE as readonly OpportunityStatus[]).includes(idea.status);
+    if (pending && idea.workflowId && (await heldWorkflowIds(scope, tx)).includes(idea.workflowId)) throw new IdeaPlanError("This idea is waiting in a workflow", 409, "in_workflow");
+    // PLANNED with no post left (they were removed) can be planned again.
+    if (!ideaPlannable({ status: idea.status === "PLANNED" ? "SHORTLISTED" : idea.status, validUntil: idea.validUntil }, now)) throw new IdeaPlanError("This idea can't be planned: it was put aside, or its time has passed", 409, "not_plannable");
+    const going = free && (await tx.agentRun.count({ where: { ...scope, agentKey: "planner", status: { in: ["QUEUED", "RUNNING"] }, createdAt: { gte: new Date(now.getTime() - PLANNER_STUCK_MS) } } }));
+    if (!free || going) throw new IdeaPlanError("The Planner is working. Try again in a minute.", 409, "planner_running");
+
+    if (asked.some((p) => p.scheduledFor.getTime() < now.getTime() - 60_000)) throw new IdeaPlanError("Pick a time in the future", 422, "past_date");
+    const accountIds = asked.flatMap((p) => p.connectionId ?? []);
+    const accounts = accountIds.length ? await tx.integrationConnection.findMany({ where: { ...scope, id: { in: accountIds }, status: "ACTIVE" }, select: { id: true, provider: true } }) : [];
+    if (asked.some((p) => p.connectionId && !accounts.some((a) => a.id === p.connectionId && a.provider === CHANNEL_PROVIDER[p.channel]))) throw new IdeaPlanError("Choose a connected account for each channel", 422, "bad_account");
+
+    const { timeZone } = await brandZone(scope, tx);
+    const productIds = (await linkedProducts(tx, scope, idea.productIds)).flatMap((l) => l.row?.id ?? []);
+    const made: IdeaPost[] = [];
+    for (const p of asked) {
+      const item = await tx.contentItem.create({
+        data: { ...scope, ...p, opportunityId: idea.id, title: idea.title, brief: { angle: idea.angle }, productIds: [...new Set(productIds)].slice(0, MAX_IDEA_PRODUCTS), ownerId: input.userId },
+        select: POST_SELECT,
+      });
+      await tx.auditEvent.create({
+        data: { ...scope, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: p.channel, opportunityId: idea.id } },
+      });
+      await recordDateChange(tx, { ...scope, userId: input.userId, item, from: null, to: p.scheduledFor, source: "create", timeZone });
+      made.push(view(item));
+    }
+    await tx.opportunity.update({ where: { id: idea.id }, data: { status: "PLANNED", statusAt: now, statusByUserId: input.userId } });
+    await tx.auditEvent.create({
+      data: {
+        ...scope, actorUserId: input.userId, action: "opportunity.planned", entityType: "Opportunity", entityId: idea.id,
+        metadata: { from: idea.status, to: "PLANNED", requestId, postIds: made.map((p) => p.id) },
+      },
+    });
+    return { posts: made, repeated: false };
+  }, TX);
+}

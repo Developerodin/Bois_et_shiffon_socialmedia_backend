@@ -15,9 +15,15 @@ type Scope = { workspaceId: string; brandId: string };
  */
 export const liveIdea = (now: Date): Prisma.OpportunityWhereInput => ({ OR: [{ validUntil: null }, { validUntil: { gt: now } }] });
 
-/** The workflows (of one brand, or all: the idea sweep) that hold their ideas now. */
-export async function heldWorkflowIds(scope: Scope | null): Promise<string[]> {
-  const rows = await prisma.contentWorkflow.findMany({ where: { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), status: { in: [...HOLDS_IDEAS] } }, select: { id: true } });
+/**
+ * The brand's planning lock: a Planner run holds it alone from its first read to its last write (planner.ts), and a
+ * person planning an idea by hand shares it (server/services/idea-plan.ts).
+ */
+export const plannerLockKey = (brandId: string) => `planner:${brandId}`;
+
+/** The workflows (of one brand, or all: the idea sweep) that hold their ideas now. `db`: the caller's transaction. */
+export async function heldWorkflowIds(scope: Scope | null, db: Pick<typeof prisma, "contentWorkflow"> = prisma): Promise<string[]> {
+  const rows = await db.contentWorkflow.findMany({ where: { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), status: { in: [...HOLDS_IDEAS] } }, select: { id: true } });
   return rows.map((w) => w.id);
 }
 

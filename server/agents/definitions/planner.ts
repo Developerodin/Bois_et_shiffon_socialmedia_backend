@@ -11,7 +11,7 @@ import { notifyDisconnected } from "@/server/content/disconnected";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
 import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { activeWorkflow, destinationOf, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
-import { liveIdea, notHeldIdeas, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
+import { liveIdea, notHeldIdeas, plannerLockKey, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange } from "@/server/services/date-history";
@@ -71,7 +71,7 @@ export const plannerAgent: AgentDefinition = {
     if (allowed && !allowed.size) throw new NothingToDoError("None of the chosen channels can be planned by the Planner: pick another channel");
     // Only the lock is on tx; reads and writes use prisma, so the posts written stay written whatever the transaction does.
     return prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`planner:${brand.brandId}`}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${plannerLockKey(brand.brandId)}))`;
       return plan(ctx, input as { chain?: boolean }, hand, allowed, wf);
     }, { maxWait: 10_000, timeout: PLAN_LOCK_TIMEOUT_MS });
   },
