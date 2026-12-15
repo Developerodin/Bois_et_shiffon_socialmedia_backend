@@ -1,4 +1,4 @@
-import type { AdminOverview } from "@/shared";
+import type { AdminOverviewOld } from "@/shared";
 import { adminOnly, usdInr, wire } from "@/server/api/admin-route";
 import { platformOverview } from "@/server/services/platform-admin";
 
@@ -18,6 +18,6 @@ export async function GET(request: Request) {
     tests: o.tests,
     top: top.map(({ id, name, spend, lastActive }) => ({ id, name, spend, lastActive })),
     usdInr: rate,
-  }) satisfies AdminOverview;
+  }) satisfies AdminOverviewOld;
   return Response.json(body);
 }

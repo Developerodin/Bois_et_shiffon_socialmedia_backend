@@ -1,3 +1,4 @@
+import type { DateRange } from "../data-sources";
 import type { PermissionKey } from "../permissions";
 
 /** The platform admin console's API (GET /api/v1/admin/...). Dates are ISO strings; spend-bearing responses carry the USD to INR rate. */
@@ -40,8 +41,59 @@ export type AdminSpendTotals = {
   tokens: number; lastCall: string | null;
 };
 
-/** GET /admin/overview: the platform totals and its five costliest workspaces (last 30 days). */
-export type AdminOverview = Fx & {
+/** The Overview's `?from=&to=`: at most this many days (both ends counted), never past today. All days are UTC. */
+export const OVERVIEW_MAX_DAYS = 366;
+/** The range when neither `from` nor `to` is given: the last 30 days, today included. */
+export const OVERVIEW_DEFAULT_DAYS = 30;
+/** Page views are kept this long, so the active users trend goes back no further. */
+export const ACTIVE_USERS_DAYS = 180;
+
+/**
+ * One figure against the period before. Totals (workspaces, users) are counted at the end of `to` and at the end of
+ * the day before `from`; flows (AI calls, their cost) are summed over the range and over `previous`.
+ * `changePct`: one decimal, negative when it fell; "new" when there was nothing before; 0 when both are 0.
+ */
+export type AdminFigure = { value: number; previous: number; changePct: number | "new" };
+
+/** GET /admin/overview?from=&to= (both or neither; 422 for a range it can't take). */
+export type AdminOverview = AdminOverviewOld & {
+  range: DateRange;
+  /** The same number of days right before `range`. */
+  previous: DateRange;
+  figures: {
+    /** Workspaces that exist today, by the day they were made (a deleted one leaves no row). */
+    workspaces: AdminFigure;
+    /** Active accounts by their current status: invited, suspended, deleted and platform admin accounts aren't counted. */
+    users: AdminFigure;
+    /** AI calls, test runs left out. One request can make several calls. */
+    aiCalls: AdminFigure;
+    /** What those calls cost us in USD (list price), not revenue. */
+    aiUsd: AdminFigure;
+    /** Always null: no payments are recorded. Shown as "Not available yet", never as 0. */
+    revenue: null;
+  };
+  /** The five workspaces that cost most over the range, costliest first; ones that cost nothing follow, newest first. */
+  topWorkspaces: {
+    id: string;
+    name: string;
+    /** The active plan's id (starter, professional); null without one. */
+    plan: string | null;
+    members: number;
+    aiCalls: number;
+    /** AI calls plus other paid APIs: our cost, not revenue. */
+    usd: number;
+    /** The newest AI call or customer action, whenever it was; admin visits and plan changes don't count. */
+    lastActive: string | null;
+  }[];
+  /** The newest 8 audit entries, whatever the range; the same rows as the audit log. */
+  recent: AdminLogRow[];
+};
+
+/**
+ * What the Overview page before the date range reads. Remove with the fields once the new page is live.
+ * `...30` fields cover the range asked for (the last 30 days by default); the ones without cover all time up to its end.
+ */
+export type AdminOverviewOld = Fx & {
   users: number;
   unpriced: number;
   workspaceCount: number;
@@ -49,6 +101,26 @@ export type AdminOverview = Fx & {
   tests: AdminSpendTotals;
   top: { id: string; name: string; spend: AdminSpendTotals; lastActive: string | null }[];
 };
+
+/** `?metric=`: AI calls a day, people with a page view a day (admins left out), or workspaces at the end of each day. */
+export const TREND_METRICS = ["ai", "active", "workspaces"] as const;
+export type TrendMetric = (typeof TREND_METRICS)[number];
+/** GET /admin/overview/trend?metric=&from=&to= (the same range rules; an unknown metric is "ai"). */
+export type AdminTrend = {
+  metric: TrendMetric;
+  /** The days actually covered: `from` is later than asked when `note` is set. */
+  range: DateRange;
+  /** Every day of `range`, oldest first, empty days as 0. Empty when the whole range is older than page views are kept. */
+  days: { day: string; value: number }[];
+  /** A sentence to show with the chart (the 180-day limit of active users), or null. */
+  note: string | null;
+};
+
+export type HealthStatus = "ok" | "warn" | "down" | "unknown";
+export const HEALTH_KEYS = ["database", "ai", "jobs", "email", "storage"] as const;
+export type HealthKey = (typeof HEALTH_KEYS)[number];
+/** GET /admin/health: one row per check, in HEALTH_KEYS order. `detail` is ready to show: fixed text and numbers only. */
+export type AdminHealth = { rows: { key: HealthKey; status: HealthStatus; detail: string; checkedAt: string }[] };
 
 /** One log row: the fields every kind has, plus the kind's own (action, agent, status, cost...). */
 export type AdminLogRow = Named & {
