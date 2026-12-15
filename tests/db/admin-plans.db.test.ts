@@ -46,7 +46,7 @@ describe("POST /admin/workspaces/:id/plan", () => {
     expect(+s.periodEnd - +s.periodStart).toBe(30 * DAY);
     expect(res.body.subscription!.periodEnd).toBe(s.periodEnd.toISOString());
     expect(await grants()).toMatchObject([{ workspaceId: "w", delta: 60 }]);
-    expect(await changes()).toMatchObject([{ actorUserId: admin, workspaceId: "w", metadata: { from: null, to: "starter" } }]);
+    expect(await changes()).toMatchObject([{ actorUserId: admin, workspaceId: "w", metadata: { from: null, to: "starter", credits: 60 } }]);
     for (const t of ["emailOutbox", "job", "notification"] as const) expect(await (prisma[t] as typeof prisma.job).count()).toBe(0);
   });
 
@@ -77,7 +77,7 @@ describe("POST /admin/workspaces/:id/plan", () => {
     await set("w", { planId: "starter" });
     expect(await set("w", { planId: null })).toMatchObject({ status: 200, body: { credits: 60, subscription: { plan: "starter", status: "CANCELED" } } });
     expect(await set("w", { planId: "starter" })).toMatchObject({ status: 200, body: { credits: 60, subscription: { status: "ACTIVE" } } });
-    expect((await changes()).map((c) => c.metadata)).toEqual([{ from: null, to: "starter" }, { from: "starter", to: null }, { from: null, to: "starter" }]);
+    expect((await changes()).map((c) => c.metadata)).toEqual([{ from: null, to: "starter", credits: 60 }, { from: "starter", to: null, credits: 0 }, { from: null, to: "starter", credits: 0 }]);
   });
 
   it("canceling without a plan leaves none", async () => {
@@ -181,6 +181,7 @@ describe("credits inside one 30-day period", () => {
     for (const p of ["professional", null, "starter", null, "professional"]) seen.push((await choose(p)).credits);
     expect(seen).toEqual(Array(9).fill(200));
     expect((await grants()).map((g) => g.delta)).toEqual([60, 140]);
+    expect((await changes()).map((c) => (c.metadata as { credits: number }).credits)).toEqual([60, 140, ...Array(8).fill(0)]);
     expect(+(await sub())!.periodEnd).toBe(+end - 7 * DAY);
   });
 

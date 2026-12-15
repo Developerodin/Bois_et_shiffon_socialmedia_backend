@@ -50,15 +50,17 @@ const periodGrants = (s: { workspaceId: string; id: string; periodStart: Date })
  * Brings a period's credits up to this plan's: in full for a new period, the difference after moving up, nothing after
  * moving down or when they are there already. So a period never gets more than the biggest plan it has had (owner,
  * 2026-12-15). The caller holds lockPlan; the key (subscription, plan, day) also stops a second row for the same plan.
+ * Returns the credits added.
  */
 async function grantPeriod(tx: Prisma.TransactionClient, period: { workspaceId: string; id: string; periodStart: Date }, planId: PlanId) {
   const { _sum } = await tx.creditEntry.aggregate({ where: periodGrants(period), _sum: { delta: true } });
   const delta = PLANS[planId].credits - (_sum.delta ?? 0);
-  if (delta <= 0) return;
-  await tx.creditEntry.createMany({
+  if (delta <= 0) return 0;
+  const { count } = await tx.creditEntry.createMany({
     data: [{ workspaceId: period.workspaceId, delta, reason: "plan-credits", refId: `${period.id}:${planId}:${dayKey(period.periodStart)}` }],
     skipDuplicates: true,
   });
+  return count ? delta : 0;
 }
 
 export class UnknownWorkspaceError extends Error {}
@@ -88,11 +90,11 @@ export async function setPlan(workspaceId: string, planId: PlanId | null, actorU
   return prisma.$transaction(async (tx) => {
     if (!(await lockPlan(tx, workspaceId))) throw new UnknownWorkspaceError(`No workspace ${workspaceId}`);
     const current = await tx.subscription.findUnique({ where: { workspaceId } });
-    const audit = (to: PlanId | null) =>
-      tx.auditEvent.create({ data: { workspaceId, actorUserId, action: "plan.set", entityType: "Subscription", entityId: workspaceId, metadata: { from: current?.status === "ACTIVE" ? current.planId : null, to } } });
+    const audit = (to: PlanId | null, credits: number) =>
+      tx.auditEvent.create({ data: { workspaceId, actorUserId, action: "plan.set", entityType: "Subscription", entityId: workspaceId, metadata: { from: current?.status === "ACTIVE" ? current.planId : null, to, credits } } });
     if (!planId) {
       await tx.subscription.updateMany({ where: { workspaceId }, data: { status: "CANCELED" } });
-      await audit(null);
+      await audit(null, 0);
       return null;
     }
     if (current?.status === "ACTIVE" && current.planId === planId) return current;
@@ -103,8 +105,7 @@ export async function setPlan(workspaceId: string, planId: PlanId | null, actorU
       update: { planId, status: "ACTIVE", ...period },
       create: { workspaceId, planId, status: "ACTIVE", periodStart: now, periodEnd: addDays(now, PERIOD_DAYS) },
     });
-    await grantPeriod(tx, sub, planId);
-    await audit(planId);
+    await audit(planId, await grantPeriod(tx, sub, planId));
     return sub;
   }, TX);
 }

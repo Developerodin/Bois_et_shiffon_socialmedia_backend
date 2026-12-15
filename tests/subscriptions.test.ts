@@ -16,6 +16,7 @@ const day = 86_400_000;
 beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  db.creditEntry.createMany.mockResolvedValue({ count: 1 });
   db.creditEntry.aggregate.mockResolvedValue({ _sum: { delta: null } }); // nothing granted in the period yet
   db.$queryRaw.mockResolvedValue([{ id: "w1" }]); // the workspace's row, locked
   db.$transaction.mockImplementation((run: (tx: typeof db) => unknown) => run(db));
