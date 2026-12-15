@@ -83,10 +83,20 @@ describe("GET /admin/spend over a range", () => {
   });
 
   it("counts the calls without a recorded cost only where the period holds them", async () => {
-    expect((await spend()).unpriced).toBe(0);
+    expect((await spend()).unpriced).toBe(1); // a model without a price, long after costs were first stored
     expect((await spend("from=2026-10-20&to=2026-10-20")).unpriced).toBe(2);
-    expect((await spend("days=all")).unpriced).toBe(2);
+    expect((await spend("days=all")).unpriced).toBe(3);
     expect((await spend("days=all&workspaceId=b")).unpriced).toBe(1);
+  });
+
+  it("compares no spend with a period that holds calls without a recorded cost, only counts", async () => {
+    const { change } = await spend("from=2026-10-21&to=2026-10-21");
+    expect(change!.usd).toEqual({ value: 0, previous: 0, changePct: null });
+    expect(change!.calls).toEqual({ value: 0, previous: 4, changePct: -100 });
+    // Only a failed call before: it had nothing to cost.
+    const { id } = await call("b", new Date("2026-10-10T12:00:00Z"), null, { status: "FAILED" });
+    expect((await spend("from=2026-10-11&to=2026-10-11&workspaceId=b")).change!.usd.changePct).toBe(0);
+    await prisma.aiWorkflowRun.delete({ where: { id } });
   });
 
   it("starts all time at the first day with a call", async () => {

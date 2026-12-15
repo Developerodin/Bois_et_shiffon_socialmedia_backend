@@ -30,8 +30,9 @@ export function spendRange(params: URLSearchParams, today = utcToday()): DateRan
 }
 export const OVERVIEW_RANGE_DETAIL = `from and to must be YYYY-MM-DD days, from not after to, to not after today (UTC), at most ${OVERVIEW_MAX_DAYS} days.`;
 
-export function figure(value: number, previous: number): AdminFigure {
-  const changePct = previous ? Math.round(((value - previous) / previous) * 1000) / 10 : value ? "new" : 0;
+/** `unpriced`: calls in the period before whose cost was never recorded; with any, its spend is too low to compare with. */
+export function figure(value: number, previous: number, unpriced = 0): AdminFigure {
+  const changePct = unpriced ? null : previous ? Math.round(((value - previous) / previous) * 1000) / 10 : value ? "new" : 0;
   return { value, previous, changePct };
 }
 

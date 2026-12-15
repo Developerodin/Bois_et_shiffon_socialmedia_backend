@@ -290,9 +290,10 @@ export function daysOf(range: DateRange | null, rows: { day: Date }[]) {
   return days;
 }
 
-/** AI calls logged before costs were stored (2026-10-29), which no sum holds. Bounded by that day, so only those are read. */
-const COSTS_STORED = "2026-10-30";
-export const UNPRICED = { createdAt: { lt: dayDate(COSTS_STORED) }, costUsd: null, model: { not: "mock" }, status: { not: "FAILED" } } satisfies Prisma.AiWorkflowRunWhereInput;
+/** AI calls that cost something nobody recorded, so no sum holds them: from before costs were stored (2026-10-29), or by a model without a price. */
+const NO_COST = { costUsd: null, model: { not: "mock" }, status: { not: "FAILED" } } satisfies Prisma.AiWorkflowRunWhereInput;
+/** Those from before costs were stored. Bounded by that day, so only those are read. */
+export const UNPRICED = { ...NO_COST, createdAt: { lt: dayDate("2026-10-30") } } satisfies Prisma.AiWorkflowRunWhereInput;
 
 /** The ledger rows a scope covers: a period, one workspace or all, with or without the test set. */
 function scopeWhere({ range, workspaceId, includeTests }: SpendScope) {
@@ -304,14 +305,18 @@ function scopeWhere({ range, workspaceId, includeTests }: SpendScope) {
   };
 }
 
+/** How many of a scope's AI calls have no recorded cost. A spend that leaves some out is nothing to compare with (`figure`). */
+export const callsWithoutCost = (scope: SpendScope) => prisma.aiWorkflowRun.count({ where: { AND: [scopeWhere(scope).ai, NO_COST] } });
+
 /** A scope's totals only, to compare a period with the one before it. */
 export async function spendTotals(scope: SpendScope) {
   const w = scopeWhere(scope);
-  const [ai, api] = await Promise.all([
+  const [ai, api, unpriced] = await Promise.all([
     prisma.aiWorkflowRun.aggregate({ where: w.ai, _sum: { costUsd: true }, _count: { _all: true } }),
     prisma.apiCall.aggregate({ where: w.api, _sum: { costUsd: true }, _count: { _all: true } }),
+    callsWithoutCost(scope),
   ]);
-  return { usd: num(ai._sum.costUsd) + num(api._sum.costUsd), calls: ai._count._all, apiCalls: api._count._all };
+  return { usd: num(ai._sum.costUsd) + num(api._sum.costUsd), calls: ai._count._all, apiCalls: api._count._all, unpriced };
 }
 
 /** Spend and usage for a scope, broken down every way the console shows it, with one total per day. */
@@ -328,7 +333,7 @@ export async function spendBreakdown(scope: SpendScope) {
     prisma.apiCall.groupBy({ by: ["provider", "operation"], where: w.api, _sum: { costUsd: true }, _count: { _all: true } }),
     prisma.$queryRaw<{ day: Date; usd: Prisma.Decimal | null; calls: bigint }[]>`SELECT date_trunc('day', "createdAt") AS day, SUM("costUsd") AS usd, COUNT(*) AS calls FROM "AiWorkflowRun" WHERE TRUE ${w.sql} GROUP BY 1`,
     prisma.$queryRaw<{ day: Date; usd: Prisma.Decimal | null; calls: bigint }[]>`SELECT date_trunc('day', "createdAt") AS day, SUM("costUsd") AS usd, COUNT(*) AS calls FROM "ApiCall" WHERE TRUE ${w.sql} GROUP BY 1`,
-    scope.range && scope.range.from >= COSTS_STORED ? 0 : prisma.aiWorkflowRun.count({ where: { AND: [w.ai, UNPRICED] } }),
+    callsWithoutCost(scope),
   ]);
   // Names for the ids.
   const [workspaces, brands] = await Promise.all([

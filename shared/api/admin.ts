@@ -52,9 +52,10 @@ export const ACTIVE_USERS_DAYS = 180;
 /**
  * One figure against the period before. Totals (workspaces, users) are counted at the end of `to` and at the end of
  * the day before `from`; flows (AI calls, their cost) are summed over the range and over `previous`.
- * `changePct`: one decimal, negative when it fell; "new" when there was nothing before; 0 when both are 0.
+ * `changePct`: one decimal, negative when it fell; "new" when there was nothing before; 0 when both are 0;
+ * null for a spend when the period before holds AI calls without a recorded cost, so there is nothing fair to compare with.
  */
-export type AdminFigure = { value: number; previous: number; changePct: number | "new" };
+export type AdminFigure = { value: number; previous: number; changePct: number | "new" | null };
 
 /** GET /admin/overview?from=&to= (both or neither; 422 for a range it can't take). */
 export type AdminOverview = AdminOverviewOld & {
@@ -160,7 +161,7 @@ export type AdminSpend = Fx & AdminPeriod<"usd" | "calls" | "apiCalls"> & {
   input: number;
   cached: number;
   output: number;
-  /** AI calls in the period from before costs were stored (2026-10-29): counted as calls, but in no sum. */
+  /** AI calls in the period without a recorded cost (from before 2026-10-29, or by a model without a price): counted as calls, but in no sum. */
   unpriced: number;
   days: { day: string; aiUsd: number; apiUsd: number; calls: number }[];
   byWorkspace: { id: string | null; name: string; usd: number; calls: number }[];

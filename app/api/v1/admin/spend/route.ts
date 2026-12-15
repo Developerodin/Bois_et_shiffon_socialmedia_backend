@@ -20,6 +20,6 @@ export async function GET(request: Request) {
     usdInr(),
     workspaceId && recordWorkspaceView(workspaceId, admin),
   ]);
-  const change = before && { usd: figure(s.aiUsd + s.apiUsd, before.usd), calls: figure(s.calls, before.calls), apiCalls: figure(s.apiCalls, before.apiCalls) };
+  const change = before && { usd: figure(s.aiUsd + s.apiUsd, before.usd, before.unpriced), calls: figure(s.calls, before.calls), apiCalls: figure(s.apiCalls, before.apiCalls) };
   return Response.json(wire({ ...s, range, change, usdInr: rate }) satisfies AdminSpend);
 }
