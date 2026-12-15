@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchSearchSources } from "@/server/data/search-console";
+import { alpha2 } from "@/server/data/iso-country";
+import { fetchSearchAi, fetchSearchSources } from "@/server/data/search-console";
 
-type Body = { startDate: string; endDate: string; type?: string; dimensions?: string[] };
+type Body = { startDate: string; endDate: string; type?: string; scope?: string; dimensions?: string[] };
 const asked: Body[] = [];
 const google = (answer: (b: Body) => Response) =>
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
@@ -43,5 +44,41 @@ describe("fetchSearchSources", () => {
     expect(await fetchSearchSources("t", "s", range)).toMatchObject({ branded: null, sources: [{ type: "image" }, { type: "webMultimodal" }] });
     google((b) => (b.type === "video" ? Response.json({ error: { message: "no" } }, { status: 403 }) : usual(b)));
     await expect(fetchSearchSources("t", "s", range)).rejects.toMatchObject({ reason: "permission" });
+  });
+});
+
+describe("fetchSearchAi", () => {
+  const ai = (b: Body) => {
+    const rows = (list: [string, number, number][]) => Response.json({ rows: list.map(([key, clicks, impressions]) => ({ keys: [key], clicks, impressions })) });
+    if (!b.scope) return Response.json({ rows: [{ clicks: 100, impressions: 5000 }] });
+    if (b.dimensions?.[0] === "date") return rows([["2026-11-28", 1, 100], ["2026-12-01", 4, 200], ["2026-12-02", 6, 300]]);
+    if (b.dimensions?.[0] === "page") return rows([["https://x.fr/a", 5, 50], ["https://x.fr/b", 0, 400]]);
+    if (b.dimensions?.[0] === "country") return rows([["fra", 9, 450], ["zzz", 1, 50]]);
+    if (b.dimensions?.[0] === "device") return rows([["MOBILE", 10, 500]]);
+    return Response.json({});
+  };
+  it("sums the days, compares with the days before, and lists what was shown most", async () => {
+    google(ai);
+    expect(await fetchSearchAi("t", "s", { from: "2026-12-01", to: "2026-12-03" })).toEqual({
+      from: "2026-12-01", to: "2026-12-03", allClicks: 100,
+      totals: { clicks: 10, impressions: 500, ctr: 0.02 },
+      previous: { clicks: 1, impressions: 100, ctr: 0.01 },
+      days: [{ day: "2026-12-01", clicks: 4, impressions: 200, ctr: 0.02 }, { day: "2026-12-02", clicks: 6, impressions: 300, ctr: 0.02 }, { day: "2026-12-03", clicks: 0, impressions: 0, ctr: null }],
+      pages: [{ name: "https://x.fr/b", clicks: 0, impressions: 400, ctr: 0 }, { name: "https://x.fr/a", clicks: 5, impressions: 50, ctr: 0.1 }],
+      countries: [{ name: "FR", clicks: 9, impressions: 450, ctr: 0.02 }, { name: "ZZZ", clicks: 1, impressions: 50, ctr: 0.02 }],
+      devices: [{ name: "MOBILE", clicks: 10, impressions: 500, ctr: 0.02 }],
+      places: [{ name: "web", clicks: 10, impressions: 500, ctr: 0.02 }],
+    });
+    expect(asked.find((b) => b.dimensions?.[0] === "date")?.startDate).toBe("2026-11-28");
+    expect(asked.filter((b) => !b.scope)).toHaveLength(1);
+  });
+  it("starts on the first day Google counts AI results, without a comparison it can't make", async () => {
+    google(ai);
+    expect(await fetchSearchAi("t", "s", { from: "2026-05-01", to: "2026-05-20" })).toMatchObject({ from: "2026-05-18", previous: null });
+    expect(asked.every((b) => b.startDate === "2026-05-18")).toBe(true);
+    expect(await fetchSearchAi("t", "s", { from: "2026-04-01", to: "2026-05-17" })).toBeNull();
+  });
+  it("names countries by their two letters", () => {
+    expect(["fra", "deu", "gbr", "che", "usa"].map(alpha2)).toEqual(["FR", "DE", "GB", "CH", "US"]);
   });
 });

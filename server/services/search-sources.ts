@@ -1,34 +1,36 @@
-import { fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
+import { fetchSearchAi, fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { AdsPickerError, brandReadLimit } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
-import type { DateRange, SearchSourcesDto } from "@/shared";
+import type { DateRange, SearchAiDto, SearchSourcesDto } from "@/shared";
 
 /** How the route names it in its problem responses (adsProblem). */
 export const SEARCH_SOURCES = { label: "Search Console", slug: "search-console" };
 const TTL_MS = 60 * 60_000;
 
+type Scope = { workspaceId: string; brandId: string };
+
 /**
- * Branded searches and the other result types of the brand's chosen Search Console site, read live and kept an hour per
- * site and range (Google itself is about two days behind). Live rather than stored: six cheap calls for any range, and
- * no table. Upgrade path, if a trend per day is wanted: SearchDay rows with these as dimensions.
+ * `load` on the brand's chosen Search Console site, live and kept an hour per site and range (Google itself is about two
+ * days behind); null: no site chosen. Live rather than stored: a few cheap calls for any range, and no table. Upgrade
+ * path: SearchDay rows with these as dimensions.
  */
-export async function searchSources(scope: { workspaceId: string; brandId: string }, range: DateRange): Promise<SearchSourcesDto> {
+async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (token: string, siteUrl: string) => Promise<T>): Promise<{ v: T } | null> {
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
     select: { externalId: true, connectionId: true },
   });
-  if (!source) return { hasSite: false, branded: null, sources: [] };
+  if (!source) return null;
   const conn = source.connectionId
     ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "GOOGLE", status: { not: "REVOKED" } } })
     : null;
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  const read = await cachedRead(`read:search-sources:${scope.brandId}:${source.externalId}:${range.from}:${range.to}`, TTL_MS, async () => {
-    await brandReadLimit(`search-sources:${scope.brandId}`, SEARCH_SOURCES.label);
+  const v = await cachedRead(`read:${what}:${scope.brandId}:${source.externalId}:${range.from}:${range.to}`, TTL_MS, async () => {
+    await brandReadLimit(`${what}:${scope.brandId}`, SEARCH_SOURCES.label);
     const token = await accessToken(conn);
     try {
-      return await fetchSearchSources(token, source.externalId, range);
+      return await load(token, source.externalId);
     } catch (e) {
       if (!(e instanceof SearchConsoleError)) throw e;
       if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired");
@@ -37,5 +39,17 @@ export async function searchSources(scope: { workspaceId: string; brandId: strin
       throw new AdsPickerError("Search Console didn't answer. Try again in a minute.", 502);
     }
   });
-  return { hasSite: true, ...read };
+  return { v };
+}
+
+/** Branded searches and the other result types (image, Lens, video, news, Discover). */
+export async function searchSources(scope: Scope, range: DateRange): Promise<SearchSourcesDto> {
+  const read = await liveSite(scope, "search-sources", range, (token, site) => fetchSearchSources(token, site, range));
+  return read ? { hasSite: true, ...read.v } : { hasSite: false, branded: null, sources: [] };
+}
+
+/** The site in Google's generative AI results. */
+export async function searchAi(scope: Scope, range: DateRange): Promise<SearchAiDto> {
+  const read = await liveSite(scope, "search-ai", range, (token, site) => fetchSearchAi(token, site, range));
+  return { hasSite: !!read, report: read?.v ?? null };
 }

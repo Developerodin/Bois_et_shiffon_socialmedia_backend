@@ -260,6 +260,38 @@ export type SearchSourcesDto = {
   sources: { type: SearchSourceType; clicks: number }[];
 };
 
+/** Google counts its generative AI results (AI Overviews, AI Mode) from this day on. */
+export const SEARCH_AI_SINCE = "2026-05-18";
+/** Google gives no position for AI results. */
+export type SearchAiFigures = { clicks: number; impressions: number; ctr: number | null };
+export type SearchAiRow = SearchAiFigures & { name: string };
+/**
+ * GET search/ai?from&to (Google's days): how the chosen site does in Google's generative AI results, read live from Search
+ * Console and kept an hour. `hasSite` false: no site chosen. `report` null: the range ends before SEARCH_AI_SINCE.
+ * Everything but `places` is AI Overviews and AI Mode in web search. Google reports no search terms for them.
+ */
+export type SearchAiDto = {
+  hasSite: boolean;
+  report: {
+    /** The first day counted: later than asked when the range starts before SEARCH_AI_SINCE. */
+    from: string;
+    to: string;
+    totals: SearchAiFigures;
+    /** The equal-length range just before; null when Google has no AI data for all of it. */
+    previous: SearchAiFigures | null;
+    /** All web search clicks of the same days, AI results included. */
+    allClicks: number;
+    /** Every day from `from` to `to`, 0 where Google has no row (its last 2 to 3 days come late). */
+    days: (SearchAiFigures & { day: string })[];
+    /** Most shown first. Pages are URLs; countries ISO alpha-2 (or Google's own code when unknown); devices "MOBILE" etc. */
+    pages: SearchAiRow[];
+    countries: SearchAiRow[];
+    devices: SearchAiRow[];
+    /** AI results by where they were shown, those with any: "web", "webMultimodal" (Lens, Circle to Search) and "discover". */
+    places: SearchAiRow[];
+  } | null;
+};
+
 /** GET data-sources. `timeZone`: the brand's zone (dates we bucket ourselves); a provider's own is `reportsInZone`. */
 export type DataSourcesDto = { sources: DataSourceDto[] } & BrandZoneDto;
 

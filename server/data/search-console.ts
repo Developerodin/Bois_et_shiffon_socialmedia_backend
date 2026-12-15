@@ -1,6 +1,8 @@
 import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
-import { SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type DateRange, type SearchSourcesDto } from "@/shared";
+import { alpha2 } from "@/server/data/iso-country";
+import { previousRange } from "@/server/data/sources";
+import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
 
 /**
  * Search Console API client (webmasters v3). Pure: it takes an access token (from `accessToken(conn)`) and returns
@@ -126,6 +128,56 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
   return (r.siteEntry ?? []).filter((s) => s.permissionLevel !== "siteUnverifiedUser");
 }
 
+/** One query whose 400 (Google doesn't offer it for this site) counts as no rows. */
+const optionalRows = async (token: string, siteUrl: string, range: DateRange, body: object) =>
+  (await google<{ rows?: Row[] }>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, { refusedIs: {} })).rows ?? [];
+
+/** Rows kept per AI list, and how many Google is asked for: it sorts by clicks, which AI results often have none of, and the lists are by impressions. */
+const AI_ROWS = 25;
+const AI_ASKED = 5_000;
+const figures = (rows: readonly Row[]): SearchAiFigures => {
+  const [clicks, impressions] = [rows.reduce((n, r) => n + (r.clicks ?? 0), 0), rows.reduce((n, r) => n + (r.impressions ?? 0), 0)];
+  return { clicks, impressions, ctr: impressions ? clicks / impressions : null };
+};
+
+/**
+ * The site in Google's generative AI results (`scope: "generativeAi"`, read in the query reference and
+ * support.google.com/webmasters/answer/16984139 on 2026-12-15): AI Overviews and AI Mode, data from SEARCH_AI_SINCE, no
+ * position and no search terms. Seven calls; any failure but a 400 throws, as fetchSearchSources.
+ */
+export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange): Promise<SearchAiDto["report"]> {
+  if (range.to < SEARCH_AI_SINCE) return null;
+  const now = { from: range.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : range.from, to: range.to };
+  const before = previousRange(range);
+  const compared = before.from >= SEARCH_AI_SINCE;
+  const ai = (body: object, r: DateRange = now) => optionalRows(token, siteUrl, r, { scope: "generativeAi", ...body });
+  const [dates, pages, countries, devices, all, lens, discover] = await Promise.all([
+    ai({ dimensions: ["date"], rowLimit: 1_000 }, compared ? { from: before.from, to: now.to } : now),
+    ai({ dimensions: ["page"], rowLimit: AI_ASKED }),
+    ai({ dimensions: ["country"], rowLimit: 300 }),
+    ai({ dimensions: ["device"] }),
+    optionalRows(token, siteUrl, now, {}),
+    ai({ type: "webMultimodal" }),
+    ai({ type: "discover" }),
+  ]);
+  const byDay = new Map(dates.map((r) => [r.keys?.[0], r]));
+  const listed = (rows: Row[], name: (key: string) => string = (k) => k): SearchAiRow[] =>
+    rows.map((r) => ({ name: name(r.keys?.[0] ?? ""), ...figures([r]) })).filter((r) => r.name && r.impressions > 0).sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks).slice(0, AI_ROWS);
+  const current = dates.filter((r) => (r.keys?.[0] ?? "") >= now.from);
+  const totals = figures(current);
+  return {
+    ...now,
+    totals,
+    previous: compared ? figures(dates.filter((r) => (r.keys?.[0] ?? "") < now.from)) : null,
+    allClicks: figures(all).clicks,
+    days: daysBetween(now.from, now.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
+    pages: listed(pages),
+    countries: listed(countries, alpha2),
+    devices: listed(devices),
+    places: [{ name: "web", ...totals }, { name: "webMultimodal", ...figures(lens) }, { name: "discover", ...figures(discover) }].filter((p) => p.impressions > 0),
+  };
+}
+
 /**
  * Clicks over the whole range, split branded or not, and from each result type beside the web's (one call each, no page
  * or query grouping, so cheap on Google's load quota). Names and dates read from Google's query reference on 2026-12-15:
@@ -134,9 +186,7 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
  * a half-read answer is never kept.
  */
 export async function fetchSearchSources(token: string, siteUrl: string, range: DateRange): Promise<Omit<SearchSourcesDto, "hasSite">> {
-  const url = `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
-  const rows = async (from: string, body: object) =>
-    (await google<{ rows?: Row[] }>(token, url, { startDate: from, endDate: range.to, dataState: "all", ...body }, { refusedIs: {} })).rows ?? [];
+  const rows = (from: string, body: object) => optionalRows(token, siteUrl, { from, to: range.to }, body);
   const from = range.from < SEARCH_BRANDED_SINCE ? SEARCH_BRANDED_SINCE : range.from;
   const [split, ...types] = await Promise.all([
     from > range.to ? [] : rows(from, { dimensions: ["brandedClassification"] }),
