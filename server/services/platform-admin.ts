@@ -457,6 +457,8 @@ async function recordView(view: View, exists: () => Promise<unknown>) {
     db.auditEvent.findFirst({ where: { actorUserId, action, entityId, createdAt: { gt: new Date(Date.now() - VIEW_COLLAPSE_MS) } }, select: { id: true } });
   if ((await recorded(prisma)) || !(await exists())) return;
   await prisma.$transaction(async (tx) => {
+    // The transaction's own timeout doesn't end a wait for the lock; this does, if its holder hangs.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`admin-view:${actorUserId}:${entityId}`}))`;
     if (!(await recorded(tx))) await tx.auditEvent.create({ data: view });
   }, { maxWait: 10_000, timeout: 10_000 });

@@ -40,7 +40,7 @@ const CONSOLE_PATHS = ["/api/v1/admin/", "/api/v1/ai-models", "/api/v1/ai-tiers"
 // person stays signed in. Each route still checks the session itself. Pages live on the Web Frontend (apps/web).
 export default async function middleware(request: NextRequest, event: NextFetchEvent) {
   const response = await answer(request, event);
-  // Next adds a route's own Cache-Control after this one, so these routes set none themselves.
+  // A route's own Cache-Control is ignored once this is set, so these routes set none themselves.
   if (CONSOLE_PATHS.some((p) => request.nextUrl.pathname.startsWith(p))) response.headers.set("Cache-Control", "private, no-store");
   return response;
 }
