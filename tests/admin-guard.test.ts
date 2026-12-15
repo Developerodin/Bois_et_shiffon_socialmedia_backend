@@ -47,7 +47,7 @@ beforeEach(() => {
 
 describe("every platform admin route", () => {
   it("is found on disk", () => {
-    expect(files.length).toBeGreaterThanOrEqual(16);
+    expect(files.length).toBeGreaterThanOrEqual(18);
     expect(routes.length).toBeGreaterThan(files.length);
   });
 

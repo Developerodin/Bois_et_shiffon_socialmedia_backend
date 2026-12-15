@@ -8,6 +8,9 @@ import { prisma } from "@/server/db/prisma";
  */
 export const LEASE_MS = 5 * 60_000;
 
+/** The daily sweep job's idempotency key (one a UTC day, "YYYY-MM-DD"): queued by the worker, looked up by Health. */
+export const dailySweepKey = (day: string) => `daily-sweep:${day}`;
+
 type Db = Prisma.TransactionClient | typeof prisma;
 
 export type EnqueueInput = {

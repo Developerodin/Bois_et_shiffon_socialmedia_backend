@@ -187,10 +187,10 @@ export async function mediaKnown(key: string) {
   return true;
 }
 
-/** Whether an object is stored (false on 404; other errors throw). */
-export async function mediaExists(key: string) {
+/** Whether an object is stored (false on 404; other errors throw, the signal's timeout included). */
+export async function mediaExists(key: string, abortSignal?: AbortSignal) {
   try {
-    await s3.send(new HeadObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }));
+    await s3.send(new HeadObjectCommand({ Bucket: MEDIA_BUCKET, Key: key }), { abortSignal });
     return true;
   } catch (e) {
     if ((e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false;

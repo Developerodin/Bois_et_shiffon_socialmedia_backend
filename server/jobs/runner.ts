@@ -31,7 +31,7 @@ import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { purgeStaleTaskFiles } from "@/server/tasks/files";
 import type { Job } from "@prisma/client";
 import { pruneBeats } from "@/server/jobs/heartbeat";
-import { claimNextJob, completeJob, deadLetterJob, enqueueJob, failJob, holdLease, type Lease, releaseJob } from "@/server/jobs/queue";
+import { claimNextJob, completeJob, dailySweepKey, deadLetterJob, enqueueJob, failJob, holdLease, type Lease, releaseJob } from "@/server/jobs/queue";
 import { onShootFailure, PHOTOSHOOT_JOB, runShoot } from "@/server/photoshoot/shoot";
 import { advanceRender, failRender, REEL_RENDER_JOB } from "@/server/reels/render";
 import { onAssetFailure, REEL_ASSET_JOB, runAsset } from "@/server/reels/assets";
@@ -290,6 +290,6 @@ export async function enqueueDailySweep() {
   await enqueueJob({
     type: DAILY_SWEEP_JOB,
     payload: {},
-    idempotencyKey: `daily-sweep:${day}`,
+    idempotencyKey: dailySweepKey(day),
   });
 }
