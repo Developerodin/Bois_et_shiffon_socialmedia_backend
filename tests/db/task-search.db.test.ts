@@ -80,4 +80,31 @@ describe("search", () => {
     const out = await search(staff, b1, "m%u");
     expect([...out.tasks, ...out.projects, ...out.posts, ...out.products, ...out.campaigns]).toEqual([]);
   });
+
+  it("finds a post by its idea's name and says which idea, never by another brand's idea or for a cancelled post", async () => {
+    const idea = (brandId: string, title: string, status: "PLANNED" | "DISMISSED" = "PLANNED") =>
+      prisma.opportunity.create({ data: { workspaceId: ws, brandId, dedupeKey: `${brandId}-${title}`, title, summary: "s", angle: "a", reason: "r", decision: "RECOMMEND", channels: [], score: 1, status } });
+    const post = (title: string, opportunityId: string, over: object = {}) =>
+      prisma.contentItem.create({ data: { workspaceId: ws, brandId: b1, title, channel: "INSTAGRAM_POST", opportunityId, ...over } });
+    const own = await idea(b1, "Caring for 100% oiled teak");
+    const foreign = await idea(b2, "Oiled teak of the other brand");
+    const dismissed = await idea(b1, "Oiled teak nobody wanted", "DISMISSED");
+    await idea(b1, "Oiled teak without a post");
+    await post("Wait, wipe", own.id);
+    await post("Oiled teak, part two", own.id);
+    await post("Gone", own.id, { status: "CANCELLED" });
+    await post("Wrongly linked", foreign.id);
+
+    const hits = async (who: string, q: string) => (await search(who, b1, q)).posts.map((p) => [p.title, p.idea ?? null]).sort();
+    const both = [["Oiled teak, part two", "Caring for 100% oiled teak"], ["Wait, wipe", "Caring for 100% oiled teak"]];
+    expect(await hits(staff, "oiled teak")).toEqual(both);
+    // The posts list names each post's idea to everyone with brand.read, so a client finds the same.
+    expect(await hits(client, "oiled teak")).toEqual(both);
+    expect(await hits(staff, "100% oiled")).toEqual(both);
+    expect(await hits(staff, "nobody wanted")).toEqual([]);
+    expect(await hits(staff, "part two")).toEqual([["Oiled teak, part two", null]]);
+    // A dismissed idea that still has a post: named as Track names it, with nothing about the dismissal.
+    await post("Kept reel", dismissed.id);
+    expect((await search(client, b1, "nobody wanted")).posts).toEqual([{ kind: "post", id: expect.any(String), title: "Kept reel", idea: "Oiled teak nobody wanted" }]);
+  });
 });
