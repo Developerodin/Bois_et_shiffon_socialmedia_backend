@@ -10,6 +10,7 @@ import { readKey } from "@/server/db/read-cache";
 import { AdsPickerError, adsProblem, brandReadLimit, googleReadError, metaReadError } from "@/server/integrations/ads-picker";
 import { GOOGLE_ADS_NOT_SET_UP, ProviderError } from "@/server/integrations/providers";
 import { ReconnectNeeded } from "@/server/services/connections";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { AD_PLATFORMS } from "@/shared";
 
 /** The helpers the targeting read shares with the ads days route, the Meta breakdown and the pickers. */
@@ -48,8 +49,31 @@ describe("metaReadError", () => {
     expect(caught(() => metaReadError(new MetaReadError(reason)))).toMatchObject({ status, message });
   });
 
-  it("reconnect asks to reconnect", () => {
+  it("reconnect asks to reconnect, with what Meta said", () => {
     expect(caught(() => metaReadError(new MetaReadError("reconnect")))).toBeInstanceOf(ReconnectNeeded);
+    expect(caught(() => metaReadError(new MetaReadError("reconnect", "meta-password-changed")))).toMatchObject({ problem: "meta-password-changed" });
+  });
+
+  it("carries the cause: a missing permission keeps its text, busy and down theirs", () => {
+    expect(caught(() => metaReadError(new MetaReadError("permission", "meta-permission")))).toMatchObject({ status: 409, problem: "meta-permission", message: "This Meta login can't read the ad account any more. Reconnect Meta Ads." });
+    expect(caught(() => metaReadError(new MetaReadError("rate_limited")))).toMatchObject({ status: 503, problem: "provider-busy" });
+    expect(caught(() => metaReadError(new MetaReadError("failed", "provider-down")))).toMatchObject({ status: 502, problem: "provider-down" });
+    expect(caught(() => metaReadError(new MetaReadError("failed")))).toMatchObject({ problem: undefined });
+  });
+
+  const last = (cause: string, reason: string | null = "permission") => ({ at: "2026-12-16T04:00:00Z", okAt: null, reason, cause, count: 0, error: "x" });
+  it.each([["meta-payment-due", /^Payment is due/], ["meta-account-disabled", /^Meta disabled/]])("a refusal of an account the last sync found to be %s never says to reconnect", (cause, text) => {
+    const e = caught(() => metaReadError(new MetaReadError("permission", "meta-permission"), last(cause))) as AdsPickerError;
+    expect(e).toMatchObject({ status: 409, problem: cause });
+    expect(e.message).toMatch(text);
+    expect(e.message).not.toMatch(/reconnect/i);
+  });
+
+  it("the last sync's cause counts only while it has a reason, for the account's own state, and for a refusal that says no more", () => {
+    const general = new MetaReadError("permission", "meta-permission");
+    for (const stored of [last("meta-payment-due", null), last("meta-password-changed"), last("from-a-newer-server"), null, "x"]) expect(caught(() => metaReadError(general, stored))).toMatchObject({ problem: "meta-permission" });
+    expect(caught(() => metaReadError(new MetaReadError("permission", "ours"), last("meta-payment-due")))).toMatchObject({ problem: "ours", message: expect.stringContaining("on our side") });
+    expect(caught(() => metaReadError(new MetaReadError("failed", "provider-down"), last("meta-payment-due")))).toMatchObject({ problem: "provider-down" });
   });
 });
 
@@ -72,6 +96,36 @@ describe("googleReadError", () => {
 
   it("reconnect asks to reconnect", () => {
     expect(caught(() => googleReadError(new GoogleAdsStop("reconnect")))).toBeInstanceOf(ReconnectNeeded);
+  });
+
+  it("carries the cause; only our unapproved project is ours", () => {
+    const of = (stop: GoogleAdsStop, last?: unknown) => (caught(() => googleReadError(stop, last)) as AdsPickerError).problem;
+    expect(of(new GoogleAdsStop("permission", {}, "authorizationError.USER_PERMISSION_DENIED", "google-ads-access"))).toBe("google-ads-access");
+    expect(of(new GoogleAdsStop("permission", { projectNotApproved: true }, "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION"))).toBe("ours");
+    expect(of(new GoogleAdsStop("permission", { projectNotApproved: true }, "authorizationError.ACTION_NOT_PERMITTED"))).toBeUndefined();
+    expect(of(new GoogleAdsStop("rate_limited"))).toBe("provider-busy");
+    expect(of(new GoogleAdsStop("failed", {}, null, "provider-down"))).toBe("provider-down");
+    const off = new GoogleAdsStop("permission", { disabled: true }, "authorizationError.CUSTOMER_NOT_ENABLED", "google-ads-inactive");
+    expect(of(off)).toBe("google-ads-inactive");
+    expect(of(off, { reason: "permission", cause: "google-ads-suspended" })).toBe("google-ads-suspended");
+  });
+});
+
+describe("adsProblem's cause", () => {
+  const google = { label: "Google Ads", slug: "google-ads" };
+  it.each([
+    [new AdsPickerError("x", 409, "meta-payment-due"), 409, "meta-payment-due"],
+    [new ReconnectNeeded("x", "google-access-ended"), 409, "google-access-ended"],
+    [new ProviderError("x", undefined, undefined, { problem: "provider-busy" }), 502, "provider-busy"],
+    [new CredentialsUnavailable("credentials-key"), 503, "ours"],
+  ])("%s is sent beside today's answer", async (error, status, cause) => {
+    const res = adsProblem(error, google);
+    expect(res.status).toBe(status);
+    expect(await res.json()).toMatchObject({ cause, detail: expect.any(String) });
+  });
+
+  it("an error without one has no such key", async () => {
+    for (const e of [new AdsPickerError("x", 409), new ReconnectNeeded("x"), new Error("x")]) expect(await adsProblem(e, google).json()).not.toHaveProperty("cause");
   });
 });
 

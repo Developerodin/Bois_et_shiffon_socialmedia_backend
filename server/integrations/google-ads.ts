@@ -5,12 +5,12 @@ import { GoogleAdsStop, listGoogleAdAccounts, MAX_SEEDS, MAX_SUB_MANAGERS, MAX_W
 import { readKey } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
 import { prisma } from "@/server/db/prisma";
-import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
+import { AdsPickerError, adsPickerLimit, googleProblem, refusedLogin } from "@/server/integrations/ads-picker";
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
-import { AD_PLATFORMS, type GoogleAdAccountDto, type GoogleAdAccountsDto } from "@/shared";
+import { AD_PLATFORMS, type AccountProblemId, type GoogleAdAccountDto, type GoogleAdAccountsDto } from "@/shared";
 
 /**
  * The Google Ads account picker: which ad accounts a connected Google login can read, and choosing the one a brand's
@@ -45,7 +45,7 @@ const limit = (scope: Scope) => adsPickerLimit(`google-ads:accounts:${scope.bran
 /** Charges `calls` Google calls to the daily counts (google-ads-budget.ts); over any, a 429 until that day ends. */
 async function dailyBudget(scope: Scope, calls: number) {
   const charged = await chargeGoogleAds("picker", calls, scope);
-  if (!charged.ok) throw new AdsPickerError(charged.message, 429);
+  if (!charged.ok) throw new AdsPickerError(charged.message, 429, "google-ads-allowance");
 }
 
 /**
@@ -84,12 +84,12 @@ function pickerError(e: unknown, conn: IntegrationConnection): never {
   if (!(e instanceof GoogleAdsStop)) throw e;
   console.warn(`[google-ads] picker ${conn.id} ${e.reason}`); // our reason only: no URL, no token, no Google text
   if (e.reason === "reconnect") throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
-  if (e.flags.projectNotApproved) throw new AdsPickerError(GOOGLE_ADS_NOT_SET_UP, 503);
-  throw new AdsPickerError("Google didn't answer. Try again in a minute.", 502);
+  if (e.flags.projectNotApproved) throw new AdsPickerError(GOOGLE_ADS_NOT_SET_UP, 503, googleProblem(e));
+  throw new AdsPickerError("Google didn't answer. Try again in a minute.", 502, googleProblem(e));
 }
 
 /** The cached answer for one connection: its list, or the refusal people were shown. `at`: when Google was read. */
-type Held = { at: number; accounts?: GoogleAdAccount[]; refused?: { status: number; message: string } };
+type Held = { at: number; accounts?: GoogleAdAccount[]; refused?: { status: number; message: string; problem?: AccountProblemId } };
 const loading = new Map<string, Promise<Held>>();
 
 async function load(scope: Scope, conn: IntegrationConnection, key: string): Promise<Held> {
@@ -102,7 +102,7 @@ async function load(scope: Scope, conn: IntegrationConnection, key: string): Pro
       pickerError(e, conn);
     } catch (refusal) {
       if (!(refusal instanceof AdsPickerError)) throw refusal; // reconnect: not cached
-      held = { at: Date.now(), refused: { status: refusal.status, message: refusal.message } };
+      held = { at: Date.now(), refused: { status: refusal.status, message: refusal.message, problem: refusal.problem } };
     }
   }
   await putTransient(key, held!, held!.refused ? REFUSED_TTL_MS : ACCOUNTS_TTL_MS).catch((e: unknown) => console.error("[google-ads] cache put", e));
@@ -119,9 +119,9 @@ async function accounts(scope: Scope, conn: IntegrationConnection, refresh = fal
       pending = load(scope, conn, key).finally(() => loading.delete(key));
       loading.set(key, pending);
     }
-    held = await pending;
+    held = await pending.catch(refusedLogin(conn));
   }
-  if (held.refused) throw new AdsPickerError(held.refused.message, held.refused.status);
+  if (held.refused) throw new AdsPickerError(held.refused.message, held.refused.status, held.refused.problem);
   return held.accounts ?? [];
 }
 
@@ -149,8 +149,8 @@ export async function chooseGoogleAdAccount(scope: Scope, input: { connectionId:
   if (!account) throw new AdsPickerError("This ad account isn't in the Google login's list any more. Refresh the list, or reconnect Google Ads.", 409);
   const target = { customerId: account.id, loginCustomerId: account.viaManager };
   await dailyBudget(scope, 1);
-  const info = await readCustomer(googleAccess(conn), target).catch((e) => pickerError(e, conn));
-  if (!info.enabled) throw new AdsPickerError("This ad account isn't enabled in Google Ads.", 409);
+  const info = await readCustomer(googleAccess(conn), target).catch((e) => pickerError(e, conn)).catch(refusedLogin(conn));
+  if (!info.enabled) throw new AdsPickerError("This ad account isn't enabled in Google Ads.", 409, info.problem);
   if (info.testAccount && process.env.NODE_ENV === "production") throw new AdsPickerError("A Google Ads test account can't be chosen here.", 409);
   return saveAdSource(scope, {
     kind: "GOOGLE_ADS",

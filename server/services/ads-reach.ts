@@ -2,7 +2,7 @@ import { fetchAdReach, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient } from "@/server/db/transient";
-import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
+import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import type { AdsReach, AdsReachDto, DateRange } from "@/shared";
 
@@ -24,7 +24,7 @@ export async function reachSource(scope: Scope, range: DateRange) {
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } },
     orderBy: { updatedAt: "desc" },
-    select: { externalId: true, connectionId: true, syncedThrough: true },
+    select: { externalId: true, connectionId: true, syncedThrough: true, lastResult: true },
   });
   const synced = source?.syncedThrough?.toISOString().slice(0, 10);
   if (!source || !synced || synced < range.from) return null;
@@ -69,8 +69,8 @@ export async function adsReach(scope: { workspaceId: string; brandId: string; us
       return { ...(await fetchAdReach(token, source.externalId, held, Date.now() + DEADLINE_MS)), readAt: new Date().toISOString() };
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
-      metaReadError(e);
+      metaReadError(e, source.lastResult);
     }
-  });
+  }).catch(refusedLogin(conn));
   return { reach: { range: held, readAt: read.readAt, account: read.account ?? null, campaigns: read.campaigns, adSets: read.adSets } };
 }

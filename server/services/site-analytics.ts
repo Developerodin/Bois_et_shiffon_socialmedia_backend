@@ -3,8 +3,9 @@ import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readGoogleLandin
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
-import { AdsPickerError, adsPickerLimit, brandReadLimit } from "@/server/integrations/ads-picker";
+import { AdsPickerError, adsPickerLimit, brandReadLimit, refusedLogin } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import type { ChooseSitePropertyBody, DateRange, SiteAnalytics, SiteAnalyticsDto, SiteFigures, SitePropertiesDto, SiteRow } from "@/shared";
 
 /**
@@ -40,16 +41,16 @@ export async function readSite(brandId: string) {
 /** `read` with the connection's token, Google's refusals turned into our own words. */
 async function live<T>(scope: Scope, conn: IntegrationConnection, read: (token: string) => Promise<T>): Promise<T> {
   await adsPickerLimit(`site-analytics:${scope.brandId}:${scope.userId}`, READS_PER_MIN, SITE_ANALYTICS.label);
-  if (!conn.scopes.includes(ANALYTICS_SCOPE)) throw new AdsPickerError("Reconnect Google and allow Google Analytics.", 409);
-  const token = await accessToken(conn);
+  if (!conn.scopes.includes(ANALYTICS_SCOPE)) throw new AdsPickerError("Reconnect Google and allow Google Analytics.", 409, "google-scope-missing");
+  const token = await accessToken(conn).catch(refusedLogin(conn));
   try {
     return await read(token);
   } catch (e) {
     if (!(e instanceof GoogleAnalyticsError)) throw e;
-    if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired");
-    if (e.reason === "permission") throw new AdsPickerError("This Google login can't read that Google Analytics property any more. Choose another, or reconnect Google.", 409);
-    if (e.reason === "rate_limited") throw new AdsPickerError("Google Analytics is busy. Try again later.", 503);
-    throw new AdsPickerError("Google Analytics didn't answer. Try again in a minute.", 502);
+    if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired", loginProblem(conn.provider));
+    if (e.reason === "permission") throw new AdsPickerError("This Google login can't read that Google Analytics property any more. Choose another, or reconnect Google.", 409, e.problem);
+    if (e.reason === "rate_limited") throw new AdsPickerError("Google Analytics is busy. Try again later.", 503, "provider-busy");
+    throw new AdsPickerError("Google Analytics didn't answer. Try again in a minute.", 502, e.problem);
   }
 }
 

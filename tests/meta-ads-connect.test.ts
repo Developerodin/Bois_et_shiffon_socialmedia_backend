@@ -108,11 +108,27 @@ describe("Meta Ads login", () => {
     graph(statuses());
     db.integrationConnection.findFirst.mockResolvedValue(conn("act_9"));
     expect(await chooseMetaAdAccount(scope, "c1")).toBe("ds1");
-    for (const id of ["act_2", "act_3"]) {
+    // Refused for what the account's status means, not with "reconnect"; one the login doesn't list keeps that text.
+    for (const [id, problem, message] of [["act_2", "meta-account-disabled", /^Meta disabled/], ["act_3", "meta-payment-due", /^Payment is due/], ["act_4", undefined, /Reconnect Meta Ads/]] as const) {
       graph(statuses());
       db.integrationConnection.findFirst.mockResolvedValue(conn(id));
-      await expect(chooseMetaAdAccount(scope, "c1")).rejects.toMatchObject({ status: 409 });
+      await expect(chooseMetaAdAccount(scope, "c1")).rejects.toMatchObject({ status: 409, problem, message: expect.stringMatching(message) });
     }
+  });
+
+  it("the picker says when Meta paused our app (ours, nothing marked), is busy or is down", async () => {
+    db.integrationConnection.findFirst.mockResolvedValue({ id: "c1", provider: "META_ADS", status: "ACTIVE", displayName: "x", externalAccountId: "act_1", encryptedCredentials: "x", tokenExpiresAt: new Date(Date.now() + 86_400_000) });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const refused = async (status: number, error: object) => {
+      graph({ "/me/adaccounts": [json({ error }, status)] });
+      return listMetaAdAccounts({ workspaceId: "w1", brandId: "b1", userId: "u1" }, "c1").catch((e: unknown) => e);
+    };
+    expect(await refused(400, { message: "Error validating access token: App not active", code: 190 })).toMatchObject({ status: 502, problem: "ours" });
+    expect(db.integrationConnection.updateMany).not.toHaveBeenCalled();
+    expect(await refused(400, { message: "limit", code: 17 })).toMatchObject({ status: 502, problem: "provider-busy" });
+    expect(await refused(500, { message: "oops", code: 2 })).toMatchObject({ status: 502, problem: "provider-down" });
+    expect(await refused(400, { message: "oops", code: 100 })).toMatchObject({ status: 502, problem: undefined });
+    warn.mockRestore();
   });
 
   it("asks for each account's company, which most don't name; refused, the accounts come without it", async () => {

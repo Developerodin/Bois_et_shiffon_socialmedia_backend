@@ -25,7 +25,7 @@ export function fromAccessError(error: unknown) {
   }
   // A fault of ours keeps an account's access from being used (reconnect-needed.ts): temporary, never the account's.
   if (error instanceof CredentialsUnavailable) {
-    return problemResponse({ type: "https://api.brandpilot/errors/credentials-unavailable", title: "Service unavailable", status: 503, detail: "The account's access can't be read right now. Try again later." });
+    return problemResponse({ type: "https://api.brandpilot/errors/credentials-unavailable", title: "Service unavailable", status: 503, detail: "The account's access can't be read right now. Try again later.", cause: "ours" });
   }
   if (error instanceof BrandArchivedError) {
     return problemResponse({

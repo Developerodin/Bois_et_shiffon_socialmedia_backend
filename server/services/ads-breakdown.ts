@@ -3,7 +3,7 @@ import { D, eurList } from "@/server/data/ads-read";
 import { fetchAdBreakdown, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
+import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import { REPORT_CURRENCY, type AdsBreakdown, type AdsBreakdownDto, type AdsSlice, type DateRange } from "@/shared";
 
@@ -27,7 +27,7 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } },
     orderBy: { updatedAt: "desc" },
-    select: { externalId: true, connectionId: true, syncedThrough: true },
+    select: { externalId: true, connectionId: true, syncedThrough: true, lastResult: true },
   });
   const synced = source?.syncedThrough?.toISOString().slice(0, 10);
   if (!source || !synced || synced < range.from) return { breakdown: null };
@@ -45,9 +45,9 @@ export async function adsBreakdown(scope: { workspaceId: string; brandId: string
       return await fetchAdBreakdown(token, source.externalId, held);
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
-      metaReadError(e);
+      metaReadError(e, source.lastResult);
     }
-  });
+  }).catch(refusedLogin(conn));
   if (!breakdown.currency || breakdown.currency === REPORT_CURRENCY) return { breakdown: { ...breakdown, range, held } };
   const factor = await eurFactor(scope, source.externalId, held);
   return { breakdown: { ...(factor ? inEuros(breakdown, factor) : breakdown), range, held, converted: factor ? "range_average" : null } };

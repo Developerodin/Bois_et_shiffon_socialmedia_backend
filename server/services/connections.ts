@@ -53,7 +53,7 @@ function renewalFault(provider: OAuthProvider, e: unknown): FaultId | null {
   return (isMetaProvider(provider) || provider === "META_ADS") && META_APP_INACTIVE.test(e.message) ? "meta-app-paused" : null;
 }
 /** A 4xx that passes by itself: a timeout, a 429, or Meta's limits on our app, which come with any status (as in post-metrics.ts classify). */
-const temporary = (e: ProviderError) => e.status === 408 || e.status === 429 || [4, 17, 32, 613].includes(Number(e.code));
+export const temporary = (e: ProviderError) => e.status === 408 || e.status === 429 || [4, 17, 32, 613].includes(Number(e.code));
 
 /**
  * A usable access token for this account, refreshed first when it expires within 3 days.

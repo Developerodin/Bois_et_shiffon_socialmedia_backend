@@ -280,9 +280,9 @@ export const tooManyAdAccounts = (count: number) =>
 /**
  * The running ad accounts (readableAdAccount) this Meta login can read. The token rides in a header and each page is built from the
  * `after` cursor (never `paging.next`, which carries the token), so no URL here ever holds it. `company`: also ask
- * which business owns each one; most accounts name none.
+ * which business owns each one; most accounts name none. `refused`: also those in a status we don't read.
  */
-export async function metaAdAccounts(token: string, { company = false } = {}): Promise<MetaAdAccount[]> {
+export async function metaAdAccounts(token: string, { company = false, refused = false } = {}): Promise<MetaAdAccount[]> {
   const out: MetaAdAccount[] = [];
   let after: string | undefined;
   for (let i = 0; i < AD_ACCOUNT_PAGES; i++) {
@@ -290,7 +290,7 @@ export async function metaAdAccounts(token: string, { company = false } = {}): P
       `${GRAPH}/me/adaccounts?${qs({ fields: `id,name,currency,timezone_name,account_status${company ? ",business{id,name}" : ""}`, limit: "100", ...(after ? { after } : {}) })}`,
       { headers: { authorization: `Bearer ${token}` } },
     );
-    out.push(...(page.data ?? []).filter((a) => readableAdAccount(a.account_status)));
+    out.push(...(page.data ?? []).filter((a) => refused || readableAdAccount(a.account_status)));
     after = page.paging?.cursors?.after;
     if (!page.paging?.next || !after) break; // `next` only says another page exists; it is never fetched
   }

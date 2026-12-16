@@ -6,7 +6,7 @@ import { fetchMetaTargeting, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, readKey } from "@/server/db/read-cache";
 import { getTransient, getTransients, putTransient, putTransients } from "@/server/db/transient";
-import { AdsPickerError, adsPickerLimit, brandReadLimit, googleReadError, metaReadError } from "@/server/integrations/ads-picker";
+import { AdsPickerError, adsPickerLimit, brandReadLimit, googleReadError, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { googleAccess } from "@/server/integrations/google-ads";
@@ -40,7 +40,7 @@ export async function ownedAdCampaign(scope: { workspaceId: string; brandId: str
   if (row.status === "REMOVED") return { reason: "removed" as const };
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: AD_PLATFORMS[ref.platform].kind, externalId: row.accountId, status: { not: "OFF" } },
-    select: { externalId: true, connectionId: true, settings: true },
+    select: { externalId: true, connectionId: true, settings: true, lastResult: true },
   });
   if (!source) return { reason: "not_connected" as const };
   return { row, source };
@@ -93,7 +93,7 @@ export async function adsTargeting(scope: { workspaceId: string; brandId: string
         if (!(e instanceof MetaReadError)) throw e;
         // "capped" carries evidence of size (Meta asked to reduce, or the time ran out after a full page); out of time
         // before any page comes back as "failed" (fetchMetaTargeting), a 502 that isn't cached.
-        if (e.reason !== "capped") metaReadError(e);
+        if (e.reason !== "capped") metaReadError(e, source.lastResult);
       }
     } else {
       const access = googleAccess({ id: conn.id, workspaceId: scope.workspaceId, brandId: scope.brandId });
@@ -116,18 +116,18 @@ export async function adsTargeting(scope: { workspaceId: string; brandId: string
           },
         }, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
       } catch (e) {
-        if (e instanceof GoogleTargetingRefused) throw new AdsPickerError(refused, 429);
+        if (e instanceof GoogleTargetingRefused) throw new AdsPickerError(refused, 429, "google-ads-allowance");
         if (!(e instanceof GoogleAdsStop)) throw e;
         // Too large needs evidence of size: the time ran out after round 1 returned its rows. Out of time before that
         // is a slow Google: 502 "didn't answer", not cached, so the next open tries again. (A short marker would still
         // show "too large" wording for what is a hiccup, so no marker at all.)
-        if (e.code !== "deadline_after_rows") googleReadError(e);
+        if (e.code !== "deadline_after_rows") googleReadError(e, source.lastResult);
       }
     }
     if (byCampaign && Buffer.byteLength(JSON.stringify(byCampaign)) <= MAX_BYTES) return { readAt, byCampaign };
     await putTransient(readKey.adsTargetingTooLarge(scope.brandId, platform, source.externalId), true, TOO_LARGE_MS).catch((e: unknown) => console.error("[ads-targeting] too-large put", (e as Error)?.name ?? null));
     return { readAt, tooLarge: true };
-  });
+  }).catch(refusedLogin(conn));
   if ("tooLarge" in read) return { targeting: null, reason: "too_large" };
 
   const setByGoogle = platform === "GOOGLE" && row.objective === "PERFORMANCE_MAX";

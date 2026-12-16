@@ -3,7 +3,7 @@ import { fetchAdCreatives, MetaReadError } from "@/server/data/meta-ads";
 import { D } from "@/server/data/ads-read";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError } from "@/server/integrations/ads-picker";
+import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
 import { eurFactor } from "@/server/services/ads-breakdown";
 import { reachSource } from "@/server/services/ads-reach";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
@@ -45,9 +45,9 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
       return { ...(await fetchAdCreatives(token, source.externalId, ref.campaignId, held, Date.now() + DEADLINE_MS)), readAt: new Date().toISOString() };
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
-      metaReadError(e);
+      metaReadError(e, source.lastResult);
     }
-  });
+  }).catch(refusedLogin(conn));
   // The campaign's own stored cost says whether an ad is missing; a cent or a late correction isn't one.
   const stored = await prisma.adDay.aggregate({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", accountId: source.externalId, campaignId: ref.campaignId, day: { gte: new Date(`${held.from}T00:00:00Z`), lte: new Date(`${held.to}T00:00:00Z`) } },

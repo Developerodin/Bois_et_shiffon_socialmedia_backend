@@ -90,6 +90,19 @@ describe("Google Ads picker", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("says the cause, also from the cached refusal: ours for our project, the account's own state on choosing", async () => {
+    fetch.mockResolvedValue(new Response(JSON.stringify(errors.not_approved.body), { status: 403 }));
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 503, problem: "ours" });
+    fetch.mockClear();
+    await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 503, problem: "ours" });
+    expect(fetch).not.toHaveBeenCalled();
+    cache.held.set("read:google-ads-accounts:c1", { at: Date.now(), accounts: listed });
+    const off = JSON.parse(JSON.stringify(customer));
+    off[0].results[0].customer.status = "SUSPENDED";
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify(off)));
+    await expect(chooseGoogleAdAccount(scope, { connectionId: "c1", customerId: "1234567890" })).rejects.toMatchObject({ status: 409, problem: "google-ads-suspended" });
+  });
+
   it("over the brand's daily budget: 429 before any Google call, list or choose", async () => {
     limits.hit.mockImplementation(async (key: string) => ({ allowed: !key.startsWith("google-ads:picker-day:") }));
     await expect(listGoogleAdAccountsFor(scope, "c1")).rejects.toMatchObject({ status: 429, message: "Google Ads has been asked too often for this business today. Try again tomorrow." });

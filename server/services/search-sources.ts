@@ -1,8 +1,9 @@
 import { fetchBrandedPages, fetchSearchAi, fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { AdsPickerError, brandReadLimit } from "@/server/integrations/ads-picker";
+import { AdsPickerError, brandReadLimit, refusedLogin } from "@/server/integrations/ads-picker";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import type { DateRange, SearchAiDto, SearchSourcesDto } from "@/shared";
 
 /** How the route names it in its problem responses (adsProblem). */
@@ -33,12 +34,12 @@ async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (
       return await load(token, source.externalId);
     } catch (e) {
       if (!(e instanceof SearchConsoleError)) throw e;
-      if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired");
-      if (e.reason === "permission") throw new AdsPickerError("This Google login can't read that site in Search Console any more. Choose another, or reconnect Google.", 409);
-      if (e.reason === "rate_limited") throw new AdsPickerError("Search Console is busy. Try again later.", 503);
-      throw new AdsPickerError("Search Console didn't answer. Try again in a minute.", 502);
+      if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired", loginProblem(conn.provider));
+      if (e.reason === "permission") throw new AdsPickerError("This Google login can't read that site in Search Console any more. Choose another, or reconnect Google.", 409, e.problem);
+      if (e.reason === "rate_limited") throw new AdsPickerError("Search Console is busy. Try again later.", 503, "provider-busy");
+      throw new AdsPickerError("Search Console didn't answer. Try again in a minute.", 502, e.problem);
     }
-  });
+  }).catch(refusedLogin(conn));
   return { v };
 }
 
