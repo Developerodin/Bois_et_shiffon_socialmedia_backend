@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import type { EmailStatus, Prisma } from "@prisma/client";
+import { type EmailStatus, Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { effectivePermissions, memberRole } from "@/server/auth/permissions";
-import { CLIENT_KEY, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, managesWorkspace, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { appUrl, hashToken, MIN_PASSWORD_LENGTH, newToken } from "@/server/auth/tokens";
 import { findUserByEmail } from "@/server/auth/user-by-email";
@@ -33,7 +33,7 @@ export class AccountFlowError extends Error {
  */
 export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string) {
   const actor = await memberRole(workspaceId, actorUserId);
-  if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
+  if (managesWorkspace(actor?.role)) return;
   const held = await effectivePermissions(workspaceId, actorUserId, brandId);
   if (rolePermissions(role).some((p) => p !== CLIENT_KEY && !held.has(p as never))) {
     throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
@@ -87,11 +87,8 @@ export async function createInvitation(input: {
   // Only a holder of workspace.manage can invite into a role that holds it (else an admin could invite their own second
   // address as owner and take over the workspace). assertCanGive refuses that too, here and when the invitation is
   // accepted; this check comes first for its clearer sentence.
-  if (rolePermissions(role).includes("workspace.manage")) {
-    const inviter = (await memberRole(input.workspaceId, input.invitedByUserId))?.role;
-    if (!inviter || !rolePermissions(inviter).includes("workspace.manage")) {
-      throw new AccountFlowError("Only someone who manages the workspace can invite another owner", 409);
-    }
+  if (managesWorkspace(role) && !managesWorkspace((await memberRole(input.workspaceId, input.invitedByUserId))?.role)) {
+    throw new AccountFlowError("Only someone who manages the workspace can invite another owner", 409);
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
   // Found whatever case the account's email is stored in.
@@ -150,6 +147,12 @@ export async function createInvitation(input: {
       },
     });
     return { invitation, inviteUrl, emailDelivery };
+  }).catch((e: unknown) => {
+    // The role was deleted after it was read above: its foreign key refuses the invitation and nothing is written.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003" && JSON.stringify(e.meta).includes("roleId")) {
+      throw new AccountFlowError("This role was deleted. Pick another one.", 409);
+    }
+    throw e;
   });
 }
 

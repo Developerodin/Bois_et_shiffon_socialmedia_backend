@@ -4,7 +4,9 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => null), issueMobileToken: vi.fn(async () => "token") }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: vi.fn(), delete: vi.fn() }) }));
 
+import { GET as permissionsRoute } from "@/app/api/v1/permissions/route";
 import { brandAccess } from "@/server/auth/access";
+import { requestUserId } from "@/server/auth/request-user";
 import { CLIENT_KEY, SYSTEM_ROLES, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { hasOtherApprover } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
@@ -315,6 +317,29 @@ describe("the rollout switch (CLIENT_ROLES_ENABLED)", () => {
       await expect(updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
     });
     expect((await prisma.role.findUniqueOrThrow({ where: { id: role.id } })).permissions).toEqual(["brand.read"]);
+  });
+
+  it("off: refused on a workspace role and on another built-in role too; the list of permissions says why", async () => {
+    const role = await customRole(["brand.read"], "WORKSPACE");
+    const list = async () => {
+      vi.mocked(requestUserId).mockResolvedValueOnce(w.owner.id);
+      const { permissions } = (await (await permissionsRoute(new Request("http://localhost/x"))).json()) as { permissions: { key: string; off?: string }[] };
+      return permissions.filter((p) => p.off).map((p) => [p.key, p.off]);
+    };
+    await off(async () => {
+      await expect(createRole(w.ws, w.owner.id, { name: "Client ws", scope: "WORKSPACE", permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
+      await expect(updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
+      const approver = SYSTEM_ROLES.find((r) => r.slug === "approver")!;
+      await expect(updateRole(w.ws, w.owner.id, w.roles.approver!, { permissions: [...approver.permissions, CLIENT_KEY] })).rejects.toMatchObject(refused);
+      expect(await list()).toEqual([[CLIENT_KEY, refused.message]]);
+    });
+    expect(await list()).toEqual([]);
+  });
+
+  it("a role editor can't add the key to a role they hold themselves", async () => {
+    const { roleId } = await prisma.workspaceMember.findFirstOrThrow({ where: { workspaceId: w.ws, userId: rolesEditor } });
+    const held = await prisma.role.findUniqueOrThrow({ where: { id: roleId! } });
+    await expect(updateRole(w.ws, rolesEditor, held.id, { permissions: [...(held.permissions as PermissionKey[]), CLIENT_KEY] })).rejects.toMatchObject({ status: 403, message: "You can't change a role you hold" });
   });
 
   it("off: a built-in Client reviewer row that lacks the key isn't given it by a request that sends it", async () => {
