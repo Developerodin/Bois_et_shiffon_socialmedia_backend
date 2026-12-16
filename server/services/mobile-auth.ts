@@ -10,7 +10,7 @@ import { readTicket, signTicket } from "@/server/auth/ticket";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
 import { queueEmail } from "@/server/email/outbox";
-import { signInCodeHtml } from "@/server/email/sign-in-code";
+import { PRODUCT, signInCodeHtml } from "@/server/email/sign-in-code";
 import { AccountFlowError, claimUnverifiedAccount, Password } from "@/server/services/accounts";
 import { provisionGoogleUser } from "@/server/services/google-signup";
 import { recordApiCall } from "@/server/usage/api-calls";
@@ -64,8 +64,8 @@ export async function sendEmailCode(input: z.infer<typeof EmailInput>, request: 
     const what = kind === "invite" ? "invite" : "sign-in";
     await queueEmail(tx, {
       to: email,
-      subject: `${code} is your Espanda ${what} code`,
-      text: `Your Espanda ${what} code is ${code}.\n\nIt expires in 10 minutes. If you didn't ask for it, ignore this email.`,
+      subject: `${code} is your ${PRODUCT} ${what} code`,
+      text: `Your ${PRODUCT} ${what} code is ${code}.\n\nIt expires in 10 minutes. If you didn't ask for it, ignore this email.`,
       html: signInCodeHtml(code, kind),
     });
   });

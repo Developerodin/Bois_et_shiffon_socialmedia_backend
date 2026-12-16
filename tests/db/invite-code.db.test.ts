@@ -49,7 +49,7 @@ describe("invite code", () => {
     const email = "wording@invite-code.test";
     await sendInvitationCode(await invite(email), from("10.5.0.2"));
     const mail = await lastMail(email);
-    expect(mail.subject).toMatch(/^\d{6} is your Espanda invite code$/);
+    expect(mail.subject).toMatch(/^\d{6} is your Bois & Chiffons invite code$/);
     expect(`${mail.text}\n${mail.html}`).not.toMatch(/sign-in code|sign in to/i);
     expect(mail.text).toMatch(/invite code/i);
   });
