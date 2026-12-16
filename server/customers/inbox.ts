@@ -5,7 +5,7 @@ import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
 import { call, ProviderError } from "@/server/integrations/providers";
 import { accessToken, markReconnect } from "@/server/services/connections";
-import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, loginProblem } from "@/server/services/reconnect-needed";
 import { PublishingError } from "@/server/services/publishing";
 import { ACCOUNT_PROBLEMS } from "@/shared";
 
@@ -53,7 +53,7 @@ async function meta<T>(conn: IntegrationConnection, path: string, params: Record
     console.error("[inbox]", conn.provider, path, e.message);
     if (/allowed window|2018278|outside of allowed/i.test(e.message)) throw new PublishingError("Meta only allows replies within 24 hours of the customer's last message. Answer them in the Instagram or Messenger app.", 409);
     // Code 190 / "Invalid OAuth … Token": the token is dead (expired, password changed, app removed).
-    if (/OAuth[^"]*Token|access token|\(#190\)/i.test(e.message)) await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+    if (/OAuth[^"]*Token|access token|\(#190\)/i.test(e.message)) await markReconnect(conn.id, loginProblem(conn.provider, e), undefined, token);
     if (/^(401|403) /.test(e.message) || /permission|OAuth/i.test(e.message)) throw new PublishingError(`${conn.displayName} can't read or send messages. Reconnect it in Business → Connections.`, 409);
     throw new PublishingError("Meta didn't answer. Try again in a moment.", 502);
   }

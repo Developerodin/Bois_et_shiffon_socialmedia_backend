@@ -1,14 +1,14 @@
 import type { IntegrationConnection, Prisma, ProductSource } from "@prisma/client";
 import { z } from "zod";
-import { problemText, SYNC_PROVIDER, type CatalogSync, type SyncReason } from "@/shared";
+import { ACCOUNT_PROBLEMS, problemText, SYNC_PROVIDER, type CatalogSync, type SyncReason } from "@/shared";
 import type { PERSON_FIELDS } from "@/server/catalog/products";
-import { SHOPIFY_REFUSED, shopifyVariants, type ShopifyVariant } from "@/server/catalog/shopify";
+import { shopifyVariants, type ShopifyVariant } from "@/server/catalog/shopify";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { shopifySized } from "@/server/research/brand-assets";
 import { htmlText, safeFetch, safeFetchBytes } from "@/server/research/crawl";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
-import { AskCartError, askCartCatalog, askCartReason, isAskCart } from "@/server/shopify/askcart";
+import { AskCartError, askCartCatalog, askCartProblem, isAskCart } from "@/server/shopify/askcart";
 import { reportFault } from "@/server/services/our-faults";
 import { CredentialsUnavailable, problemOf } from "@/server/services/reconnect-needed";
 import { askCartToken } from "@/server/shopify/askcart-token";
@@ -84,7 +84,7 @@ const PARTIAL: Note = { error: "Only part of the catalogue could be read, so no 
 // AskCart sent a product without all its variants (Shopify was busy): the missing variants may still be on sale.
 const VARIANTS_PARTIAL: Note = { error: "Some products came without all their variants (your store was busy), so no products were archived.", reason: "partial" };
 const FAILED: Note = { error: "The last sync couldn't read the products. Press Sync now to try again.", reason: "failed" };
-const REFUSED: Note = { error: SHOPIFY_REFUSED, reason: "shopify-refused" };
+const REFUSED: Note = { error: ACCOUNT_PROBLEMS["shopify-token-refused"].text, reason: "shopify-refused" };
 const EMPTY_ONCE: Note = { error: "Your store listed no products. We'll check again before removing any.", reason: "partial" };
 export const READING: Note = { error: null, reason: "reading" };
 // A website whose feed worked answered "not a feed" once (a deploy, a hiccup): kept a day before reading its pages.
@@ -602,7 +602,7 @@ export async function runCatalogSync(payload: unknown) {
   }
   if (found.source === "SHOPIFY" && found.shop.status !== "ACTIVE") {
     // The connection's own lastError (e.g. set by a refused sync) is the message; the app says "reconnect".
-    return void (await record(scope, { at, source: "SHOPIFY", count: 0, connectionId: found.shop.id }, { ...REFUSED, error: found.shop.lastError ?? SHOPIFY_REFUSED }));
+    return void (await record(scope, { at, source: "SHOPIFY", count: 0, connectionId: found.shop.id }, { ...REFUSED, error: found.shop.lastError ?? REFUSED.error }));
   }
   const signal = AbortSignal.timeout(DEADLINE_MS);
   const shopLast = found.source === "SHOPIFY" && (isAskCart(found.shop) || isShopifyMcp(found.shop)) ? await lastSync(scope) : null;
@@ -643,7 +643,7 @@ export async function runCatalogSync(payload: unknown) {
     const refused = error instanceof ReconnectNeeded;
     // Why, when we know it. With one, a refusal isn't the token's (a missing permission, a blocked store): not marked.
     const cause = found.source === "SHOPIFY" ? problemOf(error) : undefined;
-    const refusal = refused && found.source === "SHOPIFY" && isAskCart(found.shop) ? askCartReason(error) : SHOPIFY_REFUSED;
+    const refusal = refused && found.source === "SHOPIFY" && isAskCart(found.shop) ? askCartProblem(error) : "shopify-token-refused";
     if (refused && !cause && found.source === "SHOPIFY") await markReconnect(found.shop.id, refusal, undefined, token);
     // Messages here carry statuses and Shopify error codes only, never a token.
     console.warn("[catalog] sync failed", scope.brandId, found.source, error instanceof Error ? error.message : error);
@@ -652,7 +652,7 @@ export async function runCatalogSync(payload: unknown) {
     // A failed run keeps the walk, so the next run carries on, unless AskCart refused the request itself (400:
     // invalid_cursor): resuming it would fail forever, so the next run starts over.
     const keepWalk = walk && !(error instanceof AskCartError && error.status === 400);
-    const general = refused ? { ...REFUSED, error: refusal } : FAILED;
+    const general = refused ? { ...REFUSED, error: ACCOUNT_PROBLEMS[refusal].text } : FAILED;
     const note = cause ? { ...general, error: problemText(cause, SYNC_PROVIDER.SHOPIFY_ORDERS) ?? general.error, cause } : general;
     await record(scope, { at, source: found.source, ...kept, ...store, ...(keepWalk && { walk }) }, note);
     if (error instanceof CredentialsUnavailable) await reportFault(error.fault);

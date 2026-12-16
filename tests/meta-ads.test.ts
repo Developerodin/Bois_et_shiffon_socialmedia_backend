@@ -133,7 +133,7 @@ describe("fetchAdWindow", () => {
   it("asks to reconnect on 190", async () => {
     stub([graphError(400, 190, `Error validating access token ${TOKEN}`)]);
     const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
-    expect(w).toEqual({ days: [], currency: null, timeZone: null, stoppedReason: "reconnect" });
+    expect(w).toEqual({ days: [], currency: null, timeZone: null, stoppedReason: "reconnect", refusal: "meta-access-ended" });
   });
 
   it("reads an account in its grace period (status 9) like an active one", async () => {

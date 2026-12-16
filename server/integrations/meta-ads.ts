@@ -6,6 +6,7 @@ import { prisma } from "@/server/db/prisma";
 import { AdsPickerError, adsPickerLimit } from "@/server/integrations/ads-picker";
 import { adAccountNote, metaAdAccounts, ProviderError, type MetaAdAccount } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import { AD_PLATFORMS, type MetaAdAccountDto, type MetaAdAccountsDto } from "@/shared";
 
 /**
@@ -39,7 +40,7 @@ async function liveAccounts(conn: IntegrationConnection): Promise<MetaAdAccount[
     console.warn(`[meta-ads] accounts ${conn.id} ${status}`); // status only: no URL, no token, no Meta text
     // 190 (token expired or revoked) comes back as 400/401 "Error validating access token" / "Session has expired".
     if (/^40[01] /.test(e.message) && /access token|session/i.test(e.message)) {
-      await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+      await markReconnect(conn.id, loginProblem(conn.provider, e), undefined, token);
       throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
     }
     throw new AdsPickerError("Meta didn't answer. Try again in a minute.", 502);

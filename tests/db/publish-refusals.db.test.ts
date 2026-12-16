@@ -58,7 +58,7 @@ describe("a publish refused for a reason outside the post", () => {
     expect(done.target).toMatchObject({ errorCode: "connection.reconnect" });
     const c = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
     expect(c.status).toBe("ERROR");
-    expect(c.lastError).not.toMatch(/1234567|7654321/);
+    expect(c).toMatchObject({ problem: "meta-access-ended", lastError: "Meta no longer accepts this login." });
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
     // The platform's words, ids and all, are in the server log only.
     expect(warn.mock.calls.flat().join(" ")).toMatch(/Cannot call API for app 1234567/);
@@ -74,10 +74,10 @@ describe("a publish refused for a reason outside the post", () => {
     const itemId = await approvedPost("THREADS_POST");
     const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    answer(400, { error: { message: "Error validating access token: Session has expired", type: "OAuthException", code: 190 } });
+    answer(400, { error: { message: "Error validating access token: Session has expired", type: "OAuthException", code: 190, error_subcode: 460 } });
     await executePublication({ attemptId: a.id });
     expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "FAILED", error: "Threads' access expired or was withdrawn — reconnect it.", target: expect.objectContaining({ errorCode: "connection.reconnect" }) });
-    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ERROR");
+    expect(await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).toMatchObject({ status: "ERROR", problem: "meta-password-changed" });
   });
 
   it("Pinterest's Trial access refusal says so and leaves the account connected", async () => {
@@ -228,7 +228,7 @@ describe("a publish refused for a reason outside the post", () => {
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
   });
 
-  it("any other Meta refusal keeps Meta's wording with its ids and links masked, on the post and the account", async () => {
+  it("any other Meta refusal keeps Meta's wording with its ids and links masked on the post; the account keeps only the cause", async () => {
     const conn = await account("META");
     const itemId = await approvedPost("FACEBOOK_POST");
     const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
@@ -238,9 +238,8 @@ describe("a publish refused for a reason outside the post", () => {
     const done = await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } });
     expect(done.error).toBe("400 Invalid OAuth access token for page …, see …");
     const c = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
-    // An old-style token refusal still marks the account, its reason masked too.
-    expect(c.status).toBe("ERROR");
-    expect(c.lastError).toMatch(/^The platform rejected the access \(400 Invalid OAuth access token for page …, see …\)/);
+    // An old-style token refusal still marks the account, with the cause and nothing of Meta's text.
+    expect(c).toMatchObject({ status: "ERROR", problem: "meta-access-ended", lastError: "Meta no longer accepts this login." });
     expect(warn.mock.calls.flat().join(" ")).toMatch(/page 1234567/);
     expect(JSON.stringify(await releaseState(scope(), itemId, ALL, userId))).not.toMatch(/1234567/);
   });

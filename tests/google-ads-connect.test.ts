@@ -87,7 +87,7 @@ describe("Google Ads connect", () => {
   it("with the day's shared count used up, refuses with fixed text and no Google Ads call", async () => {
     budget.charge.mockResolvedValueOnce({ ok: false, message: "Google Ads has been asked too often today. Try again tomorrow." });
     const calls = google(`openid email ${ADWORDS}`);
-    await expect(exchange()).rejects.toThrow(new ProviderError("Google Ads has been asked too often today. Try again tomorrow."));
+    await expect(exchange()).rejects.toThrow(new ProviderError("Google Ads has been asked too often today. Try again tomorrow.", undefined, undefined, { connect: "google-ads-allowance" }));
     expect(calls.some((c) => c.url.includes("googleads"))).toBe(false);
   });
 
@@ -99,15 +99,15 @@ describe("Google Ads connect", () => {
 
   it("zero accounts, a project without production access, and any other error each give fixed text", async () => {
     google(`openid email ${ADWORDS}`, [200, { resourceNames: [] }]);
-    await expect(exchange()).rejects.toThrow(new ProviderError("This Google login has no Google Ads accounts."));
+    await expect(exchange()).rejects.toThrow(new ProviderError("This Google login has no Google Ads accounts.", undefined, undefined, { connect: "connect-no-account" }));
     google(`openid email ${ADWORDS}`, [errors.not_approved.status, errors.not_approved.body]);
-    await expect(exchange()).rejects.toThrow(new ProviderError("Google Ads isn't fully set up on this server yet. Ask your administrator."));
+    await expect(exchange()).rejects.toThrow(new ProviderError("Google Ads isn't fully set up on this server yet. Ask your administrator.", undefined, undefined, { connect: "ours" }));
     for (const kind of ["permission", "quota", "query", "auth"] as const) {
       google(`openid email ${ADWORDS}`, [errors[kind].status, errors[kind].body]);
-      await expect(exchange(), kind).rejects.toThrow(new ProviderError("Google didn't answer. Try again in a minute."));
+      await expect(exchange(), kind).rejects.toThrow(new ProviderError("Google didn't answer. Try again in a minute.", undefined, undefined, { connect: "connect-no-answer" }));
     }
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("googleads") ? new Response("<html>", { status: 200 }) : url.includes("userinfo") ? json({ sub: "1", email: "e" }) : json({ access_token: "ya29.secret", expires_in: 1, scope: ADWORDS }))));
-    await expect(exchange()).rejects.toThrow(new ProviderError("Google didn't answer. Try again in a minute."));
+    await expect(exchange()).rejects.toThrow(new ProviderError("Google didn't answer. Try again in a minute.", undefined, undefined, { connect: "connect-no-answer" }));
     expect(logged()).not.toMatch(/ya29|rt-secret|googleads\.googleapis|provider text/);
   });
 });
@@ -119,7 +119,7 @@ describe("Google Ads connects a day per person", () => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
     limits.hit.mockResolvedValueOnce({ allowed: false, count: 21 });
     const calls = google(`openid email ${ADWORDS}`);
-    await expect(complete("GOOGLE_ADS")).rejects.toThrow(new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow."));
+    await expect(complete("GOOGLE_ADS")).rejects.toThrow(new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow.", "connect-daily-limit"));
     expect(limits.hit).toHaveBeenCalledWith("google-ads:connect-day:u1", 20, 86_400_000);
     expect(calls).toEqual([]);
     expect(budget.charge).not.toHaveBeenCalled();

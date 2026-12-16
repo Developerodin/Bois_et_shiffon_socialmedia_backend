@@ -1,3 +1,4 @@
+import type { IntegrationProvider } from "@prisma/client";
 import type { AccountProblemId } from "@/shared";
 import type { FaultId } from "./our-faults";
 
@@ -39,4 +40,29 @@ export function problemOf(e: unknown): AccountProblemId | undefined {
   if (!(e instanceof Error)) return undefined;
   if ((e instanceof TypeError && e.message === "fetch failed") || e.name === "TimeoutError") return "provider-down";
   return (e as { problem?: AccountProblemId }).problem;
+}
+
+/**
+ * Meta's subcodes for a login it no longer takes (codes 190 and 102), from its docs (graph-api/guides/error-handling), not
+ * checked on a real account. Expired (463) and invalid (467) say no more than the general cause.
+ */
+const META_SUBCODES: Record<number, AccountProblemId> = {
+  458: "meta-app-removed", 459: "meta-confirm-account", 460: "meta-password-changed", 464: "meta-confirm-account", 492: "meta-page-role-lost",
+};
+/** Google's OAuth errors for a Workspace administrator's rules, from its docs (identity/protocols/oauth2/web-server). */
+const GOOGLE_POLICY = /^(admin_policy_enforced|org_internal)$/;
+
+/**
+ * Why `provider` no longer takes an account's access, for markReconnect: the cause its refusal names, else the provider's
+ * general one. `refusal`: a ProviderError, or the `error` object of a Graph answer. AskCart has its own (askCartProblem).
+ */
+export function loginProblem(provider: IntegrationProvider, refusal?: unknown): AccountProblemId {
+  const { code, subcode, error_subcode } = (refusal ?? {}) as { code?: unknown; subcode?: unknown; error_subcode?: unknown };
+  switch (provider) {
+    case "META": case "INSTAGRAM": case "THREADS": case "META_ADS": return META_SUBCODES[Number(subcode ?? error_subcode)] ?? "meta-access-ended";
+    case "GOOGLE": case "GOOGLE_BUSINESS": case "GOOGLE_ADS": case "YOUTUBE": return GOOGLE_POLICY.test(String(code)) ? "google-workspace-blocked" : "google-access-ended";
+    case "SHOPIFY": return "shopify-token-refused";
+    case "REDDIT": return "reddit-access-ended";
+    case "PINTEREST": return "access-ended";
+  }
 }

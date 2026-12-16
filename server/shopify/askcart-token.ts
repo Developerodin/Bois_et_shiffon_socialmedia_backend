@@ -2,7 +2,7 @@ import type { IntegrationConnection } from "@prisma/client";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { storedCredentials } from "@/server/services/stored-credentials";
+import { markedWith, storedCredentials } from "@/server/services/stored-credentials";
 import { ASKCART_ACCOUNT, AskCartError, askCartConfig, askCartRevoke, askCartTokenRequest } from "@/server/shopify/askcart";
 
 type Creds = { accessToken: string; refreshToken?: string };
@@ -58,7 +58,7 @@ async function refreshLocked(id: string) {
     const lost = async () => {
       await tx.integrationConnection.updateMany({
         where: { id, status: "ACTIVE", encryptedCredentials: row.encryptedCredentials },
-        data: { status: "ERROR", lastError: "AskCart's access to the store expired. Connect Shopify via AskCart again." },
+        data: markedWith("askcart-access-ended"),
       });
       return new ReconnectNeeded("AskCart 401 expired");
     };
@@ -81,7 +81,7 @@ async function refreshLocked(id: string) {
     const keyVersion = currentKeyVersion();
     const { count } = await tx.integrationConnection.updateMany({
       where: { id, status: "ACTIVE" },
-      data: { encryptedCredentials: encryptCredentials(credentials, keyVersion), credentialKeyVersion: keyVersion, tokenExpiresAt: next.tokenExpiresAt, lastError: null },
+      data: { encryptedCredentials: encryptCredentials(credentials, keyVersion), credentialKeyVersion: keyVersion, tokenExpiresAt: next.tokenExpiresAt, lastError: null, problem: null },
     });
     if (count !== 1) throw new ReconnectNeeded("AskCart connection isn't connected");
     return credentials.accessToken;

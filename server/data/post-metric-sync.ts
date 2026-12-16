@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { ProviderError } from "@/server/integrations/providers";
 import { reportFault } from "@/server/services/our-faults";
-import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, loginProblem, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { readPostMetrics, type ConnectionToRead, type MetricsProvider, type PostMetrics } from "./post-metrics";
 import { brandTimeZone, registerSync, stopReason, zoneToday, type SyncContext, type SyncOutcome } from "./sources";
 import type { SyncStop } from "./sync-stop";
@@ -165,7 +165,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
     if (stop === "reconnect") {
       skipped = true;
       const conn = connections.find((c) => c.id === r.connectionId);
-      if (conn) await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`, undefined, toRead.find((c) => c.connectionId === conn.id)?.token);
+      if (conn) await markReconnect(conn.id, r.refusal ?? loginProblem(conn.provider), undefined, toRead.find((c) => c.connectionId === conn.id)?.token);
     } else if (stop) stops.push(stop);
     for (const p of r.posts) {
       if (p.ok) rows.push({ attemptId: p.attemptId, metrics: p.metrics });

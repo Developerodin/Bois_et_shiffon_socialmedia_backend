@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type IntegrationConnection } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { grantedScopes, SHOPIFY_HISTORY_SCOPE, SHOPIFY_ORDER_SCOPES, SHOPIFY_REFUSED } from "@/server/catalog/shopify";
+import { grantedScopes, SHOPIFY_HISTORY_SCOPE, SHOPIFY_ORDER_SCOPES } from "@/server/catalog/shopify";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { AskCartError, askCartReason, askCartShop, isAskCart } from "@/server/shopify/askcart";
+import { AskCartError, askCartProblem, askCartShop, isAskCart } from "@/server/shopify/askcart";
 import { isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { ASKCART_LINES_PER_ORDER, fetchAskCartOrders, fetchOrders, type FetchOrdersResult, type ShopOrderLineRow, type ShopOrderRow } from "./shopify-orders";
@@ -230,7 +230,7 @@ async function readOrders(conn: IntegrationConnection, read: Date | { createdFro
   if (!isAskCart(conn)) {
     const token = await accessToken(conn);
     const got = await fetchOrders({ shop: conn.externalAccountId, accessToken: token }, read, signal);
-    if (got.stoppedReason === "reconnect" && !got.problem) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
+    if (got.stoppedReason === "reconnect" && !got.problem) await markReconnect(conn.id, "shopify-token-refused", undefined, token);
     return got;
   }
   let token: string | undefined;
@@ -239,7 +239,7 @@ async function readOrders(conn: IntegrationConnection, read: Date | { createdFro
     return await fetchAskCartOrders(token, read, signal);
   } catch (e) {
     // AskCart refused the store's token, or lost the store.
-    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartReason(e), undefined, token);
+    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartProblem(e), undefined, token);
     throw e;
   }
 }
@@ -297,7 +297,7 @@ async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationCo
   if (!isAskCart(conn)) {
     const token = await accessToken(conn);
     const { scopes } = await grantedScopes(conn.externalAccountId, token, ctx.signal).catch(async (e) => {
-      if (e instanceof ReconnectNeeded && !e.problem) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
+      if (e instanceof ReconnectNeeded && !e.problem) await markReconnect(conn.id, "shopify-token-refused", undefined, token);
       throw e;
     });
     if (!scopes.includes(SHOPIFY_HISTORY_SCOPE)) return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } };
@@ -380,7 +380,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
     } catch (e) {
       console.warn("[askcart] orders turn-on check failed", scope.brandId, e instanceof Error ? e.message : e);
       if (e instanceof ReconnectNeeded) {
-        await markReconnect(conn.id, askCartReason(e));
+        await markReconnect(conn.id, askCartProblem(e));
         return { ok: false, problem: "refused", askCart: true };
       }
       if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours", askCart: true };
@@ -395,7 +395,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
     console.warn("[shopify] orders scope check failed", scope.brandId, e instanceof Error ? e.message : e);
     if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours" };
     if (!(e instanceof ReconnectNeeded)) return { ok: false, problem: "unreachable" };
-    if (!e.problem) await markReconnect(conn.id, SHOPIFY_REFUSED);
+    if (!e.problem) await markReconnect(conn.id, "shopify-token-refused");
     return { ok: false, problem: "refused" };
   }
   await prisma.integrationConnection.updateMany({ where: { id: conn.id, workspaceId: scope.workspaceId, brandId: scope.brandId }, data: { scopes } });

@@ -2,7 +2,7 @@ import type { AdPlatform, DataSource, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { markReconnect } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
-import { KnownFailure } from "@/server/services/reconnect-needed";
+import { KnownFailure, loginProblem } from "@/server/services/reconnect-needed";
 import type { AdDayResult, AdWindow } from "./ad-window";
 import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type SyncContext, type SyncRunner } from "./sources";
 
@@ -132,7 +132,7 @@ export function adSyncRunner(opts: {
       await reportFault(read.fault);
       return { count: 0, complete: false, reason: opts.platform === "META" && read.stoppedReason === "permission" ? "permission" : "failed", cause: "ours" };
     }
-    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, `Access expired. Reconnect ${connection.displayName}.`, undefined, read.refusedToken);
+    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, read.refusal ?? loginProblem(connection.provider), undefined, read.refusedToken);
     if (read.disabled) console.warn(`[ads] ${opts.label} ad account disabled`, source.brandId, source.id);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {
       throw new KnownFailure(`ad account currency or time zone changed at ${opts.label}`, "ad-account-changed");

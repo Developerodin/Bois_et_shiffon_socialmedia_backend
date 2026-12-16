@@ -6,8 +6,10 @@ import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
 import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
 import { accessToken, markReconnect } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import { ownMediaKey, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
+import type { AccountProblemId } from "@/shared";
 
 /**
  * Google Business Profile for the mobile Google Growth and Reviews screens. Read live from Google on every open; nothing
@@ -37,6 +39,12 @@ async function limit(scope: Scope, kind: "read" | "write") {
   }
 }
 
+/**
+ * Google's name for a 403 that is the account's, from its docs (ErrorInfo), not checked on a real one. With no name it is
+ * the profile's access; any other name (the API off in our project, a limit) marks nothing.
+ */
+const REFUSED: Record<string, AccountProblemId> = { ACCESS_TOKEN_SCOPE_INSUFFICIENT: "google-scope-missing", forbidden: "google-business-access" };
+
 /** Google's own error text stays in the logs (it can name the cloud project and quotas); people get a fixed message. */
 async function google<T>(conn: IntegrationConnection, url: string, init?: { method: string; body: unknown }): Promise<T> {
   const token = await accessToken(conn);
@@ -51,10 +59,13 @@ async function google<T>(conn: IntegrationConnection, url: string, init?: { meth
     console.error("[google-business]", url.replace(/\?.*/, ""), e.message);
     const status = e.status;
     if (status === 401) {
-      await markReconnect(conn.id, `Google access was removed. Reconnect ${conn.displayName}.`);
+      await markReconnect(conn.id, loginProblem(conn.provider, e), undefined, token);
       throw new PublishingError(`Google access to ${conn.displayName} was removed. Reconnect it in Business → Connections.`, 409);
     }
     if (status === 429) throw new PublishingError("Google is busy. Try again in a minute.", 503);
+    // Only the location's own details, which anyone managing the profile may read: another call's 403 can be about that call.
+    const gone = status === 403 && url.startsWith(INFO) ? (e.reason ? REFUSED[e.reason] : "google-business-access") : undefined;
+    if (gone) await markReconnect(conn.id, gone, undefined, token);
     if (status === 403) throw new PublishingError("Google refused: this account can't manage this Business Profile any more.", 502);
     if (status === 404) throw new PublishingError("Google couldn't find this any more. Refresh and try again.", 404);
     if (status === 400) throw new PublishingError("Google didn't accept this. If your business isn't verified on Google yet, verify it first.", 502);

@@ -205,7 +205,7 @@ async function main() {
     console.log("10 expiring tokens refresh before posting; a refused refresh or a 401 marks the account 'needs reconnect' ✓");
 
     // 11. Disconnecting cancels posts scheduled to that account; they stay approved.
-    await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "ACTIVE", lastError: null } });
+    await prisma.integrationConnection.update({ where: { id: conn.id }, data: { status: "ACTIVE", lastError: null, problem: null } });
     platform = { status: 200, body: { id: "pin-4" } };
     await schedulePublication({ ...scope, itemId: e.id, version: 1, ...pin, runAt: new Date(Date.now() + 86_400_000) });
     assert.deepEqual(await disconnect({ ...scope, connectionId: conn.id }), { cancelled: 1 });

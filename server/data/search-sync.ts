@@ -8,7 +8,7 @@ import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { loginProblem, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
 
 /**
@@ -93,7 +93,7 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   const token = await accessToken(ctx.connection);
   const { days, stoppedReason: stop, problem } = await fetchSearchWindow(token, ctx.source.externalId, from, to);
   if (stop === "reconnect") {
-    await markReconnect(ctx.connection.id, `Access expired. Reconnect ${ctx.connection.displayName}.`, undefined, token);
+    await markReconnect(ctx.connection.id, loginProblem(ctx.connection.provider), undefined, token);
     stopReason(stop); // throws: nothing written
   }
   // The login works, so it isn't marked: the site, a permission left off, or our own project (ours).

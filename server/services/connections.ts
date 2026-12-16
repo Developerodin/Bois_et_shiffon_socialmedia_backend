@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DataSource, IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
 import { requireBrandAccess } from "@/server/auth/access";
+import { AccessDeniedError } from "@/server/auth/errors";
 import { requirePermission } from "@/server/auth/permissions";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { hashToken, newToken } from "@/server/auth/tokens";
@@ -14,16 +15,21 @@ import { MAX_AD_ACCOUNTS, PROVIDERS, ProviderError, providerConfig, tooManyAdAcc
 import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
-import type { DataSourceKind } from "@/shared";
+import { ACCOUNT_PROBLEMS, type AccountProblemId, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
 import { isMetaProvider, META_APP_INACTIVE, scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
 
-export class ConnectionError extends Error {}
+/** Its message is shown to the person; `problem`: the known reason, sent beside it (connectProblemOf). */
+export class ConnectionError extends Error {
+  constructor(message: string, readonly problem?: ConnectFailureId) {
+    super(message);
+  }
+}
 /** The account's access is gone (expired, revoked on the platform): a person must reconnect it. */
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { reportFault, type FaultId } from "@/server/services/our-faults";
-import { CredentialsUnavailable, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
@@ -37,12 +43,12 @@ export const GOOGLE_ADS_CONNECTS_PER_DAY = 20;
 /** Mark an account as needing reconnect (lives beside the credentials reader, which marks too: no import cycle). */
 export { markReconnect } from "@/server/services/stored-credentials";
 
-/** The fault of ours behind a renewal that failed: no app keys here, the provider refusing them, or Meta pausing our app. */
+/** The fault of ours behind a renewal, or a connect, that failed: no app keys here, the provider refusing them, or Meta pausing our app. */
 function renewalFault(provider: OAuthProvider, e: unknown): FaultId | null {
   if (e instanceof CredentialsUnavailable) return e.fault;
   if (!(e instanceof ProviderError)) return null;
   if (/^(invalid|unauthorized|disabled|deleted)_client$/.test(String(e.code))) return `keys-refused:${provider}`;
-  return isMetaProvider(provider) && META_APP_INACTIVE.test(e.message) ? "meta-app-paused" : null;
+  return (isMetaProvider(provider) || provider === "META_ADS") && META_APP_INACTIVE.test(e.message) ? "meta-app-paused" : null;
 }
 /** A 4xx that passes by itself: a timeout, a 429, or Meta's limits on our app, which come with any status (as in post-metrics.ts classify). */
 const temporary = (e: ProviderError) => e.status === 408 || e.status === 429 || [4, 17, 32, 613].includes(Number(e.code));
@@ -72,7 +78,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
   // Can't be refreshed (Meta Ads): used until it actually expires, then only a person reconnecting brings it back.
   if (adapter.noRefresh) {
     if (!expiresAt || expiresAt > Date.now()) return creds.accessToken;
-    await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+    await markReconnect(conn.id, loginProblem(conn.provider), undefined, creds.accessToken);
     throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
   }
   const cfg = providerConfig(conn.provider);
@@ -85,7 +91,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
     // Only onto a still-connected account: a Disconnect during the refresh must keep its credentials gone.
     const { count } = await prisma.integrationConnection.updateMany({
       where: { id: conn.id, status: "ACTIVE" },
-      data: { encryptedCredentials: encryptCredentials(next.credentials, keyVersion), credentialKeyVersion: keyVersion, tokenExpiresAt: next.tokenExpiresAt, lastError: null },
+      data: { encryptedCredentials: encryptCredentials(next.credentials, keyVersion), credentialKeyVersion: keyVersion, tokenExpiresAt: next.tokenExpiresAt, lastError: null, problem: null },
     });
     if (count !== 1) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
     return next.credentials.accessToken;
@@ -93,7 +99,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
     if (e instanceof ReconnectNeeded) throw e;
     const fault = renewalFault(conn.provider, e);
     if (!fault && e instanceof ProviderError && /^4\d\d /.test(e.message) && !temporary(e)) {
-      await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+      await markReconnect(conn.id, loginProblem(conn.provider, e), undefined, creds.accessToken);
       throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
     }
     console.warn("[connections] access not renewed", conn.id, fault ?? (e instanceof ProviderError ? (e.status ?? null) : ((e as Error)?.name ?? null)));
@@ -150,6 +156,22 @@ export function listProviders() {
   ];
 }
 
+/**
+ * `problem` in a connection's answer. A cause is sent only beside its own sentence (markedWith): a server from before
+ * causes were kept writes its own text and leaves the column, so an old cause never explains a new mark. The ceiling: a
+ * cause whose sentence is reworded is no longer sent for rows marked before; they keep their stored sentence.
+ */
+function connectionProblem(c: IntegrationConnection): { problem?: ConnectionProblem } {
+  if (c.status !== "ACTIVE") {
+    const known = c.problem !== null && Object.hasOwn(ACCOUNT_PROBLEMS, c.problem) && ACCOUNT_PROBLEMS[c.problem as AccountProblemId].text === c.lastError;
+    return known ? { problem: { cause: c.problem as AccountProblemId } } : {};
+  }
+  const left = (c.tokenExpiresAt?.getTime() ?? 0) - Date.now();
+  // Meta Ads' personal login is the only one that is used until it ends without renewing (noRefresh).
+  const ending = c.provider === "META_ADS" && left > 0 && left < WARN_AHEAD_MS;
+  return ending ? { problem: { cause: "meta-access-ending", until: c.tokenExpiresAt!.toISOString() } } : {};
+}
+
 export const toConnectionDto = (c: IntegrationConnection) => ({
   id: c.id,
   provider: c.provider,
@@ -157,6 +179,7 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   status: c.status,
   // Meta's ids and links masked, for reasons stored before refusals were worded (publish-refusal's scrubRefusal).
   lastError: c.lastError === null ? null : scrubRefusal(c.provider, c.lastError),
+  ...connectionProblem(c),
   tokenExpiresAt: c.tokenExpiresAt?.toISOString() ?? null,
   connectedAt: c.createdAt.toISOString(),
   // Moves on status changes and token refreshes too, so it means "the last time anything changed on this connection".
@@ -173,6 +196,38 @@ export const listConnections = (workspaceId: string, brandId: string) =>
     orderBy: [{ provider: "asc" }, { createdAt: "asc" }],
   });
 
+/**
+ * Why a connect failed, for `connectProblem` beside today's text; undefined when nothing says (a bug of ours: the text
+ * asks to try again). Only ids of our own ever come out of here.
+ */
+export function connectProblemOf(e: unknown, provider?: OAuthProvider): ConnectFailureId | undefined {
+  if (e instanceof ConnectionError) return e.problem;
+  if (e instanceof AccessDeniedError) return "connect-not-allowed";
+  if (e instanceof CredentialsUnavailable) return "ours";
+  if (e instanceof ProviderError) {
+    if (e.connect) return e.connect;
+    if (provider && renewalFault(provider, e)) return "ours";
+    return temporary(e) || (e.status ?? 0) >= 500 ? "connect-no-answer" : "connect-refused";
+  }
+  // The syncs' causes: one that passes by itself is "try again" here.
+  const known = problemOf(e);
+  return known === "provider-busy" || known === "provider-down" ? "connect-no-answer" : known;
+}
+
+/**
+ * Why a provider sent the person back without a code, from the `error` in the address: OAuth's own names (RFC 6749,
+ * 4.1.2.1; access_denied is also what Cancel sends) and Google's policy ones. From documentation, not checked on a real login.
+ */
+export function sentBackProblem(error: string | null): ConnectFailureId {
+  switch (error) {
+    case "access_denied": return "connect-cancelled";
+    case "server_error": case "temporarily_unavailable": return "connect-no-answer";
+    case "invalid_request": case "unauthorized_client": case "unsupported_response_type": case "invalid_scope": case "invalid_client": return "ours";
+    case "admin_policy_enforced": case "org_internal": return "google-workspace-blocked";
+    default: return "connect-refused";
+  }
+}
+
 /** Step 1: persist a single-use state bound to user + brand + provider (+ where it started), return the consent URL. */
 export async function startConnect(input: {
   workspaceId: string;
@@ -182,9 +237,9 @@ export async function startConnect(input: {
   /** "mobile": the callback sends the code back to the app instead of connecting (see the callback route). */
   client?: "web" | "mobile";
 }) {
-  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE);
+  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE, "ours");
   const cfg = providerConfig(input.provider);
-  if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`);
+  if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`, "ours");
   return PROVIDERS[input.provider].authorizeUrl({
     clientId: cfg.clientId,
     redirectUri: cfg.redirectUri,
@@ -231,7 +286,7 @@ export async function claimConnectState(input: { provider: IntegrationProvider; 
   if (consumed.count !== 1) {
     const replay = input.replay === false ? null : await replayedConnect(stateHash, input);
     if (replay) return { replay };
-    throw new ConnectionError("This connect link expired or was already used. Try again.");
+    throw new ConnectionError("This connect link expired or was already used. Try again.", "connect-expired");
   }
   const st = { ...(await prisma.oAuthStateTransaction.findUniqueOrThrow({ where: { stateHash } })), codeVerifier: verifier };
   await requireBrandAccess(st.workspaceId, st.brandId, input.userId);
@@ -258,10 +313,10 @@ export async function completeConnect(input: {
   // so this is its only connect path.
   if (input.provider === "GOOGLE_ADS" && !(await hitRateLimit(`google-ads:connect-day:${input.userId}`, GOOGLE_ADS_CONNECTS_PER_DAY, 86_400_000)).allowed) {
     console.warn("[google-ads] daily connects used up by", input.userId, st.workspaceId, st.brandId);
-    throw new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow.");
+    throw new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow.", "connect-daily-limit");
   }
   const accounts = await exchangeCode(input.provider, input.code);
-  if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length));
+  if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length), undefined, undefined, { connect: "connect-too-many-accounts" });
 
   const saved = await saveConnections({ workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts, ...keepRule(input.provider) });
   return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved };
@@ -270,9 +325,9 @@ export async function completeConnect(input: {
 /** A used state's code for the login's accounts. Also services/login-choice.ts. */
 export async function exchangeCode(provider: OAuthProvider, code: string) {
   // Switched off since the connect started: save nothing (the state is used up either way).
-  if (switchedOff(provider)) throw new ConnectionError(OFF_MESSAGE);
+  if (switchedOff(provider)) throw new ConnectionError(OFF_MESSAGE, "ours");
   const cfg = providerConfig(provider);
-  if (!cfg) throw new ConnectionError("Provider keys were removed during connect");
+  if (!cfg) throw new ConnectionError("Provider keys were removed during connect", "ours");
   return PROVIDERS[provider].exchange({ code, ...cfg });
 }
 
@@ -319,6 +374,7 @@ export async function saveConnections(input: {
         tokenExpiresAt: a.tokenExpiresAt,
         status: "ACTIVE" as const,
         lastError: null,
+        problem: null,
         connectedByUserId: input.userId,
       };
       rows.push(
@@ -393,7 +449,7 @@ async function saveKeeping(
       ON CONFLICT ("brandId", "provider", "externalAccountId") DO UPDATE SET
         "displayName" = EXCLUDED."displayName", "scopes" = EXCLUDED."scopes", "encryptedCredentials" = EXCLUDED."encryptedCredentials",
         "credentialKeyVersion" = EXCLUDED."credentialKeyVersion", "tokenExpiresAt" = EXCLUDED."tokenExpiresAt", "status" = EXCLUDED."status",
-        "lastError" = NULL, "connectedByUserId" = EXCLUDED."connectedByUserId", "updatedAt" = now()
+        "lastError" = NULL, "problem" = NULL, "connectedByUserId" = EXCLUDED."connectedByUserId", "updatedAt" = now()
       WHERE NOT ("IntegrationConnection"."status" = 'ACTIVE' AND "IntegrationConnection"."tokenExpiresAt" IS NULL
         AND NOT EXISTS (SELECT 1 FROM "DataSource" d WHERE d."connectionId" = "IntegrationConnection"."id" AND d."kind" = 'META_ADS'
                         AND d."lastResult"->>'reason' IN ('permission', 'reconnect')
@@ -459,7 +515,7 @@ type Disconnecting = { workspaceId: string; brandId: string; connectionId: strin
 export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconnecting & { updatedAt?: Date }) {
   const { count } = await tx.integrationConnection.updateMany({
     where: { id: input.connectionId, workspaceId: input.workspaceId, brandId: input.brandId, status: { not: "REVOKED" }, updatedAt: input.updatedAt },
-    data: { status: "REVOKED", encryptedCredentials: null },
+    data: { status: "REVOKED", encryptedCredentials: null, problem: null },
   });
   if (count === 0) return null;
   const scheduled = await tx.publicationAttempt.findMany({ where: { connectionId: input.connectionId, status: "SCHEDULED" }, select: { id: true, contentItemId: true, target: true } });

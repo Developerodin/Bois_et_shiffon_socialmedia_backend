@@ -161,7 +161,7 @@ describe("the mark it guards", () => {
     const old = damaged();
     const c = await connection(old);
     await prisma.integrationConnection.update({ where: { id: c.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "new" }, V) } });
-    await markReconnect(c.id, "The saved access can't be read. Reconnect Page.", old);
+    await markReconnect(c.id, "saved-access-unreadable", old);
     expect(await status(c.id)).toBe("ACTIVE");
   });
 

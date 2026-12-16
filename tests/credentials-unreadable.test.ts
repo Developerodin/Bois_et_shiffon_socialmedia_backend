@@ -36,7 +36,7 @@ const conn = (provider: string, envelope = BAD) => ({
   connectedByUserId: "u1", createdAt: new Date(), updatedAt: new Date(),
 });
 const KEY = randomBytes(32).toString("base64");
-const MARKED = { where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", lastError: "The saved access can't be read. Reconnect Bois Page." } };
+const MARKED = { where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", problem: "saved-access-unreadable", lastError: "Our saved access can't be read any more." } };
 const MARKED_ENVELOPE = { ...MARKED, where: { ...MARKED.where, encryptedCredentials: BAD } };
 const DAMAGED = "[connections] stored credentials unreadable";
 const SETUP = "[connections] credentials key wrong or missing, or no key check value, for stored credentials (server setup)";
@@ -111,19 +111,19 @@ describe("an unreadable stored credential", () => {
 
   it("markReconnect marks nothing when this server can't open the row and lacks the right key; a row without credentials is still marked", async () => {
     check.right = false;
-    await markReconnect("c1", "AskCart refused");
+    await markReconnect("c1", "askcart-not-installed");
     expect(db.integrationConnection.updateMany).not.toHaveBeenCalled();
     db.integrationConnection.findUnique.mockResolvedValueOnce({ credentialKeyVersion: 1, encryptedCredentials: null });
-    await markReconnect("c1", "AskCart mode changed");
-    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith({ where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", lastError: "AskCart mode changed" } });
+    await markReconnect("c1", "askcart-access-ended");
+    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith({ where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", problem: "askcart-access-ended", lastError: "AskCart no longer accepts our access to this store." } });
   });
 
   it("a refused token (the row opens) is marked as before, whatever the key check says", async () => {
     check.right = false;
     db.integrationConnection.findUnique.mockResolvedValueOnce({ credentialKeyVersion: 1, encryptedCredentials: encryptCredentials({ accessToken: "t" }, 1) });
-    await markReconnect("c1", "Access expired. Reconnect Bois Page.");
+    await markReconnect("c1", "meta-access-ended");
     expect(holdsRightKey).not.toHaveBeenCalled();
-    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith({ where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", lastError: "Access expired. Reconnect Bois Page." } });
+    expect(db.integrationConnection.updateMany).toHaveBeenCalledWith({ where: { id: "c1", status: "ACTIVE" }, data: { status: "ERROR", problem: "meta-access-ended", lastError: "Meta no longer accepts this login." } });
   });
 
   it("makes askCartToken throw ReconnectNeeded and mark", async () => {

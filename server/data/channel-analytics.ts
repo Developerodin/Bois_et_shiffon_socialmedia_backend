@@ -1,9 +1,10 @@
 import type { IntegrationConnection } from "@prisma/client";
-import type { AnalyticsChannel, ChannelAnalyticsDto, ChannelDayDto, ChannelPostDto } from "@/shared";
+import type { AccountProblemId, AnalyticsChannel, ChannelAnalyticsDto, ChannelDayDto, ChannelPostDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { GRAPH, IG_GRAPH, THREADS_GRAPH } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import { classify, insights, readPostMetrics, refusedMetric, send, type Answer } from "./post-metrics";
 
 /**
@@ -44,7 +45,8 @@ const TOP_PINS = 5;
 const THREADS_TOTALS: Record<string, string> = { likes: "likes", replies: "comments", reposts: "shares", quotes: "quotes" };
 
 type Series = { name?: string; values?: { value?: unknown; end_time?: string }[] }[];
-type Read = { body: ChannelAnalyticsDto; reconnect: boolean };
+/** `refusal`: with `reconnect`, why the login was refused, for markReconnect. */
+type Read = { body: ChannelAnalyticsDto; reconnect: boolean; refusal?: AccountProblemId };
 export type ReadInput = { channel: AnalyticsChannel; token: string; pageId: string; name: string; days: number; now?: Date; fetch?: Fetch };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -90,13 +92,17 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
   const w = period(input.days, now);
   let partial = false;
   let reconnect = false;
+  let refusal: AccountProblemId | undefined;
   const headers = { authorization: `Bearer ${input.token}` };
   const host = input.channel === "pinterest" ? pinterestApi() : { instagram: IG_GRAPH, facebook: GRAPH, threads: THREADS_GRAPH }[input.channel];
 
   /** Notes how a failed answer counts: a timeout or rate limit makes the answer partial; 190 / 401 needs reconnect. */
   const note = (a: Answer) => {
     const r = a.status === 0 ? "timeout" : classify(a.status, a.body);
-    if (r === "reconnect") reconnect = true;
+    if (r === "reconnect") {
+      reconnect = true;
+      refusal ??= loginProblem(PROVIDER[input.channel], (a.body as { error?: unknown } | null)?.error);
+    }
     else if (r === "timeout" || r === "rate_limited") partial = true;
   };
   /** A GET's body, or null (noted) when it failed. */
@@ -146,6 +152,7 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
     const monthlyViews = num(acct?.monthly_views);
     return {
       reconnect,
+      refusal,
       body: {
         ...base,
         account: { name: typeof acct?.username === "string" ? `@${acct.username}` : input.name, followers: num(acct?.follower_count), posts: num(acct?.pin_count) },
@@ -177,6 +184,7 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
     const views = series(data, "views", false);
     return {
       reconnect,
+      refusal,
       body: {
         ...base,
         account: { name: typeof acct?.username === "string" ? `@${acct.username}` : input.name, followers: insights(followers).get("followers_count") ?? null, posts: null },
@@ -202,6 +210,7 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
     const follows = series(data, "page_daily_follows_unique", true);
     return {
       reconnect,
+      refusal,
       body: {
         ...base,
         account: { name: typeof acct?.name === "string" ? acct.name : input.name, followers: num(acct?.followers_count) ?? num(acct?.fan_count), posts: null },
@@ -243,8 +252,10 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
   );
   const posts: ChannelPostDto[] = items.map((m, i) => {
     const r = reads[i][0];
-    if (r.stoppedReason === "reconnect") reconnect = true;
-    else if (r.stoppedReason) partial = true;
+    if (r.stoppedReason === "reconnect") {
+      reconnect = true;
+      refusal ??= r.refusal;
+    } else if (r.stoppedReason) partial = true;
     const p = r.posts[0];
     // No answer at all (a timeout or the network): this post's numbers are missing this time.
     if (p && !p.ok && p.reason === "failed" && p.code === null) partial = true;
@@ -262,6 +273,7 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
 
   return {
     reconnect,
+    refusal,
     body: {
       ...base,
       account: { name: typeof acct?.username === "string" ? `@${acct.username}` : input.name, followers: num(acct?.followers_count), posts: num(acct?.media_count) },
@@ -332,7 +344,7 @@ async function read(conn: IntegrationConnection, channel: AnalyticsChannel, days
   }
   const r = await readChannelAnalytics({ channel, token, pageId: conn.externalAccountId, name: conn.displayName, days, now });
   if (r.reconnect) {
-    await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+    await markReconnect(conn.id, r.refusal ?? loginProblem(conn.provider), undefined, token);
     return emptyAnswer(channel, "reconnect", days, now);
   }
   return r.body;

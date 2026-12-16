@@ -285,9 +285,9 @@ describe("Shopify", () => {
     const c = await shop();
     answer(401, {});
     await runCatalogSync(scope()).catch(() => null);
-    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", error: "Shopify refused the access token. Reconnect with a new token." });
+    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", error: "Shopify no longer accepts this access token. The app was probably removed or its token changed." });
     expect(await catalogue()).not.toHaveProperty("cause");
-    expect(await state(c.id)).toEqual(["ERROR", "Shopify refused the access token. Reconnect with a new token."]);
+    expect(await state(c.id)).toEqual(["ERROR", "Shopify no longer accepts this access token. The app was probably removed or its token changed."]);
   });
 
   it("AskCart lost the store: orders say it too; busy is busy", async () => {

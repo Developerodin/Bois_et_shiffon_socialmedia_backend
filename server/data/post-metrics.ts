@@ -1,6 +1,8 @@
 import { GRAPH, IG_GRAPH, THREADS_GRAPH } from "@/server/integrations/providers";
 import { metaAppBlocked } from "@/server/data/meta-ads";
 import type { SyncStop } from "@/server/data/sync-stop";
+import { loginProblem } from "@/server/services/reconnect-needed";
+import type { AccountProblemId } from "@/shared";
 
 /**
  * Reads lifetime insights for published Instagram, Facebook and Threads posts. Pure: no database, no token refresh;
@@ -53,6 +55,8 @@ export type ConnectionRead = {
   posts: PostRead[];
   /** Why the connection stopped early; absent when every post got an answer. */
   stoppedReason?: SyncStop;
+  /** With "reconnect": why the login was refused, for markReconnect. */
+  refusal?: AccountProblemId;
   /** Meta refused our app, not this account (metaAppBlocked), whatever the posts' reasons say. */
   appBlocked?: true;
   /** Attempt ids not read this run (after a stop). */
@@ -154,7 +158,8 @@ export function classify(status: number, body: unknown): PostReason | "reconnect
   if (code === 100 && e?.error_subcode === 33) return "not_found";
   return "failed";
 }
-const codeOf = (body: unknown) => num((body as { error?: GraphError } | null)?.error?.code);
+const errorOf = (body: unknown) => (body as { error?: GraphError } | null)?.error;
+const codeOf = (body: unknown) => num(errorOf(body)?.code);
 
 /** The metric an error 100 refuses, by its `metric[i]` index or else by name; null when it names none we asked for. */
 export function refusedMetric(a: Answer | null | undefined, metrics: string[]): string | null {
@@ -220,6 +225,7 @@ async function readConnection(f: Fetch, c: ConnectionToRead, stop: Stop): Promis
     if (!Array.isArray(answers)) {
       const r = answers.status === 0 ? "failed" : classify(answers.status, answers.body);
       out.stoppedReason = r === "not_found" || r === "too_few" || r === null ? "failed" : r;
+      if (r === "reconnect") out.refusal = loginProblem(c.provider, errorOf(answers.body));
       if (metaAppBlocked(answers.body)) out.appBlocked = true;
       out.unread = c.posts.slice(i).map((p) => p.attemptId);
       break;
@@ -244,6 +250,7 @@ async function readConnection(f: Fetch, c: ConnectionToRead, stop: Stop): Promis
       if (r === "too_few") return out.posts.push({ attemptId: p.attemptId, ok: true, metrics: { ...NO_NUMBERS } });
       if (r === "reconnect" || r === "rate_limited") {
         out.stoppedReason ??= r;
+        if (r === "reconnect") out.refusal ??= loginProblem(c.provider, errorOf(a.body));
         return out.unread.push(p.attemptId);
       }
       if (metaAppBlocked(a.body)) out.appBlocked = true;

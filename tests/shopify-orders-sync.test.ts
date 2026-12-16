@@ -23,7 +23,6 @@ import { FIRST_RUN_DAYS, REFETCH_HOURS, syncShopifyOrders, upsertOrders } from "
 import { prisma } from "@/server/db/prisma";
 import { parseRange } from "@/shared";
 import { ReconnectNeeded } from "@/server/services/connections";
-import { ASKCART_KEY_REFUSED } from "@/server/shopify/askcart";
 
 const conn = { id: "c1", externalAccountId: "shop.myshopify.com" } as IntegrationConnection;
 const now = new Date("2026-11-23T12:00:00Z");
@@ -81,7 +80,7 @@ describe("syncShopifyOrders", () => {
   it("a refused token marks the connection, writes nothing and throws ReconnectNeeded", async () => {
     m.fetchOrders.mockResolvedValue({ orders: [], cursorEnd, stoppedReason: "reconnect" });
     await expect(syncShopifyOrders(ctx(null), now)).rejects.toBeInstanceOf(ReconnectNeeded);
-    expect(m.markReconnect).toHaveBeenCalledWith("c1", expect.any(String), undefined, "shpat_secret");
+    expect(m.markReconnect).toHaveBeenCalledWith("c1", "shopify-token-refused", undefined, "shpat_secret");
     expect(m.executeRaw).not.toHaveBeenCalled();
   });
 
@@ -99,7 +98,7 @@ describe("syncShopifyOrders", () => {
     expect(m.fetchOrders).not.toHaveBeenCalled();
     m.fetchAskCartOrders.mockRejectedValueOnce(new ReconnectNeeded("AskCart 401 unauthorized"));
     await expect(syncShopifyOrders(askCart, now)).rejects.toBeInstanceOf(ReconnectNeeded);
-    expect(m.markReconnect).toHaveBeenCalledWith("c2", ASKCART_KEY_REFUSED, undefined, "askcart_token");
+    expect(m.markReconnect).toHaveBeenCalledWith("c2", "askcart-access-ended", undefined, "askcart_token");
   });
 });
 
@@ -316,7 +315,7 @@ describe("syncShopifyOrders: order history past 60 days", () => {
   it("a token refused at the history's scope check marks the connection", async () => {
     m.grantedScopes.mockRejectedValueOnce(new ReconnectNeeded("Shopify 401"));
     await expect(syncShopifyOrders(history(conn), now)).rejects.toBeInstanceOf(ReconnectNeeded);
-    expect(m.markReconnect).toHaveBeenCalledWith("c1", expect.any(String), undefined, "shpat_secret");
+    expect(m.markReconnect).toHaveBeenCalledWith("c1", "shopify-token-refused", undefined, "shpat_secret");
     expect(m.fetchOrders).not.toHaveBeenCalled();
   });
 

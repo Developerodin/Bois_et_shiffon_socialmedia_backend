@@ -8,6 +8,7 @@ import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal"
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, publishContent, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
@@ -161,16 +162,17 @@ function logRefusal(attemptId: string, provider: IntegrationProvider, raw: strin
  * What a publish error leaves on the attempt and the account. A refusal of a kind (refusalKind) gets its plain message
  * and code (shared/publish-refusal.ts), and marks the account for reconnect when the kind asks. Anything else keeps the
  * platform's text with Meta's ids and links masked (scrubRefusal), and an old-style token refusal ("401 …", "access
- * token") still marks the account, as before. Meta's raw text goes to the server log only.
+ * token") still marks the account, as before. The account keeps the cause alone (loginProblem), never this message.
+ * Meta's raw text goes to the server log only.
  */
-async function settleRefusal(attempt: { id: string; provider: IntegrationProvider }, conn: { id: string; displayName: string }, e: unknown) {
+async function settleRefusal(attempt: { id: string; provider: IntegrationProvider }, conn: { id: string }, e: unknown) {
   const raw = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
   const kind = refusalKind(attempt.provider, e);
   const message = kind ? REFUSALS[kind].message(attempt.provider) : scrubRefusal(attempt.provider, raw);
   if (message !== raw) logRefusal(attempt.id, attempt.provider, raw, e);
-  if (kind && REFUSALS[kind].reconnect) await markReconnect(conn.id, message);
-  else if (!kind && e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
-    await markReconnect(conn.id, `The platform rejected the access (${message.slice(0, 120)}). Reconnect ${conn.displayName}.`);
+  if (kind ? REFUSALS[kind].reconnect : e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
+    const answer = e instanceof PublishRefused ? (e.answer?.body as { error?: unknown } | null | undefined) : null;
+    await markReconnect(conn.id, loginProblem(attempt.provider, answer?.error));
   }
   return { message, code: kind ? REFUSALS[kind].code : null };
 }

@@ -2,9 +2,12 @@ import { CredentialKeyMissing, decryptCredentials, UnreadableCredentials } from 
 import { holdsRightKey, opens } from "@/server/crypto/key-check";
 import { prisma } from "@/server/db/prisma";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { ACCOUNT_PROBLEMS, type AccountProblemId } from "@/shared";
 
 /**
- * Mark an account as needing reconnect, with a reason people can read in Connections. Every caller's mark comes here.
+ * Mark an account as needing reconnect, and why: `cause` is kept as `problem`, its fixed sentence as `lastError` (what
+ * Connections shows). Every caller's mark comes here but AskCart's own renewal, which marks inside its transaction
+ * (askcart-token.ts).
  * A refused or expired token (the platform answered, so this server read the token) is marked as before, and so is an
  * account with no stored credentials (AskCart single-store). When this server can't open the stored envelope, the mark
  * also needs the right key for its version (holdsRightKey, key-check.ts): some callers mark on any ReconnectNeeded
@@ -15,7 +18,7 @@ import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/recon
  * not envelope: a renewal during the run stores a new envelope with the very token that was refused. An account whose
  * stored token is empty (AskCart single-store) isn't compared.
  */
-export async function markReconnect(connectionId: string, reason: string, envelope?: string, token?: string) {
+export async function markReconnect(connectionId: string, cause: AccountProblemId, envelope?: string, token?: string) {
   const row = await prisma.integrationConnection.findUnique({ where: { id: connectionId }, select: { credentialKeyVersion: true, encryptedCredentials: true } });
   if (row?.encryptedCredentials && !opens(row.encryptedCredentials) && !(await holdsRightKey(envelopeVersion(row.encryptedCredentials) ?? row.credentialKeyVersion))) {
     console.error("[connections] not marked: this server doesn't hold the right credentials key (server setup)", connectionId);
@@ -29,9 +32,12 @@ export async function markReconnect(connectionId: string, reason: string, envelo
   await prisma.integrationConnection.updateMany({
     // With the envelope that failed: a reconnect saved since then stores a new one and is left alone.
     where: { id: connectionId, status: "ACTIVE", ...(envelope ? { encryptedCredentials: envelope } : {}) },
-    data: { status: "ERROR", lastError: reason.slice(0, 300) },
+    data: markedWith(cause),
   });
 }
+
+/** What a mark writes. The sentence goes with the cause: toConnectionDto trusts a cause only beside its own sentence. */
+export const markedWith = (cause: AccountProblemId) => ({ status: "ERROR" as const, problem: cause, lastError: ACCOUNT_PROBLEMS[cause].text });
 
 /** The key version an envelope names (`v1:<version>:…`), or null when it names none. */
 function envelopeVersion(envelope: string) {
@@ -62,7 +68,7 @@ export async function storedCredentials<T>(conn: { id: string; displayName: stri
     if (e instanceof UnreadableCredentials && (await holdsRightKey(version))) {
       const cause = e.cause instanceof Error ? e.cause.constructor.name : typeof e.cause;
       console.error("[connections] stored credentials unreadable", conn.id, cause);
-      await markReconnect(conn.id, `The saved access can't be read. Reconnect ${conn.displayName}.`, envelope);
+      await markReconnect(conn.id, "saved-access-unreadable", envelope);
       throw new ReconnectNeeded(`${conn.displayName}'s stored access can't be read`);
     }
     if (!setupLogged.has(version)) {

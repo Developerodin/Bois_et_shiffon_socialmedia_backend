@@ -14,7 +14,7 @@ import { sameRow, shopifyRows } from "@/server/catalog/sync";
 import { fetchAskCartOrders } from "@/server/data/shopify-orders";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import {
-  ASKCART_KEY_REFUSED, ASKCART_REFUSED, ASKCART_SCOPE_MISSING, AskCartError, isAskCartStoreLapsed, askCartCatalog, askCartConfig, askCartVariants, askCartOrders, askCartReason, askCartRequest, askCartRevoke,
+  AskCartError, isAskCartStoreLapsed, askCartCatalog, askCartConfig, askCartVariants, askCartOrders, askCartProblem, askCartRequest, askCartRevoke,
   askCartShop, askCartTokenRequest, isAskCart, PACE_MS, resetAskCartPace,
 } from "@/server/shopify/askcart";
 
@@ -92,14 +92,14 @@ describe("askCartGet", () => {
   });
 
   it.each([
-    ["tok_store", error(401, "unauthorized"), ASKCART_KEY_REFUSED],
-    ["tok_store", error(403, "insufficient_scope", { scope: "read:orders" }), ASKCART_SCOPE_MISSING],
-    [SECRET, error(503, "store_not_connected", {}, { "retry-after": "60" }), ASKCART_REFUSED],
-  ])("with %s, %j → ReconnectNeeded with a readable reason", async (bearer, res, reason) => {
+    ["tok_store", error(401, "unauthorized"), "askcart-access-ended"],
+    ["tok_store", error(403, "insufficient_scope", { scope: "read:orders" }), "askcart-permission"],
+    [SECRET, error(503, "store_not_connected", {}, { "retry-after": "60" }), "askcart-not-installed"],
+  ])("with %s, %j → ReconnectNeeded with its cause", async (bearer, res, cause) => {
     stubFetch(res);
     const e = await thrown(askCartShop(bearer));
     expect(e).toBeInstanceOf(ReconnectNeeded);
-    expect(askCartReason(e)).toBe(reason);
+    expect(askCartProblem(e)).toBe(cause);
   });
 
   it.each([error(401, "unauthorized"), error(403, "insufficient_scope", { scope: "read:orders" })])("our shared secret refused, %j: our fault, never a reconnect", async (res) => {

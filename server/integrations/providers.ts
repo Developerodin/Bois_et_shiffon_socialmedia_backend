@@ -1,4 +1,4 @@
-import type { AccountProblemId } from "@/shared";
+import type { AccountProblemId, ConnectFailureId } from "@/shared";
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
@@ -44,14 +44,19 @@ export class ProviderError extends Error {
   /**
    * The HTTP status when the provider answered (set by `call`); undefined for errors raised before a request. `code`:
    * OAuth's error name ("invalid_client") or Meta's and Google's numeric `error.code`, when the answer had one. `reason`:
-   * Google's name for the refusal ("accessNotConfigured"). `problem`: the known cause, for the syncs (problemOf).
+   * Google's name for the refusal ("accessNotConfigured"). `subcode`: Meta's `error_subcode`. `problem`: the known cause,
+   * for the syncs (problemOf). `connect`: why a login can't be connected (connectProblemOf).
    */
   readonly reason?: string;
+  readonly subcode?: number;
   readonly problem?: AccountProblemId;
-  constructor(message: string, readonly status?: number, readonly code?: string | number, more: { reason?: string; problem?: AccountProblemId } = {}) {
+  readonly connect?: ConnectFailureId;
+  constructor(message: string, readonly status?: number, readonly code?: string | number, more: { reason?: string; subcode?: number; problem?: AccountProblemId; connect?: ConnectFailureId } = {}) {
     super(message);
     this.reason = more.reason;
+    this.subcode = more.subcode;
     this.problem = more.problem;
+    this.connect = more.connect;
   }
 }
 
@@ -62,6 +67,8 @@ export const GRAPH = "https://graph.facebook.com/v23.0";
 /** Instagram Login accounts and Threads have their own Graph hosts (same versions as the calls below). */
 export const IG_GRAPH = "https://graph.instagram.com/v23.0";
 export const THREADS_GRAPH = "https://graph.threads.net/v1.0";
+/** An adapter's refusal of a login it read, in words people see, and the connect problem it is. */
+const cantConnect = (message: string, connect: ConnectFailureId) => new ProviderError(message, undefined, undefined, { connect });
 const REDDIT_UA = "web:ai-cmo-platform:0.1";
 const qs = (o: Record<string, string>) => new URLSearchParams(o).toString();
 const expiry = (seconds?: number) => (seconds ? new Date(Date.now() + seconds * 1000) : null);
@@ -69,7 +76,7 @@ const expiry = (seconds?: number) => (seconds ? new Date(Date.now() + seconds * 
 export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
   const body = (await res.json().catch(() => ({}))) as T & {
-    error?: { message?: string; code?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
+    error?: { message?: string; code?: unknown; error_subcode?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
     error_message?: string;
     error_description?: string;
   };
@@ -82,7 +89,8 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     const listed = e && typeof e === "object" ? [...(Array.isArray(e.details) ? e.details : []), ...(Array.isArray(e.errors) ? e.errors : [])] : [];
     const reason = listed.map((x) => x?.reason).find(name);
     const code = name(raw) || (typeof raw === "number" && Number.isInteger(raw)) ? raw : undefined;
-    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status, code, { reason });
+    const subcode = e && typeof e === "object" && Number.isInteger(e.error_subcode) ? (e.error_subcode as number) : undefined;
+    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status, code, { reason, subcode });
   }
   return body;
 }
@@ -138,7 +146,7 @@ const youtube: Adapter = {
     const tok = await googleToken(p);
     // Google's consent lets people untick a scope and still come back with a code.
     if (!tok.scopes.includes(YOUTUBE_UPLOAD) || !tok.scopes.includes(YOUTUBE_READ)) {
-      throw new ProviderError("Google didn't grant YouTube access. Connect again and allow YouTube to upload videos and see your channel.");
+      throw cantConnect("Google didn't grant YouTube access. Connect again and allow YouTube to upload videos and see your channel.", "connect-permission-missing");
     }
     const res = await call<{ items?: { id: string; snippet?: { title?: string } }[] }>(
       `https://www.googleapis.com/youtube/v3/channels?${qs({ part: "snippet", mine: "true", maxResults: "50" })}`,
@@ -146,7 +154,7 @@ const youtube: Adapter = {
     );
     const channels = res.items ?? [];
     // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
-    if (!channels.length) throw new ProviderError("This Google account has no YouTube channel. Create one on youtube.com, then connect again.");
+    if (!channels.length) throw cantConnect("This Google account has no YouTube channel. Create one on youtube.com, then connect again.", "connect-no-account");
     return channels.map((c) => ({ ...tok, externalAccountId: c.id, displayName: c.snippet?.title || c.id }));
   },
   refresh: googleRefresh,
@@ -173,7 +181,7 @@ const googleAds: Adapter = {
   async exchange(p) {
     const tok = await googleToken(p);
     if (!tok.scopes.includes(ADWORDS)) {
-      throw new ProviderError("Google didn't grant Google Ads access. Connect again and allow access to your Google Ads accounts.");
+      throw cantConnect("Google didn't grant Google Ads access. Connect again and allow access to your Google Ads accounts.", "connect-permission-missing");
     }
     const me = await call<{ sub: string; email: string }>("https://openidconnect.googleapis.com/v1/userinfo", {
       headers: { authorization: `Bearer ${tok.credentials.accessToken}` },
@@ -183,16 +191,16 @@ const googleAds: Adapter = {
     // One Google Ads call, counted in the syncs' share and not in a brand's or workspace's cap, so a reconnect still
     // works when the picker's share or one of those is used up (owner, 2026-12-11; google-ads-budget.ts).
     const charged = await chargeGoogleAds("sync", 1, null);
-    if (!charged.ok) throw new ProviderError(charged.message);
+    if (!charged.ok) throw cantConnect(charged.message, "google-ads-allowance");
     let accounts: string[];
     try {
       accounts = await listAccessibleCustomers({ current: token, renew: token });
     } catch (e) {
       if (!(e instanceof GoogleAdsStop)) throw e;
       // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
-      throw new ProviderError(e.flags.projectNotApproved ? GOOGLE_ADS_NOT_SET_UP : "Google didn't answer. Try again in a minute.");
+      throw e.flags.projectNotApproved ? cantConnect(GOOGLE_ADS_NOT_SET_UP, "ours") : cantConnect("Google didn't answer. Try again in a minute.", "connect-no-answer");
     }
-    if (!accounts.length) throw new ProviderError("This Google login has no Google Ads accounts.");
+    if (!accounts.length) throw cantConnect("This Google login has no Google Ads accounts.", "connect-no-account");
     return [{ ...tok, externalAccountId: me.sub, displayName: me.email }];
   },
   refresh: googleRefresh,
@@ -332,14 +340,14 @@ const metaAds: Adapter = {
     // The dialog lets people untick ads_read and still come back with a code.
     const perms = await call<{ data?: { permission: string; status: string }[] }>(`${GRAPH}/me/permissions`, auth);
     if (!perms.data?.some((p) => p.permission === "ads_read" && p.status === "granted")) {
-      throw new ProviderError("Meta didn't grant ad access. Connect again and allow access to your ad accounts.");
+      throw cantConnect("Meta didn't grant ad access. Connect again and allow access to your ad accounts.", "connect-permission-missing");
     }
     // The company is only a heading in the list: refused, the accounts come without it.
     const accounts = await metaAdAccounts(long.access_token, { company: true }).catch((e: unknown) => {
       if (!(e instanceof ProviderError)) throw e;
       return metaAdAccounts(long.access_token);
     });
-    if (!accounts.length) throw new ProviderError("This Meta login has no active ad accounts. Sign in with the account that runs your ads.");
+    if (!accounts.length) throw cantConnect("This Meta login has no active ad accounts. Sign in with the account that runs your ads.", "connect-no-account");
     // Meta sometimes leaves expires_in out of the long-lived answer; it is 60 days.
     // Always an expiry: a connection without one holds a system user token (saveConnections' keep rule).
     const tokenExpiresAt = expiry(long.expires_in || SIXTY_DAYS_S);
@@ -369,7 +377,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
       const pages = await call<{ data: { id: string; name: string; access_token: string }[] }>(
         `${GRAPH}/me/accounts?${qs({ fields: "id,name,access_token", limit: "100", access_token: long.access_token })}`,
       );
-      if (!pages.data.length) throw new ProviderError("No Facebook Pages were granted");
+      if (!pages.data.length) throw cantConnect("No Facebook Pages were granted", "connect-no-account");
       return pages.data.map((p) => ({
         externalAccountId: p.id,
         displayName: p.name,
@@ -492,7 +500,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
         for (const l of locs.locations ?? []) out.push({ ...tok, externalAccountId: `${a.name}/${l.name}`, displayName: l.title, detail: addressLine(l.storefrontAddress) ?? undefined }); // accounts/1/locations/2: the v4 path
       }
       // No "400 " prefix: the connect routes show prefix-less provider messages as they are.
-      if (!out.length) throw new ProviderError("This Google account doesn't manage a Business Profile. Sign in with the account that does.");
+      if (!out.length) throw cantConnect("This Google account doesn't manage a Business Profile. Sign in with the account that does.", "connect-no-account");
       return out;
     },
     refresh: googleRefresh,

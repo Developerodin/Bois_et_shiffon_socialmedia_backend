@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
+import { loginProblem } from "@/server/services/reconnect-needed";
 import { META_APP_INACTIVE } from "@/shared/publish-refusal";
 import { AD_CREATIVES_SHOWN, type AccountProblemId, type AdCreative } from "@/shared";
 import type { AdsBreakdown, AdsPlace, AdsReach, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
@@ -142,10 +143,11 @@ export function metaAppBlocked(body: unknown): boolean {
 }
 
 /**
- * The cause a refused call's code names, beside classify's stop; undefined for a code we don't know. From Meta's docs, not
+ * The cause a refused call's code names, beside classify's stop (a refused login's is for the connection); undefined for a code we don't know. From Meta's docs, not
  * yet met on a real sync: 100/33, 100/3191001 and 341.
  */
 function problemIn(status: number, body: Record<string, unknown> | null, reason: StopReason): AccountProblemId | undefined {
+  if (reason === "reconnect") return loginProblem("META_ADS", body?.error);
   if (reason !== "permission" && reason !== "failed") return undefined;
   const e = body?.error as GraphError | undefined;
   if (metaAppBlocked(body)) return "ours";
@@ -369,6 +371,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
     return out;
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
+    if (e.reason === "reconnect") return { ...out, stoppedReason: "reconnect", refusal: e.problem };
     // Read in its grace period (9: a payment is due) and now refused: the payment is why.
     const problem = status === 9 && e.problem === "meta-permission" ? "meta-payment-due" : e.problem;
     const why = { ...(problem && { problem }), ...(problem === "ours" && { fault: "meta-app-paused" as const }) };
