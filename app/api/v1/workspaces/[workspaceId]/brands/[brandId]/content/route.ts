@@ -178,7 +178,7 @@ const NewPostInput = z.object({
     { title: z.string({ error: "Choose a product for the post." }).trim().min(1, { error: "Choose a product for the post." }).max(200, { error: "The product's name takes 200 characters at most." }), photoKey: z.string({ error: "Choose a photo of the product." }).min(1, { error: "Choose a photo of the product." }).max(300, { error: "Choose a photo of the product." }) },
     { error: "Choose a product for the post." },
   ),
-  direction: z.string({ error: "Write the direction as text." }).max(500, { error: "The direction takes 500 characters at most." }).optional(),
+  direction: z.string({ error: "Write the direction as text." }).max(2000, { error: "The direction takes 2000 characters at most." }).optional(),
   requestId: requestId.optional(),
   // An instant with its offset, as a scheduled publish's runAt: the web sends the browser's local time as ISO.
   scheduledFor: scheduledFor.optional(),
