@@ -316,7 +316,7 @@ describe("fetchGoogleAdWindow", () => {
     const closed = JSON.parse(JSON.stringify(customer));
     closed[0].results[0].customer.status = "CANCELED";
     stub(windowAnswer({ customer: [200, closed] }));
-    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toEqual({ days: [], currency: "EUR", timeZone: "Europe/Paris", stoppedReason: "permission", disabled: true });
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toEqual({ days: [], currency: "EUR", timeZone: "Europe/Paris", stoppedReason: "permission", disabled: true, problem: "google-ads-inactive" });
     expect(calls).toHaveLength(1);
 
     stub(windowAnswer({ purchases: err("quota") }));
@@ -334,6 +334,39 @@ describe("fetchGoogleAdWindow", () => {
     const refused = await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03");
     expect(refused).toMatchObject({ stoppedReason: "permission" });
     expect(refused).not.toHaveProperty("fault");
+  });
+
+  it.each([["CLOSED", "google-ads-inactive"], ["SUSPENDED", "google-ads-suspended"], ["UNKNOWN", undefined], [undefined, undefined]])("account status %s names its cause when we know it", async (status, problem) => {
+    const other = JSON.parse(JSON.stringify(customer));
+    other[0].results[0].customer.status = status;
+    stub(windowAnswer({ customer: [200, other] }));
+    const w = await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03");
+    expect(w).toMatchObject({ stoppedReason: "permission", disabled: true });
+    expect(w.problem).toBe(problem);
+  });
+
+  it.each<[number, object, string, string | undefined]>([
+    [403, { authorizationError: "USER_PERMISSION_DENIED" }, "permission", "google-ads-access"],
+    [403, { authorizationError: "CUSTOMER_NOT_ENABLED" }, "permission", "google-ads-inactive"],
+    [403, { authorizationError: "SOMETHING_NEW" }, "permission", undefined],
+    [401, { authenticationError: "NOT_ADS_USER" }, "failed", "google-ads-access"],
+    [401, { authenticationError: "CUSTOMER_NOT_FOUND" }, "failed", "google-ads-access"],
+    [401, { authenticationError: "TWO_STEP_VERIFICATION_NOT_ENROLLED" }, "failed", "google-two-step"],
+    [401, { authenticationError: "OAUTH_TOKEN_INVALID" }, "failed", undefined],
+    [400, { queryError: "BAD_FIELD" }, "failed", undefined],
+    [500, { internalError: "INTERNAL_ERROR" }, "failed", "provider-down"],
+    [429, { quotaError: "RESOURCE_EXHAUSTED" }, "rate_limited", undefined],
+  ])("%s %j: the stop stays, its cause is named", async (status, errorCode, stoppedReason, problem) => {
+    stub(() => [status, { error: { code: status, message: "secret", details: [{ errors: [{ errorCode, message: "secret" }] }] } }]);
+    const w = await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03");
+    expect(w.stoppedReason).toBe(stoppedReason);
+    expect(w.problem).toBe(problem);
+    expect(JSON.stringify(w)).not.toContain("secret");
+  });
+
+  it("a login allowed without the Google Ads box", async () => {
+    stub(() => [403, { error: { code: 403, status: "PERMISSION_DENIED", details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } }]);
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ stoppedReason: "permission", problem: "google-scope-missing" });
   });
 
   it("a malformed number or a row outside the window is failed", async () => {

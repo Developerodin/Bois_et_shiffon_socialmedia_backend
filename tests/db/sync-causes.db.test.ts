@@ -324,3 +324,30 @@ describe("Shopify", () => {
     expect(await liveFaults()).toHaveLength(1);
   });
 });
+
+describe("Google", () => {
+  const answer = (status: number, body: unknown, headers = {}) => {
+    const f = vi.fn(async () => new Response(JSON.stringify(body), { status, headers }));
+    vi.stubGlobal("fetch", f);
+    return f;
+  };
+  const login = (provider: IntegrationProvider, expiresIn = 30 * 86_400_000) =>
+    add(provider).then((c) => prisma.integrationConnection.update({ where: { id: c.id }, data: { scopes: ["https://www.googleapis.com/auth/webmasters.readonly"], tokenExpiresAt: new Date(Date.now() + expiresIn), encryptedCredentials: encryptCredentials({ accessToken: "tok", refreshToken: "r" }, 1) } }));
+  const status = async (id: string) => (await prisma.integrationConnection.findUniqueOrThrow({ where: { id } })).status;
+
+  it("Ads: our own daily allowance isn't Google's limit", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    await prisma.rateLimitBucket.deleteMany();
+    const c = await login("GOOGLE_ADS");
+    const s = await source("GOOGLE_ADS", { connectionId: c.id, externalId: "2223334444", settings: { currency: "GBP", reportsIn: "Europe/London" } });
+    answer(429, { error: { details: [{ errors: [{ errorCode: { quotaError: "RESOURCE_EXHAUSTED" } }] }] } });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "rate_limited", cause: "provider-busy", error: "Google asked us to slow down. The next sync carries on from here." });
+    await prisma.rateLimitBucket.updateMany({ data: { count: 100_000 } });
+    const f = answer(500, {});
+    await run(s);
+    expect(f).not.toHaveBeenCalled();
+    expect(await stored(s.id)).toMatchObject({ reason: "rate_limited", cause: "google-ads-allowance", error: "We've read as much from Google Ads as we may today. The rest comes tomorrow." });
+    expect(await status(c.id)).toBe("ACTIVE");
+  });
+});

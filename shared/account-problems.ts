@@ -68,6 +68,35 @@ export const ACCOUNT_PROBLEMS = {
     steps: ["Reopen it in Ads Manager.", "Or choose another in Connections."], buttons: ["choose"], bell: "now",
   },
 
+  "google-scope-missing": {
+    text: "Google access was given without permission to read this.",
+    steps: ["Press Reconnect.", "Tick every box on Google's page."], buttons: ["reconnect"], bell: "now",
+  },
+  "google-site-access": {
+    text: "This Google account can't read this website in Search Console any more.",
+    steps: ["Ask an owner in Search Console to add this account again.", "Or choose another website.", SYNC], buttons: ["searchConsole", "choose", "sync"], bell: "now",
+  },
+  "google-ads-access": {
+    text: "This Google login can't open this Google Ads account.",
+    steps: ["In Google Ads, open Access and security and add this login.", "Or reconnect with another login.", SYNC], buttons: ["googleAds", "sync"], bell: "now",
+  },
+  "google-ads-inactive": {
+    text: "This Google Ads account isn't active.",
+    steps: ["Reactivate it in Google Ads, or finish signing up.", "If it is closed for good, choose another.", SYNC], buttons: ["googleAds", "choose", "sync"], bell: "now",
+  },
+  "google-ads-suspended": {
+    text: "Google suspended this Google Ads account.",
+    steps: ["Open Google Ads to see why.", "Appeal, or contact Google support.", SYNC], buttons: ["googleAds", "sync"], bell: "now",
+  },
+  "google-two-step": {
+    text: "This Google account must turn on 2-Step Verification before Google Ads lets us in.",
+    steps: ["Turn it on in the Google account.", "Reconnect.", SYNC], buttons: ["googleAccount", "connections"], bell: "now",
+  },
+  /** Our own cap (google-ads-budget.ts), not Google's limit. */
+  "google-ads-allowance": {
+    text: "We've read as much from Google Ads as we may today. The rest comes tomorrow.", steps: [], buttons: [], bell: "never",
+  },
+
   "shopify-frozen": {
     text: "This Shopify store is frozen because of an unpaid bill.",
     steps: ["The store owner pays the bill in Shopify.", SYNC], buttons: ["shopifyAdmin", "sync"], bell: "now",

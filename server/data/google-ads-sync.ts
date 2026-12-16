@@ -55,7 +55,7 @@ const run = adSyncRunner({
     await access.current(); // a login that needs reconnecting throws here, before anything is charged
     return (await chargeGoogleAds("sync", WINDOW_CALLS, ctx.source)).ok
       ? fetchGoogleAdWindow(access, { customerId: ctx.source.externalId, loginCustomerId: settings.loginCustomerId ?? null }, window.from, window.to, ctx.signal)
-      : { days: [], currency: null, timeZone: null, stoppedReason: "rate_limited" };
+      : { days: [], currency: null, timeZone: null, stoppedReason: "rate_limited", problem: "google-ads-allowance" };
   },
 });
 

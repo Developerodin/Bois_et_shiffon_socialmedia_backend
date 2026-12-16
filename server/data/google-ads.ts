@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 import { MAX_AUDIENCES, MAX_THEMES, mergeGroups, mergeKey, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
-import type { AdsPlace, AdsSignals, AdsTargetingGroup, AgeSpan } from "@/shared";
+import type { AccountProblemId, AdsPlace, AdsSignals, AdsTargetingGroup, AgeSpan } from "@/shared";
 import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -38,6 +38,8 @@ export class GoogleAdsStop extends Error {
     readonly reason: StopReason,
     readonly flags: { disabled?: true; projectNotApproved?: true } = {},
     readonly code: string | null = null,
+    /** The known cause (PROBLEMS), for the sync. */
+    readonly problem?: AccountProblemId,
   ) {
     super(`google ads ${reason}`);
   }
@@ -67,6 +69,25 @@ function errorCode(body: unknown): { group: string; name: string; retryDelay: st
   return null;
 }
 
+/**
+ * The cause Google's code names. From its reference (AuthenticationError, AuthorizationError; v21), not yet met on a real
+ * sync. CUSTOMER_NOT_ENABLED covers an account not signed up fully or switched off, so it can't say suspended.
+ */
+const PROBLEMS: Record<string, AccountProblemId> = {
+  "authenticationError.CUSTOMER_NOT_FOUND": "google-ads-access",
+  "authenticationError.NOT_ADS_USER": "google-ads-access",
+  "authenticationError.TWO_STEP_VERIFICATION_NOT_ENROLLED": "google-two-step",
+  "authorizationError.CUSTOMER_NOT_ENABLED": "google-ads-inactive",
+  "authorizationError.USER_PERMISSION_DENIED": "google-ads-access",
+};
+/** The login was allowed without the Google Ads box ticked (Google's ErrorInfo, from its docs; check live). */
+const scopeMissing = (body: unknown) => {
+  const details = (body as { error?: { details?: unknown } } | null)?.error?.details;
+  return Array.isArray(details) && details.some((d: { reason?: unknown } | null) => d?.reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT");
+};
+/** What an account status other than ENABLED means; UNKNOWN and UNSPECIFIED keep the general sentence. */
+const STATUS_PROBLEMS: Record<string, AccountProblemId> = { CANCELED: "google-ads-inactive", CLOSED: "google-ads-inactive", SUSPENDED: "google-ads-suspended" };
+
 /** Google hasn't approved our Cloud project for live accounts. */
 const PROJECT_NOT_APPROVED = "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION";
 
@@ -83,7 +104,7 @@ export function classify(status: number, body: unknown): null | "auth" | "retry"
       : code?.name === "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION" || code?.name === "ACTION_NOT_PERMITTED"
         ? { projectNotApproved: true as const }
         : {};
-    return new GoogleAdsStop("permission", flags, name);
+    return new GoogleAdsStop("permission", flags, name, scopeMissing(body) ? "google-scope-missing" : name ? PROBLEMS[name] : undefined);
   }
   if (status === 0 || status >= 500 || code?.group === "internalError") return "retry";
   return new GoogleAdsStop("failed", {}, name);
@@ -180,7 +201,10 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
     const outcome = classify(status, body);
     if (outcome === null) return body;
     if (outcome === "auth") {
-      if (renewed) return fail("failed", status, "unauthenticated_after_renew");
+      if (renewed) {
+        const code = errorCode(body);
+        return fail("failed", status, "unauthenticated_after_renew", code ? PROBLEMS[`${code.group}.${code.name}`] : undefined);
+      }
       renewed = true;
       try {
         token = await access.renew();
@@ -197,7 +221,7 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
         retries++;
         continue;
       }
-      return fail("failed", status, errorCode(body) ? `${errorCode(body)!.group}.${errorCode(body)!.name}` : null);
+      return fail("failed", status, errorCode(body) ? `${errorCode(body)!.group}.${errorCode(body)!.name}` : null, "provider-down");
     }
     const delay = errorCode(body)?.retryDelay;
     console.error("[google-ads]", outcome.reason, status, outcome.code, ...(delay ? [`retry ${delay}`] : []));
@@ -205,9 +229,9 @@ export async function googleAdsCall(access: GoogleAccess, req: Request, signal?:
   }
 }
 
-function fail(reason: StopReason, status: number, code: string | null): never {
+function fail(reason: StopReason, status: number, code: string | null, problem?: AccountProblemId): never {
   console.error("[google-ads]", reason, status, code);
-  throw new GoogleAdsStop(reason, {}, code);
+  throw new GoogleAdsStop(reason, {}, code, problem);
 }
 
 /** The accounts this login reaches directly, as 10-digit ids. */
@@ -256,14 +280,15 @@ function decimal(v: unknown): Prisma.Decimal {
 const twoPlaces = (d: Prisma.Decimal) => d.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_EVEN).toFixed(2);
 const whole = (v: unknown) => decimal(v).toDecimalPlaces(0).toNumber();
 
-export type GoogleCustomer = { currency: string; timeZone: string; enabled: boolean; testAccount: boolean };
+export type GoogleCustomer = { currency: string; timeZone: string; enabled: boolean; testAccount: boolean; problem?: AccountProblemId };
 
-/** The account's currency, zone, status and test flag (one call). */
+/** The account's currency, zone, status and test flag (one call). `problem`: what a status other than ENABLED means, when we know. */
 export async function readCustomer(access: GoogleAccess, target: Target, signal?: AbortSignal): Promise<GoogleCustomer> {
   const [row] = await search(access, target, "SELECT customer.currency_code, customer.time_zone, customer.status, customer.test_account FROM customer LIMIT 1", signal);
   const c = row?.customer;
   if (typeof c?.currencyCode !== "string" || typeof c?.timeZone !== "string") return fail("failed", 200, "no_customer");
-  return { currency: c.currencyCode, timeZone: c.timeZone, enabled: c.status === "ENABLED", testAccount: c.testAccount === true };
+  const problem = STATUS_PROBLEMS[String(c.status)];
+  return { currency: c.currencyCode, timeZone: c.timeZone, enabled: c.status === "ENABLED", testAccount: c.testAccount === true, ...(problem && { problem }) };
 }
 
 /** The longest window one call reads (Decision 6): a searchStream returns whole or fails, so no inner chunks. */
@@ -299,7 +324,7 @@ export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, 
     const customer = await readCustomer(access, target, signal);
     out.currency = customer.currency;
     out.timeZone = customer.timeZone;
-    if (!customer.enabled) return { ...out, stoppedReason: "permission", disabled: true };
+    if (!customer.enabled) return { ...out, stoppedReason: "permission", disabled: true, ...(customer.problem && { problem: customer.problem }) };
     const between = `segments.date BETWEEN '${from}' AND '${to}'`;
     const spend = await search(access, target, `SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions, metrics.clicks FROM campaign WHERE ${between}`, signal);
     const bought = await search(
@@ -336,7 +361,7 @@ export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, 
   } catch (e) {
     if (!(e instanceof GoogleAdsStop)) throw e;
     if (e.flags.projectNotApproved) console.error("[google-ads] project_not_approved");
-    return { ...out, days: [], stoppedReason: e.reason, ...(e.flags.disabled ? { disabled: true as const } : {}), ...(e.code === PROJECT_NOT_APPROVED ? { fault: "google-ads-project" as const } : {}) };
+    return { ...out, days: [], stoppedReason: e.reason, ...(e.problem && { problem: e.problem }), ...(e.flags.disabled ? { disabled: true as const } : {}), ...(e.code === PROJECT_NOT_APPROVED ? { fault: "google-ads-project" as const } : {}) };
   }
 }
 
