@@ -427,25 +427,103 @@ describe("Google", () => {
     expect(await status(c.id)).toBe("ACTIVE");
   });
 
-  it("Search Console: a refused login marks the connection, unless it was reconnected meanwhile; a lost site doesn't", async () => {
+  it("Search Console: a lost site leaves the login alone", async () => {
     const c = await login("GOOGLE");
     const s = await source("SEARCH_CONSOLE", { connectionId: c.id });
     answer(403, { error: { code: 403, message: "x", errors: [{ reason: "forbidden" }] } });
     await run(s);
     expect(await stored(s.id)).toMatchObject({ reason: "permission", cause: "google-site-access", error: "This Google account can't read this website in Search Console any more." });
     expect(await status(c.id)).toBe("ACTIVE");
+  });
 
-    const refuse = (during: () => Promise<unknown>) => vi.stubGlobal("fetch", vi.fn(async () => {
-      await during();
-      return new Response(JSON.stringify({ error: { code: 401, message: "x" } }), { status: 401 });
-    }));
-    refuse(() => prisma.integrationConnection.update({ where: { id: c.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "new" }, 1) } }));
-    await run(s);
-    expect(await status(c.id)).toBe("ACTIVE");
-    refuse(async () => {});
-    await run(s);
-    expect(await stored(s.id)).toMatchObject({ reason: "reconnect", cause: "google-access-ended" });
-    expect(await status(c.id)).toBe("ERROR");
+  describe("Search Console refuses the access (401): it is renewed and read once more", () => {
+    const json = (body: unknown, code = 200) => new Response(JSON.stringify(body), { status: code });
+    /** Google takes only `accepts` as access; `renewal` is its answer to a renewal. */
+    function google(accepts: string | null, renewal: () => Response | Promise<Response>) {
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("oauth2")) {
+          asked.push("renew");
+          return renewal();
+        }
+        const token = (init!.headers as Record<string, string>).authorization.replace("Bearer ", "");
+        if (asked.at(-1) !== token) asked.push(token);
+        return token === accepts ? json({ rows: [] }) : json({ error: { code: 401, message: "x" } }, 401);
+      }));
+      return asked;
+    }
+    const renewed = () => json({ access_token: "new", expires_in: 3600 });
+    const setUp = async (expiresIn?: number, keys = true) => {
+      vi.stubEnv("GOOGLE_CLIENT_ID", keys ? "id" : "");
+      vi.stubEnv("GOOGLE_CLIENT_SECRET", keys ? "s" : "");
+      await prisma.transientEntry.deleteMany();
+      const c = await login("GOOGLE", expiresIn);
+      return { c, s: await source("SEARCH_CONSOLE", { connectionId: c.id }) };
+    };
+
+    it("a renewal that works: read with the new access, nothing to say", async () => {
+      const { c, s } = await setUp();
+      const asked = google("new", renewed);
+      await run(s);
+      expect(asked).toEqual(["tok", "renew", "new"]);
+      expect(await stored(s.id)).toMatchObject({ reason: null });
+      expect(await status(c.id)).toBe("ACTIVE");
+    });
+
+    it("a renewal Google refuses marks the connection", async () => {
+      const { c, s } = await setUp();
+      google(null, () => json({ error: "invalid_grant" }, 400));
+      await run(s);
+      expect(await stored(s.id)).toMatchObject({ reason: "reconnect" });
+      expect(await stored(s.id)).not.toHaveProperty("cause");
+      expect(await status(c.id)).toBe("ERROR");
+    });
+
+    it.each<[string, number, boolean, number, AccountProblemId]>([
+      ["Google down", 503, true, 30 * 86_400_000, "provider-down"],
+      ["Google down, two minutes before the access ends", 503, true, 120_000, "provider-down"],
+      ["Google busy", 429, true, 30 * 86_400_000, "provider-busy"],
+      ["our keys missing", 200, false, 30 * 86_400_000, "ours"],
+    ])("a renewal that fails for now (%s): no mark, its cause", async (_name, code, keys, expiresIn, cause) => {
+      const { c, s } = await setUp(expiresIn, keys);
+      google(null, () => json({}, code));
+      expect(await run(s)).toBeInstanceOf(Error); // retried
+      expect(await stored(s.id)).toMatchObject({ reason: "failed", cause });
+      expect(await status(c.id)).toBe("ACTIVE");
+      expect((await liveFaults()).map((f) => f.text)).toEqual(cause === "ours" ? [expect.stringMatching(/^The app keys for Google .* aren't set/)] : []);
+    });
+
+    it("refused again with new access: failed, not marked", async () => {
+      const { c, s } = await setUp();
+      google(null, renewed);
+      expect(await run(s)).toBeInstanceOf(Error);
+      expect(await stored(s.id)).toMatchObject({ reason: "failed", error: DATA_SYNC_ERRORS.failed });
+      expect(await status(c.id)).toBe("ACTIVE");
+    });
+
+    it("reconnected or disconnected during the run: the new login is used, a gone one isn't asked", async () => {
+      const { c, s } = await setUp();
+      const asked = google("mine", renewed);
+      const inner = fetch;
+      const during = (data: object) => {
+        let done = false;
+        vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+          if (!done) await prisma.integrationConnection.update({ where: { id: c.id }, data });
+          done = true;
+          return inner(url, init);
+        }));
+      };
+      during({ encryptedCredentials: encryptCredentials({ accessToken: "mine", refreshToken: "r2" }, 1) });
+      await run(s);
+      expect(asked).toEqual(["tok", "mine"]);
+      expect(await stored(s.id)).toMatchObject({ reason: null });
+      await prisma.integrationConnection.update({ where: { id: c.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "tok", refreshToken: "r" }, 1) } });
+      asked.length = 0;
+      during({ status: "REVOKED", encryptedCredentials: null });
+      await run(s);
+      expect(asked).toEqual(["tok"]);
+      expect(await status(c.id)).toBe("REVOKED");
+    });
   });
 
   it("Search Console switched off in our project: ours, shown on Health, the login left alone", async () => {

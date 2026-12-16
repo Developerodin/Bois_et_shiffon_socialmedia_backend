@@ -6,9 +6,9 @@ import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult 
 import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
-import { accessToken, markReconnect } from "@/server/services/connections";
+import { accessToken } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
-import { loginProblem, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
 
 /**
@@ -78,12 +78,26 @@ export async function replaceDays(tx: Prisma.TransactionClient, source: SourceKe
 }
 
 /**
+ * Access for the second try, after Google refused `refused` (an hour's access, not the login): the one stored meanwhile
+ * (a reconnect or renewal during the run), else a renewal. Only Google refusing the renewal marks the connection
+ * (accessToken). The refused access counts as ended, so a renewal that fails for now, or for a fault of ours, throws its
+ * cause instead of handing the old one back.
+ */
+async function renewed(conn: Pick<IntegrationConnection, "id" | "workspaceId" | "brandId">, refused: string) {
+  const row = await prisma.integrationConnection.findFirst({ where: { id: conn.id, workspaceId: conn.workspaceId, brandId: conn.brandId, status: "ACTIVE" } });
+  if (!row) throw new ReconnectNeeded("The Google login was disconnected");
+  const held = await accessToken(row);
+  return held === refused ? accessToken({ ...row, tokenExpiresAt: new Date(Date.now() - 1) }) : held;
+}
+
+/**
  * Daily and manual runs re-read Google's last 3 days (the newest ~2 are preliminary); backfill reads its window.
  * Each complete day is written in its own transaction, in day order, so a failure keeps the days before it (up to
  * ~1,500 rows a day with queries; one window-sized transaction would grow with the window). A permission stop writes nothing; a rate-limit (or time-cap)
  * stop writes the complete days before it ("rate_limited" or "partial"); the window is incomplete, so the backfill
  * chain retries it later.
- * A failed stop writes the complete days, then throws (retried); a reconnect stop throws, writing nothing.
+ * A failed stop writes the complete days, then throws (retried). A refused access (401) is renewed and the window read
+ * once more (renewed); refused again, it counts as failed.
  * halveOnCap: two query calls a day make a 30-day backfill window likelier to hit the client's time cap; a window
  * still capped after its retries is read again at half length.
  */
@@ -91,11 +105,10 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   if (!ctx.connection) throw new ReconnectNeeded("Search Console source has no Google connection");
   const { from, to } = ctx.window ?? dailyWindow(zoneToday(SEARCH_CONSOLE_ZONE));
   const token = await accessToken(ctx.connection);
-  const { days, stoppedReason: stop, problem } = await fetchSearchWindow(token, ctx.source.externalId, from, to);
-  if (stop === "reconnect") {
-    await markReconnect(ctx.connection.id, loginProblem(ctx.connection.provider), undefined, token);
-    stopReason(stop); // throws: nothing written
-  }
+  let read = await fetchSearchWindow(token, ctx.source.externalId, from, to);
+  if (read.stoppedReason === "reconnect") read = await fetchSearchWindow(await renewed(ctx.connection, token), ctx.source.externalId, from, to);
+  const { days, problem } = read;
+  const stop = read.stoppedReason === "reconnect" ? "failed" : read.stoppedReason;
   // The login works, so it isn't marked: the site, a permission left off, or our own project (ours).
   if (problem === "ours") await reportFault("search-console-off");
   if (stop === "permission") return { count: 0, reason: "permission", ...(problem && { cause: problem }) };
