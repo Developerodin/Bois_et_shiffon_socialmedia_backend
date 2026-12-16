@@ -10,12 +10,13 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
+import { HAND_REEL } from "@/server/agents/chain";
 import { draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -383,6 +384,7 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 /** Per-post lock shared by people (edit, approve, publish) and agents (Creator, Quality). */
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
+const CHOOSE_CLIP = "Choose a video uploaded and checked for this brand";
 /** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (verifiedClip). */
 export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings>; productIds?: string[] };
 /** The most products a person may link to one post when they change its products (owner, 2026-12-03). A list kept as it was isn't capped. */
@@ -468,22 +470,28 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
   }, TX);
 }
 
-/** A post the person writes in New post (Facebook, Pinterest, Threads, LinkedIn, X); `text` is its caption (a pin's description). */
-export type WrittenPost = { channel: WrittenPostChannel; text: string; pinTitle?: string; pinLink?: string; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
+/**
+ * A post the person writes in New post (Facebook, Pinterest, Threads, LinkedIn, X, or a reel from a video they
+ * uploaded); `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (verifiedClip); ignored
+ * on any other channel.
+ */
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
  * the quality check is optional for what a person writes (draft-author.ts). It never sits at BRIEF_READY, so the Creator
- * never writes over it; like any person's draft, the Creator rewrites it only when an approver asks for changes. requestId and scheduledFor as createPost.
+ * never writes over it; like any person's draft, the Creator rewrites it only when an approver asks for changes (a reel
+ * never: it is marked HAND_REEL, so the person edits it). requestId and scheduledFor as createPost.
  */
 export async function createWrittenPost(input: { workspaceId: string; brandId: string; userId: string } & WrittenPost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
   const pin = input.channel === "PINTEREST_PIN";
-  const problem = writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
+  const reel = input.channel === REEL_POST_CHANNEL;
+  const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text, hasVideo: !!input.videoKey?.trim() }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const body = cleanDraft(input, {
     hook: "", caption: input.text, hashtags: [], slides: [], script: [], pinTitle: pin ? (input.pinTitle ?? "") : "", altText: "",
-    photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}),
+    photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}), ...(reel ? { videoKey: input.videoKey } : {}),
   });
   const productIds = body.photoKeys?.[0] ? await productIdsForPhoto(input.workspaceId, input.brandId, body.photoKeys[0]) : [];
   // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
@@ -499,11 +507,12 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
       const existing = await itemForRequest(input, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
       if (existing) return { item: existing, version: 0, repeated: true };
     }
+    if (reel && !(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
     const item = await tx.contentItem.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...(reel ? HAND_REEL : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -689,7 +698,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const newVideo = body.videoKey !== undefined && body.videoKey !== hadVideo;
     if (newVideo) {
       if (item.channel !== "INSTAGRAM_REEL" || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
-      if (!(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError("Choose a video uploaded and checked for this brand", 400, "reel.videoUnknown");
+      if (!(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
     }
     // A studio reel's plan is its scenes: hook and script follow them whatever was sent, and the caption keeps the plan's
     // limits (plan.ts), or the new version would stop parsing as a plan and the reel page would lose it.

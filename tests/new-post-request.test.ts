@@ -76,6 +76,8 @@ describe("new post requests", () => {
     expect(db.contentItem.findFirst).toHaveBeenCalled();
   });
 
+  it("the lookup covers a reel made from an uploaded video", () => expect(NEW_POST_CHANNELS).toContain("INSTAGRAM_REEL"));
+
   it("no requestId keeps today's behaviour", async () => {
     const a = await post(body());
     const b = await post(body());

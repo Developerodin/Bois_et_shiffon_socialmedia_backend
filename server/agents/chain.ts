@@ -12,10 +12,11 @@ export const handChannelsOn = () => process.env.PLANNER_HAND_CHANNELS === "on";
 export const plannableChannels = (hand = handChannelsOn()): readonly string[] => (hand ? [...PLANNER_CHANNELS, ...HAND_CHANNELS] : PLANNER_CHANNELS);
 
 /**
- * A Reel a person planned from an idea ("Plan post", services/idea-plan.ts), marked in its brief: theirs to write and
- * film, so the Brief writer, the Creator and a workflow carrying on waiting posts leave it alone, as they do a studio
- * reel. Quality still checks what the person writes (its pass is what sends a draft to approval). Reels without the
- * mark (made before it, or in New post) are handled as before.
+ * A Reel a person planned from an idea ("Plan post", services/idea-plan.ts) or made in New post from a video they
+ * uploaded (createWrittenPost), marked in its brief: theirs to write and film, so the Brief writer, the Creator and a
+ * workflow carrying on waiting posts leave it alone, as they do a studio reel; after "ask for changes" the person edits
+ * it. The quality check is optional advice on what they wrote (draft-author.ts). Reels without the mark (made before it)
+ * are handled as before.
  */
 export const HAND_REEL = { handReel: true } as const;
 /** Every other post: the mark is absent (DbNull on a path is SQL NULL, so a post with no brief counts too). */
