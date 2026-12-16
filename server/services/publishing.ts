@@ -15,11 +15,11 @@ import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission }
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
-import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, snapshotOf, type ProductRow } from "@/server/content/product-checks";
-import { MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
+import { draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
-import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
+import { liveOfferFor, offerStated, productIdsForPhoto } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
@@ -227,16 +227,18 @@ type Loaded = {
   latest: { body: unknown; checks: { results: unknown }[] } | null;
   approval: { productOverride: unknown } | null;
   at: Date;
-  /** The post, for a draft not approved yet: one without a check (a person's) is then judged on the products and offer as they are now (saidNow). */
-  item?: { id: string; campaignId: string | null };
+  /** The post, for a draft not approved yet: its text is then also judged on the products and offer as they are now (textIssues). */
+  item?: { id: string; campaignId: string | null; channel: string; studio: boolean };
 };
 /**
  * The gate (approval, scheduling, publishing, the post view): every issue on the version's linked products, each with
  * its name, then its offer's issues; `refuses` ones stop the post. The approval's productOverride covers the
- * `overridable` ones (availability, an ended offer). The price and offer snapshots are read from the latest check's
- * rows (`snapshotOf`, `offerSnapshotOf`). The offer is the one that check judged; no offer row raises nothing.
- * A draft approved without a check (a person's) carries the same rows on its approval (`said`), taken when it was
- * approved; before that they are worked out from the products and the offer now.
+ * `overridable` ones (availability, an ended offer). The price and offer snapshots (`snapshotOf`, `offerSnapshotOf`) are
+ * read from the rows a person's version was saved with (`saidOf`, first: they are the older ones) and from its latest
+ * check's. The offer is the one those rows judged; no offer row raises nothing.
+ * A person's draft saved before its version kept such rows, and never checked, is approved on the prices as they are
+ * then, kept on its approval (`said`); a price no linked product has, or a linked offer, needs the check first
+ * (textIssues): nobody can say whether those changed since it was written.
  */
 export async function productGate(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded) {
   return (await gateWithLinks(db, scope, loaded)).issues;
@@ -250,30 +252,68 @@ async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId:
   const check = loaded.latest?.checks[0];
   const parsed = ProductOverride.safeParse(loaded.approval?.productOverride);
   const override = parsed.success ? parsed.data : null;
-  const unchecked = loaded.latest && !check && !loaded.approval ? (loaded.item ?? null) : null;
-  const kept = check ? check.results : override?.said;
+  const kept = saidOf(loaded.latest?.body);
+  // Studio reels and stories keep their check as it is: their text isn't judged again here.
+  const draft = loaded.latest && !loaded.approval && loaded.item && !loaded.item.studio && loaded.item.channel !== "INSTAGRAM_STORY" ? loaded.item : null;
+  const unkept = draft && !check && !kept ? draft : null;
+  const rows = kept || check ? [...(kept ?? []), ...(Array.isArray(check?.results) ? check.results : [])] : override?.said;
   // Offer posts often link no product (whole-catalogue and category offers): their issues don't need any.
   const [linked, { campaigns, timeZone }, earlier] = await Promise.all([
     ids.length ? linkedProducts(db, scope, ids) : [],
-    campaignsById(db, scope, [unchecked ? unchecked.campaignId : offerSnapshotOf(kept)?.campaignId, ...campaignIds], zone),
-    unchecked && ids.length ? earlierPrices(db, unchecked.id) : [],
+    campaignsById(db, scope, [draft?.campaignId, offerSnapshotOf(rows)?.campaignId, ...campaignIds], zone),
+    unkept && ids.length ? earlierPrices(db, unkept.id) : [],
   ]);
-  const said = unchecked ? saidNow(loaded.latest!.body, linked, earlier, unchecked.campaignId ? campaigns.get(unchecked.campaignId) : null, loaded.at, timeZone) : [];
-  const results = unchecked ? said : kept;
+  const campaign = draft?.campaignId ? campaigns.get(draft.campaignId) : null;
+  const said = unkept ? productRows(linked, draftText(loaded.latest!.body), earlier).filter((r) => snapshotOf([r]).length > 0) : [];
+  const results = unkept ? said : rows;
+  const prices = uniquePrices(snapshotOf(results));
   const offer = offerSnapshotOf(results);
   const offers = offer ? offerIssues(campaigns.get(offer.campaignId), offer, override, loaded.at, timeZone) : [];
   const byId = new Map(linked.map((l) => [l.id, l]));
-  const products = gateIssues(linked, snapshotOf(results), override).map((i) => ({ ...i, name: byId.get(i.productId)!.name, state: byId.get(i.productId)!.state }));
-  return { issues: [...products, ...offers], linked, campaigns, timeZone, said };
+  const products = gateIssues(linked, prices, override).map((i) => ({ ...i, name: byId.get(i.productId)!.name, state: byId.get(i.productId)!.state }));
+  const text = draft ? textIssues(draftText(loaded.latest!.body), linked, campaign, loaded.at, timeZone, check ? null : prices, !!unkept) : [];
+  return { issues: [...products, ...offers, ...text], linked, campaigns, timeZone, said };
 }
 /**
- * What a draft without a check says about prices and its offer, judged now with Quality's own rules: only the rows the
- * gate reads a snapshot from (a price said about a product, the offer's terms). `earlier`: prices already said about
- * the post's products (earlierPrices), so one still in the text that changed since is refused, as a check would.
+ * What a draft's own text says that nothing backs now. A discount no linked offer and no linked product's was-price has
+ * refuses, for everyone and past any override. `prices` (a person's draft without a check; with one the check's rows
+ * show it): an amount no linked product has is only named. `unkept`: that, or a linked offer, asks for the check instead.
  */
-function saidNow(body: unknown, linked: LinkedProduct[], earlier: PriceEntry[], campaign: CampaignRow | null | undefined, at: Date, timeZone: string) {
-  const text = draftText(body);
-  return [...productRows(linked, text, earlier), ...offerRows(campaign, [], linked, text, at, timeZone)].filter((r) => snapshotOf([r]).length > 0 || offerSnapshotOf([r]) !== null);
+function textIssues(text: string, linked: LinkedProduct[], campaign: CampaignRow | null | undefined, at: Date, timeZone: string, prices: PriceEntry[] | null, unkept: boolean): TextIssue[] {
+  const issue = (message: string, refuses: boolean): TextIssue => ({ kind: "text", message, refuses, overridable: false });
+  const discounts = offerRows(campaign, [], linked, text, at, timeZone).filter((r) => r.status === "blocker").map((r) => issue(r.note, true));
+  const unknown = prices ? productRows(linked, text, prices).filter((r) => r.kind === "price" && !r.productId) : [];
+  if (unkept && (unknown.length || campaign?.offer)) return [...discounts, issue("This draft names a price or an offer that wasn't recorded when it was written. Run the quality check, then approve.", true)];
+  return [...discounts, ...unknown.map((r) => issue(r.note, false))];
+}
+const uniquePrices = (entries: PriceEntry[]) => [...new Map(entries.map((e) => [`${e.productId}|${e.field}|${e.amount}`, e])).values()];
+/**
+ * The rows to keep with a version a person writes (`body.said`): what its text says about prices and its offer now,
+ * judged with Quality's own rules, no AI. `before`: the post and the version it replaces. A price said earlier that is
+ * still in the text stays as it was said, and so do the offer's terms while the words that go out are the same, so a
+ * change since then isn't forgotten by saving again.
+ */
+export async function saidOn(
+  db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string },
+  draft: { channel: string; campaignId: string | null; scheduledFor: Date | null; body: unknown },
+  before?: { itemId: string; latest: { body: unknown; checks: { results: unknown }[] } | null },
+) {
+  const ids = linkedIds(draft.body);
+  const last = before?.latest;
+  const [linked, { campaigns, timeZone }, prices] = await Promise.all([
+    ids.length ? linkedProducts(db, scope, ids) : [],
+    campaignsById(db, scope, [draft.campaignId]),
+    before && ids.length ? earlierPrices(db, before.itemId) : [],
+  ]);
+  const text = draftText(draft.body);
+  const lastRows = last ? [...(saidOf(last.body) ?? []), ...(Array.isArray(last.checks[0]?.results) ? last.checks[0].results : [])] : [];
+  const isOffer = (r: unknown) => offerSnapshotOf([r]) !== null;
+  const offer = last && draftWords(last.body) === draftWords(draft.body) ? lastRows.find(isOffer) : undefined;
+  const at = new Date(Math.max(Date.now(), draft.scheduledFor?.getTime() ?? 0));
+  return [
+    ...productRows(linked, text, uniquePrices([...snapshotOf(saidOf(last?.body)), ...prices])).filter((r) => snapshotOf([r]).length > 0),
+    ...(offer ? [offer] : offerRows(draft.campaignId ? campaigns.get(draft.campaignId) : null, [], linked, text, at, timeZone).filter(isOffer)),
+  ];
 }
 /** The prices the post's newest check and its last approval recorded as said about its products. */
 async function earlierPrices(db: Prisma.TransactionClient, itemId: string): Promise<PriceEntry[]> {
@@ -282,7 +322,7 @@ async function earlierPrices(db: Prisma.TransactionClient, itemId: string): Prom
     db.approvalDecision.findFirst({ where: { contentItemId: itemId, verdict: "APPROVED" }, orderBy: { createdAt: "desc" }, select: { productOverride: true } }),
   ]);
   const kept = ProductOverride.safeParse(approved?.productOverride);
-  return [...new Map([...snapshotOf(check?.results), ...snapshotOf(kept.success ? kept.data.said : null)].map((e) => [`${e.productId}|${e.field}|${e.amount}`, e])).values()];
+  return uniquePrices([...snapshotOf(check?.results), ...snapshotOf(kept.success ? kept.data.said : null)]);
 }
 
 /**
@@ -450,6 +490,10 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}),
   });
   const productIds = body.photoKeys?.[0] ? await productIdsForPhoto(input.workspaceId, input.brandId, body.photoKeys[0]) : [];
+  // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
+  const at = new Date(Math.max(Date.now(), input.scheduledFor?.getTime() ?? 0));
+  const campaignId = await offerStated(input, draftText(body), productIds, at);
+  const said = await saidOn(prisma, input, { channel: input.channel, campaignId, scheduledFor: input.scheduledFor ?? null, body: { ...body, productIds } });
   // The calendar's name for it: the pin's title, else the text's first line.
   const firstLine = body.caption.split("\n")[0]!.trim();
   const title = pin ? body.pinTitle : firstLine.length > 80 ? `${firstLine.slice(0, 79).trimEnd()}…` : firstLine;
@@ -461,12 +505,12 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     }
     const item = await tx.contentItem.create({
       data: {
-        workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, ownerId: input.userId,
+        workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
-    await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds } as Prisma.InputJsonValue, createdBy: input.userId } });
+    await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
     await tx.auditEvent.create({
       data: { workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: input.channel, written: true, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
@@ -675,7 +719,9 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const changed = sentIds && !sameSet(sentIds, hadSet) ? await productChange(tx, input, hadIds, sentIds) : undefined;
     const newIds = changed && !sameSet(changed, hadSet) ? changed : undefined;
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
-    const merged: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
+    // The rows kept with the earlier version (saidOf) aren't its content: worked out anew below.
+    const before: Record<string, unknown> = { ...(withoutSaid(latest?.body as object | undefined) ?? {}) };
+    const merged: Record<string, unknown> = { ...((latest && before) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
     // A new video chosen settles a video the Creator carried over from an earlier draft (videoCarried, decide).
     if (newVideo) delete merged.videoCarried;
@@ -687,7 +733,6 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // The Creator's claims to confirm are the person's to settle once they change the text: their own version is what
     // they stand behind. Pictures added alone (a short carousel's, from the publish form) leave the text, and its claims,
     // as they were. Taken off for the comparison too, so saving an unchanged draft is still "Nothing changed".
-    const before: Record<string, unknown> = { ...((latest?.body as object | undefined) ?? {}) };
     const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined, productIds: undefined });
     if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
     else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
@@ -720,15 +765,19 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if (item.channel === "INSTAGRAM_CAROUSEL" && removed.some((n) => n < hadSlides.length) && sameSlides) {
       merged.slides = hadSlides.filter((_, n) => !removed.includes(n));
     }
+    const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
+    // Their words: what they say about prices and the offer is kept with them. An agent's words get a check, which keeps its own.
+    const at = new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
+    const offerId = byPerson && !item.campaignId ? await offerStated(input, draftText(merged), linkedIds(merged), at, tx) : null;
+    if (byPerson) merged.said = await saidOn(tx, input, { channel: item.channel, campaignId: item.campaignId ?? offerId, scheduledFor: item.scheduledFor, body: merged }, { itemId: item.id, latest });
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
       data: { contentItemId: item.id, version: (latest?.version ?? 0) + 1, body: merged as Prisma.InputJsonValue, createdBy: input.userId },
     });
-    const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
     const status = byPerson ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newIds ? { productIds: newIds } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
@@ -769,8 +818,10 @@ export function mainVersionRefusal(item: { status: string; channel: string; stud
  *
  * Approval: the copy has its own packageHash (the version id is in it), so an approval of `from` is carried over as a
  * decision of its own on the copy, by the same approver, but only where it would hold for `from` today: the newest
- * decision on this content is that approval, the planned date is still the one approved, its media is still stored, and
- * nothing about its products, offer or the channel's limits refuses it. Otherwise it waits for approval (or its check).
+ * decision on this content is that approval and nobody sent the post back or rejected it since, whatever the version;
+ * the planned date is still the one approved (none recorded, as on older decisions or an undated post: not kept); its
+ * media is still stored; and nothing about its products and offer, held to what was recorded for `from`, or the
+ * channel's limits refuses it. Otherwise it waits for approval (or its check).
  * Nothing is scheduled: the person does that.
  *
  * `version`: the latest the person was shown; two people at once: the second gets a 409. Failure modes: a repeated
@@ -800,8 +851,9 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const same = versions.filter((v) => content(v.body) === content(from.body));
     const last = await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, contentVersionId: { in: same.map((v) => v.id) } }, orderBy: { createdAt: "desc" } });
     const approvedOn = last?.verdict === "APPROVED" ? same.find((v) => v.id === last.contentVersionId) : undefined;
+    const turnedDown = approvedOn && (await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, verdict: { not: "APPROVED" }, createdAt: { gte: last!.createdAt } }, select: { id: true } }));
     const holds =
-      !!last && !!approvedOn && last.packageHash === packageHash(item, approvedOn) && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
+      !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
       !textRefusal(item.channel, from.body as Body, item.title) && overCap(item.channel, approvedMedia(item.channel, from.body)) === null &&
       !(await productGate(tx, input, { latest: approvedOn, approval: last, at: new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0)) })).some((i) => i.refuses);
 
@@ -815,11 +867,6 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     });
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
     const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
-    if (holds) {
-      const { id, createdAt: _at, contentVersionId: _v, packageHash: _h, productOverride, ...decision } = last;
-      const override = ProductOverride.parse({ ...((productOverride as object | null) ?? { productIds: [], states: {}, anyway: false }), carried: { decisionId: id, from: from.version } });
-      await tx.approvalDecision.create({ data: { ...decision, contentVersionId: made.id, packageHash: packageHash(item, made), productOverride: override as Prisma.InputJsonValue } });
-    }
     const body = from.body as { productIds?: unknown } | null;
     await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
     await tx.auditEvent.create({
@@ -828,6 +875,12 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
         action: MAIN_VERSION, entityType: "ContentItem", entityId: item.id, metadata: { version, from: from.version, replaced: latest.version, approvalKept: holds } satisfies MainChoice,
       },
     });
+    // Last, once everything it stands on is written. What it overrode and who gave it stay as they were.
+    if (holds) {
+      const { id, createdAt: _at, contentVersionId: _v, packageHash: _h, productOverride, ...decision } = last;
+      const override = ProductOverride.parse({ ...((productOverride as object | null) ?? { productIds: [], states: {}, anyway: false }), carried: { decisionId: id, from: from.version } });
+      await tx.approvalDecision.create({ data: { ...decision, contentVersionId: made.id, packageHash: packageHash(item, made), productOverride: override as Prisma.InputJsonValue } });
+    }
     return { version, from: from.version, status, approvalKept: holds, checked: !!check };
   }, TX);
 }
@@ -980,7 +1033,7 @@ export async function decide(input: {
       const at = new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
       const { issues, said } = await gateWithLinks(tx, input, { latest, approval: null, at, item });
       if (input.override) {
-        const products = issues.flatMap((i) => (i.overridable && i.kind !== "offer" ? [i] : []));
+        const products = issues.flatMap((i) => (i.overridable && (i.kind === "availability" || i.kind === "price") ? [i] : []));
         const offers = issues.flatMap((i) => (i.overridable && i.kind === "offer" ? [i.campaignId] : []));
         if (!products.length && !offers.length && !quality.length) throw new PublishingError("There's nothing to approve anyway", 400);
         productOverride = ProductOverride.parse({
@@ -989,8 +1042,8 @@ export async function decide(input: {
       }
       const refused = issues.find((i) => i.refuses && !(productOverride && i.overridable));
       if (refused) throw new PublishingError(refused.message);
-      // Approved without a check: the prices it says and its offer's terms are kept with the approval, so a later change
-      // still stops it at scheduling and posting.
+      // A draft whose version kept nothing (saidOf) and that had no check: the prices it says are kept with the approval,
+      // so a later change still stops it at scheduling and posting.
       if (said.length) productOverride = ProductOverride.parse({ ...(productOverride ?? { productIds: [], states: {}, anyway: false }), said });
     }
     const overrode = overrideOf(productOverride);

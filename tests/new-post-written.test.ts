@@ -18,7 +18,8 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: vi.fn(async () => ({ workspaceId: "w1", brandId: "b1", userId: "u1" })) }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: m.run, NothingToDoError: class extends Error {} }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
-vi.mock("@/server/content/knowledge", () => ({ productIdsForPhoto: m.products, liveOfferFor: vi.fn(async () => null) }));
+vi.mock("@/server/content/knowledge", () => ({ productIdsForPhoto: m.products, liveOfferFor: vi.fn(async () => null), offerStated: vi.fn(async () => null) }));
+vi.mock("@/server/catalog/linked", () => ({ linkedProducts: vi.fn(async () => []) }));
 vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object>()), postAiAllowed: m.allowed }));
 
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
@@ -93,7 +94,7 @@ describe("POST content with a written post", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ channel: "FACEBOOK_POST", status: "AWAITING_APPROVAL", title: "New table in oak", brief: { written: true, requestId: RID }, productIds: ["p1"] });
     expect(db.contentVersion.create).toHaveBeenCalledWith({
-      data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "New table in oak\nCome and see", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: ["w1/b1/a.jpg"], productIds: ["p1"] } },
+      data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "New table in oak\nCome and see", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: ["w1/b1/a.jpg"], productIds: ["p1"], said: [] } },
     });
     expect(m.run).not.toHaveBeenCalled();
   });

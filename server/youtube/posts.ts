@@ -2,7 +2,7 @@ import { recordDateChange } from "@/server/services/date-history";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
-import { itemForRequest, ownVideoKey, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
+import { itemForRequest, ownVideoKey, PublishingError, requestLockKey, saidOn, TX } from "@/server/services/publishing";
 import { NEW_POST_CHANNELS, youtubeProblem, youtubeShort, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string; userId: string };
@@ -59,6 +59,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
   };
   const problem = youtubeProblem({ ...youtube, description: postText(body) });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
+  const kept = { ...body, said: await saidOn(prisma, scope, { channel: "YOUTUBE_VIDEO", campaignId: null, scheduledFor: input.scheduledFor ?? null, body }) };
   return prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(scope, input.requestId)}))`;
@@ -72,7 +73,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
         brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
-    await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: body as Prisma.InputJsonValue, createdBy: scope.userId } });
+    await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: kept as Prisma.InputJsonValue, createdBy: scope.userId } });
     await tx.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.create", entityType: "ContentItem", entityId: item.id, metadata: { channel: "YOUTUBE_VIDEO", source: input.source.kind, ...(input.requestId ? { requestId: input.requestId } : {}) } },
     });
