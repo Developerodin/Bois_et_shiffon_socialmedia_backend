@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   integrationConnection: { findFirst: vi.fn() },
   contentWorkflow: { findFirst: vi.fn() },
   agentRun: { count: vi.fn(async () => 0) },
+  auditEvent: { findMany: vi.fn() },
 }));
 const spend = vi.hoisted(() => vi.fn());
 const refund = vi.hoisted(() => vi.fn());
@@ -33,7 +34,10 @@ import { AutomationsChange, autoPublish, runMonthlyPlans } from "@/server/servic
 const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
 const later = new Date(Date.now() + 86_400_000);
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  db.auditEvent.findMany.mockResolvedValue([]);
+});
 
 describe("monthly content plan", () => {
   it("runs only on the 1st, charges once per brand and month, and starts the chain with that charge", async () => {
@@ -170,6 +174,30 @@ describe("auto-publish", () => {
       });
       await autoPublish(scope, "i1");
       expect(schedule).not.toHaveBeenCalled();
+    });
+
+    describe("a post whose type a person changed follows the target of the type it was planned as", () => {
+      const planned = (draftOnly: boolean) => ({ input: { start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: null, draftOnly }, { channel: "INSTAGRAM_REEL", connectionId: null, draftOnly: !draftOnly }] } });
+      beforeEach(() => {
+        db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null, channel: "INSTAGRAM_REEL" }));
+        db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+        // Post to carousel (v2), then to reel (v4): the first change names the planned type.
+        db.auditEvent.findMany.mockResolvedValue([
+          { metadata: { version: 2, type: { from: "INSTAGRAM_POST", to: "INSTAGRAM_CAROUSEL", version: 2 } } },
+          { metadata: { version: 3, from: "APPROVED" } },
+          { metadata: { version: 4, type: { from: "INSTAGRAM_CAROUSEL", to: "INSTAGRAM_REEL", version: 4 } } },
+        ]);
+      });
+      it("planned draft-only: never booked, whatever the new type's target says", async () => {
+        db.contentWorkflow.findFirst.mockResolvedValue(planned(true));
+        await autoPublish(scope, "i1");
+        expect(schedule).not.toHaveBeenCalled();
+      });
+      it("planned to publish: booked, though its new type has no target", async () => {
+        db.contentWorkflow.findFirst.mockResolvedValue({ input: { start: "planner", targets: planned(false).input.targets.slice(0, 1) } });
+        await autoPublish(scope, "i1");
+        expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "c1" }));
+      });
     });
 
     it("a post planned outside a workflow and carried on by a brief start keeps the first active account", async () => {
