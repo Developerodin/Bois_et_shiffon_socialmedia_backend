@@ -325,7 +325,7 @@ function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSe
   return null;
 }
 /** The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null. */
-const hashtagsOver = (channel: ContentChannel, body: { hashtags?: unknown }) => {
+export const hashtagsOver = (channel: ContentChannel, body: { hashtags?: unknown }) => {
   const { max, over } = CHANNEL_SPEC[channel].hashtags;
   return over === "blocker" && Array.isArray(body.hashtags) && body.hashtags.length > max ? max : null;
 };

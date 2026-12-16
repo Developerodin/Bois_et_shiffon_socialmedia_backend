@@ -135,6 +135,9 @@ describe("Post Preview read", () => {
     expect(p.unsaved.pictures).toEqual([{ key: own("z"), url: `https://signed.example/${own("z")}` }, { key: "https://evil.example/x.jpg", url: null }]);
     expect(p.unsaved.readiness.blockers.map((b: { code: string }) => b.code)).toContain("approval");
     expect(JSON.stringify(p)).not.toMatch(/NOTE/);
+    // One hashtag over what Instagram takes, said while still editing.
+    const over = await (await post({ caption: "Local edit", hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] })).json();
+    expect(over.unsaved.readiness.blockers).toContainEqual(expect.objectContaining({ code: "hashtagsOver" }));
     // A viewer can't preview an unsaved draft.
     who.userId = users.viewer!;
     expect((await post({ caption: "x" })).status).toBe(403);

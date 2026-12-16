@@ -4,7 +4,7 @@ import { postText } from "@/server/content/post-text";
 import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
-import { currentApproval, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
+import { currentApproval, hashtagsOver, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
 import { CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
@@ -172,6 +172,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     framesReady: false,
     textLength: postedLength(item.channel, view.text),
     textLimit: spec.text.max ?? undefined,
+    hashtagsOver: hashtagsOver(item.channel, body),
     fields: spec.fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
     altTextLength: (body.altText ?? "").length,
