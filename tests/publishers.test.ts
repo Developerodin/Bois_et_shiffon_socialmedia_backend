@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinterestBoard, pinterestBoards, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -155,5 +155,47 @@ describe("refusals that need a person (refusalKind)", () => {
     expect(refusalKind("META", new PublishRefused("401 YouTube rejected the access"))).toBeNull();
     expect(refusalKind("META", new Error("boom"))).toBeNull();
     expect(refusalKind("YOUTUBE", new PublishRefused("401 x", { status: 401, body: {} }))).toBeNull();
+  });
+});
+
+describe("a reel Instagram is still processing", () => {
+  const reel = { text: "Oak", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: "https://x/v.mp4", boardId: null };
+  const start = Date.parse("2026-12-16T10:00:00Z");
+  beforeEach(() => void vi.useFakeTimers({ now: start }));
+  afterEach(() => void vi.useRealTimers());
+  /** Instagram's answers: `status` says how a status poll goes, every other call succeeds. */
+  const instagram = (status: (init?: RequestInit) => Promise<Response>) => {
+    const f = vi.fn(async (url: string, init?: RequestInit) =>
+      url.includes("fields=status_code") ? status(init) : new Response(JSON.stringify({ id: url.endsWith("/media_publish") ? "media1" : "c1", permalink: "https://instagram.example/p/1" })));
+    vi.stubGlobal("fetch", f);
+    return { published: () => f.mock.calls.filter(([u]) => u.endsWith("/media_publish")).length, polls: () => f.mock.calls.filter(([u]) => u.includes("fields=status_code")).length };
+  };
+  const code = (status_code: string) => new Response(JSON.stringify({ status_code }));
+
+  it("waits for a long video: ready after 4 minutes, it is published once", async () => {
+    const ig = instagram(async () => code(Date.now() - start >= 4 * 60_000 ? "FINISHED" : "IN_PROGRESS"));
+    const done = PUBLISHERS.INSTAGRAM!(reel, { id: "acct", token: "t" });
+    await vi.advanceTimersByTimeAsync(4 * 60_000 + 5_000);
+    expect(await done).toEqual({ externalId: "media1", externalUrl: "https://instagram.example/p/1" });
+    expect(ig.published()).toBe(1);
+  });
+
+  it("stops at 5 minutes by the clock when every answer is slow, and publishes nothing", async () => {
+    // Each poll answers after 20 s, unless it is cut short: a count of tries would let this run for half an hour.
+    const ig = instagram((init) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve(code("IN_PROGRESS")), 20_000);
+      init?.signal?.addEventListener("abort", () => { clearTimeout(t); reject(init.signal!.reason); });
+    }));
+    const beforePublish = vi.fn(async () => {});
+    let stopped = 0;
+    const done = PUBLISHERS.INSTAGRAM!({ ...reel, beforePublish }, { id: "acct", token: "t" }).catch((e: unknown) => { stopped = Date.now() - start; return e; });
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    const e = await done;
+    expect(e).toBeInstanceOf(PublishRefused);
+    expect((e as Error).message).toBe("The platform took too long to process the post. Try again.");
+    expect(stopped).toBe(5 * 60_000);
+    expect(ig.polls()).toBeGreaterThan(5);
+    expect(beforePublish).not.toHaveBeenCalled();
+    expect(ig.published()).toBe(0);
   });
 });
