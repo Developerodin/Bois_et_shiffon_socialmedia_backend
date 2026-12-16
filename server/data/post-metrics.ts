@@ -3,6 +3,7 @@ import { metaAppBlocked } from "@/server/data/meta-ads";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import type { AccountProblemId } from "@/shared";
+import { META_APP_INACTIVE } from "@/shared/publish-refusal";
 
 /**
  * Reads lifetime insights for published Instagram, Facebook and Threads posts. Pure: no database, no token refresh;
@@ -151,6 +152,8 @@ export function classify(status: number, body: unknown): PostReason | "reconnect
   const e = (body as { error?: GraphError } | null)?.error;
   if (status < 400 && !e) return null;
   const code = e?.code;
+  // Whatever the code, 190 included: our app is paused, not this account's access (metaAppBlocked).
+  if (META_APP_INACTIVE.test(String(e?.message ?? ""))) return "failed";
   if (status === 401 || code === 190 || code === 102) return "reconnect";
   if (code === 10 && (e?.error_subcode === 2108006 || /not enough viewers/i.test(String(e?.message ?? "")))) return "too_few";
   if (status === 429 || code === 4 || code === 17 || code === 32 || code === 613 || (code !== undefined && code >= 80001 && code <= 80014)) return "rate_limited";
@@ -191,7 +194,7 @@ async function readChunk(f: Fetch, c: ConnectionToRead, chunk: PostToRead[], met
       const a = await send(f, `${host}/${encodeURIComponent(p.postId)}/insights?metric=${metrics.join(",")}`, { headers: { authorization: `Bearer ${c.token}` } });
       out.push(a);
       const r = classify(a.status, a.body);
-      if (r === "reconnect" || r === "rate_limited" || a.status === 0) break; // the rest stay unread
+      if (r === "reconnect" || r === "rate_limited" || a.status === 0 || metaAppBlocked(a.body)) break; // the rest stay unread
     }
     return out;
   }

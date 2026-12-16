@@ -200,6 +200,28 @@ describe("Meta ads", () => {
     expect(await stored(s.id)).toMatchObject({ reason, cause, error });
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c.id } })).status).toBe("ACTIVE");
   });
+
+  it("\"App not active\" is our app's, also as a refused token (190): no mark, no retry, shown on Health", async () => {
+    await prisma.transientEntry.deleteMany();
+    const c = await add("META_ADS");
+    answer(400, { error: { code: 190, message: "App not active: This app is not currently accessible" } });
+    const s = await account(c);
+    expect(await run(s)).toBeNull();
+    expect(await stored(s.id)).toMatchObject({ reason: "failed", cause: "ours" });
+    expect((await liveFaults()).map((f) => f.text)).toEqual(["Meta has paused our app"]);
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c.id } })).status).toBe("ACTIVE");
+  });
+
+  it("368 (a policy block, to wait out) isn't ours: retried, with the general sentence", async () => {
+    await prisma.transientEntry.deleteMany();
+    const c = await add("META_ADS");
+    answer(400, { error: { code: 368, message: "x" } });
+    const s = await account(c);
+    expect(await run(s)).toBeInstanceOf(Error);
+    expect(await stored(s.id)).toMatchObject({ reason: "failed", error: DATA_SYNC_ERRORS.failed });
+    expect(await stored(s.id)).not.toHaveProperty("cause");
+    expect(await liveFaults()).toEqual([]);
+  });
 });
 
 describe("posts' numbers", () => {

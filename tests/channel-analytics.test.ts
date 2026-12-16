@@ -119,6 +119,11 @@ describe("readChannelAnalytics", () => {
     expect(body.totals.reach).toBe(1000);
   });
 
+  it("\"App not active\" (190) is our app's: partial, no reconnect", async () => {
+    const f = graph(() => json(400, { error: { code: 190, message: "App not active: x" } }));
+    expect(await readChannelAnalytics(input(f))).toMatchObject({ reconnect: false, body: { partial: true } });
+  });
+
   it("asks for a reconnect on an expired token (190)", async () => {
     const f = graph((url) => (url.pathname.endsWith("/me") ? json(400, { error: { code: 190, message: "expired" } }) : null));
     expect((await readChannelAnalytics(input(f))).reconnect).toBe(true);

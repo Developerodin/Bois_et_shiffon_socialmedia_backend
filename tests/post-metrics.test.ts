@@ -135,6 +135,15 @@ describe("readPostMetrics", () => {
     expect(out[1].posts[0]).toEqual({ attemptId: "f1", ok: true, metrics: { views: 40, reach: 30, likes: 5, comments: null, shares: 0, saves: null, interactions: null } });
   });
 
+  it("\"App not active\" is our app's, also as 190: stops the connection at once, never as reconnect", async () => {
+    const f = vi.fn(async () => json(400, { error: { message: "App not active: x", type: "OAuthException", code: 190 } }));
+    const out = await readPostMetrics([conn(), conn({ connectionId: "c2", provider: "META", posts: [{ attemptId: "f1", postId: "1_2" }] })], { fetch: f as unknown as typeof fetch });
+    expect(f).toHaveBeenCalledTimes(2);
+    for (const r of out) expect(r).toMatchObject({ stoppedReason: "failed", appBlocked: true });
+    const [one] = await readPostMetrics([conn({ posts: posts(1) })], { fetch: f as unknown as typeof fetch });
+    expect(one).toMatchObject({ appBlocked: true, posts: [{ ok: false, reason: "failed" }] });
+  });
+
   it("a rate limit stops the connection part way and lists the rest as unread", async () => {
     let n = 0;
     const f = vi.fn(async () => {

@@ -5,6 +5,7 @@ import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { GRAPH, IG_GRAPH, THREADS_GRAPH } from "@/server/integrations/providers";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
+import { metaAppBlocked } from "./meta-ads";
 import { classify, insights, readPostMetrics, refusedMetric, send, type Answer } from "./post-metrics";
 
 /**
@@ -96,14 +97,14 @@ export async function readChannelAnalytics(input: ReadInput): Promise<Read> {
   const headers = { authorization: `Bearer ${input.token}` };
   const host = input.channel === "pinterest" ? pinterestApi() : { instagram: IG_GRAPH, facebook: GRAPH, threads: THREADS_GRAPH }[input.channel];
 
-  /** Notes how a failed answer counts: a timeout or rate limit makes the answer partial; 190 / 401 needs reconnect. */
+  /** Notes how a failed answer counts: a timeout, a rate limit or Meta refusing our app makes the answer partial; 190 / 401 needs reconnect. */
   const note = (a: Answer) => {
     const r = a.status === 0 ? "timeout" : classify(a.status, a.body);
     if (r === "reconnect") {
       reconnect = true;
       refusal ??= loginProblem(PROVIDER[input.channel], (a.body as { error?: unknown } | null)?.error);
     }
-    else if (r === "timeout" || r === "rate_limited") partial = true;
+    else if (r === "timeout" || r === "rate_limited" || metaAppBlocked(a.body)) partial = true;
   };
   /** A GET's body, or null (noted) when it failed. */
   const get = async (path: string): Promise<Record<string, unknown> | null> => {

@@ -123,6 +123,8 @@ function classify(status: number, body: Record<string, unknown> | null): StopRea
   const e = body?.error as GraphError | undefined;
   if (status >= 200 && status < 400 && !e && body) return null;
   const code = e?.code;
+  // Whatever the code, 190 included: our app is paused, not this login's access (problemIn: "ours").
+  if (META_APP_INACTIVE.test(String(e?.message ?? ""))) return "failed";
   if (status === 401 || code === 190 || code === 102) return "reconnect";
   if (status === 429 || code === 4 || code === 17 || code === 32 || code === 613 || (code !== undefined && code >= 80000 && code <= 80014)) return "rate_limited";
   if ((code === 1 || code === 2) && /reduce the amount of data/i.test(e?.message ?? "")) return "reduce";
@@ -134,11 +136,12 @@ function classify(status: number, body: Record<string, unknown> | null): StopRea
 
 /**
  * Meta refusing our app rather than this account. From Meta's docs (graph-api/guides/error-handling, marketing-api/
- * error-reference), not yet met on a real sync: 368, and 200 with subcodes 5258001 to 5258009. "App not active" has been.
+ * error-reference), not yet met on a real sync: 200 with subcodes 5258001 to 5258009. "App not active" has been. Not 368:
+ * a policy block Meta says to wait out, and it doesn't say it is the app's.
  */
 export function metaAppBlocked(body: unknown): boolean {
   const e = (body as { error?: GraphError } | null)?.error;
-  return e?.code === 368 || (e?.code === 200 && e.error_subcode !== undefined && e.error_subcode >= 5258001 && e.error_subcode <= 5258009)
+  return (e?.code === 200 && e.error_subcode !== undefined && e.error_subcode >= 5258001 && e.error_subcode <= 5258009)
     || META_APP_INACTIVE.test(String(e?.message ?? ""));
 }
 
