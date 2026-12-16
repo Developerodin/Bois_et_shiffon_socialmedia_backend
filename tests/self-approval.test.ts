@@ -19,10 +19,11 @@ const db = vi.hoisted(() => {
   return d;
 });
 const other = vi.hoisted(() => vi.fn());
+const held = vi.hoisted(() => vi.fn(async () => new Set<string>()));
 
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/catalog/linked", () => ({ linkedProducts: vi.fn(async () => []) }));
-vi.mock("@/server/auth/permissions", () => ({ requirePermission: vi.fn(async () => undefined), hasOtherApprover: other }));
+vi.mock("@/server/auth/permissions", () => ({ requirePermission: vi.fn(async () => undefined), hasOtherApprover: other, effectivePermissions: held, OWN_WORK_KEY: "project.members.manage" }));
 
 import { decide, OWN_DRAFT_REFUSAL, releaseState } from "@/server/services/publishing";
 
@@ -52,6 +53,15 @@ describe("approving your own draft", () => {
     expect((await view("ana")).approveRefusal).toBeNull();
     await approve("ana");
     expect(db.approvalDecision.create).toHaveBeenCalled();
+  });
+
+  it("is allowed for whoever runs the project (Owner, Admin, Project admin), also while someone else can approve", async () => {
+    held.mockResolvedValueOnce(new Set(["content.approve", "project.members.manage"]));
+    db.contentItem.findFirst.mockResolvedValue(item("ana"));
+    expect((await view("ana", new Set(["brand.read", "content.approve", "project.members.manage"]))).approveRefusal).toBeNull();
+    await approve("ana");
+    expect(db.approvalDecision.create).toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
   });
 
   it("is allowed for a studio reel (made and sent by the same person)", async () => {

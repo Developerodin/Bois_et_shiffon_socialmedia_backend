@@ -11,7 +11,7 @@ import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/c
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
-import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
+import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
@@ -211,10 +211,13 @@ export const OWN_DRAFT_REFUSAL = "You wrote this draft, so someone else has to a
 /**
  * The four-eyes rule: `userId` wrote `latest` and someone else could approve it. Studio reels are made and sent by the
  * same person (owner's call, 2026-10-30); a one-person business has nobody else (owner's call, 2026-11-02). A client
- * reviewer's approval doesn't count as someone else (hasOtherApprover). Reads every member only for the author's own draft.
+ * reviewer's approval doesn't count as someone else (hasOtherApprover). Nor does it hold for whoever runs the project
+ * (OWN_WORK_KEY: Owner, Admin, Project admin; owner's call, 2026-12-16). Reads permissions and every member only for the
+ * author's own draft. `perms`: the person's keys on the brand, when the caller has them.
  */
-async function ownDraftNeedsOther(scope: { workspaceId: string; brandId: string }, item: { studio: boolean }, latest: { createdBy: string } | null, userId: string | undefined) {
+async function ownDraftNeedsOther(scope: { workspaceId: string; brandId: string }, item: { studio: boolean }, latest: { createdBy: string } | null, userId: string | undefined, perms?: ReadonlySet<string>) {
   if (!userId || !latest || latest.createdBy !== userId || item.studio) return false;
+  if ((perms ?? (await effectivePermissions(scope.workspaceId, userId, scope.brandId))).has(OWN_WORK_KEY)) return false;
   return hasOtherApprover(scope.workspaceId, scope.brandId, userId);
 }
 
@@ -1905,7 +1908,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     currentApproval(item.id, latest, item.channel),
     // Only where Approve shows (awaiting approval, or approved and stopped by an issue: approve anyway): the panel
     // polls, and every other status would read every member for nothing.
-    perms.has("content.approve") && (blocked || APPROVABLE.includes(standing.status)) && ownDraftNeedsOther(scope, item, latest, userId),
+    perms.has("content.approve") && (blocked || APPROVABLE.includes(standing.status)) && ownDraftNeedsOther(scope, item, latest, userId, perms),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
     // The brand's zone (resolveBrandZone, as brandZone() reads it) and its website (a Pin's fallback link): one read.

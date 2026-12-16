@@ -19,7 +19,7 @@ const db = vi.hoisted(() => {
 vi.mock("@/server/db/prisma", () => ({ prisma: db.prisma }));
 vi.mock("@/server/jobs/queue", () => ({ enqueueJob: vi.fn(async () => ({})) }));
 const approvers = vi.hoisted(() => ({ other: true }));
-vi.mock("@/server/auth/permissions", () => ({ hasOtherApprover: vi.fn(async () => approvers.other) }));
+vi.mock("@/server/auth/permissions", () => ({ hasOtherApprover: vi.fn(async () => approvers.other), effectivePermissions: vi.fn(async () => new Set(["content.approve"])), OWN_WORK_KEY: "project.members.manage" }));
 
 import { hasOtherApprover } from "@/server/auth/permissions";
 import { creatorAgent } from "@/server/agents/definitions/creator";

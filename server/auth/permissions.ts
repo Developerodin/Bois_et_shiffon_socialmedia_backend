@@ -152,6 +152,9 @@ export async function hasOtherHolder(workspaceId: string, brandId: string, userI
   return (await keyHolders(prisma, workspaceId, brandId, [key], { clients: false, activeOnly: false })).some((id) => id !== userId);
 }
 
+/** Whoever holds this on a brand runs the project, so they may approve what they wrote themselves. */
+export const OWN_WORK_KEY = "project.members.manage" satisfies PermissionKey;
+
 /**
  * Can someone other than `userId` approve this brand's content? A one-person business can't follow a four-eyes rule.
  * A client reviewer's approval doesn't count here: staff can still approve their own post when only the client could.

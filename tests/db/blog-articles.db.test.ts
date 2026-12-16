@@ -57,6 +57,11 @@ describe("blog articles", () => {
   it("approving your own article is refused while someone else can approve, allowed when nobody else can", async () => {
     const a = await createArticle(await scopeOf("ana"), { topic: "Drying", productIds: [] });
     await editArticle(await scopeOf("ana"), a.id, ArticleEdit.parse({ version: 1, blocks }));
+    // Someone who approves but doesn't run the project (OWN_WORK_KEY): an Admin may approve their own (below).
+    const adminRole = await prisma.role.findFirstOrThrow({ where: { workspaceId: ws, slug: "admin" } });
+    const editor = await prisma.role.create({ data: { workspaceId: ws, slug: "editor", name: "Editor", permissions: adminRole.permissions.filter((p) => p !== "project.members.manage") } });
+    const asAna = (roleId: string) => prisma.workspaceMember.updateMany({ where: { workspaceId: ws, userId: user.ana }, data: { roleId } });
+    await asAna(editor.id);
     expect(await refusal(decideArticle(await scopeOf("ana"), a.id, { version: 2, verdict: "APPROVED" }))).toEqual({ status: 403, code: "blog.ownWork" });
     await prisma.workspaceMember.deleteMany({ where: { workspaceId: ws, userId: user.ben } });
     try {
@@ -64,7 +69,14 @@ describe("blog articles", () => {
     } finally {
       const admin = (await prisma.role.findFirstOrThrow({ where: { workspaceId: ws, slug: "admin" } })).id;
       await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: user.ben!, roleId: admin } });
+      await asAna(admin);
     }
+  });
+
+  it("someone who runs the project approves their own article, also while someone else can", async () => {
+    const a = await createArticle(await scopeOf("ana"), { topic: "Folding", productIds: [] });
+    await editArticle(await scopeOf("ana"), a.id, ArticleEdit.parse({ version: 1, blocks }));
+    expect(await decideArticle(await scopeOf("ana"), a.id, { version: 2, verdict: "APPROVED" })).toMatchObject({ status: "APPROVED" });
   });
 
   it("an article with a write being sent or unconfirmed can't be deleted; once settled it can", async () => {

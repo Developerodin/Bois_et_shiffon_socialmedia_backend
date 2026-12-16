@@ -21,7 +21,7 @@ export const PERMISSIONS = [
   ["context.confirm", "context", "Confirm strategy documents as brand truth"],
   ["rules.approve", "context", "Approve brand rules and product claims"],
   ["content.create", "content", "Create and edit briefs and drafts"],
-  ["content.approve", "content", "Approve content for publishing (your own only when nobody else can approve)"],
+  ["content.approve", "content", "Approve content for publishing (your own only when nobody else can approve, or when you also manage the project's people)"],
   // Makes its holder a client on the project (isClientGrant): never in Owner, Admin or Project admin (permissions.catalog.ts).
   ["content.approveAsClient", "content", "Approves as the client: their approval is marked as the client's and never counts as the team's review; sees only tasks shared with the client; can't erase CRM data. The role may hold other permissions, but not \"See and assign every task\""],
   ["content.download", "content", "Download post packages and exports"],

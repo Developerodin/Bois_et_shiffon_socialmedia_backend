@@ -1,7 +1,7 @@
 import type { BlogArticle, BlogArticleStatus, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
-import { hasOtherHolder } from "@/server/auth/permissions";
+import { hasOtherHolder, OWN_WORK_KEY } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
 import { ArticleBlocksSchema } from "@/server/blog/render";
 import { PublishingError } from "@/server/services/publishing";
@@ -193,7 +193,7 @@ export async function deleteArticle(scope: ArticleScope, id: string) {
 
 /**
  * Approve or send back (content.approve, checked by the route), on the version the person read. As for posts, your own
- * text (you edited it last) needs someone else's approval, unless nobody else holds content.approve here.
+ * text (you edited it last) needs someone else's approval, unless nobody else holds content.approve here or you run the project (OWN_WORK_KEY).
  */
 export async function decideArticle(scope: ArticleScope, id: string, input: z.infer<typeof ArticleDecision>) {
   const a = await loadArticle(scope, id);
@@ -203,7 +203,7 @@ export async function decideArticle(scope: ArticleScope, id: string, input: z.in
   if (input.verdict === "APPROVED") {
     if (!articleBlocks(a.blocks).length) throw new PublishingError("The article has no text yet", 409, "blog.empty");
     // An author is whoever started it or changed its text last (the writer's run counts as the person who ran it).
-    if ((a.editedById === scope.userId || a.createdById === scope.userId) && (await hasOtherHolder(scope.workspaceId, scope.brandId, scope.userId, "content.approve"))) {
+    if ((a.editedById === scope.userId || a.createdById === scope.userId) && !scope.perms.has(OWN_WORK_KEY) && (await hasOtherHolder(scope.workspaceId, scope.brandId, scope.userId, "content.approve"))) {
       throw new PublishingError("You wrote this article, so someone else has to approve it", 403, "blog.ownWork");
     }
   }
