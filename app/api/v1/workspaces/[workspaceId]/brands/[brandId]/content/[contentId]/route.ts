@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { CAPTION_STORAGE_MAX, isHandReel, YOUTUBE_PRIVACY } from "@/shared";
+import { CAPTION_STORAGE_MAX, isHandReel } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
+import { YouTubeEdit } from "@/server/youtube/edit-input";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
@@ -37,7 +38,7 @@ const Action = z.discriminatedUnion("action", [
       // A non-Studio reel's video: a verified clip of this brand (saveDraft checks it); any other post refuses a new one.
       videoKey: z.string().min(1).max(300).optional(),
       // A YouTube post's settings (checked by saveDraft with youtubeProblem); ignored on other channels.
-      youtube: z.object({ title: z.string().max(300).optional(), privacy: z.enum(YOUTUBE_PRIVACY).optional(), madeForKids: z.boolean().optional(), tags: z.array(z.string().max(100)).max(50).optional() }).optional() }),
+      youtube: YouTubeEdit.optional() }),
   }),
   // noAutoPublish: the app's Schedule approves and then schedules itself, so auto-publish stays out of its way.
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.

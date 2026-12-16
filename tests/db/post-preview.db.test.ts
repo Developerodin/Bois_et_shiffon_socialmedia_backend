@@ -209,4 +209,16 @@ describe("Post Preview read", () => {
     expect(await post({ caption: "New", youtube: { title: "  Edited title ", short: false } })).toMatchObject({ platform: "youtube", title: "Edited title", short: true, description: "New\n\n#Shorts" });
     expect(await post({ caption: "New" })).toMatchObject({ title: "Saved title", short: true });
   });
+
+  it("an unsaved YouTube title over YouTube's limit is a blocker, as saving it would be refused", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "YT", channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL" } });
+    const settings = { title: "Saved title", privacy: "public", madeForKids: false, short: true, tags: ["oak"] };
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Saved", videoKey: `${ws}/${brand}/clip.mp4`, youtube: settings }, createdBy: "agent" } });
+    const blockers = async (title: string) => {
+      const res = await unsaved(new Request("http://x/api", { method: "POST", headers: { "X-Workspace-Id": ws, "content-type": "application/json" }, body: JSON.stringify({ body: { caption: "New", youtube: { title } } }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: item.id }) });
+      return ((await res.json()).unsaved.readiness.blockers as { code: string }[]).map((b) => b.code);
+    };
+    expect(await blockers("x".repeat(150))).toContain("youtube");
+    expect(await blockers("Fine")).not.toContain("youtube");
+  });
 });

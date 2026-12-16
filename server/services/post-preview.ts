@@ -1,10 +1,11 @@
 import { prisma } from "@/server/db/prisma";
 import { resolveBrandZone } from "@/server/brand-zone";
+import { postText } from "@/server/content/post-text";
 import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { currentApproval, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
-import { CHANNEL_SPEC, pinTitleOf, platformFields, publishContent, type PublishBody, type SpecChannel, type YouTubeSettings } from "@/shared";
+import { CHANNEL_SPEC, pinTitleOf, platformFields, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
 const VERSIONS = 50;
@@ -174,7 +175,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     fields: spec.fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
     altTextLength: (body.altText ?? "").length,
-    youtubeProblem: null,
+    youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? youtubeProblem({ ...(body.youtube as YouTubeSettings), description: postText(body) }) : null,
   });
   return { item, brandName: brand?.displayName ?? "", accounts, versions: [], unsaved: { readiness, timeZone: resolveBrandZone(profile?.timeZone).timeZone, ...view } };
 }
