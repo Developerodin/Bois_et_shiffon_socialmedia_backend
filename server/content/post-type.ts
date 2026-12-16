@@ -1,4 +1,5 @@
 import type { ContentChannel, Prisma } from "@prisma/client";
+import { HAND_REEL } from "@/server/agents/chain";
 import { PLATFORM_CHANNELS, platformOfChannel } from "@/shared";
 
 /**
@@ -20,10 +21,35 @@ export function changeTypes(item: { channel: string; studio: boolean }): string[
   return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && c !== "INSTAGRAM_STORY");
 }
 
-/** The post's type changes, oldest first. */
-export async function typeChanges(db: Pick<Prisma.TransactionClient, "auditEvent">, itemId: string): Promise<TypeChange[]> {
-  const rows = await db.auditEvent.findMany({ where: { entityType: "ContentItem", entityId: itemId, action: { in: TYPE_ACTIONS } }, orderBy: { createdAt: "asc" }, select: { metadata: true } });
-  return rows.flatMap((r) => (r.metadata as { type?: TypeChange } | null)?.type ?? []).sort((a, b) => a.version - b.version);
+/** The post's type changes, oldest first, with who made each and when. */
+export async function typeChanges(db: Pick<Prisma.TransactionClient, "auditEvent">, itemId: string) {
+  const rows = await db.auditEvent.findMany({ where: { entityType: "ContentItem", entityId: itemId, action: { in: TYPE_ACTIONS } }, orderBy: { createdAt: "asc" }, select: { action: true, actorUserId: true, createdAt: true, metadata: true } });
+  return rows
+    .flatMap((r) => {
+      const type = (r.metadata as { type?: TypeChange } | null)?.type;
+      return type ? [{ ...type, action: r.action, by: r.actorUserId, at: r.createdAt }] : [];
+    })
+    .sort((a, b) => a.version - b.version);
+}
+
+/** The changes saved with a draft, newest first: the post's history (a main version chosen has a line of its own). */
+export const savedTypeChanges = (changes: Awaited<ReturnType<typeof typeChanges>>) =>
+  changes.filter((c) => c.action === "content.edit").reverse().map(({ version, from, to, by, at }) => ({ version, from, to, by, at: at.toISOString() }));
+
+/** A draft saved as another type: what `channel` doesn't have comes off it (the version before keeps it). */
+export function bodyForType<T extends object>(body: T, channel: string): T {
+  const next = { ...body } as Record<string, unknown>;
+  // A video chosen for another type was never this one's: a reel names its own again.
+  for (const k of ["videoKey", "videoCarried"]) delete next[k];
+  if (channel !== "INSTAGRAM_REEL") next.script = [];
+  if (channel !== "INSTAGRAM_CAROUSEL") next.slides = [];
+  return next as T;
+}
+
+/** The brief of a post that becomes `channel`: a person's reel is theirs to rewrite (HAND_REEL); another type isn't marked. */
+export function briefForType(brief: unknown, channel: string): Prisma.InputJsonValue {
+  const { handReel: _was, ...rest } = (brief ?? {}) as { handReel?: boolean };
+  return { ...rest, ...(channel === "INSTAGRAM_REEL" ? HAND_REEL : {}) };
 }
 
 /** The type version `n` was saved as (0: the type the post was made as), from its changes and its type now. */

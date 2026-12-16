@@ -1,6 +1,7 @@
 import "server-only";
 import type { AgentEventLevel, AgentRunStatus, ApprovalVerdict, ContentChannel, ContentStatus, PublicationStatus, QualityOverall } from "@prisma/client";
 import { mainChoices } from "@/server/content/draft-author";
+import { savedTypeChanges, typeChanges as changesOf } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { prisma } from "@/server/db/prisma";
 import { CHANNEL_PROVIDER, PublishingError } from "@/server/services/publishing";
@@ -40,6 +41,8 @@ export type PostTimeline = {
   stages: TimelineStage[];
   /** The older versions a person made the main one again, newest first (releaseState's list). */
   mainVersions: { by: string; version: number; from: number; replaced: number; at: string; approvalKept: boolean }[];
+  /** The post's type changes (post, carousel, reel), newest first (releaseState's list). */
+  typeChanges: { by: string; version: number; from: string; to: string; at: string }[];
   /** The agents' runs on this post, oldest first; null when the person can't read the agent log (agents.read). */
   agents: TimelineAgentRun[] | null;
 };
@@ -66,6 +69,7 @@ export type TimelineRows = {
   events: { createdAt: Date; agentKey: string; level: AgentEventLevel; message: string; runId: string }[];
   runs: { id: string; status: AgentRunStatus }[];
   mainVersions?: PostTimeline["mainVersions"];
+  typeChanges?: PostTimeline["typeChanges"];
 };
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -130,7 +134,7 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
       })
       .sort((a, b) => a.firstAt.localeCompare(b.firstAt));
   }
-  return { itemId: item.id, status: item.status, workflowId: item.workflowId, stages: all, mainVersions: rows.mainVersions ?? [], agents };
+  return { itemId: item.id, status: item.status, workflowId: item.workflowId, stages: all, mainVersions: rows.mainVersions ?? [], typeChanges: rows.typeChanges ?? [], agents };
 }
 
 /**
@@ -147,7 +151,7 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
     select: { id: true, status: true, channel: true, workflowId: true, createdAt: true, opportunityId: true },
   });
   if (!item) throw new PublishingError("Post not found", 404);
-  const [idea, versions, decisions, attempts, events, postedRows, mains] = await Promise.all([
+  const [idea, versions, decisions, attempts, events, postedRows, mains, types] = await Promise.all([
     item.opportunityId ? prisma.opportunity.findFirst({ where: { id: item.opportunityId, brandId: scope.brandId }, select: { createdAt: true } }) : null,
     prisma.contentVersion.findMany({ where: { contentItemId: item.id }, select: { createdAt: true, checks: { select: { createdAt: true, overall: true } } } }),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id, brandId: scope.brandId }, select: { createdAt: true, verdict: true } }),
@@ -168,16 +172,20 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
         })
       : [],
     mainChoices(prisma, scope, [item.id]),
+    changesOf(prisma, item.id).then(savedTypeChanges),
   ]);
-  const people = mains.length ? await prisma.user.findMany({ where: { id: { in: mains.flatMap((m) => (m.by ? [m.by] : [])) } }, select: { id: true, name: true, email: true } }) : [];
-  const mainVersions = mains.map(({ itemId: _i, by, at, ...m }) => {
-    const u = people.find((p) => p.id === by);
-    return { ...m, by: u ? personName(u, { reveal }) : "Someone", at: at.toISOString() };
-  });
+  const by = [...mains, ...types].flatMap((m) => (m.by ? [m.by] : []));
+  const people = by.length ? await prisma.user.findMany({ where: { id: { in: by } }, select: { id: true, name: true, email: true } }) : [];
+  const nameOf = (id: string | null) => {
+    const u = people.find((p) => p.id === id);
+    return u ? personName(u, { reveal }) : "Someone";
+  };
+  const mainVersions = mains.map(({ itemId: _i, type: _t, by, at, ...m }) => ({ ...m, by: nameOf(by), at: at.toISOString() }));
+  const typeChanges = types.map((t) => ({ ...t, by: nameOf(t.by) }));
   const runIds = withAgents ? [...new Set(events.map((e) => e.runId))] : [];
   const runs = runIds.length ? await prisma.agentRun.findMany({ where: { id: { in: runIds }, brandId: scope.brandId }, select: { id: true, status: true } }) : [];
   return buildTimeline(
-    { item, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs, postedRows, mainVersions },
+    { item, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs, postedRows, mainVersions, typeChanges },
     withAgents,
   );
 }

@@ -17,6 +17,7 @@ import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
+import { bodyForType, briefForType, changeTypes, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -197,6 +198,8 @@ export async function loadItem(scope: { workspaceId: string; brandId: string }, 
 
 /** The statuses the post view offers Approve at (releaseState works out approveRefusal only there). */
 const APPROVABLE: readonly string[] = ["AWAITING_APPROVAL", "APPROVED"];
+/** A type change the post can't have (changeTypes), when saving and when previewing. */
+export const TYPE_NOT_HERE = "This post can't change to that type.";
 
 /** decide's refusal of the four-eyes rule; the post view (releaseState's approveRefusal) shows it before anyone presses Approve. */
 export const OWN_DRAFT_REFUSAL = "You wrote this draft, so someone else has to approve it";
@@ -683,16 +686,22 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
  * holding). Words the person wrote wait for approval at once; an agent's words (only its pictures, alt text, video or
  * products changed) go back to draft review for the Quality check, which the caller starts (`status`). The editor can't approve it themselves when someone else can.
  * `version` is the one they edited (0 when writing the first draft); a newer one means they'd overwrite it.
+ * `channel`: the type the post becomes with this version (changeTypes), written with it under the post's lock; left out,
+ * or the one it has, is no change. Judged by the new type throughout, and always a new version: packageHash has the
+ * channel in it, so no approval of the old type holds.
  */
-export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput }) {
+export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput; channel?: ContentChannel }) {
   const body = cleanDraft(input, input.body);
   return prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
     // A story version is only ever made by createStoryVersion, after its frames are rendered (server/stories/service.ts).
     if (item.channel === "INSTAGRAM_STORY") throw new PublishingError("Stories are saved with editStory", 400, "story.useEditStory");
+    const channel = input.channel ?? item.channel;
+    const newType = channel !== item.channel;
+    if (newType && !changeTypes(item).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
     // Only now is the channel known: a carousel keeps a blank note between others (cleanSlides).
-    if (item.channel === "INSTAGRAM_CAROUSEL") body.slides = cleanSlides(input.body.slides, item.channel);
+    if (channel === "INSTAGRAM_CAROUSEL") body.slides = cleanSlides(input.body.slides, channel);
     if ((latest?.version ?? 0) !== input.version) throw new PublishingError("Someone saved a newer draft while you were editing. Copy your changes, reload and try again.", 409, "draft.changed");
     if (item.status === "SCHEDULED") throw new PublishingError("This post is scheduled. Cancel it first, then edit.");
     if (!EDITABLE.includes(item.status)) throw new PublishingError("A published post can't be edited");
@@ -700,9 +709,9 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // taken only by a non-Studio reel, and only as a verified clip of this brand. Being in the body, a new video makes
     // a new version, which goes through Quality and needs a fresh approval.
     const hadVideo = (latest?.body as { videoKey?: unknown } | undefined)?.videoKey;
-    const newVideo = body.videoKey !== undefined && body.videoKey !== hadVideo;
+    const newVideo = body.videoKey !== undefined && (body.videoKey !== hadVideo || (newType && channel === "INSTAGRAM_REEL"));
     if (newVideo) {
-      if (item.channel !== "INSTAGRAM_REEL" || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
+      if (channel !== "INSTAGRAM_REEL" || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
       if (!(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
     }
     // A studio reel's plan is its scenes: hook and script follow them whatever was sent, and the caption keeps the plan's
@@ -730,8 +739,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const newIds = changed && !sameSet(changed, hadSet) ? changed : undefined;
     // An emptied link field (sent as "") takes the link off; one left out keeps what the version had.
     // The rows kept with the earlier version (saidOf) aren't its content: worked out anew below.
-    const before: Record<string, unknown> = { ...(withoutSaid(latest?.body as object | undefined) ?? {}) };
-    const merged: Record<string, unknown> = { ...((latest && before) ?? { productIds: item.productIds }), ...body, ...(newIds ? { productIds: newIds } : {}) };
+    const stored: Record<string, unknown> = { ...(withoutSaid(latest?.body as object | undefined) ?? {}) };
+    // Another type: what it doesn't have comes off, and off the comparison below too, so it isn't a change of the text.
+    const before = newType ? bodyForType(stored, channel) : stored;
+    const merged: Record<string, unknown> = { ...((latest && before) ?? { productIds: item.productIds }), ...(newType ? { ...bodyForType(body, channel), ...(newVideo ? { videoKey: body.videoKey } : {}) } : body), ...(newIds ? { productIds: newIds } : {}) };
     if (input.body.pinLink !== undefined && !body.pinLink) delete merged.pinLink;
     // A new video chosen settles a video the Creator carried over from an earlier draft (videoCarried, decide).
     if (newVideo) delete merged.videoCarried;
@@ -746,7 +757,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const textOf = (b: Record<string, unknown>) => JSON.stringify({ ...b, photoKeys: undefined, videoKey: undefined, videoCarried: undefined, needsConfirmation: undefined, productIds: undefined });
     if (textOf(merged) !== textOf(before)) delete merged.needsConfirmation;
     else if (before.needsConfirmation !== undefined) merged.needsConfirmation = before.needsConfirmation;
-    if (latest && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey && !newIds) throw new PublishingError("Nothing changed", 400);
+    if (latest && !newType && textOf(merged) === textOf(before) && JSON.stringify(merged.photoKeys) === JSON.stringify(before.photoKeys) && merged.videoKey === before.videoKey && !newIds) throw new PublishingError("Nothing changed", 400);
     // Instagram takes JPEG only: a picture added to an Instagram draft must be one (pictures it already had stay).
     const had = (before.photoKeys as string[] | undefined) ?? [];
     if (item.channel.startsWith("INSTAGRAM") && body.photoKeys?.some((k) => !had.includes(k) && !/\.jpe?g$/i.test(k))) {
@@ -755,8 +766,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // No more pictures than the channel posts, judged on the pictures sent and only when one is added: a whole body
     // sent back unchanged, or pictures taken off an over-full draft (an older one), still saves. A channel that posts
     // none (reels, stories, YouTube) isn't capped: a reel's picture is its calendar cover, never posted.
-    const most = body.photoKeys ? overCap(item.channel, body.photoKeys) : null;
-    if (most !== null && body.photoKeys!.some((k) => !had.includes(k))) {
+    // Another type's limit is for every picture: none of them was accepted for it before.
+    const most = newType ? overCap(channel, (merged.photoKeys as string[] | undefined) ?? []) : body.photoKeys ? overCap(channel, body.photoKeys) : null;
+    if (newType && most === 1) throw new PublishingError("An Instagram post takes 1 picture.", 400, "media.tooMany");
+    if (most !== null && (newType || body.photoKeys!.some((k) => !had.includes(k)))) {
       throw new PublishingError(`This channel posts ${most} picture${most === 1 ? "" : "s"} at most. Remove one before adding another.`, 400, "media.tooMany");
     }
     // Pictures taken off the draft (the drawer's Remove, Instagram's non-JPEGs dropped when adding, an editor's save):
@@ -771,15 +784,15 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // checks, so the dropped note alone neither clears the Creator's claims to confirm nor counts as a text edit. A new
     // array: the earlier version's body is never touched.
     const hadSlides = Array.isArray(before.slides) ? (before.slides as unknown[]).map((s) => (typeof s === "string" ? s : "")) : [];
-    const sameSlides = JSON.stringify(body.slides) === JSON.stringify(cleanSlides(hadSlides, item.channel));
-    if (item.channel === "INSTAGRAM_CAROUSEL" && removed.some((n) => n < hadSlides.length) && sameSlides) {
+    const sameSlides = JSON.stringify(body.slides) === JSON.stringify(cleanSlides(hadSlides, channel));
+    if (channel === "INSTAGRAM_CAROUSEL" && removed.some((n) => n < hadSlides.length) && sameSlides) {
       merged.slides = hadSlides.filter((_, n) => !removed.includes(n));
     }
-    const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
+    const byPerson = (await personDrafts(tx, [{ id: item.id, channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
     // Their words: what they say about prices and the offer is kept with them. An agent's words get a check, which keeps its own.
     const at = new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
     const offerId = byPerson && !item.campaignId ? await offerStated(input, draftText(merged), linkedIds(merged), at, tx) : null;
-    if (byPerson) merged.said = await saidOn(tx, input, { channel: item.channel, campaignId: item.campaignId ?? offerId, scheduledFor: item.scheduledFor, body: merged }, { itemId: item.id, latest });
+    if (byPerson) merged.said = await saidOn(tx, input, { channel, campaignId: item.campaignId ?? offerId, scheduledFor: item.scheduledFor, body: merged }, { itemId: item.id, latest });
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.
     const version = await tx.contentVersion.create({
@@ -787,11 +800,11 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     });
     const status = byPerson ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel, brief: briefForType(item.brief, channel) } : {}), ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
-        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
+        action: "content.edit", entityType: "ContentItem", entityId: item.id, metadata: { version: version.version, from: item.status, ...(newType ? { type: { from: item.channel, to: channel, version: version.version } } : {}), ...(newIds ? { products: { from: hadIds, to: newIds } } : {}) },
       },
     });
     // Pictures taken off the draft (removed, above): who, which (1-based, on the version they came off) and from which
@@ -834,6 +847,9 @@ export function mainVersionRefusal(item: { status: string; channel: string; stud
  * channel's limits refuses it. Otherwise it waits for approval (or its check).
  * Nothing is scheduled: the person does that.
  *
+ * The post becomes the type `from` was saved as again (typeOfVersion), and all of the above is judged as that type: the
+ * same draft saved as another type is another version, and one's approval isn't the other's.
+ *
  * `version`: the latest the person was shown; two people at once: the second gets a 409. Failure modes: a repeated
  * request is that same 409; a storage error reads as missing media, so it asks for an approval rather than keep one.
  */
@@ -841,14 +857,19 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
   if (input.clientReviewer) throw new PublishingError("Only the team can choose the main version", 403, "main.client");
   // Storage is asked before the lock (a version's body never changes), not inside the transaction.
   const kept = await prisma.contentVersion.findFirst({ where: { contentItemId: input.itemId, version: input.from, item: { workspaceId: input.workspaceId, brandId: input.brandId } }, select: { body: true, item: { select: { channel: true } } } });
+  // Read after the post: a change saved in between is then in the list, and the type of an older version stays the same.
+  const keptType = kept ? typeOfVersion(await typeChanges(prisma, input.itemId), input.from, kept.item.channel) : null;
   const keptBody = (kept?.body ?? {}) as { videoKey?: unknown };
-  const stored = kept ? [...approvedMedia(kept.item.channel, kept.body), ...(publishRequirements(kept.item.channel).needsVideo || kept.item.channel === "YOUTUBE_VIDEO" ? [String(keptBody.videoKey ?? "")] : [])] : [];
+  const stored = kept && keptType ? [...approvedMedia(keptType, kept.body), ...(publishRequirements(keptType).needsVideo || keptType === "YOUTUBE_VIDEO" ? [String(keptBody.videoKey ?? "")] : [])] : [];
   const mediaThere = (await Promise.all(stored.map((k) => (k ? mediaExists(k).catch(() => false) : false)))).every(Boolean);
   return prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
-    const { item, latest } = await loadItem(input, input.itemId, tx);
+    const { item: now, latest } = await loadItem(input, input.itemId, tx);
+    const changes = await typeChanges(tx, now.id);
+    const item = { ...now, channel: typeOfVersion(changes, input.from, now.channel) };
+    const newType = item.channel !== now.channel;
     const attempts = await tx.publicationAttempt.findMany({ where: { contentItemId: item.id, status: LIVE }, select: { status: true } });
-    const refusal = mainVersionRefusal(item, attempts);
+    const refusal = mainVersionRefusal(now, attempts);
     if (refusal) throw refusal;
     if (latest && latest.version !== input.version) throw new PublishingError("Someone saved a newer draft meanwhile. Reload the post and choose again.", 409, "draft.changed");
     const versions = await tx.contentVersion.findMany({ where: { contentItemId: item.id }, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } });
@@ -856,9 +877,9 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     if (!latest || !from) throw new PublishingError("This version doesn't exist", 404, "main.noVersion");
     // Stored as jsonb, whose key order is its own: the same content reads as the same text.
     const content = (b: unknown) => JSON.stringify(b);
-    if (content(from.body) === content(latest.body)) throw new PublishingError(`v${from.version} is already the main version`, 400, "main.already");
+    if (!newType && content(from.body) === content(latest.body)) throw new PublishingError(`v${from.version} is already the main version`, 400, "main.already");
 
-    const same = versions.filter((v) => content(v.body) === content(from.body));
+    const same = versions.filter((v) => content(v.body) === content(from.body) && typeOfVersion(changes, v.version, now.channel) === item.channel);
     const last = await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, contentVersionId: { in: same.map((v) => v.id) } }, orderBy: { createdAt: "desc" } });
     const approvedOn = last?.verdict === "APPROVED" ? same.find((v) => v.id === last.contentVersionId) : undefined;
     const turnedDown = approvedOn && (await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, verdict: { not: "APPROVED" }, createdAt: { gte: last!.createdAt } }, select: { id: true } }));
@@ -878,11 +899,11 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
     const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     const body = from.body as { productIds?: unknown } | null;
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel: item.channel, brief: briefForType(item.brief, item.channel) } : {}), ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
-        action: MAIN_VERSION, entityType: "ContentItem", entityId: item.id, metadata: { version, from: from.version, replaced: latest.version, approvalKept: holds } satisfies MainChoice,
+        action: MAIN_VERSION, entityType: "ContentItem", entityId: item.id, metadata: { version, from: from.version, replaced: latest.version, approvalKept: holds, ...(newType ? { type: { from: now.channel, to: item.channel, version } } : {}) } satisfies MainChoice,
       },
     });
     // Last, once everything it stands on is written. What it overrode and who gave it stay as they were.
@@ -1874,7 +1895,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const standing = await draftStanding(prisma, item, latest);
   // A blocked agent draft the team can decide on (approve anyway, send back, reject).
   const blocked = standing.blocked && !scope.clientReviewer;
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed, mains] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed, mains, types] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1890,6 +1911,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Auto-publish's latest refusal (automations.ts autoPublishFailed).
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
     mainChoices(prisma, scope, [item.id]),
+    typeChanges(prisma, item.id).then(savedTypeChanges),
   ]);
   const zone = resolveBrandZone(brandProfile?.timeZone);
   // Shown while it is about the latest version and nothing was booked since (a person scheduling it settles it).
@@ -1898,8 +1920,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     ? { message: autoMeta.message, at: autoFailed.createdAt }
     : null;
   // A worker that died leaves PUBLISHING; after 10 min without a write, treat it as an unknown outcome. The job's lease
-  // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish can take
-  // longer than 10 min (a slow reel polls its container for up to ~28 min), so this can catch one still running: its
+  // reclaim (onPublishJobLost) usually gets there first; this covers a queue nobody drains. A live publish rarely takes
+  // 10 min (a reel waits for its container for up to 5 min), but this can catch a slow one still running: its
   // beforePublish CAS then finds PENDING_VERIFY and it posts nothing, and the person checks the account and sees
   // nothing there. Safe, at the price of publishing that one again. ponytail: raise the 10 min if that happens often.
   for (const a of attempts) {
@@ -1932,7 +1954,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
-  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : [])), ...mains.flatMap((m) => (m.by ? [m.by] : []))])];
+  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : [])), ...[...mains, ...types].flatMap((m) => (m.by ? [m.by] : []))])];
   // Every decision and attempt names the version it was on, not only one on the latest (one read of their version numbers).
   const versionIds = [...new Set([...decisions.map((d) => d.contentVersionId), ...attempts.map((a) => a.contentVersionId)])];
   const [users, versions] = await Promise.all([
@@ -2040,6 +2062,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     }),
     // The older versions people made the main one again: which, as which version, over which, and whether its approval held.
     mainVersions: mains.map((m) => ({ by: m.by ? who(m.by) : "Someone", version: m.version, from: m.from, replaced: m.replaced, at: m.at.toISOString(), approvalKept: m.approvalKept })),
+    // The post's type changes (post, carousel, reel): who, from which to which, and the version saved with it.
+    typeChanges: types.map((t) => ({ ...t, by: t.by ? who(t.by) : "Someone" })),
     // Whether this person can make an older version the main one now (makeMainVersion).
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use

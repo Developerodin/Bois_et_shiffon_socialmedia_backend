@@ -67,7 +67,8 @@ export function postLinkFor(channel: ContentChannel, url: string): string | null
 export async function registerManualPost(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, url: string | undefined, opts: { studioOnly?: boolean } = {}) {
   const raw = url?.trim();
   // A story's link is checked against the brand's Instagram account before the transaction: it reads with the global
-  // client, which must never wait inside a transaction holding the pool's connection. A post's channel never changes.
+  // client, which must never wait inside a transaction holding the pool's connection. A post never
+  // becomes a story or stops being one (changeTypes).
   const storyLink = raw && (await prisma.contentItem.findFirst({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true } }))?.channel === "INSTAGRAM_STORY"
     ? await checkStoryLink(scope, raw)
     : undefined;

@@ -213,6 +213,8 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     // a cancelled workflow gives back the ideas it planned with nothing written (reopenIdeas), to plan again.
     // In a workflow, its own earlier attempt's posts block only their own variant (idea, channel, account), so a retry
     // cut off midway through an idea's destinations plans the rest (plan §6); a variant is also planned once per run.
+    // ponytail: a post whose type a person changed meanwhile (post-type.ts) no longer matches its variant, so a retry cut
+    // off in that window can plan it once more; compare the type it was made as (typeOfVersion 0) if that happens.
     // Any other post of the idea (outside this workflow) still makes the idea planned already.
     const done = await prisma.contentItem.findMany({ where: { brandId: brand.brandId, opportunityId: { in: opps.map((o) => o.id) }, status: { not: "CANCELLED" } }, select: { opportunityId: true, workflowId: true, channel: true, connectionId: true } });
     const ownOf = (d: { workflowId?: string | null }) => !!wf && d.workflowId === wf.id;
