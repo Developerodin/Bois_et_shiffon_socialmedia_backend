@@ -160,9 +160,9 @@ function problemIn(status: number, body: Record<string, unknown> | null, reason:
   return status === 0 || status >= 500 ? "provider-down" : undefined;
 }
 
-/** What an account_status we don't read means. Names only in Meta's reference; 8 (pending settlement) isn't explained, so it keeps the general sentence. */
+/** What an account_status we don't read means. Names only in Meta's reference; 8 is "pending settlement". */
 const STATUS_PROBLEMS: Record<number, AccountProblemId> = {
-  2: "meta-account-disabled", 3: "meta-payment-due", 7: "meta-account-review", 100: "meta-account-closed", 101: "meta-account-closed",
+  2: "meta-account-disabled", 3: "meta-payment-due", 7: "meta-account-review", 8: "meta-payment-due", 100: "meta-account-closed", 101: "meta-account-closed",
 };
 
 /**

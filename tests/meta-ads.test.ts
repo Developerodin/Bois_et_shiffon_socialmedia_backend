@@ -150,7 +150,7 @@ describe("fetchAdWindow", () => {
   });
 
   it.each([
-    [2, "meta-account-disabled"], [3, "meta-payment-due"], [7, "meta-account-review"], [100, "meta-account-closed"], [101, "meta-account-closed"], [8, undefined], [201, undefined],
+    [2, "meta-account-disabled"], [3, "meta-payment-due"], [7, "meta-account-review"], [100, "meta-account-closed"], [101, "meta-account-closed"], [8, "meta-payment-due"], [201, undefined],
   ])("an account_status we don't read (%s) names its cause when we know it", async (account_status, problem) => {
     stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status }]]);
     const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
