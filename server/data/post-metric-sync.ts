@@ -45,13 +45,13 @@ export function dueSql(now: Date) {
 
 type Due = { id: string; connectionId: string; provider: MetricsProvider; externalId: string };
 
-/** The brand's posts due a read, oldest read first (never read before anything). Stories have no lasting numbers. */
-export function duePosts(scope: { workspaceId: string; brandId: string }, now: Date, limit = DUE_LIMIT) {
+/** The brand's posts due a read, oldest read first (never read before anything), of the accounts in `status`. Stories have no lasting numbers. */
+export function duePosts(scope: { workspaceId: string; brandId: string }, now: Date, limit = DUE_LIMIT, status: "ACTIVE" | "ERROR" = "ACTIVE") {
   return prisma.$queryRaw<Due[]>`
     SELECT a.id, a."connectionId", a.provider::text AS provider, a."externalId"
     FROM "PublicationAttempt" a
     JOIN "ContentItem" c ON c.id = a."contentItemId"
-    JOIN "IntegrationConnection" ic ON ic.id = a."connectionId" AND ic."workspaceId" = a."workspaceId" AND ic."brandId" = a."brandId" AND ic.status = 'ACTIVE'
+    JOIN "IntegrationConnection" ic ON ic.id = a."connectionId" AND ic."workspaceId" = a."workspaceId" AND ic."brandId" = a."brandId" AND ic.status = ${status}::"ConnectionStatus"
     LEFT JOIN LATERAL (SELECT max(pm."readAt") AS "readAt" FROM "PostMetric" pm WHERE pm."publicationAttemptId" = a.id) m ON true
     WHERE a."workspaceId" = ${scope.workspaceId} AND a."brandId" = ${scope.brandId}
       AND a.status = 'PUBLISHED' AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND c.channel <> 'INSTAGRAM_STORY'
@@ -117,12 +117,16 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const byConnection = new Map<string, Due[]>();
   for (const d of due) byConnection.set(d.connectionId, [...(byConnection.get(d.connectionId) ?? []), d]);
 
-  const connections = await prisma.integrationConnection.findMany({ where: { id: { in: [...byConnection.keys()] }, ...scope, status: "ACTIVE" } });
+  // With the accounts already waiting for a reconnect: a query more, only while there is one, says whether any has a post due.
+  const found = await prisma.integrationConnection.findMany({
+    where: { ...scope, OR: [{ id: { in: [...byConnection.keys()] }, status: "ACTIVE" }, { provider: { in: ["INSTAGRAM", "META", "THREADS"] }, status: "ERROR" }] },
+  });
+  const connections = found.filter((c) => c.status === "ACTIVE");
   const toRead: ConnectionToRead[] = [];
   const stops: SyncStop[] = [];
   const ours: CredentialsUnavailable[] = [];
   let notNow: ProviderError | null = null;
-  let skipped = false;
+  let skipped = found.length > connections.length && (await duePosts(scope, now, 1, "ERROR")).length > 0;
   for (const conn of connections) {
     let token: string;
     try {
@@ -175,11 +179,13 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
 
   const count = await upsertMetrics(scope, zoneToday(await brandTimeZone(scope), now), now, rows);
   await pruneFinal(scope, now);
-  const reason = outcomeReason(stops);
+  // A skipped account's numbers are missing, so the run isn't whole: okAt stays until it is reconnected or has no post due.
+  const reason = outcomeReason(stops) ?? (skipped ? "partial" : null);
+  // Our app paused, for every account: not retried, like the ads (a 5258xxx refusal is the posts' "permission", below).
+  if (blocked && reason !== "permission") return { count, reason: "failed", cause: "ours" };
   // A permission or rate stop says more than "partial", so it keeps its own words.
   if (ours.length && (!reason || reason === "partial")) return { count, reason: "partial", cause: "ours" };
-  // A skipped account alone leaves no reason, so it isn't said: the account's own row in Connections does.
-  const cause = reason === "permission" ? (blocked ? "ours" : "meta-permission") : reason === "partial" ? (blocked ? "ours" : skipped ? "account-skipped" : undefined) : undefined;
+  const cause = reason === "permission" ? (blocked ? "ours" : "meta-permission") : reason === "partial" && skipped ? "account-skipped" : undefined;
   return { count, reason, ...(cause && { cause }) };
 }
 

@@ -249,7 +249,9 @@ describe("posts' numbers", () => {
     ["no permission", { a: error(10) }, "permission", "meta-permission"],
     ["our app blocked", { a: error(200, { error_subcode: 5258005 }) }, "permission", "ours"],
     ["busy", { a: error(4) }, "rate_limited", "provider-busy"],
-    ["an account skipped and nothing else wrong: no reason today, so nothing to word", { a: error(190), b: [200, { data: [] }] }, null, undefined],
+    ["our app paused, as a refused token", { a: [400, { error: { code: 190, message: "App not active: This app is not currently accessible" } }] }, "failed", "ours"],
+    ["a policy block", { a: error(368) }, null, undefined],
+    ["an account skipped and nothing else wrong", { a: error(190), b: [200, { data: [] }] }, "partial", "account-skipped"],
     ["a deleted post", { a: error(100, { error_subcode: 33 }) }, null, undefined],
   ])("%s", async (_name, answers, reason, cause) => {
     await accounts(...Object.keys(answers));
@@ -261,7 +263,35 @@ describe("posts' numbers", () => {
     expect(last.cause).toBe(cause);
   });
 
-  it("an account that needs reconnecting is said when the run wasn't complete, and changes no reason", async () => {
+  it("our app paused: no account marked, shown on Health", async () => {
+    await prisma.transientEntry.deleteMany();
+    const [a] = await accounts("a");
+    byToken({ a: [400, { error: { code: 190, message: "App not active: This app is not currently accessible" } }] });
+    await run(await source("POST_METRICS", { externalId: "" }));
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: a } })).status).toBe("ACTIVE");
+    expect((await liveFaults()).map((f) => f.text)).toEqual(["Meta has paused our app"]);
+  });
+
+  it("an account already waiting for a reconnect counts as skipped while it has posts due; okAt stays", async () => {
+    const [a] = await accounts("a", "b");
+    byToken({});
+    const s = await source("POST_METRICS", { externalId: "" });
+    await run(s);
+    const { okAt } = await stored(s.id);
+    expect(okAt).toEqual(expect.any(String));
+    await prisma.integrationConnection.update({ where: { id: a }, data: { status: "ERROR" } });
+    await run(s); // its post was read today: nothing due, so nothing skipped
+    expect(await stored(s.id)).toMatchObject({ reason: null });
+    const good = (await stored(s.id)).okAt;
+    await prisma.postMetric.deleteMany();
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "partial", cause: "account-skipped", okAt: good, count: 1 });
+    await prisma.integrationConnection.update({ where: { id: a }, data: { status: "REVOKED" } });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: null });
+  });
+
+  it("an account that needs reconnecting is said when the run wasn't complete", async () => {
     const [, b] = await accounts("a", "b");
     await post(b); // the second one is left unread once the first gets no answer
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {

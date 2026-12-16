@@ -121,7 +121,7 @@ describe("syncPostMetrics", () => {
     client.read.mockResolvedValue([
       { connectionId: "pm-a-ig", provider: "INSTAGRAM", stoppedReason: "reconnect", unread: [a], posts: [] },
     ]);
-    expect(await syncPostMetrics({ source: { workspaceId: ws, brandId: "pm-a" } as never }, now)).toEqual({ count: 0, reason: null });
+    expect(await syncPostMetrics({ source: { workspaceId: ws, brandId: "pm-a" } as never }, now)).toEqual({ count: 0, reason: "partial", cause: "account-skipped" });
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: "pm-a-ig" } })).status).toBe("ERROR");
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: "pm-b-ig" } })).status).toBe("ACTIVE");
     await prisma.integrationConnection.update({ where: { id: "pm-a-ig" }, data: { status: "ACTIVE", lastError: null } });
