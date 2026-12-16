@@ -2,12 +2,13 @@ import { Prisma } from "@prisma/client";
 import { HEALTH_KEYS, type AdminHealth, type HealthKey, type HealthStatus } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { dailySweepKey, LIMITED_JOBS } from "@/server/jobs/queue";
+import { liveFaults } from "@/server/services/our-faults";
 import { TEST_WORKSPACE } from "@/server/services/platform-admin";
 import { mediaExists } from "@/server/storage/media";
 import { ttlCached } from "@/server/usage/ttl-cache";
 
 /**
- * The console's Health: five checks, each with its own time limit, so one that hangs never holds up the others. The
+ * The console's Health: six checks, each with its own time limit, so one that hangs never holds up the others. The
  * details are fixed text and numbers only: never an error's own text, a host or a bucket name. What went wrong is in
  * the server's log.
  * Postgres ends a check's query at the limit too (`reads`), so a slow or locked database isn't left holding connections
@@ -92,6 +93,14 @@ export function emailHealth({ waiting, failed, notConfigured }: EmailReading): R
 }
 
 export const storageHealth = (ms: number): Result => ({ status: level(ms, 500, Infinity), detail: `Storage reachable in ${Math.round(ms)} ms` });
+
+/** Faults of ours that stopped customers' syncs lately (our-faults.ts). */
+export function setupHealth(faults: Awaited<ReturnType<typeof liveFaults>>, now = new Date()): Result {
+  return {
+    status: worst("ok", ...faults.map((f) => f.status)),
+    detail: sentences(...faults.map((f) => `${f.text} (last seen ${age(+now - +f.last)} ago)`)) || "No problem seen with our settings or app keys",
+  };
+}
 
 // ── The readings ────────────────────────────────────────────────────────────
 
@@ -211,6 +220,7 @@ const CHECKS: Record<HealthKey, () => Promise<Result>> = {
   jobs: async () => jobsHealth(await within(readJobs())),
   email: async () => emailHealth(await within(readEmail())),
   storage: checkStorage,
+  setup: async () => setupHealth(await within(liveFaults())), // by key on a small table: no statement limit needed
 };
 
 /** Every check's latest answer, in HEALTH_KEYS order. It never fails: a check that can't tell says "unknown". */

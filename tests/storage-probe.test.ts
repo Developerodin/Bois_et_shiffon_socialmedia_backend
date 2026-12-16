@@ -32,7 +32,7 @@ vi.mock("@/server/db/prisma", () => {
 it("a storage check that gets no answer is cut off, its connection closed", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const { platformHealth } = await import("@/server/services/platform-health");
-  expect((await platformHealth()).rows.at(-1)).toMatchObject({ status: "down", detail: "Storage did not answer in time" });
+  expect((await platformHealth()).rows.find((r) => r.key === "storage")).toMatchObject({ status: "down", detail: "Storage did not answer in time" });
   await vi.waitFor(() => expect(open.size).toBe(0), { timeout: 1_000 });
   log.mockRestore();
 }, 10_000);

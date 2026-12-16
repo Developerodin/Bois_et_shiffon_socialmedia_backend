@@ -1,3 +1,5 @@
+import type { AccountProblemId } from "./account-problems";
+
 /** The name of a gone link whose row was deleted (MANUAL rows are hard-deleted). */
 export const REMOVED_PRODUCT_NAME = "a removed product";
 
@@ -43,10 +45,12 @@ export type SyncReason =
   | "pages-changed" | "feed-missing";
 /**
  * A brand's last catalogue sync (BrandProfile.catalogSync). `error` is the message the web shows; `reason` lets the app say it in the person's language.
+ * `cause`: the known cause behind `reason` (account-problems.ts); `error` is then its sentence.
  * `pages` (SITE): product pages read so far of those the sitemap lists; `capped`: it lists more than the 5,000 read.
  */
 export type CatalogSync = {
   at: string; source: "WEBSITE" | "SHOPIFY" | "SITE" | null; count: number; error: string | null; reason?: SyncReason | null;
+  cause?: AccountProblemId;
   pages?: { read: number; total: number; capped: boolean };
 };
 

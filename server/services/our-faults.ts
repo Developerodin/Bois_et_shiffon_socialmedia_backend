@@ -1,0 +1,65 @@
+import { getTransients, putTransient } from "@/server/db/transient";
+import { PROVIDERS, type OAuthProvider } from "@/server/integrations/providers";
+
+/**
+ * Faults of ours that stop customers' accounts from being read: a setting missing on one of our servers, or a provider
+ * refusing our own app. Work that meets one throws CredentialsUnavailable with the fault's id (reconnect-needed.ts), so
+ * the account is never marked; the background job that catches it reports it here, and the console's Health shows it
+ * (platform-health.ts). Not reported from page reads, which meet the same fault on every load: the next sync does it.
+ * Only our own words and settings' names, never a value, an address, a business or a provider's text.
+ */
+export type FaultId =
+  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "mcp-profile" | "meta-app-paused"
+  | `keys-missing:${OAuthProvider}` | `keys-refused:${OAuthProvider}`;
+
+/** `warn`: one server lacks it, so another may still do the work; `down`: a provider refuses us wherever we ask from. */
+type Fault = { status: "warn" | "down"; text: string; settings: string };
+
+const FIXED = {
+  "askcart-setup": { status: "warn", text: "AskCart isn't set up on one of our servers", settings: "ASKCART_URL, ASKCART_SECRET or ASKCART_CLIENT_ID and ASKCART_CLIENT_SECRET" },
+  "askcart-refused": { status: "down", text: "AskCart refuses this platform's access", settings: "ASKCART_SECRET or ASKCART_CLIENT_ID and ASKCART_CLIENT_SECRET" },
+  "credentials-key": { status: "warn", text: "The key for stored account access is wrong or missing on one of our servers", settings: "CREDENTIALS_ENCRYPTION_KEY" },
+  "google-ads-project": { status: "down", text: "Google hasn't approved our project for live Google Ads accounts", settings: "the Google Cloud project" },
+  "mcp-profile": { status: "warn", text: "Shopify MCP has no public profile address on one of our servers", settings: "UCP_PROFILE_URL" },
+  "meta-app-paused": { status: "down", text: "Meta has paused our app", settings: "the Meta app" },
+} satisfies Partial<Record<FaultId, Fault>>;
+
+/** Every fault there is, built when asked: providers.ts may still be loading when this module is. */
+const faults = () =>
+  Object.entries<Fault>({
+    ...FIXED,
+    ...Object.fromEntries(
+      (Object.keys(PROVIDERS) as OAuthProvider[]).flatMap((p) => {
+        const { label, envId, envSecret } = PROVIDERS[p];
+        const settings = `${envId}, ${envSecret}`;
+        return [
+          [`keys-missing:${p}`, { status: "warn", text: `The app keys for ${label} aren't set on one of our servers`, settings }],
+          [`keys-refused:${p}`, { status: "down", text: `${label} refuses our app keys`, settings }],
+        ];
+      }),
+    ),
+  });
+
+/** Outlives the gap between two daily syncs; a fault not met again for this long is over. */
+const LASTS_MS = 30 * 3_600_000;
+const keyOf = (id: string) => `our-fault:${id}`;
+
+/** Logs the fault and keeps it for Health. Never throws: reporting can't break the sync that met it. */
+export async function reportFault(id: FaultId): Promise<void> {
+  try {
+    console.error("[our-fault]", id, faults().find(([key]) => key === id)?.[1].settings);
+    await putTransient(keyOf(id), { last: new Date().toISOString() }, LASTS_MS);
+  } catch (e) {
+    console.error("[our-fault] not saved", id, (e as Error)?.name ?? null);
+  }
+}
+
+/** The faults met in the last LASTS_MS, and when each was last met. One query by key. */
+export async function liveFaults(): Promise<(Pick<Fault, "status" | "text"> & { last: Date })[]> {
+  const all = faults();
+  const live = await getTransients<{ last: string }>(all.map(([id]) => keyOf(id)));
+  return all.flatMap(([id, { status, text }]) => {
+    const at = live.get(keyOf(id));
+    return at ? [{ status, text, last: new Date(at.last) }] : [];
+  });
+}

@@ -24,7 +24,7 @@ describe("insights/channel route", () => {
   });
 
   it("answers 503 (try again), not 500, when this server can't read the account's stored access", async () => {
-    vi.mocked(channelAnalytics).mockRejectedValueOnce(new CredentialsUnavailable("Page's stored access can't be read on this server"));
+    vi.mocked(channelAnalytics).mockRejectedValueOnce(new CredentialsUnavailable("credentials-key"));
     const res = await call("channel=instagram&days=7");
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ status: 503, detail: "The account's access can't be read right now. Try again later." });

@@ -1,3 +1,4 @@
+import type { AccountProblemId } from "./account-problems";
 import type { PermissionKey } from "./permissions";
 import type { BrandZoneDto } from "./brand-zone";
 
@@ -47,9 +48,10 @@ export const DATA_SYNC_ERRORS: Record<DataSyncReason, string> = {
 
 /**
  * DataSource.lastResult. `okAt`: the last successful sync ("Updated 3 h ago"). `at`: when the last run ended;
- * `startedAt`: when it started (absent on rows written before it was recorded).
+ * `startedAt`: when it started (absent on rows written before it was recorded). `cause`: the known cause behind `reason`
+ * (account-problems.ts); `error` is then its sentence.
  */
-export type DataSyncResult = { at: string; startedAt?: string | null; okAt: string | null; reason: DataSyncReason | null; count: number; error: string | null };
+export type DataSyncResult = { at: string; startedAt?: string | null; okAt: string | null; reason: DataSyncReason | null; cause?: AccountProblemId; count: number; error: string | null };
 
 /**
  * A run of the source in hand: "running" since it started, or "queued" to start at `since` (Sync now, or the

@@ -8,7 +8,7 @@ vi.mock("@/server/db/prisma", () => ({
 }));
 
 import { HEALTH_KEYS } from "@/shared";
-import { aiHealth, databaseHealth, emailHealth, jobsHealth, platformHealth, storageHealth, type AiReading, type JobsReading } from "@/server/services/platform-health";
+import { aiHealth, databaseHealth, emailHealth, jobsHealth, platformHealth, setupHealth, storageHealth, type AiReading, type JobsReading } from "@/server/services/platform-health";
 import { clearTtlCache } from "@/server/usage/ttl-cache";
 
 const now = new Date("2026-12-15T09:00:00Z");
@@ -84,6 +84,15 @@ describe("what a reading means", () => {
     expect(email({ waiting: 3, failed: 2 }).status).toBe("down");
     expect(email({ notConfigured: 9 })).toMatchObject({ status: "warn", detail: expect.stringContaining("Mail is not configured") });
   });
+
+  it("our own faults: the worst one sets the status, each with when it was last met", () => {
+    expect(setupHealth([], now)).toEqual({ status: "ok", detail: "No problem seen with our settings or app keys" });
+    const missing = { status: "warn" as const, text: "AskCart isn't set up on one of our servers", last: ago(180) };
+    expect(setupHealth([missing], now)).toEqual({ status: "warn", detail: "AskCart isn't set up on one of our servers (last seen 3 hours ago)" });
+    expect(setupHealth([missing, { status: "down", text: "Meta has paused our app", last: ago(0) }], now)).toEqual({
+      status: "down", detail: "AskCart isn't set up on one of our servers (last seen 3 hours ago). Meta has paused our app (last seen less than a minute ago)",
+    });
+  });
 });
 
 describe("the checks", () => {
@@ -97,7 +106,7 @@ describe("the checks", () => {
   it("answers for every check when all of them fail, and shows or logs nothing of the errors", async () => {
     const health = await platformHealth();
     expect(health.rows.map((r) => r.key)).toEqual([...HEALTH_KEYS]);
-    expect(health.rows.map((r) => r.status)).toEqual(["down", "unknown", "unknown", "unknown", "down"]);
+    expect(health.rows.map((r) => r.status)).toEqual(["down", "unknown", "unknown", "unknown", "down", "unknown"]);
     const said = JSON.stringify([health, vi.mocked(console.error).mock.calls]);
     for (const word of ["ECONNREFUSED", "example", "bucket", "sk-"]) expect(said).not.toContain(word);
   });
@@ -108,7 +117,7 @@ describe("the checks", () => {
       for (const f of [m.raw, m.fail, m.exists]) f.mockReturnValue(new Promise(() => {}));
       const asked = statuses();
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(await asked).toEqual({ database: "down", ai: "unknown", jobs: "unknown", email: "unknown", storage: "down" });
+      expect(await asked).toEqual({ database: "down", ai: "unknown", jobs: "unknown", email: "unknown", storage: "down", setup: "unknown" });
     } finally {
       vi.useRealTimers();
     }
@@ -121,7 +130,7 @@ describe("the checks", () => {
 
   it("storage that refuses the check is a warning: it answered", async () => {
     m.exists.mockRejectedValue(Object.assign(new Error(SECRET), { name: "403", $metadata: { httpStatusCode: 403 } }));
-    expect((await platformHealth()).rows.at(-1)).toMatchObject({ key: "storage", status: "warn", detail: "Storage answered but refused the check" });
+    expect((await platformHealth()).rows.find((r) => r.key === "storage")).toMatchObject({ status: "warn", detail: "Storage answered but refused the check" });
   });
 
   it("keeps a row 30 seconds, an unknown one 10", async () => {

@@ -40,6 +40,7 @@ export * from "./idea-plan";
 export * from "./idea-track";
 export * from "./post-stage";
 export * from "./publish-refusal";
+export * from "./account-problems";
 export * from "./post-date";
 export * from "./brand-zone";
 export * from "./posting-slots";

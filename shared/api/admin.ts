@@ -119,7 +119,7 @@ export type AdminTrend = {
 };
 
 export type HealthStatus = "ok" | "warn" | "down" | "unknown";
-export const HEALTH_KEYS = ["database", "ai", "jobs", "email", "storage"] as const;
+export const HEALTH_KEYS = ["database", "ai", "jobs", "email", "storage", "setup"] as const;
 export type HealthKey = (typeof HEALTH_KEYS)[number];
 /** GET /admin/health: one row per check, in HEALTH_KEYS order. `detail` is ready to show: fixed text and numbers only. */
 export type AdminHealth = { rows: { key: HealthKey; status: HealthStatus; detail: string; checkedAt: string }[] };

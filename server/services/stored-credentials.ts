@@ -61,7 +61,7 @@ export async function storedCredentials<T>(conn: { id: string; displayName: stri
       setupLogged.add(version);
       console.error("[connections] credentials key wrong or missing, or no key check value, for stored credentials (server setup)", conn.id, e.name);
     }
-    throw new CredentialsUnavailable(`${conn.displayName}'s stored access can't be read on this server`);
+    throw new CredentialsUnavailable("credentials-key");
   }
 }
 
