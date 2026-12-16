@@ -1,8 +1,9 @@
 import type { ChannelAnalyticsDto } from "@/shared";
-import { fromAccessError } from "@/server/api/http-error";
+import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { channelAnalytics, DEFAULT_DAYS, MAX_DAYS } from "@/server/data/channel-analytics";
 import { badRange } from "@/server/data/sources";
+import { ProviderError } from "@/server/integrations/providers";
 
 /** "meta" is the Meta calendar's name for its Facebook Page. */
 const CHANNELS = { instagram: "instagram", facebook: "facebook", meta: "facebook", pinterest: "pinterest", threads: "threads" } as const;
@@ -26,6 +27,10 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const body: ChannelAnalyticsDto = await channelAnalytics(scope, channel, days);
     return Response.json(body);
   } catch (error) {
+    // The account's access couldn't be renewed just now (accessToken).
+    if (error instanceof ProviderError) {
+      return problemResponse({ type: "https://api.brandpilot/errors/provider", title: "No answer", status: 502, detail: "The platform didn't answer. Try again in a minute." });
+    }
     return fromAccessError(error);
   }
 }

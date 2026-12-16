@@ -5,7 +5,9 @@ import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
 import { call, ProviderError } from "@/server/integrations/providers";
 import { accessToken, markReconnect } from "@/server/services/connections";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { PublishingError } from "@/server/services/publishing";
+import { ACCOUNT_PROBLEMS } from "@/shared";
 
 /**
  * Customers inbox (mobile M02/M03/M17): Instagram Direct and Facebook Messenger conversations, read live from Meta with
@@ -99,7 +101,9 @@ async function loadInbox(scope: Scope) {
           }),
         };
       } catch (e) {
-        return { account: { ...account, error: e instanceof Error ? e.message : String(e) }, conversations: [] };
+        // A fault of ours carries only its id, which is for the log.
+        const error = e instanceof CredentialsUnavailable ? ACCOUNT_PROBLEMS.ours.text : e instanceof Error ? e.message : String(e);
+        return { account: { ...account, error }, conversations: [] };
       }
     }),
   );

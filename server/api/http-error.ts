@@ -23,7 +23,7 @@ export function fromAccessError(error: unknown) {
   if (error instanceof Error && error.name === "SessionUnverifiedError") {
     return problemResponse({ type: "https://api.brandpilot/errors/session-unverified", title: "Service unavailable", status: 503, detail: error.message });
   }
-  // This server can't read an account's stored access (its credentials key setup, stored-credentials.ts): temporary.
+  // A fault of ours keeps an account's access from being used (reconnect-needed.ts): temporary, never the account's.
   if (error instanceof CredentialsUnavailable) {
     return problemResponse({ type: "https://api.brandpilot/errors/credentials-unavailable", title: "Service unavailable", status: 503, detail: "The account's access can't be read right now. Try again later." });
   }

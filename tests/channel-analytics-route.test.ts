@@ -7,6 +7,7 @@ vi.mock("@/server/data/channel-analytics", async (orig) => ({
 }));
 
 import { channelAnalytics } from "@/server/data/channel-analytics";
+import { ProviderError } from "@/server/integrations/providers";
 import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/insights/channel/route";
 
@@ -28,5 +29,12 @@ describe("insights/channel route", () => {
     const res = await call("channel=instagram&days=7");
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ status: 503, detail: "The account's access can't be read right now. Try again later." });
+  });
+
+  it("answers 502 (try again) when the account's access couldn't be renewed just now", async () => {
+    vi.mocked(channelAnalytics).mockRejectedValueOnce(new ProviderError("The account's access couldn't be renewed just now"));
+    const res = await call("channel=instagram&days=7");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ detail: "The platform didn't answer. Try again in a minute." });
   });
 });

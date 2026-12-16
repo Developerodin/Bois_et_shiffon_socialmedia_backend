@@ -121,6 +121,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const toRead: ConnectionToRead[] = [];
   const stops: SyncStop[] = [];
   const ours: CredentialsUnavailable[] = [];
+  let notNow: ProviderError | null = null;
   for (const conn of connections) {
     let token: string;
     try {
@@ -132,6 +133,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
         continue;
       }
       if (e instanceof ProviderError) {
+        notNow = e;
         stops.push("failed");
         continue;
       }
@@ -147,6 +149,8 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   for (const fault of new Set(ours.map((e) => e.fault))) await reportFault(fault);
   // Nothing to read but for our fault: thrown, so the job is retried and a server without it may read them.
   if (ours.length && !toRead.length) throw ours[0];
+  // Nor but for renewals that failed for now: the same, a later try may work.
+  if (notNow && !toRead.length) throw notNow;
 
   const stopAt = Date.now() + READ_MS;
   const results = toRead.length ? await readPostMetrics(toRead, { stop: () => !!ctx.signal?.aborted || Date.now() > stopAt }) : [];

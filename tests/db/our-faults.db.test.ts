@@ -12,6 +12,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { listSearchSites } from "@/server/data/search-sync";
 import { enqueueSourceSync, listDataSources, runDataSync } from "@/server/data/sources";
 import { turnOnShopifyOrders } from "@/server/data/shopify-orders-sync";
+import { inbox } from "@/server/customers/inbox";
 import { prisma } from "@/server/db/prisma";
 import { businessProfile } from "@/server/google/business";
 import { runDueJobs } from "@/server/jobs/runner";
@@ -54,6 +55,11 @@ const add = (provider: IntegrationProvider, extra: { externalAccountId?: string;
   });
 const thrown = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as Error);
 const catalogue = async () => (await prisma.brandProfile.findFirstOrThrow({ where: scope() })).catalogSync as Record<string, unknown>;
+/** Every waiting job, now: a job just queued can be a fraction of a millisecond in the future for the database's clock. */
+const runJobs = async () => {
+  await prisma.job.updateMany({ where: { status: "PENDING" }, data: { runAt: new Date(0) } });
+  await runDueJobs();
+};
 const faults = async () => (await liveFaults()).map((f) => f.text);
 const KEYS = { GOOGLE: "CLIENT", REDDIT: "CLIENT", PINTEREST: "APP", INSTAGRAM: "APP", THREADS: "APP" };
 let logs: { mock: { calls: unknown[][] } }[];
@@ -107,7 +113,7 @@ describe("accessToken: whose fault a failed renewal is", () => {
     cleanLogs();
   });
 
-  it.each(["invalid_client", "unauthorized_client"])("%s: our app keys refused, so ours", async (error) => {
+  it.each(["invalid_client", "unauthorized_client", "disabled_client", "deleted_client"])("%s: our app keys refused, so ours", async (error) => {
     answer({ error, error_description: "PROVIDER TEXT" }, 401);
     const live = await add("GOOGLE", { expiresIn: 60_000 });
     expect(await accessToken(live)).toBe("old");
@@ -189,19 +195,39 @@ describe("accessToken: whose fault a failed renewal is", () => {
   });
 });
 
+describe("a fault of ours while nothing is broken yet, and where a person reads it", () => {
+  it("the daily renewal reports it while the tokens still work, and a page's read reports nothing", async () => {
+    vi.stubEnv("INSTAGRAM_APP_SECRET", "");
+    const c = await add("INSTAGRAM", { expiresIn: 24 * HOUR });
+    answer({});
+    expect(await accessToken(c)).toBe("old");
+    expect(await faults()).toEqual([]);
+    await refreshExpiringTokens();
+    expect(await faults()).toEqual(["The app keys for Instagram aren't set on one of our servers"]);
+    expect(await state(c.id)).toEqual(OK);
+  });
+
+  it("the inbox says it is on our side, never the fault's id", async () => {
+    vi.stubEnv("INSTAGRAM_APP_SECRET", "");
+    await add("INSTAGRAM", { scopes: ["instagram_business_manage_messages"] });
+    answer({});
+    const { accounts } = await inbox({ ...scope(), userId: "u1" });
+    expect(accounts).toMatchObject([{ error: OURS }]);
+  });
+});
+
 describe("AskCart: a server without its settings takes the job", () => {
   const single = () => add("SHOPIFY", { externalAccountId: "askcart", scopes: ["askcart"], token: "", refreshToken: null, expiresIn: null });
   const set = (env: Record<string, string>) => Object.entries(env).forEach(([k, v]) => vi.stubEnv(k, v));
   const SINGLE = { ASKCART_URL: "https://askcart.test", ASKCART_SECRET: SECRET, ASKCART_CLIENT_ID: "", ASKCART_CLIENT_SECRET: "" };
   const PER_STORE = { ASKCART_URL: "https://askcart.test", ASKCART_SECRET: "", ASKCART_CLIENT_ID: "portal", ASKCART_CLIENT_SECRET: "cs" };
-  const again = () => prisma.job.updateMany({ where: { status: "PENDING" }, data: { runAt: new Date(0) } });
 
   it.each([["no settings", {}], ["the other mode", PER_STORE]])("products, %s: not marked, said to be ours, retried, and done once the setting is there", async (_name, env) => {
     set(env);
     const c = await single();
     const f = answer({ items: [], nextCursor: null, complete: true });
     await enqueueCatalogSync(scope());
-    await runDueJobs();
+    await runJobs();
     expect(f).not.toHaveBeenCalled();
     expect(await state(c.id)).toEqual(OK);
     expect(await catalogue()).toMatchObject({ reason: "failed", cause: "ours", error: OURS });
@@ -213,8 +239,7 @@ describe("AskCart: a server without its settings takes the job", () => {
     cleanLogs();
 
     set(SINGLE);
-    await again();
-    await runDueJobs();
+    await runJobs();
     expect(await catalogue()).toMatchObject({ reason: null, error: null });
     expect(await catalogue()).not.toHaveProperty("cause");
     expect((await prisma.job.findFirstOrThrow({ where: { type: "catalog.sync" } })).status).toBe("COMPLETED");
@@ -226,14 +251,13 @@ describe("AskCart: a server without its settings takes the job", () => {
     const source = await prisma.dataSource.create({ data: { ...scope(), kind: "SHOPIFY_ORDERS", externalId: "askcart", connectionId: c.id, label: "S" } });
     const shown = async () => (await listDataSources(scope(), new Set(["crm.read"])))[0]!;
     await enqueueSourceSync(source, "manual");
-    await runDueJobs();
+    await runJobs();
     expect(await state(c.id)).toEqual(OK);
     expect(await shown()).toMatchObject({ status: "ACTIVE", lastResult: { reason: "failed", cause: "ours", error: OURS } });
     expect(await prisma.job.findFirstOrThrow({ where: { type: "data.sync" } })).toMatchObject({ status: "PENDING", attempts: 1 });
     cleanLogs();
     set(SINGLE);
-    await again();
-    await runDueJobs();
+    await runJobs();
     const { lastResult } = await shown();
     expect(lastResult).toMatchObject({ reason: null, error: null });
     expect(lastResult).not.toHaveProperty("cause");
@@ -250,7 +274,7 @@ describe("AskCart: a server without its settings takes the job", () => {
     set(PER_STORE);
     const own = await add("SHOPIFY", { externalAccountId: "a.myshopify.com", scopes: ["askcart"], token: "tok_store", refreshToken: null, expiresIn: null });
     await enqueueCatalogSync(scope());
-    await runDueJobs();
+    await runJobs();
     expect((await state(own.id))[0]).toBe("ERROR");
     expect(await catalogue()).toMatchObject({ reason: "shopify-refused" });
     expect(await catalogue()).not.toHaveProperty("cause");
@@ -278,7 +302,7 @@ describe("AskCart: a server without its settings takes the job", () => {
     vi.stubEnv("UCP_PROFILE_URL", "http://localhost:4000/x");
     const c = await add("SHOPIFY", { externalAccountId: "shop.test", scopes: ["mcp"], token: "", refreshToken: null, expiresIn: null });
     await enqueueCatalogSync(scope());
-    await runDueJobs();
+    await runJobs();
     expect(await state(c.id)).toEqual(OK);
     expect(await catalogue()).toMatchObject({ reason: "failed", cause: "ours" });
     expect(await faults()).toEqual(["Shopify MCP has no public profile address on one of our servers"]);
@@ -294,7 +318,7 @@ describe("Google Ads: Google refuses our project", () => {
       data: { ...scope(), kind: "GOOGLE_ADS", externalId: "2223334444", connectionId: c.id, label: "UK", settings: { currency: "GBP", reportsIn: "Europe/London" } },
     });
     await enqueueSourceSync(s, mode, mode === "backfill" ? { window: { from: "2026-11-01", to: "2026-11-30", end: "2026-12-10" } } : {});
-    await runDueJobs();
+    await runJobs();
     expect(f).toHaveBeenCalledOnce();
     expect((await prisma.job.findMany({ where: { type: "data.sync" } })).map((j) => j.status)).toEqual(["COMPLETED"]); // no retry, no new window
     const after = await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
@@ -350,6 +374,16 @@ describe("posts numbers", () => {
     expect(await faults()).toHaveLength(2);
   });
 
+  it("the only account's renewal failed for now: thrown, so the job is retried, and not called ours", async () => {
+    const ig = await account("INSTAGRAM", -1000);
+    answer({}, 503);
+    const { error, source } = await run();
+    expect(error?.message).toBe("The account's access couldn't be renewed just now");
+    expect(source).toMatchObject({ status: "ACTIVE", lastResult: { reason: "failed" } });
+    expect(source.lastResult).not.toHaveProperty("cause");
+    expect(await state(ig.id)).toEqual(OK);
+  });
+
   it("an account whose renewal only failed for now doesn't hold back the others, and isn't called ours", async () => {
     const ig = await account("INSTAGRAM", -1000);
     await account("THREADS", MONTH);
@@ -380,7 +414,7 @@ describe("reportFault", () => {
     await prisma.$executeRaw`ALTER TABLE "TransientEntry" RENAME TO "TransientEntry_gone"`;
     try {
       await enqueueCatalogSync(scope());
-      await runDueJobs();
+      await runJobs();
     } finally {
       await prisma.$executeRaw`ALTER TABLE "TransientEntry_gone" RENAME TO "TransientEntry"`;
     }

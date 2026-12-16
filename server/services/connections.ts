@@ -41,7 +41,7 @@ export { markReconnect } from "@/server/services/stored-credentials";
 function renewalFault(provider: OAuthProvider, e: unknown): FaultId | null {
   if (e instanceof CredentialsUnavailable) return e.fault;
   if (!(e instanceof ProviderError)) return null;
-  if (e.code === "invalid_client" || e.code === "unauthorized_client") return `keys-refused:${provider}`;
+  if (/^(invalid|unauthorized|disabled|deleted)_client$/.test(String(e.code))) return `keys-refused:${provider}`;
   return isMetaProvider(provider) && META_APP_INACTIVE.test(e.message) ? "meta-app-paused" : null;
 }
 /** A 4xx that passes by itself: a timeout, a 429, or Meta's limits on our app, which come with any status (as in post-metrics.ts classify). */
@@ -56,9 +56,10 @@ const temporary = (e: ProviderError) => e.status === 408 || e.status === 429 || 
  * our own words. The next call refreshes again.
  * `force` refreshes whatever the expiry (the platform refused a token before it was due); a refresh that fails as above
  * then still hands back a live old one, which the caller can tell apart.
+ * `onFault` hears of a fault of ours while the old token still works (an expired one throws it): for the daily renewal.
  * ponytail: two refreshes at once both succeed and the last write wins; the platforms allow it.
  */
-export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean } = {}): Promise<string> {
+export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
   const creds = await storedCredentials<ConnectedAccount["credentials"]>(conn, conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
@@ -96,7 +97,10 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
       throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
     }
     console.warn("[connections] access not renewed", conn.id, fault ?? (e instanceof ProviderError ? (e.status ?? null) : ((e as Error)?.name ?? null)));
-    if (!expiresAt || expiresAt > Date.now()) return creds.accessToken;
+    if (!expiresAt || expiresAt > Date.now()) {
+      if (fault) opts.onFault?.(fault);
+      return creds.accessToken;
+    }
     throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now");
   }
 }
@@ -107,7 +111,8 @@ const WARN_AHEAD_MS = 7 * 86_400_000;
  * Daily: refresh every token that expires within 3 days, so posts never meet an expired one. Tokens that can't be
  * refreshed (noRefresh: Meta Ads) get a "Reconnect … before <date>" note from 7 days ahead, status unchanged; once
  * expired, accessToken marks them Needs reconnect (so an ad sync then stops with reason "reconnect", as expected).
- * A fault of ours met on the way is reported once a run, however many accounts it stops.
+ * A fault of ours met on the way is reported once a run, however many accounts it stops, and already while their tokens
+ * still work: there is time to repair it before posts fail.
  */
 export async function refreshExpiringTokens() {
   const now = Date.now();
@@ -115,7 +120,7 @@ export async function refreshExpiringTokens() {
     where: { status: "ACTIVE", tokenExpiresAt: { lt: new Date(now + REFRESH_AHEAD_MS) } },
   });
   const faults = new Set<FaultId>();
-  for (const c of soon) await accessToken(c).catch((e: unknown) => void (e instanceof CredentialsUnavailable && faults.add(e.fault)));
+  for (const c of soon) await accessToken(c, { onFault: (fault) => faults.add(fault) }).catch((e: unknown) => void (e instanceof CredentialsUnavailable && faults.add(e.fault)));
   for (const fault of faults) await reportFault(fault);
   const noRefresh = (Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => PROVIDERS[p].noRefresh);
   const ending = await prisma.integrationConnection.findMany({
