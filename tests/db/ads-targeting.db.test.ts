@@ -32,7 +32,13 @@ const json = async (res: Response) => (await res.json()) as AdsTargetingDto;
 
 let asked: string[];
 let metaAnswer: () => Response;
-let googleAnswer: (from: string) => Response;
+let googleAnswer: (from: string) => Response | Promise<Response>;
+/**
+ * How many Google reads run side by side: none is answered before all are asked. A read that fails ends the test while
+ * the others still run, and those would then ask the real Google with the test's token and mark the next test's login.
+ */
+let together = 1;
+const askedAtLeast = (n: number) => vi.waitFor(() => expect(asked.length).toBeGreaterThanOrEqual(n), { interval: 1, timeout: 10_000 });
 const GOOGLE_FIXTURES: Record<string, string> = {
   campaign_criterion: "campaign-criteria.json", ad_group_criterion: "ad-group-criteria.json", geo_target_constant: "geo-targets.json",
   asset_group_signal: "asset-group-signals.json", audience: "audiences.json",
@@ -90,11 +96,13 @@ beforeEach(async () => {
   await prisma.rateLimitBucket.deleteMany();
   await prisma.integrationConnection.updateMany({ data: { status: "ACTIVE", encryptedCredentials: encryptCredentials({ accessToken: "ya29.test", refreshToken: "rt" }) } });
   asked = [];
+  together = 1;
   metaAnswer = () => Response.json({ data: [adset("c1", "Spring FR"), adset("c2", "Summer", { genders: [1] }), adset("c4", "Not ours")] });
   googleAnswer = (from) => Response.json(GOOGLE_FIXTURES[from] ? fixture(`google-ads/${GOOGLE_FIXTURES[from]}`) : [{ results: [] }]);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    asked.push(url);
+    const nth = asked.push(url);
     if (url.includes("graph.facebook.com")) return metaAnswer();
+    await askedAtLeast(Math.ceil(nth / together) * together);
     const query = JSON.parse(String(init?.body ?? "{}")).query ?? "";
     return googleAnswer(/FROM (\w+)/.exec(query)?.[1] ?? "");
   }));
@@ -283,6 +291,7 @@ describe("ads/targeting: Google", () => {
     ["quota", 503, "Google is busy. Try again in a few minutes."],
     ["internal", 502, "Google didn't answer. Try again in a minute."],
   ])("Google's %s is %i with fixed text and no account or manager id", async (kind, status, detail) => {
+    together = 3;
     googleAnswer = () => Response.json(ERRORS[kind].body, { status: ERRORS[kind].status });
     const res = await google();
     expect(res.status).toBe(status);
@@ -315,6 +324,7 @@ describe("ads/targeting: Google", () => {
   it("Google running out of time in round 1 is a 502, with no marker", async () => {
     const ctl = new AbortController();
     vi.spyOn(AbortSignal, "timeout").mockReturnValue(ctl.signal);
+    together = 3;
     googleAnswer = () => {
       ctl.abort();
       throw new Error("aborted");
@@ -327,8 +337,9 @@ describe("ads/targeting: Google", () => {
   it("Google running out of time after round 1 returned rows is too large (6 h marker)", async () => {
     const ctl = new AbortController();
     vi.spyOn(AbortSignal, "timeout").mockReturnValue(ctl.signal);
-    googleAnswer = (from) => {
+    googleAnswer = async (from) => {
       if (from === "geo_target_constant") {
+        await askedAtLeast(5); // the audiences too
         ctl.abort();
         throw new Error("aborted");
       }
