@@ -2,7 +2,7 @@ import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { alpha2 } from "@/server/data/iso-country";
 import { previousRange } from "@/server/data/sources";
-import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
+import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
 
 /**
  * Search Console API client (webmasters v3). Pure: it takes an access token (from `accessToken(conn)`) and returns
@@ -64,7 +64,7 @@ export type StopReason = Exclude<SyncStop, "missing_scope">;
 
 /** Message is the stop itself: the routes word it (search-sync liveSites). */
 export class SearchConsoleError extends Error {
-  constructor(readonly reason: StopReason) {
+  constructor(readonly reason: StopReason, readonly problem?: AccountProblemId) {
     super(`Search Console ${reason}`);
   }
 }
@@ -87,7 +87,8 @@ export type SearchDayResult = {
   skippedQueries: number;
   queriesComplete: boolean;
 };
-export type SearchWindow = { days: SearchDayResult[]; stoppedReason?: StopReason };
+/** `problem`: the known cause behind `stoppedReason` (REASON_PROBLEMS). */
+export type SearchWindow = { days: SearchDayResult[]; stoppedReason?: StopReason; problem?: AccountProblemId };
 
 type Row = { keys?: string[]; clicks?: number; impressions?: number; position?: number };
 
@@ -98,6 +99,17 @@ function reasonOf(e: ProviderError): StopReason {
   if (status === 403) return "permission";
   return "failed";
 }
+
+/**
+ * Google's name for a 403, as the cause it means (webmaster-tools/v1/errors and Google's ErrorInfo; not yet met on a real
+ * sync). "ours": the Search Console API is off in our project. "insufficientPermissions" alone can mean the login or the
+ * site, so it keeps the general sentence.
+ */
+const REASON_PROBLEMS: Record<string, AccountProblemId> = {
+  ACCESS_TOKEN_SCOPE_INSUFFICIENT: "google-scope-missing", SERVICE_DISABLED: "ours", accessNotConfigured: "ours", forbidden: "google-site-access",
+};
+const problemIn = (e: ProviderError, reason: StopReason): AccountProblemId | undefined =>
+  reason === "permission" ? REASON_PROBLEMS[e.reason ?? ""] : reason === "failed" && (e.status ?? 0) >= 500 ? "provider-down" : undefined;
 
 /** `refusedIs`: what a 400 (Google doesn't offer this for the site) answers instead of failing. */
 async function google<T>(token: string, url: string, body?: unknown, opts: { refusedIs?: T } = {}): Promise<T> {
@@ -111,13 +123,13 @@ async function google<T>(token: string, url: string, body?: unknown, opts: { ref
     // fetch's own failures (network, the 15 s timeout): the error can carry the URL, so only its name is logged.
     if (e instanceof TypeError || (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))) {
       console.error("[search-console] failed", e.name);
-      throw new SearchConsoleError("failed");
+      throw new SearchConsoleError("failed", "provider-down");
     }
     if (!(e instanceof ProviderError)) throw e;
     const reason = reasonOf(e);
     console.error("[search-console]", reason, e.message.split(token).join("[token]"));
     if (e.status === 400 && opts.refusedIs !== undefined) return opts.refusedIs;
-    throw new SearchConsoleError(reason);
+    throw new SearchConsoleError(reason, problemIn(e, reason));
   }
 }
 
@@ -293,6 +305,6 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
     return { days: result };
   } catch (e) {
     if (!(e instanceof SearchConsoleError)) throw e;
-    return { days: result, stoppedReason: e.reason };
+    return { days: result, stoppedReason: e.reason, ...(e.problem && { problem: e.problem }) };
   }
 }

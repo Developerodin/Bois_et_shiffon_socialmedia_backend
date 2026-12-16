@@ -361,4 +361,37 @@ describe("Google", () => {
     expect(await stored(s.id)).toMatchObject({ reason: "failed", cause });
     expect(await status(c.id)).toBe("ACTIVE");
   });
+
+  it("Search Console: a refused login marks the connection, unless it was reconnected meanwhile; a lost site doesn't", async () => {
+    const c = await login("GOOGLE");
+    const s = await source("SEARCH_CONSOLE", { connectionId: c.id });
+    answer(403, { error: { code: 403, message: "x", errors: [{ reason: "forbidden" }] } });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "permission", cause: "google-site-access", error: "This Google account can't read this website in Search Console any more." });
+    expect(await status(c.id)).toBe("ACTIVE");
+
+    const refuse = (during: () => Promise<unknown>) => vi.stubGlobal("fetch", vi.fn(async () => {
+      await during();
+      return new Response(JSON.stringify({ error: { code: 401, message: "x" } }), { status: 401 });
+    }));
+    refuse(() => prisma.integrationConnection.update({ where: { id: c.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "new" }, 1) } }));
+    await run(s);
+    expect(await status(c.id)).toBe("ACTIVE");
+    refuse(async () => {});
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "reconnect" });
+    expect(await stored(s.id)).not.toHaveProperty("cause");
+    expect(await status(c.id)).toBe("ERROR");
+  });
+
+  it("Search Console switched off in our project: ours, shown on Health, the login left alone", async () => {
+    await prisma.transientEntry.deleteMany();
+    const c = await login("GOOGLE");
+    const s = await source("SEARCH_CONSOLE", { connectionId: c.id });
+    answer(403, { error: { code: 403, message: "x", errors: [{ reason: "accessNotConfigured" }] } });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "permission", cause: "ours" });
+    expect((await liveFaults()).map((f) => f.text)).toEqual(["The Search Console API is off in our Google project"]);
+    expect(await status(c.id)).toBe("ACTIVE");
+  });
 });

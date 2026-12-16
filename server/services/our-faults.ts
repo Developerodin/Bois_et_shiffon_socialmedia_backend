@@ -9,7 +9,7 @@ import { PROVIDERS, type OAuthProvider } from "@/server/integrations/providers";
  * Only our own words and settings' names, never a value, an address, a business or a provider's text.
  */
 export type FaultId =
-  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "mcp-profile" | "meta-app-paused"
+  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "mcp-profile" | "meta-app-paused" | "search-console-off"
   | `keys-missing:${OAuthProvider}` | `keys-refused:${OAuthProvider}`;
 
 /** `warn`: one server lacks it, so another may still do the work; `down`: a provider refuses us wherever we ask from. */
@@ -22,6 +22,7 @@ const FIXED = {
   "google-ads-project": { status: "down", text: "Google hasn't approved our project for live Google Ads accounts", settings: "the Google Cloud project" },
   "mcp-profile": { status: "warn", text: "Shopify MCP has no public profile address on one of our servers", settings: "UCP_PROFILE_URL" },
   "meta-app-paused": { status: "down", text: "Meta has paused our app", settings: "the Meta app" },
+  "search-console-off": { status: "down", text: "The Search Console API is off in our Google project", settings: "the Google Cloud project" },
 } satisfies Partial<Record<FaultId, Fault>>;
 
 /** Every fault there is, built when asked: providers.ts may still be loading when this module is. */

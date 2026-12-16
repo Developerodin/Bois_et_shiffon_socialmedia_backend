@@ -6,7 +6,8 @@ import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult 
 import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
-import { accessToken } from "@/server/services/connections";
+import { accessToken, markReconnect } from "@/server/services/connections";
+import { reportFault } from "@/server/services/our-faults";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
 
@@ -90,14 +91,19 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   if (!ctx.connection) throw new ReconnectNeeded("Search Console source has no Google connection");
   const { from, to } = ctx.window ?? dailyWindow(zoneToday(SEARCH_CONSOLE_ZONE));
   const token = await accessToken(ctx.connection);
-  const { days, stoppedReason: stop } = await fetchSearchWindow(token, ctx.source.externalId, from, to);
-  if (stop === "reconnect") stopReason(stop); // throws: nothing written
-  if (stop === "permission") return { count: 0, reason: "permission" };
+  const { days, stoppedReason: stop, problem } = await fetchSearchWindow(token, ctx.source.externalId, from, to);
+  if (stop === "reconnect") {
+    await markReconnect(ctx.connection.id, `Access expired. Reconnect ${ctx.connection.displayName}.`, undefined, token);
+    stopReason(stop); // throws: nothing written
+  }
+  // The login works, so it isn't marked: the site, a permission left off, or our own project (ours).
+  if (problem === "ours") await reportFault("search-console-off");
+  if (stop === "permission") return { count: 0, reason: "permission", ...(problem && { cause: problem }) };
   const complete = days.filter((d) => d.complete);
   let count = 0;
   for (const d of complete) count += await prisma.$transaction((tx) => replaceDays(tx, ctx.source, [d]), { timeout: 30_000 });
   // After the write: a failed stop throws here (retried) with the finished days already kept.
-  const reason = stopReason(stop);
+  const reason = stopReason(stop, problem);
   return { count, complete: !stop && complete.length === days.length, reason, ...(ctx.window ? {} : { window: { from, to } }) };
 }, { halveOnCap: true, afterRun: enqueueSeoDeclines });
 

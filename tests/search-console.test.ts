@@ -207,6 +207,23 @@ describe("fetchSearchWindow", () => {
     expect((await fetchSearchWindow(TOKEN, SITE, "2026-11-01", "2026-11-01")).stoppedReason).toBe("permission");
   });
 
+  it.each<[string, number, object, string, string | undefined]>([
+    ["no access to the site", 403, { errors: [{ reason: "forbidden" }] }, "permission", "google-site-access"],
+    ["the box left unticked", 403, { errors: [{ reason: "insufficientPermissions" }], details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] }, "permission", "google-scope-missing"],
+    ["no permission, we can't tell which", 403, { errors: [{ reason: "insufficientPermissions" }] }, "permission", undefined],
+    ["the API off in our project", 403, { errors: [{ reason: "accessNotConfigured" }] }, "permission", "ours"],
+    ["the API off in our project (new form)", 403, { details: [{ reason: "SERVICE_DISABLED" }] }, "permission", "ours"],
+    ["a reason we don't know", 403, { errors: [{ reason: "something new <b>" }] }, "permission", undefined],
+    ["quota", 403, { message: "Quota exceeded", errors: [{ reason: "quotaExceeded" }] }, "rate_limited", undefined],
+    ["down", 503, {}, "failed", "provider-down"],
+    ["a 400", 400, {}, "failed", undefined],
+  ])("%s: the stop stays, its cause is named", async (_name, status, error, stoppedReason, problem) => {
+    stub([[status, { error: { code: status, message: "x", ...error } }]]);
+    const w = await fetchSearchWindow(TOKEN, SITE, "2026-11-01", "2026-11-01");
+    expect(w.stoppedReason).toBe(stoppedReason);
+    expect(w.problem).toBe(problem);
+  });
+
   it("never puts the token in thrown errors or logs, even when Google echoes it", async () => {
     stub([[500, { error: { message: `bad token ${TOKEN}` } }]]);
     const err = await listSites(TOKEN, [SEARCH_CONSOLE_SCOPE]).catch((e: unknown) => e);
