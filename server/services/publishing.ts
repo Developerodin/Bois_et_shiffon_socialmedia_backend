@@ -297,7 +297,7 @@ async function draftStanding(
   const failed = !checkOptional && !item.studio && item.channel !== "INSTAGRAM_STORY" && latest.checks[0]?.overall === "BLOCKER";
   if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
   const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
-  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: false };
+  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: failed && !back };
 }
 
 /** A check's blockers by name and note. */
@@ -865,7 +865,7 @@ export async function decide(input: {
       // or a story). A person's draft needs none: its check, if any, is advice.
       const check = latest.checks[0];
       const blockers = check?.overall === "BLOCKER" && !standing.checkOptional ? blockersOf(check.results).map((b) => b.check) : null;
-      const quality: string[] = [];
+      const quality = blockers && input.override && !input.byClient && !item.studio && item.channel !== "INSTAGRAM_STORY" ? [...new Set(blockers.length ? blockers : ["Quality check"])] : [];
       if (!standing.checkOptional && (!check || (blockers && !quality.length))) throw new PublishingError("The quality check must pass before approval");
       // What the platform would refuse stays refused, whoever wrote it and whatever was overridden.
       if (!item.studio && item.channel !== "INSTAGRAM_STORY") {
