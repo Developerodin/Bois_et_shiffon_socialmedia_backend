@@ -764,7 +764,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
     // Their words: what they say about prices and the offer is kept with them. An agent's words get a check, which keeps its own.
     const at = new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
-    const offerId = byPerson && !item.campaignId ? await offerStated(input, draftText(merged), linkedIds(merged), at) : null;
+    const offerId = byPerson && !item.campaignId ? await offerStated(input, draftText(merged), linkedIds(merged), at, tx) : null;
     if (byPerson) merged.said = await saidOn(tx, input, { channel: item.channel, campaignId: item.campaignId ?? offerId, scheduledFor: item.scheduledFor, body: merged }, { itemId: item.id, latest });
     // Fields the editor doesn't show (a studio reel's scenes and video, the linked products) carry over to the new
     // version; the first one takes the products the brief linked.

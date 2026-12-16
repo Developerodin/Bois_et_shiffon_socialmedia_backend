@@ -1,4 +1,4 @@
-import type { Campaign } from "@prisma/client";
+import type { Campaign, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -89,12 +89,12 @@ export async function productIdsForPhoto(workspaceId: string, brandId: string, p
  * The live offer an app "special offer" post links (createPost): among live offers, the ones that `cover` the photo's
  * product (none linked → whole-catalogue ones only); one listing the product beats a category one, which beats a
  * whole-catalogue one; then the one ending first. Null = none, and the Creator may then cite no offer discount.
- * ponytail: no offer picker on the phone.
+ * ponytail: no offer picker on the phone. `db`: the caller's transaction, so a caller inside one takes no second connection.
  */
-export async function liveOfferFor(scope: { workspaceId: string; brandId: string }, productIds: string[], now = new Date()) {
-  const live = (await campaignsForPlanning(prisma, scope, now, new Date(now.getTime() + 1))).campaigns.filter((c) => offerState(c, now) === "live");
+export async function liveOfferFor(scope: { workspaceId: string; brandId: string }, productIds: string[], now = new Date(), db: Prisma.TransactionClient = prisma) {
+  const live = (await campaignsForPlanning(db, scope, now, new Date(now.getTime() + 1))).campaigns.filter((c) => offerState(c, now) === "live");
   if (!live.length) return null;
-  const links = await linkedProducts(prisma, scope, [...productIds, ...live.flatMap((c) => c.productIds)]);
+  const links = await linkedProducts(db, scope, [...productIds, ...live.flatMap((c) => c.productIds)]);
   const byId = new Map(links.map((l) => [l.id, l]));
   const link = productIds[0] ? byId.get(productIds[0]) : undefined;
   const linksOf = (c: Campaign) => c.productIds.flatMap((id) => byId.get(id) ?? []);
@@ -113,10 +113,10 @@ export async function liveOfferFor(scope: { workspaceId: string; brandId: string
  * ponytail: one candidate (the best covering offer), so with two live offers at different percents the other one isn't
  * found and its discount is refused; compare every live offer, or let people pick one, if that happens.
  */
-export async function offerStated(scope: { workspaceId: string; brandId: string }, text: string, productIds: string[], at: Date) {
+export async function offerStated(scope: { workspaceId: string; brandId: string }, text: string, productIds: string[], at: Date, db: Prisma.TransactionClient = prisma) {
   const stated = discountsIn(text);
-  const id = stated.length ? await liveOfferFor(scope, productIds, at) : null;
-  const offer = id ? await prisma.campaign.findFirst({ where: { id, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { offer: true, discountPercent: true } }) : null;
+  const id = stated.length ? await liveOfferFor(scope, productIds, at, db) : null;
+  const offer = id ? await db.campaign.findFirst({ where: { id, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { offer: true, discountPercent: true } }) : null;
   return offer && [offer.discountPercent, ...offerPercents(offer.offer ?? "")].some((p) => p !== null && stated.includes(p)) ? id : null;
 }
 

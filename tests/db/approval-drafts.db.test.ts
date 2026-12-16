@@ -21,6 +21,7 @@ import { GET as preview } from "@/app/api/v1/workspaces/[workspaceId]/brands/[br
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { prisma } from "@/server/db/prisma";
 import { draftStandings } from "@/server/content/draft-author";
+import { offerStated } from "@/server/content/knowledge";
 import { approvedExamples } from "@/server/content/examples";
 import { postTimeline } from "@/server/content/timeline";
 import { autoPublish } from "@/server/services/automations";
@@ -406,6 +407,34 @@ describe("what a person's text says about prices and offers", () => {
     }
     expect((await approve("approver", mine, 2)).body.title).toMatch(/-50 %/);
     expect((await anyway("boss", agents, 1)).body.title).toMatch(/-50 %/);
+  });
+
+  it("an offer that has ended can still be approved anyway with a note", async () => {
+    const c = await offer("Last days", 20, { endsAt: new Date(Date.now() - 3_600_000) });
+    const id = await written("-20 % on oak.", { campaignId: c.id });
+    expect((await approve("boss", id, 2)).body.title).toMatch(/Approve anyway/);
+    expect((await see("boss", id)).productIssues).toMatchObject([{ kind: "offer", refuses: true, overridable: true }]);
+    expect((await anyway("boss", id, 2)).status).toBe(200);
+  });
+
+  it("ordinary percentages aren't discounts", async () => {
+    for (const caption of ["100 % bois massif.", "50 % chêne, 50 % acacia."]) {
+      const id = await written(caption);
+      expect((await see("boss", id)).productIssues).toEqual([]);
+      expect((await approve("approver", id, 2)).status, caption).toBe(200);
+      expect((await anyway("boss", await blockedPost({}, { body: words(caption) }), 1)).status, caption).toBe(200);
+    }
+  });
+
+  it("the offer is looked up in the save's own transaction, without a second connection", async () => {
+    const found = await prisma.$transaction(async (tx) => {
+      // Not committed: only this transaction can see it. The earliest end wins among whole-shop offers.
+      const c = await tx.campaign.create({ data: { workspaceId: ws, brandId: brand, name: "Inside", startsAt: new Date(Date.now() - DAY), endsAt: new Date(Date.now() + 3_600_000), productIds: [], categories: [], offer: "35 % off", discountPercent: 35 } });
+      const id = await offerStated({ workspaceId: ws, brandId: brand }, "-35 %", [], new Date(), tx);
+      await tx.campaign.delete({ where: { id: c.id } });
+      return id === c.id;
+    });
+    expect(found).toBe(true);
   });
 
   it("a price that matches no linked product is shown and doesn't refuse", async () => {
