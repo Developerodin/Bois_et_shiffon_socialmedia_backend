@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
-import { AD_CREATIVES_SHOWN, type AdCreative } from "@/shared";
+import { META_APP_INACTIVE } from "@/shared/publish-refusal";
+import { AD_CREATIVES_SHOWN, type AccountProblemId, type AdCreative } from "@/shared";
 import type { AdsBreakdown, AdsPlace, AdsReach, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
 import { mergeGroups, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
 import type { AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
@@ -35,6 +36,8 @@ export type { AdDayResult, AdSetDay, AdWindow, CampaignDay, CampaignRead, Campai
  *   and retried, down to one day; then "failed".
  * - Ad set rows: `adset_id` and `campaign_id` must be Meta's digits and the row's day inside the chunk, or "failed".
  * - Network, timeout or 5xx is retried RETRIES times, then "failed"; so is anything else (bad JSON, malformed numbers).
+ * - Beside the stop, `problem` names the cause when Meta's code or the account's status does (problemIn, STATUS_PROBLEMS).
+ *   Meta blocking our app is `fault` too: ours, not the account's.
  *   A bug (bad arguments) still throws.
  */
 
@@ -101,7 +104,7 @@ type Answer = { status: number; body: Record<string, unknown> | null; headers: H
 
 /** Internal stop signal; the reason is ours, never Meta's text. */
 class Stop extends Error {
-  constructor(readonly reason: StopReason | "reduce" | "disabled") {
+  constructor(readonly reason: StopReason | "reduce" | "disabled", readonly problem?: AccountProblemId) {
     super(reason);
   }
 }
@@ -127,6 +130,35 @@ function classify(status: number, body: Record<string, unknown> | null): StopRea
   if (code === 10 || (code !== undefined && code >= 200 && code <= 299) || status === 403) return "permission";
   return "failed";
 }
+
+/**
+ * Meta refusing our app rather than this account. From Meta's docs (graph-api/guides/error-handling, marketing-api/
+ * error-reference), not yet met on a real sync: 368, and 200 with subcodes 5258001 to 5258009. "App not active" has been.
+ */
+export function metaAppBlocked(body: unknown): boolean {
+  const e = (body as { error?: GraphError } | null)?.error;
+  return e?.code === 368 || (e?.code === 200 && e.error_subcode !== undefined && e.error_subcode >= 5258001 && e.error_subcode <= 5258009)
+    || META_APP_INACTIVE.test(String(e?.message ?? ""));
+}
+
+/**
+ * The cause a refused call's code names, beside classify's stop; undefined for a code we don't know. From Meta's docs, not
+ * yet met on a real sync: 100/33, 100/3191001 and 341.
+ */
+function problemIn(status: number, body: Record<string, unknown> | null, reason: StopReason): AccountProblemId | undefined {
+  if (reason !== "permission" && reason !== "failed") return undefined;
+  const e = body?.error as GraphError | undefined;
+  if (metaAppBlocked(body)) return "ours";
+  if (e?.code === 100 && (e.error_subcode === 33 || e.error_subcode === 3191001)) return "meta-account-access";
+  if (e?.code === 341) return "provider-busy";
+  if (reason === "permission") return "meta-permission";
+  return status === 0 || status >= 500 ? "provider-down" : undefined;
+}
+
+/** What an account_status we don't read means. Names only in Meta's reference; 8 (pending settlement) isn't explained, so it keeps the general sentence. */
+const STATUS_PROBLEMS: Record<number, AccountProblemId> = {
+  2: "meta-account-disabled", 3: "meta-payment-due", 7: "meta-account-review", 100: "meta-account-closed", 101: "meta-account-closed",
+};
 
 /**
  * Highest percentage in the usage headers (business use case: per-type call_count/total_cputime/total_time; ad account:
@@ -168,7 +200,7 @@ async function graph(token: string, url: string, { retries = RETRIES, timeoutMs 
   if (reason) {
     // Only our reason and Meta's numeric code: no URL, no provider text.
     if (reason !== "reduce") console.error("[meta-ads]", reason, a.status, (a.body?.error as GraphError | undefined)?.code ?? null);
-    throw new Stop(reason);
+    throw new Stop(reason, reason === "reduce" ? undefined : problemIn(a.status, a.body, reason));
   }
   return a;
 }
@@ -271,12 +303,14 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
   const all = daysBetween(from, to);
   const out: AdWindow = { days: [], currency: null, timeZone: null };
   const started = Date.now();
+  let status: unknown;
   try {
     const acct = (await graph(token, `${accountPath(accountId)}?fields=currency,timezone_name,account_status`)).body!;
     if (typeof acct.currency !== "string" || typeof acct.timezone_name !== "string") throw new Stop("failed");
     out.currency = acct.currency;
     out.timeZone = acct.timezone_name;
-    if (!readableAdAccount(acct.account_status)) throw new Stop("disabled");
+    status = acct.account_status;
+    if (!readableAdAccount(status)) throw new Stop("disabled", STATUS_PROBLEMS[Number(status)]);
 
     let size = CHUNK_DAYS;
     for (let i = 0; i < all.length; ) {
@@ -335,8 +369,11 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
     return out;
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    if (e.reason === "disabled") return { ...out, stoppedReason: "permission", disabled: true };
-    return { ...out, stoppedReason: e.reason === "reduce" ? "failed" : e.reason };
+    // Read in its grace period (9: a payment is due) and now refused: the payment is why.
+    const problem = status === 9 && e.problem === "meta-permission" ? "meta-payment-due" : e.problem;
+    const why = { ...(problem && { problem }), ...(problem === "ours" && { fault: "meta-app-paused" as const }) };
+    if (e.reason === "disabled") return { ...out, stoppedReason: "permission", disabled: true, ...why };
+    return { ...out, stoppedReason: e.reason === "reduce" ? "failed" : e.reason, ...why };
   }
 }
 

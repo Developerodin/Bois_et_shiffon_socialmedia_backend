@@ -149,6 +149,47 @@ describe("fetchAdWindow", () => {
     expect(w).toMatchObject({ stoppedReason: "permission", disabled: true, days: [] });
   });
 
+  it.each([
+    [2, "meta-account-disabled"], [3, "meta-payment-due"], [7, "meta-account-review"], [100, "meta-account-closed"], [101, "meta-account-closed"], [8, undefined], [201, undefined],
+  ])("an account_status we don't read (%s) names its cause when we know it", async (account_status, problem) => {
+    stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status }]]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+    expect(w).toMatchObject({ stoppedReason: "permission", disabled: true });
+    expect(w.problem).toBe(problem);
+  });
+
+  it.each<[string, number, object, string, string | undefined]>([
+    ["no permission", 403, { code: 200 }, "permission", "meta-permission"],
+    ["no permission (10)", 400, { code: 10 }, "permission", "meta-permission"],
+    ["a 403 without a code", 403, {}, "permission", "meta-permission"],
+    ["can't see the account", 400, { code: 100, error_subcode: 33 }, "failed", "meta-account-access"],
+    ["insights denied", 400, { code: 100, error_subcode: 3191001 }, "failed", "meta-account-access"],
+    ["another 100", 400, { code: 100, error_subcode: 7 }, "failed", undefined],
+    ["limit 341", 400, { code: 341 }, "failed", "provider-busy"],
+    ["our app blocked", 400, { code: 200, error_subcode: 5258005 }, "permission", "ours"],
+    ["our app paused", 400, { code: 200, message: "App not active: x" }, "permission", "ours"],
+    ["our app blocked (368)", 400, { code: 368 }, "failed", "ours"],
+    ["down", 503, {}, "failed", "provider-down"],
+    ["a code we don't know", 400, { code: 99999 }, "failed", undefined],
+    ["busy", 400, { code: 17 }, "rate_limited", undefined],
+    ["token refused", 400, { code: 190, error_subcode: 463 }, "reconnect", undefined],
+  ])("%s: the stop stays, its cause is named", async (_name, status, error, stoppedReason, problem) => {
+    const answer: Reply = [status, Object.keys(error).length ? { error: { message: "secret text", ...error } } : {}];
+    stub([answer, answer, answer]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+    expect(w.stoppedReason).toBe(stoppedReason);
+    expect(w.problem).toBe(problem);
+    expect(w.fault).toBe(problem === "ours" ? "meta-app-paused" : undefined);
+    expect(JSON.stringify(w)).not.toContain("secret");
+  });
+
+  it("no answer at all is down; an account in its grace period that is refused has a payment due", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("fetch failed"))));
+    expect(await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02")).toMatchObject({ stoppedReason: "failed", problem: "provider-down" });
+    stub([[200, { currency: "EUR", timezone_name: "Europe/Paris", account_status: 9 }], graphError(403, 200)]);
+    expect(await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02")).toMatchObject({ stoppedReason: "permission", problem: "meta-payment-due" });
+  });
+
   it("halves the chunk on 'reduce the amount of data' and retries, down to one day", async () => {
     const reduce = graphError(500, 1, "Please reduce the amount of data you're asking for, then retry your request");
     stub([ACCOUNT, reduce, page([row("2026-11-01", "c1")]), page([])]);

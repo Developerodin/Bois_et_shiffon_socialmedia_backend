@@ -174,3 +174,24 @@ describe("a refused token marks its connection only while it is still the one st
     expect(await status(c.id)).toBe("ERROR");
   });
 });
+
+describe("Meta ads", () => {
+  const account = (c: { id: string }) => source("META_ADS", { connectionId: c.id, settings: { currency: "EUR", reportsIn: "Europe/Paris" } });
+  const answer = (status: number, body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+  const acct = (extra: object) => ({ currency: "EUR", timezone_name: "Europe/Paris", account_status: 1, ...extra });
+
+  it.each<[string, number, object, string, string, string]>([
+    ["disabled", 200, acct({ account_status: 2 }), "permission", "meta-account-disabled", "Meta disabled this ad account."],
+    ["out of reach", 400, { error: { code: 100, error_subcode: 33, message: "x" } }, "failed", "meta-account-access", "The connected Meta login can't see this ad account any more."],
+    ["currency changed", 200, acct({ currency: "USD" }), "failed", "ad-account-changed", "This ad account's currency or time zone changed, so new numbers can't be added to the old ones."],
+    ["our app blocked", 400, { error: { code: 200, error_subcode: 5258005, message: "x" } }, "permission", "ours", "This is a problem on our side and we're working on it. There is nothing for you to do."],
+    ["busy", 400, { error: { code: 17, message: "x" } }, "rate_limited", "provider-busy", "Meta asked us to slow down. The next sync carries on from here."],
+  ])("%s: stored with its sentence, the connection left alone", async (_name, status, body, reason, cause, error) => {
+    const c = await add("META_ADS");
+    answer(status, body);
+    const s = await account(c);
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason, cause, error });
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c.id } })).status).toBe("ACTIVE");
+  });
+});

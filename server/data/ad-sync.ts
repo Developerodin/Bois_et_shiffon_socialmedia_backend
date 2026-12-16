@@ -2,6 +2,7 @@ import type { AdPlatform, DataSource, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { markReconnect } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
+import { KnownFailure } from "@/server/services/reconnect-needed";
 import type { AdDayResult, AdWindow } from "./ad-window";
 import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type SyncContext, type SyncRunner } from "./sources";
 
@@ -125,24 +126,25 @@ export function adSyncRunner(opts: {
 
     const read = await opts.read(ctx, settings, window); // ReconnectNeeded when expired: not retried
 
-    // Ours, and the provider charges every try: returned, so neither the job nor a history window asks again today.
+    // Ours, and Google charges every try: returned, so neither the job nor a history window asks again today. Meta's
+    // refusal of our app keeps the reason it always had.
     if (read.fault) {
       await reportFault(read.fault);
-      return { count: 0, complete: false, reason: "failed", cause: "ours" };
+      return { count: 0, complete: false, reason: opts.platform === "META" && read.stoppedReason === "permission" ? "permission" : "failed", cause: "ours" };
     }
     if (read.stoppedReason === "reconnect") await markReconnect(connection.id, `Access expired. Reconnect ${connection.displayName}.`, undefined, read.refusedToken);
     if (read.disabled) console.warn(`[ads] ${opts.label} ad account disabled`, source.brandId, source.id);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {
-      throw new Error(`ad account currency or time zone changed at ${opts.label}`);
+      throw new KnownFailure(`ad account currency or time zone changed at ${opts.label}`, "ad-account-changed");
     }
-    const reason = stopReason(read.stoppedReason); // throws for reconnect and failed: nothing written
+    const reason = stopReason(read.stoppedReason, read.problem); // throws for reconnect and failed: nothing written
 
     let count = 0;
     // A permission stop (disabled account, access gone) writes nothing; rate limits and the time cap keep what was read.
     if (read.currency && read.stoppedReason !== "permission") {
       for (const chunk of chunks(read.days, opts.chunkDays)) count += await replaceAdDays(source, opts.platform, read.currency, chunk);
     }
-    return { count, complete: !read.stoppedReason, reason, ...(ctx.window ? {} : { window }), ...(read.busy ? { busy: true as const } : {}) };
+    return { count, complete: !read.stoppedReason, reason, ...(read.problem && { cause: read.problem }), ...(ctx.window ? {} : { window }), ...(read.busy ? { busy: true as const } : {}) };
   };
 }
 
