@@ -510,8 +510,7 @@ describe("Google", () => {
       const { c, s } = await setUp();
       google(null, () => json({ error: "invalid_grant" }, 400));
       await run(s);
-      expect(await stored(s.id)).toMatchObject({ reason: "reconnect" });
-      expect(await stored(s.id)).not.toHaveProperty("cause");
+      expect(await stored(s.id)).toMatchObject({ reason: "reconnect", cause: "google-access-ended" });
       expect(await status(c.id)).toBe("ERROR");
     });
 
