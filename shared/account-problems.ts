@@ -2,6 +2,7 @@
 export const PROBLEM_LINKS = {
   accountQuality: { label: "Open Account Quality", url: "https://www.facebook.com/accountquality" },
   adsManager: { label: "Open Ads Manager", url: "https://adsmanager.facebook.com/" },
+  facebook: { label: "Open Facebook", url: "https://www.facebook.com/" },
   googleAccount: { label: "Open Google account", url: "https://myaccount.google.com/security" },
   googleAds: { label: "Open Google Ads", url: "https://ads.google.com/" },
   searchConsole: { label: "Open Search Console", url: "https://search.google.com/search-console" },
@@ -12,22 +13,25 @@ export const PROBLEM_LINKS = {
 export type ProblemButton = "reconnect" | "connections" | "choose" | "sync" | keyof typeof PROBLEM_LINKS;
 
 type AccountProblem = {
-  /** One fixed sentence. `{provider}` is filled in by problemText. */
+  /** One fixed sentence. `{provider}` and `{date}` are filled in by problemText. */
   text: string;
   /** What to do, in order. None: nothing to do but wait. */
   steps: readonly string[];
   buttons: readonly ProblemButton[];
-  /** Whether people are notified: at once, once it has lasted two daily syncs, or never. */
-  bell: "now" | "lasting" | "never";
+  /** Whether people are notified: at once and then weekly, once it has lasted two daily syncs, one time only, or never. */
+  bell: "now" | "lasting" | "once" | "never";
 };
 
 const SYNC = "Press Sync now.";
+const RECONNECT = "Press Reconnect.";
 
 /**
  * Why a connection or a sync doesn't work, in fixed words: no names, no ids, nothing a provider wrote. Pure, so the
- * server and the apps word a cause the same way. Stored as `cause` beside a result's `reason` (DataSyncResult,
- * CatalogSync), which keeps its own values: an older reader ignores the cause and still finds its reason. The server's
- * clients turn a provider's code into one of these; a code they don't know stores no cause.
+ * server and the apps word a cause the same way. A sync's is stored as `cause` beside its result's `reason`
+ * (DataSyncResult, CatalogSync), which keeps its own values: an older reader ignores the cause and still finds its
+ * reason. A connection's is stored in IntegrationConnection.problem and sent as `problem` (ConnectionProblem). The
+ * server's clients turn a provider's code into one of these; for a code they don't know a sync stores no cause, and a
+ * connection the general one of its provider.
  */
 export const ACCOUNT_PROBLEMS = {
   /** A setting missing on our server, or a provider refusing our app: never the customer's account. */
@@ -42,7 +46,45 @@ export const ACCOUNT_PROBLEMS = {
     text: "One account was skipped because it needs reconnecting.",
     steps: ["Reconnect it in Connections.", SYNC], buttons: ["connections", "sync"], bell: "never",
   },
+  /** The stored credentials can't be opened though this server holds the right key. */
+  "saved-access-unreadable": {
+    text: "Our saved access can't be read any more.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
+  },
+  /** Pinterest. */
+  "access-ended": {
+    text: "This account's access stopped working.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
+  },
+  /** No button and no notice until Reddit's access can be renewed: a reconnect lasts a day at most. */
+  "reddit-access-ended": {
+    text: "Reddit's access ended, and we can't renew it by ourselves yet.", steps: [], buttons: [], bell: "never",
+  },
 
+  /** Facebook, Instagram, Threads and Meta Ads: the general one, when Meta doesn't say more. */
+  "meta-access-ended": {
+    text: "Meta no longer accepts this login.",
+    steps: [RECONNECT, "Sign in and allow everything asked."], buttons: ["reconnect"], bell: "now",
+  },
+  "meta-password-changed": {
+    text: "The password was changed, so Meta ended our access.",
+    steps: [RECONNECT, "Sign in with the new password."], buttons: ["reconnect"], bell: "now",
+  },
+  "meta-confirm-account": {
+    text: "Meta is asking this person to confirm something on their account.",
+    steps: ["Open facebook.com and sign in.", "Do what it asks.", "Press Reconnect here."], buttons: ["facebook", "reconnect"], bell: "now",
+  },
+  "meta-app-removed": {
+    text: "Our app was removed from this Meta account.",
+    steps: [RECONNECT, "Allow access again."], buttons: ["reconnect"], bell: "now",
+  },
+  "meta-page-role-lost": {
+    text: "The person who connected this Page no longer has a role on it.",
+    steps: ["Ask a Page admin to give the role back.", "Or reconnect with someone who has one."], buttons: ["reconnect"], bell: "now",
+  },
+  /** On a connection that still works (ACTIVE): its access ends within 7 days and can't renew itself. */
+  "meta-access-ending": {
+    text: "Meta's access to this ad account ends {date}.",
+    steps: ["Press Reconnect before then."], buttons: ["reconnect"], bell: "once",
+  },
   "meta-permission": {
     text: "This login doesn't allow us to read these numbers.",
     steps: ["Press Reconnect in Connections.", "Leave every permission ticked.", SYNC], buttons: ["connections", "sync"], bell: "now",
@@ -68,6 +110,20 @@ export const ACCOUNT_PROBLEMS = {
     steps: ["Reopen it in Ads Manager.", "Or choose another in Connections."], buttons: ["choose"], bell: "now",
   },
 
+  /** The general one for every Google login. */
+  "google-access-ended": {
+    text: "Google ended our access to this account. Usually it was removed in the Google account, or not used for a long time.",
+    steps: [RECONNECT, "Sign in and allow access."], buttons: ["reconnect"], bell: "now",
+  },
+  "google-workspace-blocked": {
+    text: "This account's Google Workspace rules don't allow our access.",
+    steps: ["Ask the Workspace administrator to allow our app.", RECONNECT], buttons: ["reconnect"], bell: "now",
+  },
+  /** Met only when someone opens the reviews, so no notice. */
+  "google-business-access": {
+    text: "This Google account can't manage this Business Profile any more.",
+    steps: ["Ask the profile's owner to add this account again.", RECONNECT], buttons: ["reconnect"], bell: "never",
+  },
   "google-scope-missing": {
     text: "Google access was given without permission to read this.",
     steps: ["Press Reconnect.", "Tick every box on Google's page."], buttons: ["reconnect"], bell: "now",
@@ -97,6 +153,10 @@ export const ACCOUNT_PROBLEMS = {
     text: "We've read as much from Google Ads as we may today. The rest comes tomorrow.", steps: [], buttons: [], bell: "never",
   },
 
+  "shopify-token-refused": {
+    text: "Shopify no longer accepts this access token. The app was probably removed or its token changed.",
+    steps: ["In Shopify admin, install the custom app again.", "Press Reconnect and paste the new token."], buttons: ["shopifyAdmin", "reconnect"], bell: "now",
+  },
   "shopify-frozen": {
     text: "This Shopify store is frozen because of an unpaid bill.",
     steps: ["The store owner pays the bill in Shopify.", SYNC], buttons: ["shopifyAdmin", "sync"], bell: "now",
@@ -122,6 +182,18 @@ export const ACCOUNT_PROBLEMS = {
     text: "This store can't be read through Shopify MCP any more, or MCP doesn't give this data.",
     steps: ["Reconnect with AskCart or an access token."], buttons: ["connections"], bell: "now",
   },
+  "askcart-access-ended": {
+    text: "AskCart no longer accepts our access to this store.",
+    steps: ["Press Reconnect and choose AskCart."], buttons: ["reconnect"], bell: "now",
+  },
+  "askcart-not-installed": {
+    text: "AskCart can't reach the store.",
+    steps: ["Open or install AskCart in Shopify admin.", RECONNECT], buttons: ["shopifyAdmin", "reconnect"], bell: "now",
+  },
+  "askcart-permission": {
+    text: "Our AskCart access doesn't cover this data.",
+    steps: ["Press Reconnect, choose AskCart and allow access."], buttons: ["reconnect"], bell: "now",
+  },
   "askcart-store-lapsed": {
     text: "AskCart lost its access to the store.",
     steps: ["Open AskCart once in Shopify admin.", SYNC], buttons: ["shopifyAdmin", "sync"], bell: "now",
@@ -129,6 +201,42 @@ export const ACCOUNT_PROBLEMS = {
 } as const satisfies Record<string, AccountProblem>;
 export type AccountProblemId = keyof typeof ACCOUNT_PROBLEMS;
 
-/** A cause's sentence, with the provider's name filled in; undefined for an id this version doesn't know (a stored one). */
-export const problemText = (id: AccountProblemId, provider: string): string | undefined =>
-  (ACCOUNT_PROBLEMS[id] as AccountProblem | undefined)?.text.replace("{provider}", provider);
+/**
+ * A connection's `problem` in the API: for one that doesn't work, and for a working one whose access ends within 7 days
+ * and can't renew itself ("meta-access-ending", with `until`: when it ends, ISO). Absent: nothing known to say beyond
+ * `status` and `lastError` (rows an older version marked).
+ */
+export type ConnectionProblem = { cause: AccountProblemId; until?: string };
+
+/**
+ * Why an attempt to connect failed, where no cause above says it: `?connectProblem=<id>` on the way back from a
+ * provider, and `connectProblem` in the connect routes' error answers. Both also carry causes from ACCOUNT_PROBLEMS (a
+ * store that refuses its token, `ours`). `bell`: whether the person who tried is notified, once, or never.
+ */
+export const CONNECT_PROBLEMS = {
+  "connect-cancelled": { text: "Nothing was connected: access wasn't allowed. Press Connect to try again.", bell: "never" },
+  "connect-refused": { text: "Nothing was connected: the platform refused. Press Connect to try again.", bell: "once" },
+  "connect-permission-missing": { text: "A permission was left off. Connect again and leave everything ticked.", bell: "once" },
+  "connect-no-account": { text: "This login has no account we can use here. Sign in with the one that has.", bell: "once" },
+  "connect-expired": { text: "This connect link expired. Press Connect to start again.", bell: "once" },
+  "connect-signed-out": { text: "You were signed out. Press Connect to start again.", bell: "never" },
+  "connect-not-allowed": { text: "You can't connect accounts for this business. Ask someone who manages connections.", bell: "never" },
+  "connect-no-answer": { text: "The platform didn't answer. Try again in a few minutes.", bell: "once" },
+  "connect-daily-limit": { text: "You've connected Google Ads too many times today. Try again tomorrow.", bell: "once" },
+  "connect-too-many-accounts": { text: "This login can see too many ad accounts. Use one that has only this business's accounts.", bell: "once" },
+  "connect-other-store": { text: "AskCart answered for a different store. Open the right store in Shopify, then connect again.", bell: "once" },
+} as const satisfies Record<string, { text: string; bell: "once" | "never" }>;
+export type ConnectProblemId = keyof typeof CONNECT_PROBLEMS;
+/** What `connectProblem` can hold. */
+export type ConnectFailureId = ConnectProblemId | AccountProblemId;
+
+/** Whether an id from an address or an answer is one this version knows (own keys only: "constructor" isn't one). */
+export const isConnectFailure = (id: unknown): id is ConnectFailureId =>
+  typeof id === "string" && (Object.hasOwn(CONNECT_PROBLEMS, id) || Object.hasOwn(ACCOUNT_PROBLEMS, id));
+
+/**
+ * A cause's sentence, with the provider's name filled in; undefined for an id this version doesn't know (a stored one).
+ * `date`: the day access ends, already in the reader's format ("20 December"); without it the sentence says "soon".
+ */
+export const problemText = (id: ConnectFailureId, provider: string, date?: string): string | undefined =>
+  (({ ...ACCOUNT_PROBLEMS, ...CONNECT_PROBLEMS }) as Record<string, { text: string } | undefined>)[id]?.text.replace("{provider}", provider).replace("{date}", date ? `on ${date}` : "soon");

@@ -41,6 +41,8 @@ model User {
   isPlatformAdmin Boolean    @default(false)
   /// Email me the weekly digest (opt-in; the in-app digest is for everyone). Off by the signed unsubscribe link too.
   digestEmail     Boolean    @default(false)
+  /// Tell me in the app when a connection or a sync fails; added in 20261216100000, unused there
+  problemNotices  Boolean    @default(true)
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
@@ -800,6 +802,8 @@ model IntegrationConnection {
   tokenExpiresAt       DateTime?
   status               ConnectionStatus    @default(ACTIVE)
   lastError            String?
+  /// Why it stopped working: an ACCOUNT_PROBLEMS id (shared/account-problems.ts), written with lastError, its sentence.
+  problem              String?
   connectedByUserId    String
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -1603,6 +1607,8 @@ enum NotificationKind {
   PUBLISH_PROBLEM
   /// posts planned with a future date for a channel whose account isn't connected (Notification.data { provider, count }); added in 20261204150100, unused there
   CHANNEL_DISCONNECTED
+  /// a connection or a sync that fails, and why; added in 20261216100000, unused there
+  ACCOUNT_PROBLEM
 }
 
 enum TaskAttachmentRole {
