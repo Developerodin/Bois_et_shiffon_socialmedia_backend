@@ -1,7 +1,7 @@
 import type { TaskAction } from "../tasks";
 import type { AdAlertKind, SeoAlertKind } from "../data-sources";
 import type { StartWorkflowRequest, WorkflowNoticeEvent, WorkflowStage } from "../contract/content-workflow";
-import type { NotificationAction, NotificationCategory } from "../notification-meta";
+import type { NotificationAction, NotificationCategory, ProblemPlace } from "../notification-meta";
 
 /**
  * A person on a task; `gone` when the account no longer exists or can't see it; `client` when they are a client
@@ -132,6 +132,13 @@ export type NotificationDto = {
    * isn't connected, and how many future posts were planned for it when written.
    */
   disconnected?: { provider: string; count: number } | null;
+  /**
+   * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
+   * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
+   * it" window (one this version may not know), `since` when it was first noticed. `attempt`: a connect this person
+   * tried that failed. `until` (meta-access-ending): when the access ends, ISO. `fixedAt`: it works again.
+   */
+  problem?: { provider: string; cause: string; text: string; place: ProblemPlace; since: string; attempt: boolean; until: string | null; fixedAt: string | null } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */
   category: NotificationCategory;
   action: NotificationAction | null;

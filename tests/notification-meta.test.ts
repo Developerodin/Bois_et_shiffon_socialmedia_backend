@@ -1,9 +1,10 @@
 import { NotificationKind } from "@prisma/client";
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_NOTICE_EVENTS, notificationMeta, type NotificationMetaInput, type WorkflowNoticeEvent } from "@/shared";
+import { WORKFLOW_NOTICE_EVENTS, notificationMeta, type NotificationMetaInput, type ProblemPlace, type WorkflowNoticeEvent } from "@/shared";
 
 const task = (kind: string, count = 1): NotificationMetaInput => ({ kind, count, taskId: "t 1", workflow: null, alert: null });
 const flow = (event: WorkflowNoticeEvent, count = 2): NotificationMetaInput => ({ kind: "WORKFLOW", count: 1, taskId: null, workflow: { id: "w1", event, count }, alert: null });
+const problem = (place: ProblemPlace, provider = "SHOPIFY", fixedAt: string | null = null): NotificationMetaInput => ({ kind: "ACCOUNT_PROBLEM", count: 1, taskId: null, workflow: null, alert: null, problem: { provider, place, fixedAt } });
 const wf = "/calendar?workflow=w1";
 
 const cases: [string, NotificationMetaInput, string, { label: string; href: string } | null][] = [
@@ -38,6 +39,11 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["a publish problem without its post", { kind: "PUBLISH_PROBLEM", count: 1, taskId: null, workflow: null, alert: null }, "error", null],
   ["channel not connected", { kind: "CHANNEL_DISCONNECTED", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open channels", href: "/social" }],
   ["channels not connected, grouped", { kind: "CHANNEL_DISCONNECTED", count: 2, taskId: null, workflow: null, alert: null }, "action", { label: "Open channels", href: "/social" }],
+  ["a connection that stopped working", problem("CONNECTIONS", "META_ADS"), "action", { label: "Open Connections", href: "/connections?problem=META_ADS" }],
+  ["a sync that fails", problem("SHOPIFY_QUOTES"), "action", { label: "See what to do", href: "/crm?tab=quotes" }],
+  ["a sync of a kind it doesn't know", problem("SOMETHING" as ProblemPlace), "action", { label: "See what to do", href: "/connections" }],
+  ["an account problem that is fixed", problem("PRODUCTS", "SHOPIFY", "2026-12-16T00:00:00.000Z"), "success", { label: "Open", href: "/products" }],
+  ["an account problem it can't read", { ...problem("PRODUCTS"), problem: null }, "action", null],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 
@@ -48,8 +54,7 @@ describe("notificationMeta", () => {
 
   it("covers every stored kind and every workflow event", () => {
     const kinds = new Set(cases.map((c) => c[1].kind));
-    // ACCOUNT_PROBLEM is only declared so far: nothing writes it until its notices are built.
-    for (const k of Object.values(NotificationKind).filter((k) => k !== "ACCOUNT_PROBLEM")) expect(kinds).toContain(k);
+    for (const k of Object.values(NotificationKind)) expect(kinds).toContain(k);
     const events = new Set(cases.map((c) => c[1].workflow?.event));
     for (const e of WORKFLOW_NOTICE_EVENTS) expect(events).toContain(e);
   });

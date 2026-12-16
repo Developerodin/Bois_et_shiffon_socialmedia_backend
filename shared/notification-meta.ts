@@ -1,4 +1,5 @@
 import type { WorkflowNoticeEvent } from "./contract/content-workflow";
+import type { DataSourceKind } from "./data-sources";
 
 /**
  * What kind of notice it is, for its icon and tone in the bell: done well (success), waiting on the person (action),
@@ -8,6 +9,18 @@ export const NOTIFICATION_CATEGORIES = ["success", "action", "error", "info", "a
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number];
 /** The one thing a notice offers: its words and where it opens (an app path). */
 export type NotificationAction = { label: string; href: string };
+
+/** Where an ACCOUNT_PROBLEM is shown and fixed: the account's row in Connections, or a sync's own page. */
+export type ProblemPlace = "CONNECTIONS" | "PRODUCTS" | DataSourceKind;
+const PROBLEM_PAGE: Record<Exclude<ProblemPlace, "CONNECTIONS">, string> = {
+  PRODUCTS: "/products",
+  META_ADS: "/ads?tab=ads",
+  GOOGLE_ADS: "/ads?tab=google-ads",
+  SEARCH_CONSOLE: "/performance?tab=search",
+  POST_METRICS: "/performance?tab=posts",
+  SHOPIFY_ORDERS: "/performance?tab=sales",
+  SHOPIFY_QUOTES: "/crm?tab=quotes",
+};
 
 /** The few notice fields the mapping reads; the stored kind and the workflow's stored event, never the text. */
 export type NotificationMetaInput = {
@@ -22,6 +35,8 @@ export type NotificationMetaInput = {
   postDate?: { itemId: string } | null;
   /** PUBLISH_PROBLEM notices: the post auto-publish couldn't book (optional: older callers don't send it). */
   publishProblem?: { itemId: string } | null;
+  /** ACCOUNT_PROBLEM notices: whose account, where it is fixed, and whether it is (optional: older callers don't send it). */
+  problem?: { provider: string; place: ProblemPlace; fixedAt: string | null } | null;
 };
 
 const q = encodeURIComponent;
@@ -94,6 +109,13 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
   }
   // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
   if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };
+  // A connection or a sync that fails: `?problem=` names the provider whose row Connections points at.
+  if (n.kind === "ACCOUNT_PROBLEM") {
+    const category = n.problem?.fixedAt ? "success" : "action";
+    if (!n.problem) return { category, action: null };
+    const { place, provider } = n.problem;
+    return { category, action: place === "CONNECTIONS" ? { label: "Open Connections", href: `/connections?problem=${q(provider)}` } : { label: n.problem.fixedAt ? "Open" : "See what to do", href: PROBLEM_PAGE[place] ?? "/connections" } };
+  }
   const category = TASK_CATEGORY[n.kind] ?? "activity";
   if (!n.taskId) return { category, action: null };
   return n.count > 1
