@@ -380,7 +380,7 @@ describe("posts numbers", () => {
     const { error, source } = await run();
     expect(error?.message).toBe("The account's access couldn't be renewed just now");
     expect(source).toMatchObject({ status: "ACTIVE", lastResult: { reason: "failed" } });
-    expect(source.lastResult).not.toHaveProperty("cause");
+    expect(source.lastResult).toMatchObject({ cause: "provider-down" });
     expect(await state(ig.id)).toEqual(OK);
   });
 
