@@ -31,15 +31,19 @@ export async function ensureSystemRoles(workspaceId: string, db: Db = prisma) {
   }
 }
 
-/** The member's workspace role (DB role, or legacy enum mapped to a system role). */
-export async function memberRole(workspaceId: string, userId: string) {
-  const member = await prisma.workspaceMember.findUnique({
+/**
+ * The member's workspace role (DB role, or legacy enum mapped to a system role).
+ * `db`, here and below: inside a transaction pass its client. Reading through the pool instead takes a second
+ * connection, and enough transactions at once then wait for each other.
+ */
+export async function memberRole(workspaceId: string, userId: string, db: Db = prisma) {
+  const member = await db.workspaceMember.findUnique({
     where: { workspaceId_userId: { workspaceId, userId } },
     include: { roleRef: true },
   });
   if (!member) return null;
   if (member.roleRef) return { member, role: member.roleRef };
-  const role = await prisma.role.findUnique({
+  const role = await db.role.findUnique({
     where: { workspaceId_slug: { workspaceId, slug: LEGACY_ROLE_SLUG[member.role] } },
   });
   return { member, role };
@@ -49,8 +53,9 @@ export async function effectivePermissions(
   workspaceId: string,
   userId: string,
   brandId?: string,
+  db: Db = prisma,
 ): Promise<Set<PermissionKey>> {
-  return permissionsOf(await memberRole(workspaceId, userId), workspaceId, userId, brandId);
+  return permissionsOf(await memberRole(workspaceId, userId, db), workspaceId, userId, brandId, undefined, db);
 }
 
 /** effectivePermissions from a memberRole already read (one query less for a caller that needed the member anyway). */
@@ -61,19 +66,20 @@ export async function permissionsOf(
   brandId?: string,
   /** brandGrant already read (in parallel with the member, by brandAccess), or just its role; undefined reads it here. */
   preread?: { role: Parameters<typeof rolePermissions>[0] } | null,
+  db: Db = prisma,
 ): Promise<Set<PermissionKey>> {
   if (!found?.role) return new Set();
   const perms = new Set(rolePermissions(found.role) as PermissionKey[]);
   if (!brandId) return perms;
 
-  const grant = preread === undefined ? await brandGrant(workspaceId, brandId, userId) : preread;
+  const grant = preread === undefined ? await brandGrant(workspaceId, brandId, userId, db) : preread;
   for (const p of grant ? rolePermissions(grant.role) : []) perms.add(p as PermissionKey);
   return perms;
 }
 
 /** The user's project grant on a brand (BrandMember + its role), or null. */
-export function brandGrant(workspaceId: string, brandId: string, userId: string) {
-  return prisma.brandMember.findFirst({ where: { brandId, workspaceId, userId }, include: { role: true } });
+export function brandGrant(workspaceId: string, brandId: string, userId: string, db: Db = prisma) {
+  return db.brandMember.findFirst({ where: { brandId, workspaceId, userId }, include: { role: true } });
 }
 
 /** The built-in Client reviewer role (a custom role that happens to use the slug isn't one). */

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type EmailStatus, Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { effectivePermissions, memberRole } from "@/server/auth/permissions";
+import { type Db, effectivePermissions, memberRole } from "@/server/auth/permissions";
 import { CLIENT_KEY, managesWorkspace, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { appUrl, hashToken, MIN_PASSWORD_LENGTH, newToken } from "@/server/auth/tokens";
@@ -31,10 +31,10 @@ export class AccountFlowError extends Error {
  * (inviterCanStillGive). CLIENT_KEY is left out: it restricts its holder and gives nothing, and nobody holds it
  * themselves, so Admins and Project admins give client roles all the same.
  */
-export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string) {
-  const actor = await memberRole(workspaceId, actorUserId);
+export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string, db: Db = prisma) {
+  const actor = await memberRole(workspaceId, actorUserId, db);
   if (managesWorkspace(actor?.role)) return;
-  const held = await effectivePermissions(workspaceId, actorUserId, brandId);
+  const held = await effectivePermissions(workspaceId, actorUserId, brandId, db);
   if (rolePermissions(role).some((p) => p !== CLIENT_KEY && !held.has(p as never))) {
     throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
   }
@@ -46,11 +46,11 @@ export async function assertCanGive(workspaceId: string, actorUserId: string, ro
  * they could come back through an invitation to another address of theirs; reactivating them makes it work again. No
  * inviter on record counts as gone.
  */
-export async function inviterCanStillGive(inv: { workspaceId: string; brandId: string | null; invitedByUserId: string | null; role: { isSystem: boolean; slug: string; permissions: string[] } }) {
-  if (!inv.invitedByUserId || !(await memberRole(inv.workspaceId, inv.invitedByUserId))) return false;
-  if (!(await prisma.user.count({ where: { id: inv.invitedByUserId, status: "ACTIVE", deletedAt: null } }))) return false;
+export async function inviterCanStillGive(inv: { workspaceId: string; brandId: string | null; invitedByUserId: string | null; role: { isSystem: boolean; slug: string; permissions: string[] } }, db: Db = prisma) {
+  if (!inv.invitedByUserId || !(await memberRole(inv.workspaceId, inv.invitedByUserId, db))) return false;
+  if (!(await db.user.count({ where: { id: inv.invitedByUserId, status: "ACTIVE", deletedAt: null } }))) return false;
   try {
-    await assertCanGive(inv.workspaceId, inv.invitedByUserId, inv.role, inv.brandId ?? undefined);
+    await assertCanGive(inv.workspaceId, inv.invitedByUserId, inv.role, inv.brandId ?? undefined, db);
     return true;
   } catch (e) {
     if (e instanceof AccountFlowError) return false;
@@ -292,7 +292,7 @@ export async function acceptInvitation(
   await prisma.$transaction(async (tx) => {
     await lockWorkspace(tx, inv.workspaceId);
     // Judged again under the lock, role read afresh: the inviter may have lost the right since the check above.
-    if (!(await inviterCanStillGive(await tx.invitation.findUniqueOrThrow({ where: { id: inv.id }, include: { role: true } })))) {
+    if (!(await inviterCanStillGive(await tx.invitation.findUniqueOrThrow({ where: { id: inv.id }, include: { role: true } }), tx))) {
       throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
     }
     // Single use: only the first concurrent accept flips acceptedAt.
@@ -368,8 +368,9 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
  * Everything that changes who is in a workspace, or with which workspace role, locks the workspace row first: joining by
  * invitation, role changes, removals and primary-owner hand-overs. They run one at a time per workspace, so the owner
  * checks (primary owner, last owner) and an inviter's right can't be passed by two at once. They are rare: the lock
- * costs nothing in practice. `memberRole`, `assertCanGive` and `inviterCanStillGive` read outside the transaction; they
- * run after the lock, so they see what the previous holder committed.
+ * costs nothing in practice. Every read after the lock goes through `tx` (`memberRole`, `assertCanGive` and
+ * `inviterCanStillGive` take it), never the shared client: those waiting for the lock hold a connection each, so with a
+ * full pool the holder would wait for one nobody gives back. Each statement still sees what the last holder committed.
  * NO KEY: writes of rows that point at the workspace (an invitation being sent) don't wait for it, so they can't
  * deadlock with a removal that closes the same person's invitations.
  */

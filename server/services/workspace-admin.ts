@@ -329,8 +329,8 @@ async function assertNotPrimaryOwner(workspaceId: string, userId: string, db: Pr
  * The actor's workspace role, read under the lock. The route checked members.manage before it: someone removed or
  * demoted while their request waited can't finish it.
  */
-async function actingManager(workspaceId: string, actorUserId: string) {
-  const role = (await memberRole(workspaceId, actorUserId))?.role;
+async function actingManager(workspaceId: string, actorUserId: string, db: Prisma.TransactionClient) {
+  const role = (await memberRole(workspaceId, actorUserId, db))?.role;
   if (!role || !rolePermissions(role).includes("members.manage")) throw new AccountFlowError("You can't manage members in this workspace.", 403);
   return role;
 }
@@ -352,20 +352,20 @@ export async function changeMemberRole(workspaceId: string, actorUserId: string,
     const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
     if (!member) throw new AccountFlowError("Member not found", 404);
     await assertNotPrimaryOwner(workspaceId, member.userId, tx);
-    const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
+    const role = await tx.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
     if (!role) throw new AccountFlowError("Pick a workspace role", 404);
-    const current = await memberRole(workspaceId, member.userId);
+    const current = await memberRole(workspaceId, member.userId, tx);
     // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
-    // guard below still applies. Every other change is made by another owner or admin.
+    // guard below still applies. Every other change is made by someone else who manages members.
     if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
       throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
     }
-    const actor = await actingManager(workspaceId, actorUserId);
+    const actor = await actingManager(workspaceId, actorUserId, tx);
     // Only someone who manages the workspace gives or takes away a role that does (Owner, or one holding the key).
     if ((managesWorkspace(role) || managesWorkspace(current?.role)) && !managesWorkspace(actor)) {
       throw new AccountFlowError("Only owners can change ownership", 409);
     }
-    await assertCanGive(workspaceId, actorUserId, role);
+    await assertCanGive(workspaceId, actorUserId, role, undefined, tx);
     // Built-in Owners only: a custom role can lose the key, which would leave a workspace nobody manages.
     if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId, tx)) <= 1) {
       throw new AccountFlowError("A workspace needs at least one owner", 409);
@@ -390,8 +390,8 @@ export async function removeMember(workspaceId: string, actorUserId: string, mem
     const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
     if (!member) throw new AccountFlowError("Member not found", 404);
     await assertNotPrimaryOwner(workspaceId, member.userId, tx);
-    const current = await memberRole(workspaceId, member.userId);
-    const actor = await actingManager(workspaceId, actorUserId);
+    const current = await memberRole(workspaceId, member.userId, tx);
+    const actor = await actingManager(workspaceId, actorUserId, tx);
     if (managesWorkspace(current?.role) && !managesWorkspace(actor)) throw new AccountFlowError("Only owners can remove an owner", 409);
     if (current?.role?.slug === "owner" && (await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
     await tx.brandMember.deleteMany({ where: { workspaceId, userId: member.userId } });

@@ -25,7 +25,7 @@ export async function provisionGoogleUser(user: { id: string; email: string; nam
       await lockWorkspace(tx, workspaceId);
       // Read and judged under the lock, as acceptInvitation does.
       const inv = await tx.invitation.findUniqueOrThrow({ where: { id }, include: { role: true } });
-      if (!(await inviterCanStillGive(inv))) continue;
+      if (!(await inviterCanStillGive(inv, tx))) continue;
       if (!inv.brandId && (await tx.workspaceMember.count({ where: { workspaceId, userId: user.id } }))) continue;
       const claimed = await tx.invitation.updateMany({
         where: { id: inv.id, acceptedAt: null, revokedAt: null },
