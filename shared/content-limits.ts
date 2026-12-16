@@ -48,6 +48,33 @@ export function captionMaxFor(channel: string): number {
   return (CHANNEL_TEXT_MAX as Record<string, number>)[channel] ?? CAPTION_STORAGE_MAX;
 }
 
+// X shortens every link to 23 characters. Addresses without http:// are links too when they end in a known domain. A
+// link stops at a wide letter, an emoji or a sign such as …, and where a comma starts the next one, as on X.
+// ponytail: X knows every domain ending, this the common ones; a rarer one is counted letter by letter.
+const X_PATH = String.raw`(?:(?:/|[:?#](?=\w))(?:(?:(?!,https?://)[^\s\u2000-\u{10FFFF}])*[^\s\u2000-\u{10FFFF}.,;:!?)\]'"»])?)?`;
+const X_LINK = new RegExp(
+  String.raw`(^|[^a-z0-9@#$])https?://(?:[\w\u00C0-\u024F-]+\.)+[a-z]{2,}${X_PATH}|(^|[^\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|info|shop|store|fr|eu|be|ch|de|it|es|nl|uk|in|co|io)(?![\w.-]*\w)${X_PATH}`,
+  "giu",
+);
+// One emoji however it is put together (a keycap, a sign shown as one, skin tone, joined people, a flag): no \p{...}, which the phone's engine may not read.
+const X_EMOJI = /[0-9#*]\uFE0F?\u20E3|[\u00A9\u00AE\u203C\u2049\u2122\u2139\u3030\u303D\u3297\u3299]\uFE0F|\u{1F3F4}[\u{E0020}-\u{E007F}]+|[\u{1F1E6}-\u{1F1FF}]{2}|[\u2190-\u2BFF\u{1F000}-\u{1FAFF}](?:[\uFE0F\u{1F3FB}-\u{1F3FF}]|\u200D[\u2190-\u2BFF\u{1F000}-\u{1FAFF}])*/gu;
+
+/**
+ * A posted text's length as its channel counts it, for every check and counter against CHANNEL_SPEC's limit: plain
+ * characters, but X's own count on X (a link 23, an emoji, a wide letter such as Chinese and some signs such as … and € 2, the rest 1:
+ * https://docs.x.com/fundamentals/counting-characters).
+ */
+export function postedLength(channel: string, text: string): number {
+  if (channel !== "X_POST") return text.length;
+  const plain = text.normalize("NFC").replace(X_LINK, (_, before?: string, bare?: string) => (before ?? bare ?? "") + "x".repeat(23)).replace(X_EMOJI, "xx");
+  let n = 0;
+  for (const ch of plain) {
+    const c = ch.codePointAt(0)!;
+    n += c <= 4351 || (c >= 8192 && c <= 8205) || (c >= 8208 && c <= 8223) || (c >= 8242 && c <= 8247) ? 1 : 2;
+  }
+  return n;
+}
+
 /** A pin's destination as the person typed it: https only, no credentials, at most 2000 characters; kept as URL.href. Null when it isn't one. */
 export function cleanPinLink(raw: string): string | null {
   const t = raw.trim();
@@ -77,7 +104,7 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   if (pin && !post.pinTitle?.trim()) return "Give the pin a title.";
   if (pin && post.pinTitle!.trim().length > CAPTION_LIMITS.pinTitleMax) return `The pin title takes ${CAPTION_LIMITS.pinTitleMax} characters at most.`;
   if (!text) return pin ? "Write the pin's description." : "Write the post first.";
-  if (text.length > max) return `${pin ? "The description" : "The text"} takes ${max} characters at most.`;
+  if (postedLength(channel, text) > max) return `${pin ? "The description" : "The text"} takes ${max} characters at most.`;
   if (pin && post.pinLink?.trim() && !cleanPinLink(post.pinLink)) return "The pin's link must be a full https:// address (no password in it, 2000 characters at most).";
   const [min, most] = CHANNEL_IMAGES[channel];
   if (post.photos < min) return "Choose the pin's image.";

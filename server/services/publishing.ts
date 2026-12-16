@@ -10,7 +10,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, publishContent, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -971,7 +971,7 @@ export async function schedulePublication(input: {
       // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
       // publisher (nothing is ever trimmed silently). Facebook has no limit of ours. publishReadiness says the same.
       const limit = TEXT_LIMIT[item.channel];
-      if (limit && postText(latest.body as Body).length > limit) throw new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
+      if (limit && postedLength(item.channel, postText(latest.body as Body)) > limit) throw new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
       const fields = CHANNEL_SPEC[item.channel].fields;
       const b = latest.body as Body;
       if (fields.pinTitle && pinTitleOf(b, item.title).length > fields.pinTitle) throw new PublishingError(REFUSE.pinTitleOver(fields.pinTitle), 400, "text.tooLong");
@@ -1706,7 +1706,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     refusingIssues: productIssues.filter((i) => i.refuses),
     activeAccounts: accounts.length,
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
-    textLength: latest ? postText(body).length : 0,
+    textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],
     fields: CHANNEL_SPEC[item.channel].fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
