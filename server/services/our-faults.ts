@@ -1,4 +1,5 @@
-import { getTransients, putTransient } from "@/server/db/transient";
+import { claimTransient, dropTransient, getTransients, putTransient } from "@/server/db/transient";
+import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, type OAuthProvider } from "@/server/integrations/providers";
 
 /**
@@ -53,6 +54,36 @@ export async function reportFault(id: FaultId): Promise<void> {
     await putTransient(keyOf(id), { last: new Date().toISOString() }, LASTS_MS);
   } catch (e) {
     console.error("[our-fault] not saved", id, (e as Error)?.name ?? null);
+  }
+  await mailAdmins(id);
+}
+
+const MAIL_EVERY_MS = 24 * 3_600_000;
+
+/**
+ * One e-mail per active platform admin, at most one a day per fault however many servers and syncs meet it (the claim).
+ * Only from a production process: a developer's machine shares the database and the job list, and a setting it lacks is
+ * nobody's emergency. NODE_ENV is the repo's way to tell (production-env.ts, the sweep in worker/main.ts); the ceiling:
+ * the docker images set it, so one run locally against the live database counts as production. Never throws.
+ */
+async function mailAdmins(id: FaultId): Promise<void> {
+  if (process.env.NODE_ENV !== "production") return;
+  const claim = `our-fault-mail:${id}`;
+  let claimed = false;
+  try {
+    const fault = faults().find(([key]) => key === id)?.[1];
+    if (!fault || !(claimed = await claimTransient(claim, null, MAIL_EVERY_MS))) return;
+    // On first use: the outbox reaches the digest and the syncs, which import this module.
+    const { queueEmail } = await import("@/server/email/outbox");
+    const text = `${fault.text}.\n\nWhat to check: ${fault.settings}.\n\nCustomers' accounts stay connected, but what needs this can't be read until it is fixed. It is also on the Health page of the console. This e-mail comes at most once a day while it lasts.`;
+    await prisma.$transaction(async (tx) => {
+      const admins = await tx.user.findMany({ where: { isPlatformAdmin: true, status: "ACTIVE", deletedAt: null }, select: { email: true } });
+      for (const { email } of admins) await queueEmail(tx, { to: email, subject: `Setup problem: ${fault.text}`, text });
+    });
+  } catch (e) {
+    console.error("[our-fault] admins not mailed", id, (e as Error)?.name ?? null);
+    // Nobody was told: the next report tries again.
+    if (claimed) await dropTransient(claim).catch(() => undefined);
   }
 }
 

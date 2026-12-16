@@ -396,6 +396,54 @@ describe("posts numbers", () => {
   });
 });
 
+describe("reportFault's e-mail to the platform admins", () => {
+  const mails = () => prisma.emailOutbox.findMany({ orderBy: { createdAt: "asc" } });
+  beforeEach(async () => {
+    await prisma.emailOutbox.deleteMany();
+    await prisma.user.deleteMany({ where: { email: { endsWith: "@fault-mail.test" } } });
+    await prisma.user.createMany({
+      data: [
+        { email: "a@fault-mail.test", isPlatformAdmin: true }, { email: "b@fault-mail.test", isPlatformAdmin: true },
+        { email: "gone@fault-mail.test", isPlatformAdmin: true, deletedAt: new Date() }, { email: "off@fault-mail.test", isPlatformAdmin: true, status: "DISABLED" }, { email: "customer@fault-mail.test" },
+      ],
+    });
+  });
+  afterEach(async () => {
+    await prisma.emailOutbox.deleteMany();
+    await prisma.user.deleteMany({ where: { email: { endsWith: "@fault-mail.test" } } });
+  });
+
+  it("only from production: one each a day per fault, however many meet it at once", async () => {
+    await reportFault("askcart-setup");
+    expect(await mails()).toEqual([]);
+    vi.stubEnv("NODE_ENV", "production");
+    await Promise.all(Array.from({ length: 6 }, () => reportFault("askcart-setup")));
+    expect((await mails()).map((m) => m.to).sort()).toEqual(["a@fault-mail.test", "b@fault-mail.test"]);
+    await prisma.transientEntry.updateMany({ where: { key: { startsWith: "our-fault-mail:" } }, data: { expiresAt: new Date(Date.now() - 1) } });
+    await reportFault("askcart-setup");
+    expect(await mails()).toHaveLength(4);
+  });
+
+  it("names the setting, never its value", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("ASKCART_CLIENT_SECRET", "s3cret-value");
+    await reportFault("askcart-setup");
+    const [mail] = await mails();
+    expect(mail.text).toContain("ASKCART");
+    expect(JSON.stringify(mail)).not.toContain("s3cret-value");
+  });
+
+  it("one that can't be queued doesn't throw, and the next report tries again", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const tx = vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("down"));
+    await expect(reportFault("askcart-setup")).resolves.toBeUndefined();
+    tx.mockRestore();
+    expect(await mails()).toEqual([]);
+    await reportFault("askcart-setup");
+    expect(await mails()).toHaveLength(2);
+  });
+});
+
 describe("reportFault", () => {
   it("keeps one row per fault however often it is met, and it clears after 30 hours", async () => {
     for (let i = 0; i < 10; i++) await reportFault("askcart-setup");
