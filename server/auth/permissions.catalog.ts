@@ -83,6 +83,9 @@ export function rolePermissions(role: { isSystem: boolean; slug: string; permiss
   return SYSTEM_ROLES.find((r) => r.slug === role.slug)!.permissions;
 }
 
+/** Does this role manage the workspace: the built-in Owner, or any role given workspace.manage? */
+export const managesWorkspace = (role: { isSystem: boolean; slug: string; permissions: string[] } | null | undefined) => !!role && rolePermissions(role).includes("workspace.manage");
+
 /** Legacy WorkspaceRole enum → system role slug (fallback while roleId is null). */
 export const LEGACY_ROLE_SLUG = {
   OWNER: "owner",

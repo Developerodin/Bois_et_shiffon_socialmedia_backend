@@ -11,7 +11,7 @@ import { addMember, invitationRow, settingsWorkspace } from "./settings-helpers"
 let w: Awaited<ReturnType<typeof settingsWorkspace>>;
 const actors: Record<string, string> = {};
 let coOwnerRole = ""; // a custom workspace role holding workspace.manage
-const refused = { status: 409, message: "Only someone who manages the workspace can invite another owner" };
+const refused = { status: 409, message: "Only someone who manages the workspace can invite people into this role" };
 
 beforeAll(async () => {
   process.env.SMTP_HOST = "";

@@ -1,10 +1,10 @@
 import { type EmailStatus, Prisma } from "@prisma/client";
 import { archiveMemberClones } from "@/server/reels/clones";
 import { z } from "zod";
-import { CLIENT_KEY, isPermissionKey, LEGACY_ROLE_SLUG, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, isPermissionKey, LEGACY_ROLE_SLUG, managesWorkspace, permissionScope, rolePermissions } from "@/server/auth/permissions.catalog";
 import { isBuiltInClientRole, isClientGrant, memberRole } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
-import { AccountFlowError, assertCanGive, inviteEmailStatuses } from "@/server/services/accounts";
+import { AccountFlowError, assertCanGive, inviteEmailStatuses, lockWorkspace, normEmail } from "@/server/services/accounts";
 import { OPEN_TASK_STATUSES } from "@/shared";
 
 /** Members + roles administration (Cad roles/members services, simplified). */
@@ -42,6 +42,7 @@ function assertClientSeesNotAll(role: { isSystem: boolean; slug: string }, permi
  * ponytail: remove the switch together with the slug fallback of isClientGrant (server/auth/permissions.ts).
  */
 export const clientRolesEnabled = () => process.env.CLIENT_ROLES_ENABLED === "true";
+export const CLIENT_ROLES_OFF = "Client roles can't be set up yet.";
 
 /** The role's open tasks: it can't be deleted, or made a client role (clients own no tasks), while it owns one. */
 const ownsOpenTasks = (workspaceId: string, roleId: string) =>
@@ -55,7 +56,7 @@ const ownsOpenTasks = (workspaceId: string, roleId: string) =>
 async function assertCanAddClientKey(workspaceId: string, roleId: string | null, added: string[] | undefined) {
   if (!added?.includes(CLIENT_KEY)) return;
   if (!clientRolesEnabled()) {
-    throw new AccountFlowError("Client roles can't be set up yet.", 409, { code: "role.clientRolesOff" });
+    throw new AccountFlowError(CLIENT_ROLES_OFF, 409, { code: "role.clientRolesOff" });
   }
   if (roleId && (await ownsOpenTasks(workspaceId, roleId))) {
     throw new AccountFlowError("This role owns open tasks. Give them to someone else before making it a client role.", 409, { code: "role.ownsOpenTasks" });
@@ -82,7 +83,7 @@ export async function listRoles(workspaceId: string, viewerUserId?: string, opts
       include: { _count: { select: { members: true, brandMembers: true } } },
       orderBy: [{ isSystem: "desc" }, { createdAt: "asc" }],
     }),
-    prisma.$queryRaw<{ roleId: string; n: number }[]>`SELECT "roleId", COUNT(DISTINCT "userId")::int AS n FROM "BrandMember" WHERE "workspaceId" = ${workspaceId} GROUP BY "roleId"`,
+    prisma.$queryRaw<{ roleId: string; n: number }[]>`SELECT "roleId", COUNT(DISTINCT "userId")::int AS n FROM "BrandMember" WHERE "workspaceId" = ${workspaceId} AND (${opts?.id ?? null}::text IS NULL OR "roleId" = ${opts?.id ?? null}) GROUP BY "roleId"`,
     viewerUserId ? heldRoleIds(workspaceId, viewerUserId) : Promise.resolve(new Set<string>()),
   ]);
   const projectPeople = new Map(projectCounts.map((c) => [c.roleId, c.n]));
@@ -117,9 +118,8 @@ async function heldRoleIds(workspaceId: string, userId: string) {
  */
 async function assertCanGrant(workspaceId: string, actorUserId: string, permissions: string[] | undefined) {
   if (!permissions?.includes("workspace.manage")) return;
-  const actor = (await memberRole(workspaceId, actorUserId))?.role;
-  if (!actor || !rolePermissions(actor).includes("workspace.manage")) {
-    throw new AccountFlowError("Only owners can give a role workspace ownership powers", 409);
+  if (!managesWorkspace((await memberRole(workspaceId, actorUserId))?.role)) {
+    throw new AccountFlowError("Only someone who manages the workspace can give a role that permission", 409);
   }
 }
 
@@ -130,7 +130,7 @@ async function assertCanGrant(workspaceId: string, actorUserId: string, permissi
  */
 async function assertCanShapeRole(workspaceId: string, actorUserId: string, permissions: string[] | undefined, heldRoleId?: string) {
   const actor = await memberRole(workspaceId, actorUserId);
-  if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
+  if (managesWorkspace(actor?.role)) return;
   if (heldRoleId && (actor?.role?.id === heldRoleId || (await prisma.brandMember.findFirst({ where: { workspaceId, userId: actorUserId, roleId: heldRoleId }, select: { id: true } })))) {
     throw new AccountFlowError("You can't change a role you hold", 403);
   }
@@ -150,7 +150,7 @@ export async function createRole(workspaceId: string, actorUserId: string, input
       workspaceId,
       slug: taken ? `${base}-${taken + 1}` : base,
       name: input.name,
-      description: input.description,
+      description: input.description || null, // as updateRole: "" is none
       scope: input.scope,
       permissions: input.permissions,
     },
@@ -174,14 +174,17 @@ export async function updateRole(
   if (role.isSystem) {
     if (role.slug === "owner") throw new AccountFlowError("The Owner role always has every permission", 409);
     if (role.slug === "admin") throw new AccountFlowError("The Admin role always has every permission but ownership", 409);
-    const actor = (await memberRole(workspaceId, actorUserId))?.role;
-    if (!actor || !rolePermissions(actor).includes("workspace.manage")) {
-      throw new AccountFlowError("Only owners can change a built-in role", 409);
+    if (!managesWorkspace((await memberRole(workspaceId, actorUserId))?.role)) {
+      throw new AccountFlowError("Only someone who manages the workspace can change a built-in role", 409);
     }
   }
-  // Only the keys being added need giving: keeping or removing a key gives nothing to anyone.
+  // Only the keys being added need giving: keeping or removing a key gives nothing to anyone. The exception:
+  // taking workspace.manage off would demote the co-owners who hold the role.
   const current = rolePermissions(role);
   const added = input.permissions?.filter((k) => !current.includes(k));
+  if (input.permissions && managesWorkspace(role) && !input.permissions.includes("workspace.manage") && !managesWorkspace((await memberRole(workspaceId, actorUserId))?.role)) {
+    throw new AccountFlowError("Only someone who manages the workspace can take that permission off a role", 409);
+  }
   await assertCanGrant(workspaceId, actorUserId, added);
   await assertCanShapeRole(workspaceId, actorUserId, added, role.id);
   assertFitsScope(role.scope, input.permissions);
@@ -189,21 +192,21 @@ export async function updateRole(
   const permissions = input.permissions && [...input.permissions, ...fixedPermissions(role).filter((k) => current.includes(k) && !input.permissions!.includes(k))];
   if (permissions) assertClientSeesNotAll(role, permissions);
   await assertCanAddClientKey(workspaceId, role.id, added);
-  // Stale check after every existing check, so their refusals still win. Prisma sets @updatedAt on updateMany too.
-  const { count } = await prisma.role.updateMany({
-    where: { id: role.id, workspaceId, ...(expectedUpdatedAt && { updatedAt: new Date(expectedUpdatedAt) }) },
+  // Stale check after every existing check, so their refusals still win. Always tied to the row read above, whatever the
+  // editor sent: `added` and the checks were worked out from it, so a key removed meanwhile is never put back.
+  // Prisma sets @updatedAt here too. The written row comes back, not a second read that could hold someone else's save.
+  const [updated] = await prisma.role.updateManyAndReturn({
+    where: { id: role.id, workspaceId, updatedAt: role.updatedAt, AND: expectedUpdatedAt ? { updatedAt: new Date(expectedUpdatedAt) } : [] },
     data: role.isSystem
       ? { permissions }
       : // "" clears the description (stored as null); undefined leaves it.
         { name: input.name, description: input.description === undefined ? undefined : input.description || null, permissions },
   });
-  if (count === 0) {
+  if (!updated) {
     const [current] = await listRoles(workspaceId, actorUserId, { id: role.id });
-    if (!current || !expectedUpdatedAt) throw new AccountFlowError("This role was deleted", 404);
+    if (!current) throw new AccountFlowError("This role was deleted", 404);
     throw new AccountFlowError("Someone changed this role while you were editing.", 409, { code: "role.stale", body: { role: current } });
   }
-  const updated = await prisma.role.findFirst({ where: { id: role.id, workspaceId } });
-  if (!updated) throw new AccountFlowError("This role was deleted", 404);
   await audit(workspaceId, actorUserId, "role.updated", role.id, { before: role.permissions, after: updated.permissions });
   return updated;
 }
@@ -323,70 +326,83 @@ async function assertNotPrimaryOwner(workspaceId: string, userId: string, db: Pr
 }
 
 /**
- * Role changes, removals and primary-owner hand-overs lock the workspace row first, so they run one at a time per
- * workspace and the owner checks (primary owner, last owner) can't be passed by two at once. They are rare: the lock
- * costs nothing in practice. `memberRole` and `assertCanGive` read outside the transaction; they run after the lock, so
- * they see what the previous holder committed.
+ * The actor's workspace role, read under the lock. The route checked members.manage before it: someone removed or
+ * demoted while their request waited can't finish it.
  */
-async function lockWorkspace(tx: Prisma.TransactionClient, workspaceId: string) {
-  await tx.$queryRaw`SELECT 1 FROM "Workspace" WHERE "id" = ${workspaceId} FOR UPDATE`;
+async function actingManager(workspaceId: string, actorUserId: string, db: Prisma.TransactionClient) {
+  const role = (await memberRole(workspaceId, actorUserId, db))?.role;
+  if (!role || !rolePermissions(role).includes("members.manage")) throw new AccountFlowError("You can't manage members in this workspace.", 403);
+  return role;
+}
+
+/**
+ * Closes a person's open invitations in the workspace when they are removed or given another role: an old link must not
+ * bring them back, or hand them more than they were left with. Expired ones keep their status.
+ */
+async function closeOpenInvitations(tx: Prisma.TransactionClient, workspaceId: string, userId: string) {
+  const { email } = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+  const now = new Date();
+  const { count } = await tx.invitation.updateMany({ where: { workspaceId, email: normEmail(email), ...invitationStatusWhere(now).PENDING }, data: { revokedAt: now } });
+  return count;
 }
 
 export async function changeMemberRole(workspaceId: string, actorUserId: string, memberId: string, roleId: string) {
-  const { updated, member, current, role } = await prisma.$transaction(async (tx) => {
+  const { updated, member, current, role, invitationsClosed } = await prisma.$transaction(async (tx) => {
     await lockWorkspace(tx, workspaceId);
     const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
     if (!member) throw new AccountFlowError("Member not found", 404);
     await assertNotPrimaryOwner(workspaceId, member.userId, tx);
-    const role = await prisma.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
+    const role = await tx.role.findFirst({ where: { id: roleId, workspaceId, scope: "WORKSPACE" } });
     if (!role) throw new AccountFlowError("Pick a workspace role", 404);
-    const current = await memberRole(workspaceId, member.userId);
+    const current = await memberRole(workspaceId, member.userId, tx);
     // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
-    // guard below still applies. Every other change is made by another owner or admin.
+    // guard below still applies. Every other change is made by someone else who manages members.
     if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
-      throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+      throw new AccountFlowError("You can't change your own role. Ask someone else who manages members.", 403, { code: "member.selfRole" });
     }
-    // Only owners can create or remove owners.
-    if (role.slug === "owner" || current?.role?.slug === "owner") {
-      const actor = await memberRole(workspaceId, actorUserId);
-      if (actor?.role?.slug !== "owner") throw new AccountFlowError("Only owners can change ownership", 409);
+    const actor = await actingManager(workspaceId, actorUserId, tx);
+    // Only someone who manages the workspace gives or takes away a role that does (Owner, or one holding the key).
+    if ((managesWorkspace(role) || managesWorkspace(current?.role)) && !managesWorkspace(actor)) {
+      throw new AccountFlowError("Only someone who manages the workspace can give or change this role", 409);
     }
-    await assertCanGive(workspaceId, actorUserId, role);
+    await assertCanGive(workspaceId, actorUserId, role, undefined, tx);
+    // Built-in Owners only: a custom role can lose the key, which would leave a workspace nobody manages.
     if (current?.role?.slug === "owner" && role.slug !== "owner" && (await ownerCount(workspaceId, tx)) <= 1) {
       throw new AccountFlowError("A workspace needs at least one owner", 409);
     }
     const updated = await tx.workspaceMember.update({ where: { id: member.id }, data: { roleId: role.id } });
-    return { updated, member, current, role };
+    const invitationsClosed = member.roleId === role.id ? 0 : await closeOpenInvitations(tx, workspaceId, member.userId);
+    return { updated, member, current, role, invitationsClosed };
   });
   // Role change takes effect immediately: permissions are read per request.
   await audit(workspaceId, actorUserId, "member.role_changed", member.id, {
     userId: member.userId,
     from: current?.role?.slug ?? null,
     to: role.slug,
+    invitationsClosed,
   });
   return updated;
 }
 
 export async function removeMember(workspaceId: string, actorUserId: string, memberId: string) {
-  const member = await prisma.$transaction(async (tx) => {
+  const { member, invitationsClosed } = await prisma.$transaction(async (tx) => {
     await lockWorkspace(tx, workspaceId);
     const member = await tx.workspaceMember.findFirst({ where: { id: memberId, workspaceId } });
     if (!member) throw new AccountFlowError("Member not found", 404);
     await assertNotPrimaryOwner(workspaceId, member.userId, tx);
-    const current = await memberRole(workspaceId, member.userId);
-    if (current?.role?.slug === "owner") {
-      if ((await memberRole(workspaceId, actorUserId))?.role?.slug !== "owner") throw new AccountFlowError("Only owners can remove an owner", 409);
-      if ((await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
-    }
+    const current = await memberRole(workspaceId, member.userId, tx);
+    const actor = await actingManager(workspaceId, actorUserId, tx);
+    if (managesWorkspace(current?.role) && !managesWorkspace(actor)) throw new AccountFlowError("Only someone who manages the workspace can remove this person", 409);
+    if (current?.role?.slug === "owner" && (await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
     await tx.brandMember.deleteMany({ where: { workspaceId, userId: member.userId } });
     await tx.workspaceMember.delete({ where: { id: member.id } });
     // Their weekly digests hold this workspace's figures: gone with them (a queued email is skipped at send).
     await tx.digest.deleteMany({ where: { workspaceId, userId: member.userId } });
     // Their cloned voices leave with them: archived, and deleted at ElevenLabs by a job queued in this transaction.
     await archiveMemberClones(tx, workspaceId, member.userId, actorUserId);
-    return member;
+    return { member, invitationsClosed: await closeOpenInvitations(tx, workspaceId, member.userId) };
   });
-  await audit(workspaceId, actorUserId, "member.removed", member.id, { userId: member.userId });
+  await audit(workspaceId, actorUserId, "member.removed", member.id, { userId: member.userId, invitationsClosed });
 }
 
 /** Only the primary owner can hand primary ownership over; the new primary owner becomes an Owner. The old one stays Owner. */

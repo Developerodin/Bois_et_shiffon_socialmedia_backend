@@ -89,8 +89,8 @@ async function main() {
     await assert.rejects(changeMemberRole(ws.id, user.id, member.id, ownerRole.id), AccountFlowError);
     // A non-owner can't reach ownership by invitation, or remove an owner.
     await assert.rejects(createInvitation({ workspaceId: ws.id, email: `takeover-${Date.now()}@example.com`, roleId: ownerRole.id, invitedByUserId: user.id }), /Only someone who manages the workspace/);
-    // The seeded owner is also the primary owner, so either guard may refuse first.
-    await assert.rejects(removeMember(ws.id, user.id, owner.id), /Only owners|primary owner/);
+    // Any of the guards may refuse first (the seeded owner is also the primary owner).
+    await assert.rejects(removeMember(ws.id, user.id, owner.id), /Only someone who manages|primary owner|manage members/);
     const owners = (await listMembers(ws.id)).filter((m) => m.role?.slug === "owner");
     if (owners.length === 1) {
       await assert.rejects(removeMember(ws.id, owner.userId, owners[0].id), AccountFlowError);
@@ -115,7 +115,7 @@ async function main() {
     const viewer = role("viewer");
     const vp = viewer.permissions as PermissionKey[];
     await assert.rejects(updateRole(ws.id, owner.userId, role("owner").id, { permissions: ["brand.read"] }), /Owner role/);
-    await assert.rejects(updateRole(ws.id, user.id, viewer.id, { permissions: [...vp, "content.create"] }), /Only owners/);
+    await assert.rejects(updateRole(ws.id, user.id, viewer.id, { permissions: [...vp, "content.create"] }), /Only someone who manages/);
     await updateRole(ws.id, owner.userId, viewer.id, { permissions: [...vp, "content.create"] });
     await updateRole(ws.id, owner.userId, viewer.id, { permissions: vp });
     console.log("5b primary owner can't be changed or removed; only they hand it over (both ways); owners edit built-in roles, not Owner ✓");

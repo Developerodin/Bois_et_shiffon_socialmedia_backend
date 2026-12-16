@@ -132,7 +132,7 @@ export async function changeProjectRole(input: { workspaceId: string; brandId: s
   const grant = await projectGrant(input);
   // No one changes their own project role (owner's answer, Q4).
   if (grant.userId === input.actorUserId) {
-    throw new AccountFlowError("You can't change your own project role. Ask a workspace owner or admin.", 403, { code: "project.selfRole" });
+    throw new AccountFlowError("You can't change your own project role. Ask someone else who manages this project's people.", 403, { code: "project.selfRole" });
   }
   await assertOutranks(input, input.actorUserId, grant.role);
   const role = await projectRole(input.workspaceId, input.roleId);

@@ -6,6 +6,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 import { PATCH as patchRole } from "@/app/api/v1/workspaces/[workspaceId]/roles/[roleId]/route";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
+import { createInvitation } from "@/server/services/accounts";
 import { createRole, deleteRole, listRoles, updateRole } from "@/server/services/workspace-admin";
 import { addMember, invitationRow, settingsWorkspace } from "./settings-helpers";
 
@@ -134,6 +135,32 @@ describe("deleteRole and invitations (Q1)", () => {
     expect(await prisma.role.findUnique({ where: { id: role.id } })).toBeNull();
     expect(await prisma.invitation.count({ where: { roleId: role.id } })).toBe(0);
     expect(await prisma.invitation.findUnique({ where: { id: other.id } })).not.toBeNull();
+  });
+
+  it("someone given the role, and an invitation sent with it, while it is being deleted: one refusal each, no half result", async () => {
+    const role = await customRole("Raced");
+    const { user } = await addMember(w.ws, w.roles, "raced@roles.test", "member");
+    const find = prisma.invitation.findFirst.bind(prisma.invitation);
+    const given = vi.spyOn(prisma.invitation, "findFirst").mockImplementationOnce((async (args: never) => {
+      const found = await find(args);
+      await prisma.workspaceMember.update({ where: { workspaceId_userId: { workspaceId: w.ws, userId: user.id } }, data: { roleId: role.id } });
+      return found;
+    }) as never);
+    await expect(deleteRole(w.ws, w.owner.id, role.id)).rejects.toMatchObject({ status: 409, message: "Someone was given this role meanwhile: try again" });
+    given.mockRestore();
+    expect(await prisma.role.findUnique({ where: { id: role.id } })).not.toBeNull();
+
+    // The other way round: the role goes between the resend's checks and its write.
+    await prisma.workspaceMember.update({ where: { workspaceId_userId: { workspaceId: w.ws, userId: user.id } }, data: { roleId: w.roles.member! } });
+    const { row } = await invitationRow(w.ws, role.id, "late@roles.test", w.owner.id, { expiresAt: new Date(Date.now() - 1000) });
+    const read = prisma.workspace.findUniqueOrThrow.bind(prisma.workspace);
+    const deleted = vi.spyOn(prisma.workspace, "findUniqueOrThrow").mockImplementationOnce((async (args: never) => {
+      await prisma.invitation.delete({ where: { id: row.id } });
+      await prisma.role.delete({ where: { id: role.id } });
+      return read(args);
+    }) as never);
+    await expect(createInvitation({ workspaceId: w.ws, email: "late@roles.test", roleId: role.id, invitedByUserId: w.owner.id })).rejects.toMatchObject({ status: 409, message: "This role was deleted. Pick another one." });
+    deleted.mockRestore();
   });
 
   it("still refuses while people hold the role", async () => {

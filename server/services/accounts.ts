@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import type { EmailStatus, Prisma } from "@prisma/client";
+import { type EmailStatus, Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { effectivePermissions, memberRole } from "@/server/auth/permissions";
-import { CLIENT_KEY, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
+import { type Db, effectivePermissions, memberRole } from "@/server/auth/permissions";
+import { CLIENT_KEY, managesWorkspace, rolePermissions, SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { hitRateLimit, limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { appUrl, hashToken, MIN_PASSWORD_LENGTH, newToken } from "@/server/auth/tokens";
 import { findUserByEmail } from "@/server/auth/user-by-email";
@@ -31,10 +31,10 @@ export class AccountFlowError extends Error {
  * (inviterCanStillGive). CLIENT_KEY is left out: it restricts its holder and gives nothing, and nobody holds it
  * themselves, so Admins and Project admins give client roles all the same.
  */
-export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string) {
-  const actor = await memberRole(workspaceId, actorUserId);
-  if (actor?.role && rolePermissions(actor.role).includes("workspace.manage")) return;
-  const held = await effectivePermissions(workspaceId, actorUserId, brandId);
+export async function assertCanGive(workspaceId: string, actorUserId: string, role: { isSystem: boolean; slug: string; permissions: string[] }, brandId?: string, db: Db = prisma) {
+  const actor = await memberRole(workspaceId, actorUserId, db);
+  if (managesWorkspace(actor?.role)) return;
+  const held = await effectivePermissions(workspaceId, actorUserId, brandId, db);
   if (rolePermissions(role).some((p) => p !== CLIENT_KEY && !held.has(p as never))) {
     throw new AccountFlowError("You can't give a role with permissions you don't have", 403);
   }
@@ -46,11 +46,11 @@ export async function assertCanGive(workspaceId: string, actorUserId: string, ro
  * they could come back through an invitation to another address of theirs; reactivating them makes it work again. No
  * inviter on record counts as gone.
  */
-export async function inviterCanStillGive(inv: { workspaceId: string; brandId: string | null; invitedByUserId: string | null; role: { isSystem: boolean; slug: string; permissions: string[] } }) {
-  if (!inv.invitedByUserId || !(await memberRole(inv.workspaceId, inv.invitedByUserId))) return false;
-  if (!(await prisma.user.count({ where: { id: inv.invitedByUserId, status: "ACTIVE", deletedAt: null } }))) return false;
+export async function inviterCanStillGive(inv: { workspaceId: string; brandId: string | null; invitedByUserId: string | null; role: { isSystem: boolean; slug: string; permissions: string[] } }, db: Db = prisma) {
+  if (!inv.invitedByUserId || !(await memberRole(inv.workspaceId, inv.invitedByUserId, db))) return false;
+  if (!(await db.user.count({ where: { id: inv.invitedByUserId, status: "ACTIVE", deletedAt: null } }))) return false;
   try {
-    await assertCanGive(inv.workspaceId, inv.invitedByUserId, inv.role, inv.brandId ?? undefined);
+    await assertCanGive(inv.workspaceId, inv.invitedByUserId, inv.role, inv.brandId ?? undefined, db);
     return true;
   } catch (e) {
     if (e instanceof AccountFlowError) return false;
@@ -61,7 +61,7 @@ export async function inviterCanStillGive(inv: { workspaceId: string; brandId: s
 const INVITE_TTL_MS = 7 * 24 * 60 * 60_000;
 const RESET_TTL_MS = 60 * 60_000;
 export const Password = z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`).max(200);
-const normEmail = (e: string) => e.trim().toLowerCase();
+export const normEmail = (e: string) => e.trim().toLowerCase();
 
 // ---------- invitations ----------
 
@@ -87,11 +87,8 @@ export async function createInvitation(input: {
   // Only a holder of workspace.manage can invite into a role that holds it (else an admin could invite their own second
   // address as owner and take over the workspace). assertCanGive refuses that too, here and when the invitation is
   // accepted; this check comes first for its clearer sentence.
-  if (rolePermissions(role).includes("workspace.manage")) {
-    const inviter = (await memberRole(input.workspaceId, input.invitedByUserId))?.role;
-    if (!inviter || !rolePermissions(inviter).includes("workspace.manage")) {
-      throw new AccountFlowError("Only someone who manages the workspace can invite another owner", 409);
-    }
+  if (managesWorkspace(role) && !managesWorkspace((await memberRole(input.workspaceId, input.invitedByUserId))?.role)) {
+    throw new AccountFlowError("Only someone who manages the workspace can invite people into this role", 409);
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
   // Found whatever case the account's email is stored in.
@@ -150,6 +147,12 @@ export async function createInvitation(input: {
       },
     });
     return { invitation, inviteUrl, emailDelivery };
+  }).catch((e: unknown) => {
+    // The role was deleted after it was read above: its foreign key refuses the invitation and nothing is written.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2003" && JSON.stringify(e.meta).includes("roleId")) {
+      throw new AccountFlowError("This role was deleted. Pick another one.", 409);
+    }
+    throw e;
   });
 }
 
@@ -287,6 +290,11 @@ export async function acceptInvitation(
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
   await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, inv.workspaceId);
+    // Judged again under the lock, role read afresh: the inviter may have lost the right since the check above.
+    if (!(await inviterCanStillGive(await tx.invitation.findUniqueOrThrow({ where: { id: inv.id }, include: { role: true } }), tx))) {
+      throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
+    }
     // Single use: only the first concurrent accept flips acceptedAt.
     const claimed = await tx.invitation.updateMany({
       where: { id: inv.id, acceptedAt: null, revokedAt: null },
@@ -301,7 +309,10 @@ export async function acceptInvitation(
         : {},
       create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE", emailVerified: new Date() },
     });
-    await joinFromInvitation(tx, inv, user.id);
+    // Thrown inside the transaction: the claim above is undone and the invitation stays open.
+    if (!(await joinFromInvitation(tx, inv, user.id))) {
+      throw new AccountFlowError("You're already a member of this workspace, so this invitation can't change your role.", 409, { code: "invitation.alreadyMember" });
+    }
     await ensurePersonalWorkspace(tx, user);
     await tx.auditEvent.create({
       data: {
@@ -353,15 +364,30 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
   });
 }
 
-/** Workspace invite: the invited workspace role. Project invite: Member (never a downgrade) + the project role. */
+/**
+ * Everything that changes who is in a workspace, or with which workspace role, locks the workspace row first: joining by
+ * invitation, role changes, removals and primary-owner hand-overs. They run one at a time per workspace, so the owner
+ * checks (primary owner, last owner) and an inviter's right can't be passed by two at once. They are rare: the lock
+ * costs nothing in practice. Every read after the lock goes through `tx` (`memberRole`, `assertCanGive` and
+ * `inviterCanStillGive` take it), never the shared client: those waiting for the lock hold a connection each, so with a
+ * full pool the holder would wait for one nobody gives back. Each statement still sees what the last holder committed.
+ * NO KEY: writes of rows that point at the workspace (an invitation being sent) don't wait for it, so they can't
+ * deadlock with a removal that closes the same person's invitations.
+ */
+export async function lockWorkspace(tx: Tx, workspaceId: string) {
+  await tx.$queryRaw`SELECT 1 FROM "Workspace" WHERE "id" = ${workspaceId} FOR NO KEY UPDATE`;
+}
+
+/**
+ * Workspace invite: the invited workspace role; false, with nothing written, for someone who is already a member (an old
+ * invitation never changes the role they have). Project invite: Member, unless they are in the workspace, + the project
+ * role, unless they have one there. The caller holds the workspace lock.
+ */
 export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; roleId: string; brandId: string | null }, userId: string) {
   if (!inv.brandId) {
-    await tx.workspaceMember.upsert({
-      where: { workspaceId_userId: { workspaceId: inv.workspaceId, userId } },
-      update: { roleId: inv.roleId },
-      create: { workspaceId: inv.workspaceId, userId, roleId: inv.roleId },
-    });
-    return;
+    if (await tx.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId: inv.workspaceId, userId } }, select: { id: true } })) return false;
+    await tx.workspaceMember.create({ data: { workspaceId: inv.workspaceId, userId, roleId: inv.roleId } });
+    return true;
   }
   const member = await tx.role.findUniqueOrThrow({ where: { workspaceId_slug: { workspaceId: inv.workspaceId, slug: "member" } } });
   await tx.workspaceMember.upsert({
@@ -371,9 +397,10 @@ export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; rol
   });
   await tx.brandMember.upsert({
     where: { brandId_userId: { brandId: inv.brandId, userId } },
-    update: { roleId: inv.roleId },
+    update: {},
     create: { workspaceId: inv.workspaceId, brandId: inv.brandId, userId, roleId: inv.roleId },
   });
+  return true;
 }
 
 /** Everyone owns a workspace of their own to add projects to, invited or not. */
