@@ -257,7 +257,7 @@ export async function applyIdeaActionToFilter(scope: Scope & { userId: string },
   const to = IDEA_ACTION_TARGET[act.action];
   const dates = await actionDates(scope, act, now);
   if ("ok" in dates) return dates;
-  const { where: listWhere, at } = await resolveIdeasWhere(scope, query, now);
+  const { where: listWhere, at } = await resolveIdeasWhere(scope, { ...query, sort: query.sort === "fit" ? "best" : query.sort }, now); // best: the same ideas as fit, without its product lookup
   const from = IDEA_ACTION_FROM[act.action].filter((s) => s !== to || act.action === "snooze");
   const where: Prisma.OpportunityWhereInput = { AND: [listWhere, { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: [...from] } }, revives(act.action) ? liveIdea(now) : {}, notHeld(at.holding)] };
   const read = (db: Prisma.TransactionClient) => db.opportunity.findMany({ where, select: { id: true, status: true }, orderBy: { id: "asc" }, take: max + 1 });
@@ -387,7 +387,7 @@ const SUMMARY_REASONS = 20;
  * longer counts as what it was. The system moving an idea on (a snooze waking, an expiry, Planner) keeps the person's
  * decision. ARCHIVED is counted apart from DISMISSED: it is a neutral "put away", not negative feedback. A dismissal
  * counts against the idea's products, never blacklists them. Bounded: the latest SUMMARY_ROWS events and
- * SUMMARY_REASONS reasons. No theme yet (no theme column).
+ * SUMMARY_REASONS reasons; a reason given to many ideas at once is named once. No theme yet (no theme column).
  */
 export async function ideaDecisionSummary(scope: Scope, since: Date): Promise<IdeaDecisionSummary> {
   const all = await prisma.auditEvent.findMany({
@@ -409,6 +409,7 @@ export async function ideaDecisionSummary(scope: Scope, since: Date): Promise<Id
   const out: IdeaDecisionSummary = { byProduct: {}, byChannel: {}, total: zero(), snoozeDays: null, dismissReasons: [] };
   let snoozeSum = 0;
   let snoozes = 0;
+  const bulkReasons = new Set<string>();
   for (const e of events) {
     const idea = byIdea.get(e.entityId);
     if (!idea) continue;
@@ -416,12 +417,16 @@ export async function ideaDecisionSummary(scope: Scope, since: Date): Promise<Id
     out.total[to]++;
     for (const p of idea.productIds) (out.byProduct[p] ??= zero())[to]++;
     for (const c of idea.channels) (out.byChannel[c] ??= zero())[to]++;
-    const meta = (e.metadata ?? {}) as { until?: string; reason?: string };
+    const meta = (e.metadata ?? {}) as { until?: string; reason?: string; bulk?: boolean };
     if (to === "SNOOZED" && meta.until) {
       snoozeSum += (Date.parse(meta.until) - e.createdAt.getTime()) / DAY_MS;
       snoozes++;
     }
-    if (to === "DISMISSED" && meta.reason && out.dismissReasons.length < SUMMARY_REASONS) out.dismissReasons.push({ title: idea.title, reason: meta.reason, at: e.createdAt.toISOString() });
+    if (to === "DISMISSED" && meta.reason && out.dismissReasons.length < SUMMARY_REASONS) {
+      if (meta.bulk && bulkReasons.has(meta.reason)) continue;
+      if (meta.bulk) bulkReasons.add(meta.reason);
+      out.dismissReasons.push({ title: idea.title, reason: meta.reason, at: e.createdAt.toISOString() });
+    }
   }
   out.snoozeDays = snoozes ? Math.round((snoozeSum / snoozes) * 10) / 10 : null;
   return out;

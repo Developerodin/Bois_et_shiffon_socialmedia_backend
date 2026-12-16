@@ -399,6 +399,17 @@ describe("ideaDecisionSummary", () => {
     expect((await ideaDecisionSummary({ workspaceId: ws, brandId: other }, since)).total.DISMISSED).toBe(0);
   });
 
+  it("names the reason of a bulk dismissal once, and counts every idea of it", async () => {
+    const since = new Date();
+    const ids = [await idea("NEW"), await idea("NEW"), await idea("NEW")];
+    const alone = await idea("NEW");
+    await patch(alone, { action: "dismiss", reason: "off season" });
+    await bulk({ action: "dismiss", reason: "off season", ids });
+    const s = await ideaDecisionSummary({ workspaceId: ws, brandId: brand }, since);
+    expect(s.total.DISMISSED).toBe(4);
+    expect(s.dismissReasons.map((r) => r.reason)).toEqual(["off season", "off season"]);
+  });
+
   it("counts each idea by its latest decision: an undone dismissal counts for nothing, a changed one as the new one", async () => {
     const since = new Date();
     const undone = await idea("NEW", { productIds: ["p1"], channels: ["INSTAGRAM_POST"] });
