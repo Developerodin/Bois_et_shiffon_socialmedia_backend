@@ -51,8 +51,8 @@ export function problemOf(e: unknown, deadline?: AbortSignal): AccountProblemId 
 const META_SUBCODES: Record<number, AccountProblemId> = {
   458: "meta-app-removed", 459: "meta-confirm-account", 460: "meta-password-changed", 464: "meta-confirm-account", 492: "meta-page-role-lost",
 };
-/** Google's OAuth errors for a Workspace administrator's rules, from its docs (identity/protocols/oauth2/web-server). */
-const GOOGLE_POLICY = /^(admin_policy_enforced|org_internal)$/;
+/** Google's OAuth error for a Workspace administrator's rules, from its docs (identity/protocols/oauth2/web-server). */
+const GOOGLE_POLICY = "admin_policy_enforced";
 
 /**
  * Why `provider` no longer takes an account's access, for markReconnect: the cause its refusal names, else the provider's
@@ -61,8 +61,11 @@ const GOOGLE_POLICY = /^(admin_policy_enforced|org_internal)$/;
 export function loginProblem(provider: IntegrationProvider, refusal?: unknown): AccountProblemId {
   const { code, subcode, error_subcode } = (refusal ?? {}) as { code?: unknown; subcode?: unknown; error_subcode?: unknown };
   switch (provider) {
-    case "META": case "INSTAGRAM": case "THREADS": case "META_ADS": return META_SUBCODES[Number(subcode ?? error_subcode)] ?? "meta-access-ended";
-    case "GOOGLE": case "GOOGLE_BUSINESS": case "GOOGLE_ADS": case "YOUTUBE": return GOOGLE_POLICY.test(String(code)) ? "google-workspace-blocked" : "google-access-ended";
+    case "META": case "INSTAGRAM": case "THREADS": case "META_ADS": {
+      const cause = META_SUBCODES[Number(subcode ?? error_subcode)] ?? "meta-access-ended";
+      return cause === "meta-confirm-account" && (provider === "INSTAGRAM" || provider === "THREADS") ? "meta-confirm-in-app" : cause;
+    }
+    case "GOOGLE": case "GOOGLE_BUSINESS": case "GOOGLE_ADS": case "YOUTUBE": return code === GOOGLE_POLICY ? "google-workspace-blocked" : "google-access-ended";
     case "SHOPIFY": return "shopify-token-refused";
     case "REDDIT": return "reddit-access-ended";
     case "PINTEREST": return "access-ended";

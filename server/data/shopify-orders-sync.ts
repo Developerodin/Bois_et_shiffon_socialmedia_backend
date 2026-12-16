@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { grantedScopes, SHOPIFY_HISTORY_SCOPE, SHOPIFY_ORDER_SCOPES } from "@/server/catalog/shopify";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { CredentialsUnavailable, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { AskCartError, askCartProblem, askCartShop, isAskCart } from "@/server/shopify/askcart";
+import { AskCartError, askCartProblem, askCartShop, isAskCart, isAskCartStoreLapsed } from "@/server/shopify/askcart";
 import { isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { ASKCART_LINES_PER_ORDER, fetchAskCartOrders, fetchOrders, type FetchOrdersResult, type ShopOrderLineRow, type ShopOrderRow } from "./shopify-orders";
@@ -385,6 +385,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
         return { ok: false, problem: "refused", askCart: true };
       }
       if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours", askCart: true };
+      if (isAskCartStoreLapsed(e)) return { ok: false, problem: "refused", askCart: true, cause: "askcart-store-lapsed" };
       return { ok: false, problem: e instanceof AskCartError && e.code === "access_denied" ? "missing-scope" : "unreachable", askCart: true };
     }
     return { ok: true, sourceId: await startOrders(scope, conn, shop, conn.displayName) };

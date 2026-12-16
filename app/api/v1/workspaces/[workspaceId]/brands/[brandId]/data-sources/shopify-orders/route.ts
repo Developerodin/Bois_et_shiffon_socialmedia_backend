@@ -46,7 +46,8 @@ export async function PUT(request: Request, context: { params: Promise<BrandRout
     if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Pick a Shopify connection", status: 422, detail: "Pick the Shopify store to read orders from." });
     const result = await turnOnShopifyOrders(scope, body.data.connectionId);
     if (!result.ok) {
-      const why = result.cause && problemText(result.cause, "Shopify");
+      // For AskCart with what to do first: nothing here is about a token.
+      const why = result.cause && [problemText(result.cause, "Shopify"), ...(result.askCart ? ACCOUNT_PROBLEMS[result.cause].steps.slice(0, 1) : [])].join(" ");
       const p = { ...(result.askCart ? ASKCART_PROBLEMS : PROBLEMS)[result.problem], ...(why && { title: "Shopify refuses this store's orders", detail: why }) };
       return problemResponse({ type: `https://api.brandpilot/errors/${p.status === 422 ? "validation" : p.status === 404 ? "not-found" : "upstream"}`, ...p });
     }

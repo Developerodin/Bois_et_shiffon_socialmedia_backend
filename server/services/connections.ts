@@ -43,11 +43,13 @@ export const GOOGLE_ADS_CONNECTS_PER_DAY = 20;
 /** Mark an account as needing reconnect (lives beside the credentials reader, which marks too: no import cycle). */
 export { markReconnect } from "@/server/services/stored-credentials";
 
-/** The fault of ours behind a renewal, or a connect, that failed: no app keys here, the provider refusing them, or Meta pausing our app. */
+/** The fault of ours behind a renewal, or a connect, that failed: no app keys here, the provider refusing them, Google
+ * keeping our project to our own organization (org_internal, from its docs), or Meta pausing our app. */
 function renewalFault(provider: OAuthProvider, e: unknown): FaultId | null {
   if (e instanceof CredentialsUnavailable) return e.fault;
   if (!(e instanceof ProviderError)) return null;
   if (/^(invalid|unauthorized|disabled|deleted)_client$/.test(String(e.code))) return `keys-refused:${provider}`;
+  if (e.code === "org_internal") return "google-app-internal";
   return (isMetaProvider(provider) || provider === "META_ADS") && META_APP_INACTIVE.test(e.message) ? "meta-app-paused" : null;
 }
 /** A 4xx that passes by itself: a timeout, a 429, or Meta's limits on our app, which come with any status (as in post-metrics.ts classify). */
@@ -109,6 +111,19 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
     }
     throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now", undefined, undefined, { problem: !(e instanceof ProviderError) ? problemOf(e) : temporary(e) && e.status !== 408 ? "provider-busy" : "provider-down" });
   }
+}
+
+/**
+ * Access for the second try, after Google refused `refused` (an hour's access, not the login): the one stored meanwhile
+ * (a reconnect or renewal during the run), else a renewal. Only Google refusing the renewal marks the connection
+ * (accessToken). The refused access counts as ended, so a renewal that fails for now, or for a fault of ours, throws its
+ * cause instead of handing the old one back.
+ */
+export async function renewed(conn: Pick<IntegrationConnection, "id" | "workspaceId" | "brandId">, refused: string) {
+  const row = await prisma.integrationConnection.findFirst({ where: { id: conn.id, workspaceId: conn.workspaceId, brandId: conn.brandId, status: "ACTIVE" } });
+  if (!row) throw new ReconnectNeeded("The Google login was disconnected");
+  const held = await accessToken(row);
+  return held === refused ? accessToken({ ...row, tokenExpiresAt: new Date(Date.now() - 1) }) : held;
 }
 
 const WARN_AHEAD_MS = 7 * 86_400_000;
@@ -203,6 +218,7 @@ export function connectProblemOf(e: unknown, provider?: OAuthProvider): ConnectF
   if (e instanceof ProviderError) {
     if (e.connect) return e.connect;
     if (provider && renewalFault(provider, e)) return "ours";
+    if (e.reason === "SERVICE_DISABLED" || e.reason === "accessNotConfigured") return "ours"; // a Google API off in our project
     return temporary(e) || (e.status ?? 0) >= 500 ? "connect-no-answer" : "connect-refused";
   }
   // The syncs' causes: one that passes by itself is "try again" here.
@@ -219,7 +235,8 @@ export function sentBackProblem(error: string | null): ConnectFailureId {
     case "access_denied": return "connect-cancelled";
     case "server_error": case "temporarily_unavailable": return "connect-no-answer";
     case "invalid_request": case "unauthorized_client": case "unsupported_response_type": case "invalid_scope": case "invalid_client": return "ours";
-    case "admin_policy_enforced": case "org_internal": return "google-workspace-blocked";
+    case "org_internal": return "ours"; // our Google project's setting. Not reported: anyone can open this address
+    case "admin_policy_enforced": return "google-workspace-blocked";
     default: return "connect-refused";
   }
 }
@@ -412,7 +429,7 @@ export async function saveConnections(input: {
 
 /**
  * A reconnect answers the stop the old login left on the accounts' data sources ("needs reconnecting", a missing
- * permission): cleared with the save, so Analytics doesn't ask again for what was just done. If the new login is
+ * permission, an account skipped): cleared with the save, so Analytics doesn't ask again for what was just done. If the new login is
  * refused too, the sync queued for them says so. `updatedAt` moves, so a run still going on the old login can't write
  * its stop back. Returns the sources cleared.
  */
@@ -422,7 +439,7 @@ async function clearStops(tx: Prisma.TransactionClient, scope: { workspaceId: st
   const cleared = await tx.$queryRaw<{ id: string }[]>`
     UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "updatedAt" = now(), "lastResult" = ("lastResult" - 'cause') || '{"reason": null, "error": null}'::jsonb
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF'
-      AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND "lastResult"->>'reason' IN ('reconnect', 'permission')
+      AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND ("lastResult"->>'reason' IN ('reconnect', 'permission') OR "lastResult"->>'cause' = 'account-skipped')
     RETURNING "id"`;
   return cleared.length ? tx.dataSource.findMany({ where: { id: { in: cleared.map((c) => c.id) }, workspaceId: scope.workspaceId, brandId: scope.brandId } }) : [];
 }

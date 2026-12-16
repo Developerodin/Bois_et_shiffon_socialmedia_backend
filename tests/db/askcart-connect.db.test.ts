@@ -35,6 +35,7 @@ import { resetAskCartPace } from "@/server/shopify/askcart";
 import { ACCOUNT_PROBLEMS } from "@/shared";
 import { completeAskCartConnect } from "@/server/shopify/askcart-connect";
 import { askCartToken } from "@/server/shopify/askcart-token";
+import { PUT as turnOn } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/shopify-orders/route";
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/integrations/shopify/askcart/route";
 import { DELETE } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/[connectionId]/route";
 import { GET as products } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/products/route";
@@ -417,6 +418,16 @@ describe("INTERIM single-store mode", () => {
     vi.stubGlobal("fetch", f);
     await expect(runCatalogSync({ workspaceId: ws, brandId: "ac-a" })).rejects.toThrow("AskCart 400 invalid_cursor");
     expect((await lastSync("ac-a")).walk).toBeUndefined();
+  });
+
+  it("turning orders on for a store AskCart lost says to open AskCart, and marks nothing", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => json({ name: "B&C", currencyCode: "INR" })));
+    await connect("ac-a");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "store_reconnect_needed" }, 503)));
+    const res = await turnOn(new Request("https://x", { method: "PUT", body: JSON.stringify({ connectionId: (await conn("ac-a")).id }) }), { params: Promise.resolve({ workspaceId: ws, brandId: "ac-a" }) });
+    expect([res.status, (await res.json()).detail]).toEqual([422, "AskCart lost its access to the store. Open AskCart once in Shopify admin."]);
+    expect(await conn("ac-a")).toMatchObject({ status: "ACTIVE" });
   });
 
   it("store_reconnect_needed leaves the connection active and tells the merchant to open AskCart", async () => {

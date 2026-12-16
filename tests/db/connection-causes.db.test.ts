@@ -34,7 +34,8 @@ import { prisma } from "@/server/db/prisma";
 import { businessProfile } from "@/server/google/business";
 import { listMetaAdAccounts } from "@/server/integrations/meta-ads";
 import { providerSlug } from "@/server/integrations/providers";
-import { accessToken, createConnectState, disconnect, saveConnections, toConnectionDto } from "@/server/services/connections";
+import { accessToken, createConnectState, disconnect, refreshExpiringTokens, saveConnections, toConnectionDto } from "@/server/services/connections";
+import { liveFaults } from "@/server/services/our-faults";
 import { resetAskCartPace } from "@/server/shopify/askcart";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { ACCOUNT_PROBLEMS, isConnectFailure, type AccountProblemId, type DataSourceKind } from "@/shared";
@@ -102,14 +103,13 @@ describe("why a login can't be renewed", () => {
     ["INSTAGRAM", "expired (463)", meta(190, 463), "meta-access-ended"],
     ["INSTAGRAM", "a subcode we don't know", meta(190, 999), "meta-access-ended"],
     ["THREADS", "app removed (458)", meta(190, 458), "meta-app-removed"],
-    ["INSTAGRAM", "checkpoint (459)", meta(190, 459), "meta-confirm-account"],
+    ["INSTAGRAM", "checkpoint (459)", meta(190, 459), "meta-confirm-in-app"],
     ["INSTAGRAM", "password (460)", meta(190, 460), "meta-password-changed"],
-    ["THREADS", "unconfirmed (464)", meta(190, 464), "meta-confirm-account"],
+    ["THREADS", "unconfirmed (464)", meta(190, 464), "meta-confirm-in-app"],
     ["INSTAGRAM", "Page role (492)", meta(190, 492), "meta-page-role-lost"],
     ["GOOGLE", "invalid_grant", { error: "invalid_grant", error_description: "PROVIDER TEXT" }, "google-access-ended"],
     ["YOUTUBE", "invalid_grant", { error: "invalid_grant" }, "google-access-ended"],
     ["GOOGLE_ADS", "a Workspace policy", { error: "admin_policy_enforced" }, "google-workspace-blocked"],
-    ["GOOGLE_BUSINESS", "an internal app", { error: "org_internal" }, "google-workspace-blocked"],
     ["PINTEREST", "invalid_grant", { error: "invalid_grant" }, "access-ended"],
     ["REDDIT", "no renewing yet", {}, "reddit-access-ended"],
     ["META_ADS", "no renewing", {}, "meta-access-ended"],
@@ -118,6 +118,15 @@ describe("why a login can't be renewed", () => {
     const c = await add(provider, { tokenExpiresAt: new Date(Date.now() - 1000) });
     await swallow(accessToken(c));
     await marked(c.id, cause);
+  });
+
+  it("Google letting only our own organization in is ours: not marked, reported once", async () => {
+    answer({ error: "org_internal", error_description: "PROVIDER TEXT" }, 400);
+    const c = await add("GOOGLE_BUSINESS", { tokenExpiresAt: new Date(Date.now() - 1000) });
+    expect(await swallow(accessToken(c))).toMatchObject({ fault: "google-app-internal" });
+    await refreshExpiringTokens();
+    expect(await row(c.id)).toMatchObject({ status: "ACTIVE", problem: null });
+    expect((await liveFaults()).map((f) => f.text)).toEqual(["Google lets only our own organization's accounts use our app"]);
   });
 
   it("a renewal refused after someone reconnected marks nothing", async () => {
@@ -180,6 +189,7 @@ describe("why a login is refused while reading", () => {
     ["a permission left off", 403, { error: { code: 403, details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } }, "google-scope-missing"],
     ["the API off in our project", 403, { error: { code: 403, details: [{ reason: "SERVICE_DISABLED" }] } }, null],
     ["a limit", 403, { error: { code: 403, errors: [{ reason: "rateLimitExceeded" }] } }, null],
+    ["a page that isn't Google's answer", 403, "<html>Forbidden</html>", null],
     ["gone", 404, {}, null],
   ])("Business Profile: %s", async (_name, status, body, cause) => {
     const c = await add("GOOGLE_BUSINESS", { externalAccountId: "accounts/1/locations/2" });
@@ -187,6 +197,31 @@ describe("why a login is refused while reading", () => {
     expect(await swallow(businessProfile(me()))).toBeInstanceOf(Error);
     if (cause) await marked(c.id, cause);
     else expect(await row(c.id)).toMatchObject({ status: "ACTIVE", problem: null });
+  });
+
+  it("Business Profile refuses the hour's access: renewed and asked once more, and marked only when Google refuses to renew", async () => {
+    const c = await add("GOOGLE_BUSINESS", { externalAccountId: "accounts/1/locations/2", tokenExpiresAt: new Date(Date.now() + 40 * 60_000) });
+    const renewal = { status: 200, works: true };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("oauth2.googleapis.com")) return json(renewal.status === 200 ? { access_token: "new", expires_in: 3600 } : { error: "x" }, renewal.status);
+      return renewal.works && new Headers(init?.headers).get("authorization") === "Bearer new" ? json({ title: "Shop" }) : json({ error: { code: 401 } }, 401);
+    }));
+    const again = () => prisma.integrationConnection.update({ where: { id: c.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "old", refreshToken: "r1" }, 1) } });
+    expect(await businessProfile(me())).toMatchObject({ connected: true, name: "Shop" });
+
+    await again();
+    renewal.works = false; // refused with fresh access too: not the login
+    expect(await swallow(businessProfile(me()))).toMatchObject({ status: 502 });
+    expect(await row(c.id)).toMatchObject({ status: "ACTIVE", problem: null });
+
+    await again();
+    renewal.status = 503; // Google can't say now
+    expect(await swallow(businessProfile(me()))).toBeInstanceOf(Error);
+    expect(await row(c.id)).toMatchObject({ status: "ACTIVE", problem: null });
+
+    renewal.status = 400;
+    expect(await swallow(businessProfile(me()))).toMatchObject({ status: 409 });
+    await marked(c.id, "google-access-ended");
   });
 
   it.each<[number, string, AccountProblemId]>([
@@ -284,6 +319,7 @@ describe("why connecting failed, on the way back", () => {
     [{ error: "temporarily_unavailable" }, "connect-no-answer"],
     [{ error: "invalid_scope" }, "ours"],
     [{ error: "admin_policy_enforced" }, "google-workspace-blocked"],
+    [{ error: "org_internal" }, "ours"],
     [{ error: "anything_else" }, "connect-refused"],
     [{}, "connect-refused"],
   ])("%j: %s, today's text beside it", async (query, id) => {
@@ -309,6 +345,9 @@ describe("why connecting failed, on the way back", () => {
     ["busy", "THREADS", () => answer(meta(4), 400), "connect-no-answer"],
     ["our keys", "GOOGLE", () => answer({ error: "invalid_client", error_description: "PROVIDER TEXT" }, 401), "ours"],
     ["our app paused", "META_ADS", () => answer({ error: { message: "App not active: PROVIDER TEXT", code: 200 } }, 400), "ours"],
+    ["the API off in our project", "YOUTUBE", () => vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("oauth2.googleapis.com")
+      ? json({ access_token: "a", expires_in: 3600, scope: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly" })
+      : json({ error: { code: 403, message: "PROVIDER TEXT", details: [{ reason: "SERVICE_DISABLED" }] } }, 403)))), "ours"],
     ["no keys here", "GOOGLE", () => void vi.stubEnv("GOOGLE_CLIENT_ID", ""), "ours"],
     ["refused", "PINTEREST", () => answer({ error: "invalid_grant" }, 400), "connect-refused"],
     ["a box left unticked", "YOUTUBE", () => answer({ access_token: "a", expires_in: 3600, scope: "openid" }), "connect-youtube-permission"],
@@ -372,7 +411,7 @@ describe("why connecting failed, in the connect routes' answers", () => {
     expect(await post(askCart, {})).toMatchObject({ connectProblem: "ours" });
     vi.stubEnv("ASKCART_URL", "https://askcart.test");
     vi.stubEnv("ASKCART_SECRET", "s");
-    for (const [error, status, id] of [["x", 401, "ours"], ["store_not_connected", 503, "askcart-not-installed"], ["store_reconnect_needed", 503, "askcart-store-lapsed"], ["x", 502, "connect-no-answer"]] as const) {
+    for (const [error, status, id] of [["x", 401, "ours"], ["store_not_connected", 503, "askcart-not-installed"], ["store_reconnect_needed", 503, "askcart-store-lapsed"], ["access_denied", 403, "askcart-data-access"], ["x", 502, "connect-no-answer"]] as const) {
       answer({ error }, status);
       expect(await post(askCart, {})).toMatchObject({ connectProblem: id });
     }

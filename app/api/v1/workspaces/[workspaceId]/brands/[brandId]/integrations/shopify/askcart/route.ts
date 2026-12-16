@@ -5,7 +5,7 @@ import { shopDomain } from "@/server/catalog/shopify";
 import { enqueueCatalogSync } from "@/server/catalog/sync";
 import { kickRunner } from "@/server/jobs/runner";
 import { ReconnectNeeded, saveConnections, toConnectionDto } from "@/server/services/connections";
-import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, problemOf } from "@/server/services/reconnect-needed";
 import { ASKCART_ACCOUNT, ASKCART_SCOPE, askCartConfig, askCartProblem, askCartShop, AskCartTaken, guardAskCartBrand, isAskCartStoreLapsed } from "@/server/shopify/askcart";
 import { startAskCartConnect } from "@/server/shopify/askcart-connect";
 import { ACCOUNT_PROBLEMS, type ConnectFailureId } from "@/shared";
@@ -48,6 +48,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     } catch (e) {
       console.warn("[askcart] connect check failed", scope.brandId, e instanceof Error ? e.message : e);
       if (e instanceof CredentialsUnavailable) return problem(502, "A problem on our side", ACCOUNT_PROBLEMS.ours.text, "ours");
+      const denied = ACCOUNT_PROBLEMS["askcart-data-access"];
+      if (problemOf(e) === "askcart-data-access") return problem(422, "AskCart can't read the store", `${denied.text} ${denied.steps[0]}`, "askcart-data-access");
       return e instanceof ReconnectNeeded || isAskCartStoreLapsed(e)
         ? problem(422, "AskCart can't reach the store", "AskCart refused the request. Open AskCart in Shopify admin to reconnect the store, then try again.", e instanceof ReconnectNeeded ? askCartProblem(e) : "askcart-store-lapsed")
         : problem(502, "Couldn't reach AskCart", "Couldn't reach AskCart. Try again in a minute.", "connect-no-answer");

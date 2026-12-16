@@ -141,6 +141,28 @@ describe("saveConnections keep (personal Meta Ads logins)", () => {
   });
 });
 
+describe("a reconnect and the posts' numbers", () => {
+  it("clears \"one account was skipped\" and reads again; another partial result stays", async () => {
+    const last = { at: new Date().toISOString(), okAt: null, count: 1, error: "e", reason: "partial" };
+    const src = await prisma.dataSource.create({ data: { workspaceId: ws, brandId: B, kind: "POST_METRICS", externalId: "", lastResult: { ...last, cause: "account-skipped" } } });
+    const reconnect = () => saveConnections({
+      workspaceId: ws, brandId: B, provider: "INSTAGRAM", userId: "u1",
+      accounts: [{ externalAccountId: "ig1", displayName: "IG", credentials: { accessToken: "t" }, tokenExpiresAt: null, scopes: [] }],
+    });
+    const now = async () => (await prisma.dataSource.findUniqueOrThrow({ where: { id: src.id } })).lastResult;
+    const queued = () => prisma.job.count({ where: { idempotencyKey: { startsWith: `data:${src.id}:reconnect:` } } });
+    await reconnect();
+    expect(await now()).toMatchObject({ reason: null, error: null });
+    expect(await now()).not.toHaveProperty("cause");
+    expect(await queued()).toBe(1);
+
+    await prisma.dataSource.update({ where: { id: src.id }, data: { lastResult: last } });
+    await reconnect();
+    expect(await now()).toMatchObject({ reason: "partial", error: "e" });
+    expect(await queued()).toBe(1);
+  });
+});
+
 describe("POST integrations/meta-ads/system-token", () => {
   it("clears the old token's stop on its sources (reason and ERROR) in the save", async () => {
     await save(PERSONAL, ["act_1"]);
