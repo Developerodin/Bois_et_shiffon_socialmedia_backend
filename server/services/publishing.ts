@@ -372,11 +372,13 @@ function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSe
 /**
  * The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null.
  * The hashtags typed into the caption count too (countedHashtags), but only until it is approved: a draft approved
- * before they did is still scheduled and goes out, held to its list alone.
+ * before they did is still scheduled and goes out, held to its list alone, entry by
+ * entry as it was approved.
  */
 export const hashtagsOver = (channel: ContentChannel, body: { caption?: string; hashtags?: unknown }, approved = false) => {
   const { max, over } = CHANNEL_SPEC[channel].hashtags;
-  return over === "blocker" && countedHashtags(channel, { caption: approved ? "" : body.caption, hashtags: Array.isArray(body.hashtags) ? body.hashtags.map(String) : [] }) > max ? max : null;
+  const list = Array.isArray(body.hashtags) ? body.hashtags.map(String) : [];
+  return over === "blocker" && (approved ? list.length : countedHashtags(channel, { caption: body.caption, hashtags: list })) > max ? max : null;
 };
 
 // Callers queue on the per-post lock; allow for a slow database link before giving up.
