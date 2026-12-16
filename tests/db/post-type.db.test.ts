@@ -199,6 +199,19 @@ describe("changing a post's type when saving", () => {
     expect(startAgentRun).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "quality", input: { itemId: id, version: 2 } }));
   });
 
+  it("an agent's post made a reel: its words still need the check, and once blocked the person edits it", async () => {
+    const id = await post("INSTAGRAM_POST", [words()], { brief: {} }, "agent");
+    expect((await save(id, 1, "INSTAGRAM_REEL", words())).status).toBe(200);
+    expect(await row(id)).toMatchObject({ channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW", brief: { handReel: true } });
+    expect(startAgentRun).toHaveBeenCalledTimes(1);
+    expect(startAgentRun).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "quality", input: { itemId: id, version: 2 } }));
+    const { id: versionId } = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } });
+    await prisma.qualityCheck.create({ data: { contentVersionId: versionId, overall: "BLOCKER", results: [{ check: "Product accuracy", status: "blocker", note: "It is ash" }] } });
+    const rewrite = await send("boss", id, { action: "rewrite", version: 2 });
+    expect(rewrite).toMatchObject({ status: 409, body: { title: "Edit the reel to fix it." } });
+    expect(startAgentRun).toHaveBeenCalledTimes(1);
+  });
+
   it("changed while the Creator is rewriting it: the rewrite is dropped", async () => {
     const id = await post("INSTAGRAM_CAROUSEL", [words({ photoKeys: keys(2) })], { brief: {} }, "agent");
     expect((await send("boss", id, { action: "decide", version: 1, verdict: "CHANGES_REQUESTED", note: "Shorter" })).status).toBe(200);

@@ -205,6 +205,11 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     who.userId = approver.id;
     expect((await problem(await post(again, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null }))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
 
+    // Two tags stuck together in one entry count as the one entry they were approved as.
+    const stuck = await approvedReel({ videoKey: await clip(), hashtags: ["#oak#table", "#a", "#b", "#c", "#d"] });
+    who.userId = editor.id;
+    expect((await publish(stuck, 1)).status).toBe(200);
+
     // Over in its own list alone: never booked, as before.
     const list = await approvedReel({ videoKey: await clip(), hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] });
     expect((await problem(await publish(list, 1))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
