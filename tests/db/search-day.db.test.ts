@@ -16,7 +16,7 @@ vi.mock("@/server/api/brand-route", async () => {
   };
 });
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
-vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "tok") }));
+vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "tok"), renewed: vi.fn(async () => "tok") }));
 vi.mock("@/server/data/search-console", async (orig) => ({
   ...(await orig<object>()),
   listSites: vi.fn(async () => google.sites),
@@ -26,7 +26,7 @@ vi.mock("@/server/data/search-console", async (orig) => ({
 import { prisma } from "@/server/db/prisma";
 import { DATA_SYNC_JOB, runDataSync } from "@/server/data/sources";
 import "@/server/data/search-sync";
-import { accessToken, ReconnectNeeded } from "@/server/services/connections";
+import { renewed, ReconnectNeeded } from "@/server/services/connections";
 import { GET as getSites } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/sites/route";
 import { PUT as chooseSite } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/search-console/route";
 import { GET as getSummary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/search/summary/route";
@@ -143,8 +143,7 @@ describe("SEARCH_CONSOLE sync", () => {
 
     vi.spyOn(console, "warn").mockImplementation(() => {});
     google.window = () => ({ days: [day("2026-11-01", [["https://a.test/x", 5]])], stoppedReason: "reconnect" });
-    // The access for the read and the one stored now are the refused one; the renewal is refused too.
-    vi.mocked(accessToken).mockResolvedValueOnce("tok").mockResolvedValueOnce("tok").mockRejectedValueOnce(new ReconnectNeeded("x"));
+    vi.mocked(renewed).mockRejectedValueOnce(new ReconnectNeeded("x"));
     await expect(runDataSync(backfill(s, "2026-11-01", "2026-11-01"), lease)).rejects.toBeInstanceOf(ReconnectNeeded);
     expect(await rows()).toEqual([]);
   });
