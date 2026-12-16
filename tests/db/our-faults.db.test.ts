@@ -276,8 +276,7 @@ describe("AskCart: a server without its settings takes the job", () => {
     await enqueueCatalogSync(scope());
     await runJobs();
     expect((await state(own.id))[0]).toBe("ERROR");
-    expect(await catalogue()).toMatchObject({ reason: "shopify-refused" });
-    expect(await catalogue()).not.toHaveProperty("cause");
+    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", cause: "askcart-access-ended" });
     expect(await faults()).toEqual([]);
   });
 
