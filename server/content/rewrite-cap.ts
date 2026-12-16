@@ -54,7 +54,8 @@ export function rewriteCantHelp(channel: string, results: unknown): boolean {
 }
 
 /**
- * needsAttention(row) → the post is out of automatic rewrites and waits for a person: a blocked DRAFT_REVIEW draft
+ * needsAttention(row) → the post is out of automatic rewrites and waits for a person: an agent's blocked DRAFT_REVIEW draft
+ * (the caller leaves out a person's, whose check is advice: draft-author.ts)
  * rewritten twice for its blockers, not one an approver sent back (the Creator rewrites that from their note) nor a
  * story blocked only for its media (the Creator leaves that to a person and the post says so itself). The same
  * exclusions as the Creator's automatic runs (creator.ts `blocked`).

@@ -3,6 +3,7 @@ import type { ContentChannel, ContentStatus, PublicationStatus, QualityOverall }
 import { brandZone } from "@/server/brand-zone";
 import { dayStart } from "@/server/content/offer-checks";
 import { heldWorkflowIds } from "@/server/content/workflow-ideas";
+import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { LIVE_STATUSES } from "@/server/services/publishing";
 import { IDEA_EXPIRABLE, POST_STEPS, postStep, publishIssueOf, STAGE_WAITING_STATUSES, STATUS_GROUPS, TRACK_PAGE_SIZE, TRACK_REST, TRACK_REST_MAX, type PostStep, type TrackGroup, type TrackIdea, type TrackPage, type TrackPost } from "@/shared";
@@ -39,7 +40,7 @@ export function parseTrackQuery(params: URLSearchParams): TrackQuery | string {
 type Row = {
   id: string; ideaId: string | null; title: string; channel: ContentChannel; status: ContentStatus; scheduledFor: Date | null; createdAt: Date;
   studio: boolean; byHand: boolean; workflowId: string | null; connectionId: string | null; handReel: boolean | null;
-  written: boolean; overall: QualityOverall | null; attempt: PublicationStatus | null; attemptConnectionId: string | null;
+  written: boolean; byPerson: boolean | null; checkOptional?: boolean; overall: QualityOverall | null; attempt: PublicationStatus | null; attemptConnectionId: string | null;
 };
 type Post = Row & { step: PostStep; publishIssue: "FAILED" | "CHECK" | null };
 
@@ -72,14 +73,17 @@ async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]>
     prisma.$queryRaw<Row[]>`
       SELECT i.id, i."opportunityId" AS "ideaId", i.title, i.channel::text AS channel, i.status::text AS status, i."scheduledFor", i."createdAt", i.studio, i."byHand",
         i."workflowId", i."connectionId", CASE WHEN i.status IN ('PLANNED', 'BRIEF_READY') THEN i.brief->'handReel' = 'true'::jsonb END AS "handReel",
-        v.id IS NOT NULL AS written, c.overall::text AS overall, p.status::text AS attempt, p."connectionId" AS "attemptConnectionId"
+        v.id IS NOT NULL AS written, v."createdBy" <> 'agent' AS "byPerson", c.overall::text AS overall, p.status::text AS attempt, p."connectionId" AS "attemptConnectionId"
       FROM "ContentItem" i
-      LEFT JOIN LATERAL (SELECT id FROM "ContentVersion" WHERE "contentItemId" = i.id AND i.status NOT IN ('PUBLISHED', 'REVIEWED') ORDER BY version DESC LIMIT 1) v ON true
+      LEFT JOIN LATERAL (SELECT id, "createdBy" FROM "ContentVersion" WHERE "contentItemId" = i.id AND i.status NOT IN ('PUBLISHED', 'REVIEWED') ORDER BY version DESC LIMIT 1) v ON true
       LEFT JOIN LATERAL (SELECT overall FROM "QualityCheck" WHERE "contentVersionId" = v.id ORDER BY "createdAt" DESC LIMIT 1) c ON true
       LEFT JOIN LATERAL (SELECT status, "connectionId" FROM "PublicationAttempt" WHERE "contentItemId" = i.id ORDER BY "createdAt" DESC LIMIT 1) p ON true
       WHERE i."workspaceId" = ${s.workspaceId} AND i."brandId" = ${s.brandId} AND i.status <> 'CANCELLED'`,
     writing ? writingNow(s, now) : new Set<string>(),
   ]);
+  // A person's draft at review waits for approval, as the posts list reads it (draft-author.ts).
+  const standings = await draftStandings(prisma, rows.filter((r) => r.status === "DRAFT_REVIEW" && r.byPerson).map((r) => r.id));
+  for (const r of rows) Object.assign(r, standings.get(r.id));
   return rows.map((r) => {
     const publishIssue = publishIssueOf(r.attempt, r.status);
     return { ...r, publishIssue, step: postStep({ ...stageFields(r), publishIssue }, busy.has(r.id) && canBeWriting(r.status)) };
@@ -89,7 +93,7 @@ async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]>
 const stageFields = (r: Row) => ({
   status: r.status, studio: r.studio, workflowId: r.workflowId,
   brief: r.handReel ? { handReel: true as const } : null,
-  latest: r.written ? { check: r.overall ? { overall: r.overall } : null } : null,
+  latest: r.written ? { check: r.overall ? { overall: r.overall } : null, ...(r.checkOptional ? { checkOptional: true } : {}) } : null,
 });
 
 const LIVE: readonly string[] = LIVE_STATUSES;

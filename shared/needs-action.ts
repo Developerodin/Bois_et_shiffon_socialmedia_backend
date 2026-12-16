@@ -6,7 +6,8 @@ export type NeedsActionItem = {
   scheduledFor: string | null;
   publishIssue: "FAILED" | "CHECK" | null;
   byHand?: boolean;
-  latest: { check?: { overall: string } | null } | null;
+  /** `checkOptional`: a person wrote the draft, so its quality check is advice. */
+  latest: { check?: { overall: string } | null; checkOptional?: boolean } | null;
 };
 
 /**
@@ -44,7 +45,11 @@ export function isOverdue(i: Pick<NeedsActionItem, "status" | "scheduledFor" | "
 export const publishIssueOf = (attempt: string | null | undefined, postStatus: string): NeedsActionItem["publishIssue"] =>
   attempt === "PENDING_VERIFY" ? "CHECK" : attempt === "FAILED" && postStatus === "APPROVED" ? "FAILED" : null;
 
+/**
+ * A quality blocker counts only on an agent's draft still at review: one approved anyway or rejected has been decided
+ * on, and a person's draft has only an optional check.
+ */
 export function isBlocked(i: Pick<NeedsActionItem, "status" | "publishIssue" | "latest">): boolean {
   if (PUBLISHED.includes(i.status)) return false;
-  return i.status === "BLOCKED" || i.latest?.check?.overall === "BLOCKER" || !!i.publishIssue;
+  return i.status === "BLOCKED" || (i.status === "DRAFT_REVIEW" && i.latest?.check?.overall === "BLOCKER" && !i.latest.checkOptional) || !!i.publishIssue;
 }

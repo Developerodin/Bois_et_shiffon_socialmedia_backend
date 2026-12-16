@@ -8,7 +8,7 @@ const db = vi.hoisted(() => ({
   role: { findMany: vi.fn(), findUnique: vi.fn() },
   contentItem: { findFirst: vi.fn(), findMany: vi.fn(async (): Promise<unknown[]> => []) },
   user: { findMany: vi.fn(async () => [] as unknown[]) },
-  contentVersion: { update: vi.fn(), updateMany: vi.fn() },
+  contentVersion: { findMany: vi.fn(async () => []), update: vi.fn(), updateMany: vi.fn() },
   approvalDecision: { findFirst: vi.fn() },
   publicationAttempt: { findMany: vi.fn(async () => []) },
   job: { findMany: vi.fn(async () => []) },
@@ -309,7 +309,7 @@ describe("a client reviewer's decisions", () => {
     db.$transaction.mockImplementation((async (fn: (tx: unknown) => Promise<unknown>) => {
       const tx = {
         $executeRaw: async () => 0,
-        contentItem: { findFirst: async () => waiting, update: async () => ({}) },
+        contentItem: { findFirst: async () => waiting, update: async () => ({}) }, contentVersion: { findMany: async () => [] },
         approvalDecision: { create: async ({ data }: { data: object }) => (written = data) },
         auditEvent: { create: async () => ({}) },
       };
@@ -334,7 +334,7 @@ describe("a client reviewer's decisions", () => {
       db.$transaction.mockImplementation((async (fn: (tx: unknown) => Promise<unknown>) =>
         fn({
           $executeRaw: async () => 0,
-          contentItem: { findFirst: async () => item, update: async () => ({}) },
+          contentItem: { findFirst: async () => item, update: async () => ({}) }, contentVersion: { findMany: async () => [] },
           approvalDecision: { findFirst: async () => inside, create: async ({ data }: { data: object }) => (written.push(data), { id: "d1", ...data }) },
           auditEvent: { create: async () => ({}) },
         })) as never);

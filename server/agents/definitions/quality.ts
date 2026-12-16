@@ -8,9 +8,10 @@ import { linkedProducts, productsAtLinks } from "@/server/catalog/linked";
 import { brandKnowledge, linkSources, productFacts, shortDescriptions } from "@/server/content/knowledge";
 import { campaignFacts, isWithdrawn, offerRows } from "@/server/content/offer-checks";
 import { cleanLink, linkAllowance, pageUrl, postLinks } from "@/server/content/post-links";
-import { confirmRow, linkedIds, pinLinkRow, productIdentityRow, productLinkRows, productPresentRow, productRows, snapshotOf } from "@/server/content/product-checks";
+import { confirmRow, draftText as textOf, linkedIds, pinLinkRow, productIdentityRow, productLinkRows, productPresentRow, productRows, snapshotOf } from "@/server/content/product-checks";
 import { checkDraft, overallOf, type CheckResult, type DraftBody } from "@/server/content/rules";
 import { workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
+import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
@@ -26,7 +27,7 @@ const PER_RUN = 10;
 /** A draft's text (what the rules read), its pin link and the links Quality's product link row checks. */
 function draftLinks(body: DraftBody) {
   const story = isStoryBody(body) ? body : null; // stories have no caption or hashtags: their own rules replace checkDraft
-  const draftText = story ? storySlides(story).join("\n") : [body.hook, body.caption, ...(body.slides ?? []), ...(body.script ?? []), body.pinTitle ?? ""].join("\n");
+  const draftText = story ? storySlides(story).join("\n") : textOf(body);
   const pinLink = !story && typeof body.pinLink === "string" ? body.pinLink : null;
   const urls = [...postLinks(draftText).map((url) => ({ url: cleanLink(url), pin: false })), ...(pinLink ? [{ url: pinLink, pin: true }] : [])];
   return { story, draftText, pinLink, urls };
@@ -53,10 +54,23 @@ async function languageTool(text: string): Promise<CheckResult | null> {
   }
 }
 
+/** A person's draft left at review from before its check became optional: on to approval, unless it changed meanwhile. */
+const toApproval = (itemId: string, versionId: string) =>
+  prisma.$transaction(async (tx) => {
+    await lock(tx, itemId);
+    const now = await tx.contentItem.findUnique({ where: { id: itemId }, select: { status: true, versions: { orderBy: { version: "desc" }, take: 1, select: { id: true } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } } } });
+    if (now?.status !== "DRAFT_REVIEW" || now.versions[0]?.id !== versionId || sentBack(now.decisions[0], versionId)) return false;
+    await tx.contentItem.update({ where: { id: itemId }, data: { status: "AWAITING_APPROVAL" } });
+    return true;
+  }, TX);
+
 /**
  * Quality check: deterministic rules (server/content/rules.ts) + optional LanguageTool + an AI
  * review of voice, product accuracy, language and CTA. Pass/warn → awaiting approval (a person
- * approves); blocker → stays in draft review for the Creator or an editor to fix.
+ * approves); blocker → stays in draft review for the Creator or an editor to fix, or an approver to decide.
+ * A draft whose words a person wrote (draft-author.ts) is checked only when someone asks for that version (the content
+ * route's `rewrite`): the result is advice and never changes the post's status. One left at review from before the
+ * check became optional is moved on to approval by the next run, checked or not.
  */
 export const qualityAgent: AgentDefinition = {
   key: "quality",
@@ -69,13 +83,20 @@ export const qualityAgent: AgentDefinition = {
   inputSchema: z.object({ itemId: z.string().min(1).max(100).optional(), version: z.number().int().min(1).optional(), round: z.number().int().min(0).max(10).optional(), workflowId: workflowIdInput }).strict(),
   async run(ctx, input) {
     const { brand } = ctx;
-    const { itemId, workflowId } = input as { itemId?: string; workflowId?: string }; // parsed by the engine against inputSchema
+    const { itemId, version, workflowId } = input as { itemId?: string; version?: number; workflowId?: string }; // parsed by the engine against inputSchema
     const items = await prisma.contentItem.findMany({
-      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.quality] }, ...(itemId ? { id: itemId } : {}), ...(workflowId ? { workflowId } : {}) },
-      include: { versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { select: { id: true } } } } },
+      where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.quality, ...(itemId ? (["AWAITING_APPROVAL"] as const) : [])] }, ...(itemId ? { id: itemId } : {}), ...(workflowId ? { workflowId } : {}) },
+      include: { versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { select: { id: true } } } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } } },
       take: 50,
     });
-    const todo = items.filter((i) => i.versions[0] && i.versions[0].checks.length === 0).slice(0, PER_RUN);
+    const byPerson = await personDrafts(prisma, items);
+    for (const i of items) {
+      if (i.status === "DRAFT_REVIEW" && byPerson.has(i.id) && !sentBack(i.decisions[0], i.versions[0]!.id) && (await toApproval(i.id, i.versions[0]!.id))) i.status = "AWAITING_APPROVAL";
+    }
+    // A person's draft: only the version they asked about, while it waits for approval. Anything else: waiting for its check.
+    const todo = items
+      .filter((i) => i.versions[0]?.checks.length === 0 && (byPerson.has(i.id) ? !!itemId && i.status === "AWAITING_APPROVAL" && i.versions[0].version === version : i.status === "DRAFT_REVIEW"))
+      .slice(0, PER_RUN);
     if (!todo.length) throw new NothingToDoError("No new drafts to check: run the Creator first");
     const knowledge = await brandKnowledge(brand.workspaceId, brand.brandId, 4000);
     // One catalogue read for the whole run (the posts' links and their campaigns' products), and the latest check of
@@ -162,13 +183,15 @@ export const qualityAgent: AgentDefinition = {
       // The AI's fix is kept only where there is something to fix.
       const results = [...rules, ...(lt ? [lt] : []), ...ai.results.map(({ fix, ...r }) => (r.status !== "pass" && fix.trim() ? { ...r, fix: fix.trim() } : r))];
       const overall = overallOf(results);
+      const advice = byPerson.has(item.id);
       // The check takes a while: a newer draft (or any status change) since we started wins.
       const saved = await prisma.$transaction(async (tx) => {
         await lock(tx, item.id);
         const now = await tx.contentItem.findUnique({ where: { id: item.id }, select: { status: true, versions: { orderBy: { version: "desc" }, take: 1, select: { id: true } } } });
-        if (now?.status !== "DRAFT_REVIEW" || now.versions[0]?.id !== v.id) return false;
+        if (now?.status !== item.status || now.versions[0]?.id !== v.id) return false;
         await tx.qualityCheck.create({ data: { contentVersionId: v.id, overall, results: results as Prisma.InputJsonValue, agentRunId: ctx.runId } });
-        await tx.contentItem.update({ where: { id: item.id }, data: { status: overall === "BLOCKER" ? "DRAFT_REVIEW" : "AWAITING_APPROVAL" } });
+        // Advice on a person's draft: the post stays where it is.
+        if (!advice) await tx.contentItem.update({ where: { id: item.id }, data: { status: overall === "BLOCKER" ? "DRAFT_REVIEW" : "AWAITING_APPROVAL" } });
         return true;
       }, TX);
       if (!saved) {
@@ -178,8 +201,8 @@ export const qualityAgent: AgentDefinition = {
       checked++;
       const problems = results.filter((r) => r.status !== "pass").length;
       await ctx.log(
-        overall === "BLOCKER" ? "WARN" : "SUCCESS",
-        `${overall === "BLOCKER" ? "Needs fixes" : overall === "WARN" ? "Ready for approval, with notes" : "Ready for approval"} (v${v.version}, ${problems} note${problems === 1 ? "" : "s"}): ${item.title}`,
+        overall === "BLOCKER" && !advice ? "WARN" : "SUCCESS",
+        `${advice ? "Checked, as advice" : overall === "BLOCKER" ? "Needs fixes" : overall === "WARN" ? "Ready for approval, with notes" : "Ready for approval"} (v${v.version}, ${problems} note${problems === 1 ? "" : "s"}): ${item.title}`,
         { type: "ContentItem", id: item.id },
       );
     }

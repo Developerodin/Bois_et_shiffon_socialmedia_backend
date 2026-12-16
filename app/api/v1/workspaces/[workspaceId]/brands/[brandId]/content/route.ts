@@ -12,6 +12,7 @@ import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
+import { personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { personName } from "@/server/content/person-name";
 import { blockedRewriteCounts, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -81,7 +82,9 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // brand's in-flight renders, matched here. ponytail: fine while renders in flight are few; filter by item in SQL if not.
     // The two reads are independent: run them together.
     // Blocked drafts the Creator rewrote twice for their blockers: they need a person (server/content/rewrite-cap.ts).
-    const blockedIds = rows.filter((r) => r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
+    // A person's draft is never one of them: its check is advice (draft-author.ts).
+    const byPerson = await personDrafts(prisma, rows);
+    const blockedIds = rows.filter((r) => !byPerson.has(r.id) && r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
     const [openAttempts, renders, names, rewrites, busy] = await Promise.all([
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
@@ -119,12 +122,14 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       ...(byProduct ? { filterProducts: byProduct.chosen } : {}),
       items: rows.map(({ versions, decisions, publications, owner, ...i }, n) => ({
         ...i,
+        // A person's draft left at review from before its check became optional waits for approval.
+        status: standingOf(i.status, byPerson.has(i.id), !!versions[0] && sentBack(decisions[0], versions[0].id)),
         // Named as the owners list names them, never the email itself.
         owner: owner ? { id: owner.id, name: personName(owner, { reveal }) } : null,
         ...stories[n],
         products: namedProducts(i.productIds, names),
         // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
-        needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
+        needsAttention: !byPerson.has(i.id) && needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
         writing: busy.has(i.id) && canBeWriting(i.status),
@@ -144,6 +149,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
               byPerson: versions[0].createdBy !== "agent",
               photoUrls: photoUrls[n],
               check: check(versions[0]),
+              // A person wrote these words: the check is optional and only advice.
+              checkOptional: byPerson.has(i.id),
               // The approver's last word on this exact draft (e.g. the changes they asked for).
               review: decisions[0]?.contentVersionId === versions[0].id ? { verdict: decisions[0].verdict, note: decisions[0].note } : null,
             }
@@ -232,7 +239,7 @@ const NewStoryInput = z.object({
   requestId,
 });
 
-/** A new post or story from the app (P06/P07): the Creator writes it now, then Quality checks it. A written post (WrittenPostInput) goes straight to the check. */
+/** A new post or story from the app (P06/P07): the Creator writes it now, then Quality checks it. A written post (WrittenPostInput) and a YouTube post go straight to approval: the check is optional for what a person writes. */
 export async function POST(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {
     const json = await request.json().catch(() => null);
@@ -263,20 +270,13 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     }
     if (parsed.data.channel === "YOUTUBE_VIDEO") {
       const { scheduledFor, ...yt } = parsed.data;
-      const { item, version, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
-      if (repeated) return Response.json({ id: item.id });
-      await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId: item.id, version } }).catch(() => null);
-      kickRunner();
-      return Response.json({ id: item.id }, { status: 201 });
+      const { item, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
+      return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
     }
     if ("text" in parsed.data) {
       const { scheduledFor, ...written } = parsed.data;
-      const { item, version, repeated } = await createWrittenPost({ ...scope, ...written, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
-      if (repeated) return Response.json({ id: item.id });
-      // Written already: check it now, as after an edit.
-      await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId: item.id, version } }).catch(() => null);
-      kickRunner();
-      return Response.json({ id: item.id }, { status: 201 });
+      const { item, repeated } = await createWrittenPost({ ...scope, ...written, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
+      return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
     }
     const { scheduledFor, ...post } = parsed.data;
     const { item, repeated } = await createPost({ ...scope, ...post, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });

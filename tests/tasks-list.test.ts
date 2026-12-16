@@ -124,7 +124,7 @@ describe("listTasks", () => {
       post({ id: "fine", scheduledFor: new Date("2026-11-30T10:00:00Z") }),
       post({ id: "blocked", status: "BLOCKED" }),
       post({ id: "failed", status: "APPROVED", publications: [{ status: "FAILED" }] }),
-      post({ id: "checkBlocker", versions: [{ checks: [{ overall: "BLOCKER" }] }] }),
+      post({ id: "checkBlocker", versions: [{ createdBy: "agent", checks: [{ overall: "BLOCKER" }] }] }),
     ]);
     const first = await listTasks(scope, v, { view: "mine" }, NOW);
     expect(first.posts?.map((p) => p.id)).toEqual(["late", "blocked", "failed", "checkBlocker"]);

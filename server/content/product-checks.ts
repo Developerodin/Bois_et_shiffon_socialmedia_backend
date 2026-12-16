@@ -39,10 +39,21 @@ export type Snapshot = PriceEntry[];
 
 /**
  * `ApprovalDecision.productOverride`: the products approved anyway and the state each was in then, and `offers`, the
- * campaign ids whose offer had ended (server/content/offer-checks.ts `offerIssues`).
+ * campaign ids whose offer had ended (server/content/offer-checks.ts `offerIssues`). `quality`: the quality check's
+ * blockers approved anyway, by name. `said`: for a draft approved without a quality check, the rows a check would have
+ * kept (the prices its text says and its offer's terms, as they were at the approval), which the gate compares later;
+ * `anyway` false marks a row kept only for those, which overrode nothing.
  */
-export const ProductOverride = z.object({ productIds: z.array(z.string()), states: z.record(z.string(), z.enum(BAD_STATES)), offers: z.array(z.string()).optional() });
+export const ProductOverride = z.object({
+  productIds: z.array(z.string()), states: z.record(z.string(), z.enum(BAD_STATES)), offers: z.array(z.string()).optional(),
+  quality: z.array(z.string()).optional(), said: z.array(z.record(z.string(), z.unknown())).optional(), anyway: z.literal(false).optional(),
+});
 export type ProductOverride = z.infer<typeof ProductOverride>;
+/** A decision's override when it approved something anyway; null for none, or for one that only keeps what the text said. */
+export function overrideOf(stored: unknown): ProductOverride | null {
+  const o = ProductOverride.safeParse(stored);
+  return o.success && o.data.anyway !== false ? o.data : null;
+}
 
 /**
  * A Quality row: `CheckResult` (server/content/rules.ts) plus the product keys. Parse AI rows with the plain
@@ -68,6 +79,11 @@ export type GateIssue = { productId: string; kind: "availability" | "price"; mes
 const STALE_MS = 50 * 3_600_000; // two missed daily syncs
 // A page the site reader read stays true for a week (it re-reads after 7 days) and a day of slack.
 const SITE_STALE_MS = 8 * 86_400_000;
+/** Every text a draft carries, its notes included: what the price and discount rules read. */
+export const draftText = (body: unknown) => {
+  const b = (body ?? {}) as { hook?: string; caption?: string; slides?: string[]; script?: string[]; pinTitle?: string };
+  return [b.hook ?? "", b.caption ?? "", ...(b.slides ?? []), ...(b.script ?? []), b.pinTitle ?? ""].join("\n");
+};
 /** The product ids a version body links (`body.productIds`). */
 export const linkedIds = (body: unknown) => (body as { productIds?: string[] } | null | undefined)?.productIds ?? [];
 

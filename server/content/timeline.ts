@@ -68,8 +68,8 @@ const first = <T extends { createdAt: Date }>(rows: readonly T[]) => rows.reduce
 const last = <T extends { createdAt: Date }>(rows: readonly T[]) => rows.reduce<T | null>((a, r) => (!a || r.createdAt > a.createdAt ? r : a), null);
 
 /**
- * The timeline from its rows (pure). Up to Quality checked, a step is reached when its row exists or the post's status
- * is past it; from Awaiting approval on, by the post's status alone (rows of an earlier draft or a cancelled schedule
+ * The timeline from its rows (pure). Up to Draft written, a step is reached when its row exists or the post's status
+ * is past it; Quality checked only when a check exists (it is optional for what a person writes: draft-author.ts); from Awaiting approval on, by the post's status alone (rows of an earlier draft or a cancelled schedule
  * don't count). `at` is the first such row's time, except Approved (the latest approval: a newer draft is approved
  * again), Scheduled (the latest attempt not cancelled or failed) and Published (its attempt's publishedAt, else the
  * audit row that says it went out: "I posted it" or a part-posted story left as it is).
@@ -103,7 +103,7 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
     stage("planned", true, item.createdAt),
     stage("brief", !!briefEvent || drafted || item.status === "BRIEF_READY", briefEvent?.createdAt),
     stage("draft", drafted, firstVersion?.createdAt),
-    stage("checked", !!firstCheck || after(AT_OR_AFTER_APPROVAL_ASK), firstCheck?.createdAt),
+    stage("checked", !!firstCheck, firstCheck?.createdAt),
     // No row records the move to approval: reached, undated (the check before it is dated just above).
     stage("awaiting", after(AT_OR_AFTER_APPROVAL_ASK), null),
     stage("approved", approvedNow, approval?.createdAt),

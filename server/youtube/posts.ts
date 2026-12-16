@@ -45,8 +45,8 @@ export async function youtubeVideo(scope: Omit<Scope, "userId">, source: YouTube
 }
 
 /**
- * A YouTube post from New post: the item and its first version (by the person) in one transaction, waiting for the
- * Quality check, which the caller starts. The video, the Short flag and the disclosure come from the source, never the
+ * A YouTube post from New post: the item and its first version (by the person) in one transaction, waiting for
+ * approval at once, as any post a person writes (draft-author.ts). The video, the Short flag and the disclosure come from the source, never the
  * request. requestId and scheduledFor as createWrittenPost (one request-id space with the other New post channels).
  */
 export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
@@ -67,7 +67,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
     }
     const item = await tx.contentItem.create({
       data: {
-        workspaceId: scope.workspaceId, brandId: scope.brandId, title: youtube.title, channel: "YOUTUBE_VIDEO", status: "DRAFT_REVIEW", productIds: video.productIds, ownerId: scope.userId,
+        workspaceId: scope.workspaceId, brandId: scope.brandId, title: youtube.title, channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL", productIds: video.productIds, ownerId: scope.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },

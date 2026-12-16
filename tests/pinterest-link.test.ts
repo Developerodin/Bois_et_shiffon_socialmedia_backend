@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => {
   const d = {
     contentItem: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn(), count: vi.fn(async () => 0) },
-    contentVersion: { create: vi.fn() },
+    contentVersion: { create: vi.fn(), findMany: vi.fn(async () => []) },
     auditEvent: { create: vi.fn() },
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
@@ -29,7 +29,7 @@ import { pinDestination, saveDraft } from "@/server/services/publishing";
 const scope = { workspaceId: "w1", brandId: "b1" };
 const base = { hook: "", caption: "Hello", hashtags: [], slides: [], script: [], pinTitle: "T", altText: "a" };
 const saved = () => db.contentVersion.create.mock.calls.at(-1)![0].data.body as Record<string, unknown>;
-const pin = (body: object, status = "DRAFT_REVIEW") => ({ id: "i1", ...scope, title: "P", channel: "PINTEREST_PIN", status, studio: false, productIds: [], brief: null, versions: [{ id: "v1", version: 1, body, checks: [] }], decisions: [] });
+const pin = (body: object, status = "DRAFT_REVIEW") => ({ id: "i1", ...scope, title: "P", channel: "PINTEREST_PIN", status, studio: false, productIds: [], brief: null, versions: [{ id: "v1", version: 1, createdBy: "agent", body, checks: [] }], decisions: [] });
 
 beforeEach(() => { vi.clearAllMocks(); db.contentVersion.create.mockResolvedValue({ version: 2 }); });
 

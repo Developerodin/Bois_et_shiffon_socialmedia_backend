@@ -14,6 +14,7 @@ import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseStat
 import { deletePost } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
+import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
 import { parseStoryInput } from "@/server/stories/body";
@@ -62,7 +63,7 @@ const Action = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.enum(["cancel", "posted", "not-posted"]), attemptId: z.string().min(1), url: z.string().max(2000).optional() }),
   // The app's "Fix it" / "Try again": the writer (re)writes a post that's waiting for a draft, blocked or sent back,
-  // or the check runs again on a draft that never got one.
+  // or the check runs on a draft that has none (a person's draft: their "Run quality check", only advice).
   z.object({ action: z.literal("rewrite"), version: z.number().int().min(0) }),
   // A story's save: `story` is checked by parseStoryInput (which also strips server fields).
   z.object({ action: z.literal("editStory"), version: z.number().int().min(0), story: z.unknown() }),
@@ -168,36 +169,43 @@ export async function POST(request: Request, context: Params) {
       return Response.json({ ...state, saved: saved.status, ...(await storyExtras(scope, itemId, state.requirements)) });
     } else if (body.action === "edit") {
       const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body });
-      // Check this edit now rather than at the next daily run, so the person can schedule it today.
-      await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
+      // An agent's words still need their check: now rather than at the next daily run, so the person can schedule it
+      // today. Words the person wrote wait for approval already (saveDraft).
+      if (saved.status === "DRAFT_REVIEW") await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
       kickRunner();
     } else if (body.action === "rewrite") {
       const item = await prisma.contentItem.findFirst({
         where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, studio: false },
         select: {
+          id: true,
+          studio: true,
           status: true,
           channel: true,
           brief: true,
-          versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
+          versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, createdBy: true, body: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
           decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } },
         },
       });
       const latest = item?.versions[0];
       const story = item?.channel === "INSTAGRAM_STORY";
       // A story whose writer failed (or never started) is BLOCKED; "Fix it" reopens it.
-      if (!item || !["BRIEF_READY", "DRAFT_REVIEW", ...(story ? ["BLOCKED"] : [])].includes(item.status) || (latest?.version ?? 0) !== body.version) {
+      // A person's draft waiting for approval: only its optional check can be asked for. Once checked, or before an
+      // approver asks for changes, the Creator leaves it alone.
+      const byPerson = !!item && (await personDrafts(prisma, [item])).has(item.id);
+      const back = !!item && !!latest && sentBack(item.decisions[0], latest.id);
+      if (!item || !["BRIEF_READY", "DRAFT_REVIEW", ...(story ? ["BLOCKED"] : []), ...(byPerson ? ["AWAITING_APPROVAL"] : [])].includes(item.status) || (latest?.version ?? 0) !== body.version) {
         throw new PublishingError("This post isn't waiting for the writer any more. Reload it.", 409);
       }
       // A draft with no check yet needs the check, not a new draft (the writer leaves people's edits alone).
-      const unchecked = item.status === "DRAFT_REVIEW" && latest && !latest.checks[0];
+      const unchecked = !back && (item.status === "DRAFT_REVIEW" || byPerson) && latest && !latest.checks[0];
+      if (byPerson && !back && !unchecked) throw new PublishingError("This draft is already checked. Edit it, or ask the approver for changes.", 409);
       // The writer leaves YouTube posts alone (creator.ts): only their missing check can be asked for again.
       if (item.channel === "YOUTUBE_VIDEO" && !unchecked) throw new PublishingError("Edit the YouTube post to fix it.", 409);
       // So does it a reel a person planned (HAND_REEL): its text and video are theirs.
       if (isHandReel(item.brief) && !unchecked) throw new PublishingError("Edit the reel to fix it.", 409);
       // Blockers only a person can fix (or a story's media): the Creator would skip it. Not when an approver sent it
       // back: the Creator rewrites that from their note.
-      const sentBack = item.decisions[0]?.verdict === "CHANGES_REQUESTED" && item.decisions[0].contentVersionId === latest?.id;
-      if (item.status === "DRAFT_REVIEW" && latest?.checks[0]?.overall === "BLOCKER" && !sentBack && rewriteCantHelp(item.channel, latest.checks[0].results)) {
+      if (item.status === "DRAFT_REVIEW" && latest?.checks[0]?.overall === "BLOCKER" && !back && rewriteCantHelp(item.channel, latest.checks[0].results)) {
         throw new PublishingError("A new draft can't fix this: it needs a person (see the findings).", 409);
       }
       // A story with no version whose charge was refunded pays again (5 credits, once per retry); anything else is free.
@@ -226,7 +234,7 @@ export async function POST(request: Request, context: Params) {
         kickRunner();
       }
       if (rewrite) {
-        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId } }).catch(() => null);
+        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId, decisionId: decision.id } }).catch(() => null);
         kickRunner();
       }
     } else if (body.action === "publish") {

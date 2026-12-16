@@ -15,6 +15,7 @@ import { linkAllowance } from "@/server/content/post-links";
 import { blockedRewriteCounts, capReached, personOnlyBlockers } from "@/server/content/rewrite-cap";
 import { checkDraft, type CheckResult } from "@/server/content/rules";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
+import { personDrafts } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { storeImage } from "@/server/research/brand-assets";
 import { lock, postAiAllowed, TX } from "@/server/services/publishing";
@@ -56,7 +57,9 @@ export const creatorAgent: AgentDefinition = {
   // chain: start the next agent of the posts chain when done (Planner → Brief writer → Creator → Quality), the app's "Generate calendar".
   // channels: a scoped Plan's channels, passed down the chain; only posts on them are written.
   // workflowId: a content workflow's chain; only its posts are written.
-  inputSchema: z.object({ itemId: z.string().min(1).max(100).optional(), chain: z.boolean().optional(), round: z.number().int().min(0).max(CHAIN_ROUNDS).optional(), channels: chainChannels, workflowId: workflowIdInput }).strict(),
+  // decisionId: the send-back the run was started for, so the engine doesn't fold it into a rewrite already going, which
+  // doesn't have the approver's note (that one's draft is then dropped at its save).
+  inputSchema: z.object({ itemId: z.string().min(1).max(100).optional(), decisionId: z.string().min(1).max(100).optional(), chain: z.boolean().optional(), round: z.number().int().min(0).max(CHAIN_ROUNDS).optional(), channels: chainChannels, workflowId: workflowIdInput }).strict(),
   async run(ctx, input) {
     const { brand } = ctx;
     const scope = { workspaceId: brand.workspaceId, brandId: brand.brandId };
@@ -89,7 +92,9 @@ export const creatorAgent: AgentDefinition = {
     // The rewrite cap (server/content/rewrite-cap.ts): a run that didn't ask for this post by id (a chain round, the
     // daily run, a stage retry, the brand-wide "Fix with the Creator") leaves a blocked draft alone once it was
     // rewritten twice for its blockers, or when only a person can fix them; the post then needs attention.
-    const blocked = (i: (typeof items)[number]) => i.versions[0]?.checks[0]?.overall === "BLOCKER" && !storyMediaOnly(i) && !sentBack(i);
+    // A person's draft has only an optional check: it is rewritten when an approver sends it back, never for its findings.
+    const byPerson = await personDrafts(prisma, items);
+    const blocked = (i: (typeof items)[number]) => !byPerson.has(i.id) && i.versions[0]?.checks[0]?.overall === "BLOCKER" && !storyMediaOnly(i) && !sentBack(i);
     const rewrites = itemId ? new Map<string, number>() : await blockedRewriteCounts(prisma, items.filter(blocked).map((i) => i.id));
     const automatic = (i: (typeof items)[number]) => !!itemId || (!capReached(rewrites.get(i.id) ?? 0) && !personOnlyBlockers(i.versions[0]?.checks[0]?.results));
     const todo = items
@@ -278,11 +283,12 @@ export const creatorAgent: AgentDefinition = {
       const body = { ...draft, ...(pinLink ? { pinLink } : {}), ...(videoKey ? { videoKey, videoCarried: true } : {}), photoKeys, hashtags: draft.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)), productIds };
       const version = (last?.version ?? 0) + 1;
       const names = alternatives.filter((c) => productIds.includes(c.id)).map((c) => c.name);
-      // Writing takes a while: if someone edited, approved or scheduled the post meanwhile, keep their work.
+      // Writing takes a while: if someone edited, approved, rejected or scheduled the post meanwhile, keep their work. A
+      // blocked draft sent back meanwhile keeps its status and version, so the newest decision is compared too.
       const saved = await prisma.$transaction(async (tx) => {
         await lock(tx, item.id);
-        const now = await tx.contentItem.findUnique({ where: { id: item.id }, select: { status: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true } } } });
-        if (!now || now.status !== item.status || (now.versions[0]?.version ?? 0) !== (last?.version ?? 0)) return false;
+        const now = await tx.contentItem.findUnique({ where: { id: item.id }, select: { status: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true } } } });
+        if (!now || now.status !== item.status || (now.versions[0]?.version ?? 0) !== (last?.version ?? 0) || now.decisions?.[0]?.id !== item.decisions?.[0]?.id) return false;
         await tx.contentVersion.create({
           data: { contentItemId: item.id, version, body: body as Prisma.InputJsonValue, createdBy: "agent", agentRunId: ctx.runId, model: answeredBy(out)?.model },
         });

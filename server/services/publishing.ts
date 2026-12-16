@@ -15,9 +15,10 @@ import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission }
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
-import { gateIssues, linkedIds, ProductOverride, snapshotOf, type ProductRow } from "@/server/content/product-checks";
+import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, snapshotOf, type ProductRow } from "@/server/content/product-checks";
+import { personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
-import { campaignKind, isWithdrawn, offerIssues, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
+import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
@@ -218,12 +219,20 @@ export async function currentApproval(itemId: string, latest: { id: string; body
 }
 
 /** `at`: the moment the post would go out (decide: later of now and scheduledFor; schedule: runAt; publish: now). */
-type Loaded = { latest: { body: unknown; checks: { results: unknown }[] } | null; approval: { productOverride: unknown } | null; at: Date };
+type Loaded = {
+  latest: { body: unknown; checks: { results: unknown }[] } | null;
+  approval: { productOverride: unknown } | null;
+  at: Date;
+  /** The post, for a draft not approved yet: one without a check (a person's) is then judged on the products and offer as they are now (saidNow). */
+  item?: { id: string; campaignId: string | null };
+};
 /**
  * The gate (approval, scheduling, publishing, the post view): every issue on the version's linked products, each with
  * its name, then its offer's issues; `refuses` ones stop the post. The approval's productOverride covers the
  * `overridable` ones (availability, an ended offer). The price and offer snapshots are read from the latest check's
  * rows (`snapshotOf`, `offerSnapshotOf`). The offer is the one that check judged; no offer row raises nothing.
+ * A draft approved without a check (a person's) carries the same rows on its approval (`said`), taken when it was
+ * approved; before that they are worked out from the products and the offer now.
  */
 export async function productGate(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded) {
   return (await gateWithLinks(db, scope, loaded)).issues;
@@ -234,17 +243,92 @@ export async function productGate(db: Prisma.TransactionClient, scope: { workspa
  */
 async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, loaded: Loaded, campaignIds: (string | null)[] = [], zone?: string) {
   const ids = linkedIds(loaded.latest?.body);
-  const results = loaded.latest?.checks[0]?.results;
-  const offer = offerSnapshotOf(results);
+  const check = loaded.latest?.checks[0];
   const parsed = ProductOverride.safeParse(loaded.approval?.productOverride);
   const override = parsed.success ? parsed.data : null;
+  const unchecked = loaded.latest && !check && !loaded.approval ? (loaded.item ?? null) : null;
+  const kept = check ? check.results : override?.said;
   // Offer posts often link no product (whole-catalogue and category offers): their issues don't need any.
-  const [linked, { campaigns, timeZone }] = await Promise.all([ids.length ? linkedProducts(db, scope, ids) : [], campaignsById(db, scope, [offer?.campaignId, ...campaignIds], zone)]);
+  const [linked, { campaigns, timeZone }, earlier] = await Promise.all([
+    ids.length ? linkedProducts(db, scope, ids) : [],
+    campaignsById(db, scope, [unchecked ? unchecked.campaignId : offerSnapshotOf(kept)?.campaignId, ...campaignIds], zone),
+    unchecked && ids.length ? earlierPrices(db, unchecked.id) : [],
+  ]);
+  const said = unchecked ? saidNow(loaded.latest!.body, linked, earlier, unchecked.campaignId ? campaigns.get(unchecked.campaignId) : null, loaded.at, timeZone) : [];
+  const results = unchecked ? said : kept;
+  const offer = offerSnapshotOf(results);
   const offers = offer ? offerIssues(campaigns.get(offer.campaignId), offer, override, loaded.at, timeZone) : [];
   const byId = new Map(linked.map((l) => [l.id, l]));
   const products = gateIssues(linked, snapshotOf(results), override).map((i) => ({ ...i, name: byId.get(i.productId)!.name, state: byId.get(i.productId)!.state }));
-  return { issues: [...products, ...offers], linked, campaigns, timeZone };
+  return { issues: [...products, ...offers], linked, campaigns, timeZone, said };
 }
+/**
+ * What a draft without a check says about prices and its offer, judged now with Quality's own rules: only the rows the
+ * gate reads a snapshot from (a price said about a product, the offer's terms). `earlier`: prices already said about
+ * the post's products (earlierPrices), so one still in the text that changed since is refused, as a check would.
+ */
+function saidNow(body: unknown, linked: LinkedProduct[], earlier: PriceEntry[], campaign: CampaignRow | null | undefined, at: Date, timeZone: string) {
+  const text = draftText(body);
+  return [...productRows(linked, text, earlier), ...offerRows(campaign, [], linked, text, at, timeZone)].filter((r) => snapshotOf([r]).length > 0 || offerSnapshotOf([r]) !== null);
+}
+/** The prices the post's newest check and its last approval recorded as said about its products. */
+async function earlierPrices(db: Prisma.TransactionClient, itemId: string): Promise<PriceEntry[]> {
+  const [check, approved] = await Promise.all([
+    db.qualityCheck.findFirst({ where: { version: { contentItemId: itemId } }, orderBy: [{ version: { version: "desc" } }, { createdAt: "desc" }], select: { results: true } }),
+    db.approvalDecision.findFirst({ where: { contentItemId: itemId, verdict: "APPROVED" }, orderBy: { createdAt: "desc" }, select: { productOverride: true } }),
+  ]);
+  const kept = ProductOverride.safeParse(approved?.productOverride);
+  return [...new Map([...snapshotOf(check?.results), ...snapshotOf(kept.success ? kept.data.said : null)].map((e) => [`${e.productId}|${e.field}|${e.amount}`, e])).values()];
+}
+
+/**
+ * Where the latest draft stands for a decision. `status`: the post's, except that a person's draft left at review reads
+ * as awaiting approval (standingOf). `checkOptional`: a person wrote it, so its quality check is advice. `blocked`: an
+ * agent's draft whose finished check found a blocker, which an approver can approve anyway, send back or reject. Not a
+ * Studio reel's or a story's, nor one already sent back (the Creator is rewriting it).
+ */
+async function draftStanding(
+  db: Prisma.TransactionClient,
+  item: { id: string; status: string; channel: string; studio: boolean },
+  latest: { id: string; createdBy: string; body: unknown; checks: { overall: string }[] } | null,
+) {
+  if (!latest) return { status: item.status, checkOptional: false, blocked: false };
+  const checkOptional = (await personDrafts(db, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [latest] }])).has(item.id);
+  const failed = !checkOptional && !item.studio && item.channel !== "INSTAGRAM_STORY" && latest.checks[0]?.overall === "BLOCKER";
+  if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
+  const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
+  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: false };
+}
+
+/** A check's blockers by name and note. */
+const blockersOf = (results: unknown) =>
+  (Array.isArray(results) ? results : []).flatMap((r: { check?: unknown; status?: unknown; note?: unknown } | null) => (r?.status === "blocker" && typeof r.check === "string" ? [{ check: r.check, note: typeof r.note === "string" ? r.note : "" }] : []));
+
+/**
+ * What the channel itself would refuse in a draft's text (CHANNEL_SPEC), as its quality check words it: nobody can
+ * approve past it, whoever wrote the draft, and scheduling refuses it again. Pictures are checked apart: too many at the
+ * approval, too few or a wrong type when scheduling, where they can still be added. Facebook has no limit of ours.
+ */
+function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSettings }, itemTitle: string): PublishingError | null {
+  if (channel === "YOUTUBE_VIDEO") {
+    const problem = body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : REFUSE.youtubeNoSettings;
+    return problem ? new PublishingError(problem, 400, "post.invalid") : null;
+  }
+  if (!(body.caption ?? "").trim()) return new PublishingError(REFUSE.captionEmpty, 400, "post.invalid");
+  const limit = TEXT_LIMIT[channel];
+  if (limit && postedLength(channel, postText(body)) > limit) return new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
+  const tags = hashtagsOver(channel, body);
+  if (tags) return new PublishingError(REFUSE.hashtagsOver(tags), 400, "text.tooLong");
+  const { fields } = CHANNEL_SPEC[channel];
+  if (fields.pinTitle && pinTitleOf(body, itemTitle).length > fields.pinTitle) return new PublishingError(REFUSE.pinTitleOver(fields.pinTitle), 400, "text.tooLong");
+  if (fields.altText && (body.altText ?? "").length > fields.altText) return new PublishingError(REFUSE.altTextOver(fields.altText), 400, "text.tooLong");
+  return null;
+}
+/** The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null. */
+const hashtagsOver = (channel: ContentChannel, body: { hashtags?: unknown }) => {
+  const { max, over } = CHANNEL_SPEC[channel].hashtags;
+  return over === "blocker" && Array.isArray(body.hashtags) && body.hashtags.length > max ? max : null;
+};
 
 // Callers queue on the per-post lock; allow for a slow database link before giving up.
 export const TX = { maxWait: 10_000, timeout: 20_000 };
@@ -348,9 +432,9 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
 export type WrittenPost = { channel: WrittenPostChannel; text: string; pinTitle?: string; pinLink?: string; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
 
 /**
- * A written post: the item and its first version (by the person) in one transaction, waiting for the Quality check,
- * which the caller starts. It never sits at BRIEF_READY, so the Creator never writes over it; like any person's
- * draft, the Creator rewrites it only if the check blocks it. requestId and scheduledFor as createPost.
+ * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
+ * the quality check is optional for what a person writes (draft-author.ts). It never sits at BRIEF_READY, so the Creator
+ * never writes over it; like any person's draft, the Creator rewrites it only when an approver asks for changes. requestId and scheduledFor as createPost.
  */
 export async function createWrittenPost(input: { workspaceId: string; brandId: string; userId: string } & WrittenPost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
   const pin = input.channel === "PINTEREST_PIN";
@@ -373,7 +457,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     }
     const item = await tx.contentItem.create({
       data: {
-        workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "DRAFT_REVIEW", productIds, ownerId: input.userId,
+        workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
@@ -538,7 +622,8 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
 
 /**
  * A person saves a draft: always a new immutable version (any approval of the old one stops
- * holding), back to draft review for the Quality check. The editor can't approve it themselves when someone else can.
+ * holding). Words the person wrote wait for approval at once; an agent's words (only its pictures, alt text, video or
+ * products changed) go back to draft review for the Quality check, which the caller starts (`status`). The editor can't approve it themselves when someone else can.
  * `version` is the one they edited (0 when writing the first draft); a newer one means they'd overwrite it.
  */
 export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput }) {
@@ -636,8 +721,10 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     const version = await tx.contentVersion.create({
       data: { contentItemId: item.id, version: (latest?.version ?? 0) + 1, body: merged as Prisma.InputJsonValue, createdBy: input.userId },
     });
+    const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [{ createdBy: input.userId, body: merged }] }])).has(item.id);
+    const status = byPerson ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
-    await tx.contentItem.update({ where: { id: item.id }, data: { status: "DRAFT_REVIEW", ...(newIds ? { productIds: newIds } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newIds ? { productIds: newIds } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
@@ -654,7 +741,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
         },
       });
     }
-    return version;
+    return { ...version, status };
   }, TX);
 }
 
@@ -682,7 +769,10 @@ export async function decide(input: {
   version: number; // the version the approver was looking at
   verdict: ApprovalVerdict;
   note?: string;
-  /** "Approve anyway": approve past the overridable issues there are now, product availability and ended offers (needs rules.approve and a note). */
+  /**
+   * "Approve anyway": approve past the overridable issues there are now (product availability, an ended offer) and past
+   * a quality blocker on an agent's draft. Needs rules.approve and a note; never past what the platform would refuse.
+   */
   override?: boolean;
   /** CHANGES_REQUESTED: the Creator may link another product instead. */
   switchProducts?: boolean;
@@ -725,7 +815,7 @@ export async function decide(input: {
 }) {
   const note = input.note?.trim() || null;
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);
-  if (input.override && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override product issues", 400);
+  if (input.override && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can go past an issue", 400);
   if (input.override && (!note || note.length > 500)) throw new PublishingError("Say why it can go out anyway (500 characters at most)", 400);
   if (input.switchProducts && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can ask for another product", 400);
   // Checked here, not only in the route: reels and future callers call decide too.
@@ -741,7 +831,7 @@ export async function decide(input: {
   // Checked first outside the transaction (and again inside it): a missing post or a decision that can't happen spends
   // no send-back or AI allowance.
   const pre = await loadItem(input, input.itemId);
-  const preLatest = await assertDecidable(pre.item, pre.latest, input);
+  const { latest: preLatest } = await assertDecidable(pre.item, pre.latest, input);
   // Whether someone else could approve, for self-approval below: read outside the transaction (it reads every member),
   // and only when it matters, someone approving their own draft. The version number is checked again inside, so the
   // draft (and its author) is the same one.
@@ -762,7 +852,7 @@ export async function decide(input: {
   return prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
-    const latest = await assertDecidable(item, loaded, input, tx);
+    const { latest, standing } = await assertDecidable(item, loaded, input, tx);
     let productOverride: ProductOverride | undefined;
     // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody
     // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
@@ -771,7 +861,20 @@ export async function decide(input: {
     // Override approves the date the refusal showed: another one by now is refused the same way, naming it.
     if (dateMoved && !sameInstant(input.overrideScheduledFor ?? null, item.scheduledFor)) throw await dateChangedError(tx, { ...input, seenScheduledFor: input.overrideScheduledFor }, item);
     if (input.verdict === "APPROVED") {
-      if (latest.checks[0]?.overall === "BLOCKER" || !latest.checks[0]) throw new PublishingError("The quality check must pass before approval");
+      // An agent's draft needs its check, and to pass it unless a person approves it anyway (not a client, a Studio reel
+      // or a story). A person's draft needs none: its check, if any, is advice.
+      const check = latest.checks[0];
+      const blockers = check?.overall === "BLOCKER" && !standing.checkOptional ? blockersOf(check.results).map((b) => b.check) : null;
+      const quality: string[] = [];
+      if (!standing.checkOptional && (!check || (blockers && !quality.length))) throw new PublishingError("The quality check must pass before approval");
+      // What the platform would refuse stays refused, whoever wrote it and whatever was overridden.
+      if (!item.studio && item.channel !== "INSTAGRAM_STORY") {
+        const body = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
+        const refused = textRefusal(item.channel, body, item.title);
+        if (refused) throw refused;
+        if (publishRequirements(item.channel).needsVideo && !body.videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
+        if (item.channel === "YOUTUBE_VIDEO" && !body.videoKey) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
+      }
       // More pictures than the channel posts can't be approved: some would never go out. Too few, or a PNG on
       // Instagram, is left to scheduling (pictures can be added after approval, which makes a new version anyway).
       const most = overCap(item.channel, approvedMedia(item.channel, latest.body));
@@ -788,18 +891,22 @@ export async function decide(input: {
       // overridable issue there is now (already covered or new) at its current state. At the post's own time: an
       // ended override is given only once the offer has ended by then.
       const at = new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
-      const issues = await productGate(tx, input, { latest, approval: null, at });
+      const { issues, said } = await gateWithLinks(tx, input, { latest, approval: null, at, item });
       if (input.override) {
         const products = issues.flatMap((i) => (i.overridable && i.kind !== "offer" ? [i] : []));
         const offers = issues.flatMap((i) => (i.overridable && i.kind === "offer" ? [i.campaignId] : []));
-        if (!products.length && !offers.length) throw new PublishingError("There's nothing to approve anyway", 400);
+        if (!products.length && !offers.length && !quality.length) throw new PublishingError("There's nothing to approve anyway", 400);
         productOverride = ProductOverride.parse({
-          productIds: products.map((i) => i.productId), states: Object.fromEntries(products.map((i) => [i.productId, i.state])), ...(offers.length ? { offers } : {}),
+          productIds: products.map((i) => i.productId), states: Object.fromEntries(products.map((i) => [i.productId, i.state])), ...(offers.length ? { offers } : {}), ...(quality.length ? { quality } : {}),
         });
       }
       const refused = issues.find((i) => i.refuses && !(productOverride && i.overridable));
       if (refused) throw new PublishingError(refused.message);
+      // Approved without a check: the prices it says and its offer's terms are kept with the approval, so a later change
+      // still stops it at scheduling and posting.
+      if (said.length) productOverride = ProductOverride.parse({ ...(productOverride ?? { productIds: [], states: {}, anyway: false }), said });
     }
+    const overrode = overrideOf(productOverride);
     const decision = await tx.approvalDecision.create({
       data: {
         workspaceId: input.workspaceId,
@@ -810,7 +917,7 @@ export async function decide(input: {
         verdict: input.verdict,
         note,
         userId: input.userId,
-        ...(productOverride ? { productOverride } : {}),
+        ...(productOverride ? { productOverride: productOverride as Prisma.InputJsonValue } : {}),
         switchProducts: Boolean(input.switchProducts),
         byClient,
         // The planned date when it was decided: what the approval was given for.
@@ -831,12 +938,21 @@ export async function decide(input: {
         },
       },
     });
-    if (productOverride) {
+    if (overrode && (overrode.productIds.length || overrode.offers?.length)) {
       await tx.auditEvent.create({
         data: {
           workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
           action: "approval.product_override", entityType: "ContentItem", entityId: item.id,
-          metadata: { versionId: latest.id, productIds: productOverride.productIds, states: productOverride.states, offers: productOverride.offers, note },
+          metadata: { versionId: latest.id, productIds: overrode.productIds, states: overrode.states, offers: overrode.offers, note },
+        },
+      });
+    }
+    if (overrode?.quality?.length) {
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
+          action: "approval.quality_override", entityType: "ContentItem", entityId: item.id,
+          metadata: { versionId: latest.id, version: latest.version, blockers: overrode.quality, note },
         },
       });
     }
@@ -861,8 +977,8 @@ async function dateChangedError(db: Prisma.TransactionClient, input: { workspace
 }
 
 /** The latest version, if the decision can be made on it now; else the reason it can't. */
-async function assertDecidable<V extends { id: string; version: number; body: unknown }>(
-  item: { id: string; status: string; channel: string },
+async function assertDecidable<V extends { id: string; version: number; body: unknown; createdBy: string; checks: { overall: string }[] }>(
+  item: { id: string; status: string; channel: string; studio: boolean },
   latest: V | null,
   input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean; packageHash?: string },
   db: Prisma.TransactionClient = prisma,
@@ -881,8 +997,10 @@ async function assertDecidable<V extends { id: string; version: number; body: un
     if (!approval) throw new PublishingError("The approval no longer holds. Review the latest version.");
     if (input.byClient && !(approval.byClient && approval.userId === input.userId)) throw new PublishingError("This post was approved by the team. Ask them to reopen it.", 409);
   }
-  if (item.status !== "AWAITING_APPROVAL" && !afterApproval) throw new PublishingError("This post isn't waiting for approval");
-  return latest;
+  // A blocked agent draft is the team's to decide; a client waits for one that passed, as before.
+  const standing = await draftStanding(db, item, latest);
+  if (standing.status !== "AWAITING_APPROVAL" && !afterApproval && !(standing.blocked && !input.byClient)) throw new PublishingError("This post isn't waiting for approval");
+  return { latest, standing };
 }
 
 export async function schedulePublication(input: {
@@ -932,8 +1050,8 @@ export async function schedulePublication(input: {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
       const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
       if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
-      const problem = b.youtube ? youtubeProblem({ ...b.youtube, description: postText(b) }) : REFUSE.youtubeNoSettings;
-      if (problem) throw new PublishingError(problem, 400, "post.invalid");
+      const refusal = textRefusal(item.channel, b, item.title);
+      if (refusal) throw refusal;
       target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
       const https = (u: string) => {
@@ -969,13 +1087,9 @@ export async function schedulePublication(input: {
       if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError(REFUSE.reelVideoUnknown, 400, "reel.videoUnknown");
       if (req.needsBoard && !input.boardId) throw new PublishingError(REFUSE.chooseBoard, 400);
       // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
-      // publisher (nothing is ever trimmed silently). Facebook has no limit of ours. publishReadiness says the same.
-      const limit = TEXT_LIMIT[item.channel];
-      if (limit && postedLength(item.channel, postText(latest.body as Body)) > limit) throw new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
-      const fields = CHANNEL_SPEC[item.channel].fields;
-      const b = latest.body as Body;
-      if (fields.pinTitle && pinTitleOf(b, item.title).length > fields.pinTitle) throw new PublishingError(REFUSE.pinTitleOver(fields.pinTitle), 400, "text.tooLong");
-      if (fields.altText && (b.altText ?? "").length > fields.altText) throw new PublishingError(REFUSE.altTextOver(fields.altText), 400, "text.tooLong");
+      // publisher (nothing is ever trimmed silently). publishReadiness says the same.
+      const refusal = textRefusal(item.channel, latest.body as Body, item.title);
+      if (refusal) throw refusal;
       target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey } satisfies Target;
     }
 
@@ -1113,7 +1227,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       return;
     }
   }
-  overrideUsed = approval.productOverride !== null;
+  overrideUsed = overrideOf(approval.productOverride) !== null;
   // Products and the offer are checked again at the moment of posting (stock, prices, an offer that ended or changed).
   // Nothing has been sent, so a refusal or an error here is a plain FAILED, never PENDING_VERIFY.
   let refusal: string | null;
@@ -1601,19 +1715,22 @@ async function draftVideoUrl(scope: { workspaceId: string; brandId: string }, bo
  * `perms`: the caller's brand permissions. Someone without a name shows as their email's local part to people who
  * manage the project, else as "A team member"; the accounts to publish to go only to people who publish.
  */
-/** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). */
+/** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). `clientReviewer`: they review as the client, who isn't offered a blocked draft. */
 /** A platform as people name it (the approver's summary line: "on Instagram @account"). */
 const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube" };
 
-export async function releaseState(scope: { workspaceId: string; brandId: string }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
+export async function releaseState(scope: { workspaceId: string; brandId: string; clientReviewer?: boolean }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
+  const standing = await draftStanding(prisma, item, latest);
+  // A blocked agent draft the team can decide on (approve anyway, send back, reject).
+  const blocked = standing.blocked && !scope.clientReviewer;
   const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
     // Only where Approve shows (awaiting approval, or approved and stopped by an issue: approve anyway): the panel
     // polls, and every other status would read every member for nothing.
-    perms.has("content.approve") && APPROVABLE.includes(item.status) && ownDraftNeedsOther(scope, item, latest, userId),
+    perms.has("content.approve") && (blocked || APPROVABLE.includes(standing.status)) && ownDraftNeedsOther(scope, item, latest, userId),
     // The planned-date changes (setPostDate, server/services/post-date.ts), newest first.
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: { startsWith: "content.date." } }, orderBy: { createdAt: "desc" }, take: 20 }),
     // The brand's zone (resolveBrandZone, as brandZone() reads it) and its website (a Pin's fallback link): one read.
@@ -1651,14 +1768,14 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   }
   // Issues only matter while the post can still be approved, scheduled or published. Judged when it would go out:
   // the scheduled run, else as decide does.
-  const gated = ["AWAITING_APPROVAL", "APPROVED", "SCHEDULED"].includes(item.status);
+  const gated = blocked || ["AWAITING_APPROVAL", "APPROVED", "SCHEDULED"].includes(standing.status);
   const runAt = item.status === "SCHEDULED" ? attempts.find((a) => a.status === "SCHEDULED")?.runAt : undefined;
   const at = runAt ?? new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0));
-  const overrides = new Map(decisions.flatMap((d) => { const o = ProductOverride.safeParse(d.productOverride); return o.success ? [[d.id, o.data] as const] : []; }));
+  const overrides = new Map(decisions.flatMap((d) => { const o = overrideOf(d.productOverride); return o ? [[d.id, o] as const] : []; }));
   const campaignIds = [item.campaignId, ...[...overrides.values()].flatMap((o) => o.offers ?? [])];
   // The zone read above (one profile read per view, review L4) is passed on, so the campaigns' read doesn't read it again.
   const { issues: productIssues, linked, campaigns } = gated
-    ? await gateWithLinks(prisma, scope, { latest, approval, at }, campaignIds, zone.timeZone)
+    ? await gateWithLinks(prisma, scope, { latest, approval, at, item }, campaignIds, zone.timeZone)
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds, zone.timeZone)) };
   const req = publishRequirements(item.channel);
   const accounts = req.provider
@@ -1682,14 +1799,14 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     return u ? personName(u, { reveal }) : "Someone";
   };
   const accountName = new Map(accounts.map((a) => [a.id, a.displayName]));
-  const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`)];
+  const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`), ...(o.quality ?? [])];
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
   // Whether it could go out now and every reason it can't, as scheduling words them (publishReadiness). Product issues
   // count only while gated, as above; a non-Studio reel's clip is checked as scheduling checks it (one read, reels only).
   const body = (latest?.body ?? {}) as Body & { photoKeys?: unknown; videoKey?: unknown; frames?: { renderedKey?: string }[]; youtube?: YouTubeSettings };
   const videoKey = typeof body.videoKey === "string" ? body.videoKey : null;
   const readiness = publishReadiness({
-    status: item.status,
+    status: standing.status,
     provider: req.provider,
     providerName: req.provider ? PLATFORM_NAME[req.provider] ?? null : null,
     hasDraft: !!latest,
@@ -1708,6 +1825,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],
+    hashtagsOver: hashtagsOver(item.channel, body),
     fields: CHANNEL_SPEC[item.channel].fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
     altTextLength: (body.altText ?? "").length,
@@ -1777,6 +1895,11 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server
     // still refuses on its own; this only lets the app say so before Approve is pressed.
     approveRefusal: ownDraft ? OWN_DRAFT_REFUSAL : null,
+    // A person wrote the latest draft: its quality check is optional and only advice.
+    checkOptional: standing.checkOptional,
+    // The quality blockers an approver decides about on an agent's draft that failed its check; null when there is no
+    // such decision to make here.
+    approvalBlockers: blocked ? blockersOf(latest?.checks[0]?.results) : null,
     requirements: { ...req, studio: item.studio },
     // A YouTube post's or non-Studio reel's video, so the approver watches what goes out (signed for an hour, like the
     // reel page's, which shows a Studio reel's own). `hasVideo`: the draft names one, so a null link means it couldn't be shown.

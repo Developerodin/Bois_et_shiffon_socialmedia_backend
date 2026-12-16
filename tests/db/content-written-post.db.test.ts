@@ -30,19 +30,20 @@ const params = () => ({ params: Promise.resolve({ workspaceId: ws, brandId: bran
 const post = (b: object) => create(new Request(`${base()}/content`, { method: "POST", body: JSON.stringify(b), headers: { "content-type": "application/json" } }), params());
 
 describe("POST content, written post", () => {
-  it("stores the post at draft review with v1 by the person, dated as asked, and the calendar lists it", async () => {
+  it("stores the post waiting for approval with v1 by the person, dated as asked, and the calendar lists it", async () => {
     const at = new Date(Date.now() + 2 * 86_400_000);
     const requestId = "5d2b8f1a-3c4e-4f6a-9b7c-1e2d3f4a5b6c";
     const res = await post({ channel: "PINTEREST_PIN", text: "Oiled oak, made to last", pinTitle: "Oak dining table", pinLink: "https://shop.example/oak", photoKeys: [`${ws}/${brand}/a.jpg`], scheduledFor: at.toISOString(), requestId });
     expect(res.status).toBe(201);
     const { id } = (await res.json()) as { id: string };
     const item = await prisma.contentItem.findUniqueOrThrow({ where: { id }, include: { versions: true } });
-    expect(item).toMatchObject({ channel: "PINTEREST_PIN", status: "DRAFT_REVIEW", title: "Oak dining table", ownerId: who.userId, brief: { written: true, requestId } });
+    expect(item).toMatchObject({ channel: "PINTEREST_PIN", status: "AWAITING_APPROVAL", title: "Oak dining table", ownerId: who.userId, brief: { written: true, requestId } });
     expect(item.scheduledFor?.toISOString()).toBe(at.toISOString());
     expect(item.versions).toHaveLength(1);
     expect(item.versions[0]).toMatchObject({ version: 1, createdBy: who.userId, body: { caption: "Oiled oak, made to last", pinTitle: "Oak dining table", pinLink: "https://shop.example/oak", photoKeys: [`${ws}/${brand}/a.jpg`] } });
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "quality", input: { itemId: id, version: 1 } }));
-    // The same request again: the same post, no second check.
+    // The check is optional for what a person writes: none starts by itself.
+    expect(run).not.toHaveBeenCalled();
+    // The same request again: the same post.
     const again = await post({ channel: "PINTEREST_PIN", text: "Oiled oak, made to last", pinTitle: "Oak dining table", photoKeys: [`${ws}/${brand}/a.jpg`], requestId });
     expect(again.status).toBe(200);
     expect(((await again.json()) as { id: string }).id).toBe(id);
