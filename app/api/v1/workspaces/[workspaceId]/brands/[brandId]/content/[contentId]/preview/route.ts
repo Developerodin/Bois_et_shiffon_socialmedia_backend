@@ -1,3 +1,4 @@
+import { ContentChannel } from "@prisma/client";
 import { z } from "zod";
 import { CAPTION_STORAGE_MAX } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
@@ -12,6 +13,8 @@ const text = (max: number) => z.string().max(max).default("");
 const list = (items: number, max: number) => z.array(z.string().max(max)).max(items).default([]);
 /** The editor's unsaved body, held to the edit action's limits (keys only: never a link; the server signs its own). */
 const Unsaved = z.object({
+  /** The type chosen in the editor (unsavedPreview). */
+  channel: z.enum(ContentChannel).optional(),
   body: z.object({
     hook: text(500), caption: z.string().max(CAPTION_STORAGE_MAX).default(""), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000),
     pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(), videoKey: z.string().min(1).max(300).optional(),
@@ -48,7 +51,7 @@ export async function POST(request: Request, context: Params) {
     const parsed = Unsaved.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return invalid("Invalid draft");
     const { contentId } = await context.params;
-    return Response.json(await unsavedPreview(scope, contentId, scope.perms, parsed.data.body));
+    return Response.json(await unsavedPreview(scope, contentId, scope.perms, parsed.data.body, parsed.data.channel));
   } catch (error) {
     return problem(error);
   }

@@ -30,7 +30,7 @@ services:
     init: true
     restart: unless-stopped
     # Longer than the longest job plus slack: SIGTERM lets the jobs in flight finish (docs/DEPLOY_EC2.md, Workers).
-    stop_grace_period: 360s
+    stop_grace_period: 480s
     depends_on:
       migrate: { condition: service_completed_successfully }
 

@@ -7,13 +7,14 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { captionMaxFor, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { mainChoices, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { withoutSaid } from "@/server/content/product-checks";
+import { changeTypes } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { blockedRewriteCounts, MAX_AUTO_REWRITES, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -131,6 +132,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         owner: owner ? { id: owner.id, name: personName(owner, { reveal }) } : null,
         ...stories[n],
         products: namedProducts(i.productIds, names),
+        // The types a person can change it to when saving its draft (an Instagram post: carousel, reel); none: no choice.
+        changeTypes: changeTypes(i),
         // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
         // A blocked version a person made the main one waits for a person from the start.
         needsAttention: !byPerson.has(i.id) && needsAttention({ ...i, versions, decisions }, chosen.has(`${i.id} ${versions[0]?.version}`) ? MAX_AUTO_REWRITES : (rewrites.get(i.id) ?? 0)),
@@ -208,6 +211,16 @@ const WrittenPostInput = z.object({
 });
 const isWritten = (channel: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel);
 
+// A reel from a video the person uploaded (reels/uploads): checked by createWrittenPost (reelPostProblem, the web's own
+// check, and the video's upload); these bounds only keep the request small.
+const ReelPostInput = z.object({
+  channel: z.literal(REEL_POST_CHANNEL),
+  text: z.string({ error: "Write the reel's caption." }).max(5000, { error: `The caption takes ${captionMaxFor(REEL_POST_CHANNEL)} characters at most.` }),
+  videoKey: z.string({ error: "Choose the reel's video." }).max(300, { error: "Choose the reel's video." }),
+  requestId: requestId.optional(),
+  scheduledFor: scheduledFor.optional(),
+});
+
 // A YouTube post: its video from the brand's storage (a Studio reel or a verified upload), its settings checked by
 // createYouTubePost (youtubeProblem, the web's own check); these bounds only keep the request small.
 const YOUTUBE_ASK = {
@@ -243,13 +256,13 @@ const NewStoryInput = z.object({
   requestId,
 });
 
-/** A new post or story from the app (P06/P07): the Creator writes it now, then Quality checks it. A written post (WrittenPostInput) and a YouTube post go straight to approval: the check is optional for what a person writes. */
+/** A new post or story from the app (P06/P07): the Creator writes it now, then Quality checks it. A written post (WrittenPostInput), a reel from an uploaded video and a YouTube post go straight to approval: the check is optional for what a person writes. */
 export async function POST(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {
     const json = await request.json().catch(() => null);
     const channel = (json as { channel?: unknown } | null)?.channel;
     const isStory = channel === "INSTAGRAM_STORY";
-    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : isWritten(channel) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
+    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : isWritten(channel) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: parsed.error.issues[0]?.message });
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;
@@ -275,6 +288,11 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     if (parsed.data.channel === "YOUTUBE_VIDEO") {
       const { scheduledFor, ...yt } = parsed.data;
       const { item, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
+      return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
+    }
+    if (parsed.data.channel === REEL_POST_CHANNEL) {
+      const { scheduledFor, ...reel } = parsed.data;
+      const { item, repeated } = await createWrittenPost({ ...scope, ...reel, photoKeys: [], ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
       return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
     }
     if ("text" in parsed.data) {

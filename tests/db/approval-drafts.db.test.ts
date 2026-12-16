@@ -196,6 +196,7 @@ describe("an agent's draft the quality check blocked", () => {
       ["THREADS_POST", words("a".repeat(501)), /500/],
       ["FACEBOOK_POST", words(" "), /caption is empty/],
       ["INSTAGRAM_POST", words("Oak.", { hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] }), /5 hashtags at most/],
+      ["INSTAGRAM_POST", words("Oak. #a #b #c", { hashtags: ["#d", "#e", "#f"] }), /5 hashtags at most/],
       ["INSTAGRAM_POST", words("Oak.", { photoKeys: [key(1), key(2)] }), /more pictures/],
       ["PINTEREST_PIN", words("Oak.", { pinTitle: "t".repeat(101) }), /title/],
       ["PINTEREST_PIN", words("Oak.", { altText: "a".repeat(501) }), /alt text/i],

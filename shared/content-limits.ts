@@ -75,6 +75,29 @@ export function postedLength(channel: string, text: string): number {
   return n;
 }
 
+// A hashtag's letters: anything but spaces, punctuation and signs, so accents and emoji count. No \p{...} (see X_EMOJI).
+const TAG_CHAR = String.raw`[^\s!-/:-@\[-^\x60{-~\u00A0-\u00BF\u2000-\u206F\u3000-\u303F\uFF00-\uFF0F]`;
+const TAG_RUN = new RegExp(`(^|${TAG_CHAR.replace("[^", "[")})((?:#${TAG_CHAR}+)+)`, "g");
+/**
+ * How many different hashtags a post goes out with: those typed into its caption and its own list together, each once
+ * whatever its case. A # inside a word or a link isn't one. Instagram counts both against its limit (hashtagLimitFor).
+ */
+export function hashtagCount(caption: string, hashtags: readonly string[] = []): number {
+  const text = [caption.replace(X_LINK, (_, before?: string, bare?: string) => `${before ?? bare ?? ""}a`), ...hashtags.map((h) => `#${h.trim().replace(/^#+/, "")}`)].join(" ");
+  const tags = new Set<string>();
+  for (const run of text.normalize("NFC").toLowerCase().matchAll(TAG_RUN)) for (const tag of run[2]!.split("#")) if (tag) tags.add(tag);
+  return tags.size;
+}
+
+/**
+ * A draft's hashtags as its channel's limit (hashtagLimitFor) counts them: with the caption's where the limit is the
+ * platform's own (Instagram) and the caption is posted; elsewhere the limit is advice on the list alone.
+ */
+export function countedHashtags(channel: string, draft: { caption?: string; hashtags: readonly string[] }): number {
+  const spec = (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel];
+  return spec?.hashtags.over === "blocker" && !spec.notPosted.includes("caption") ? hashtagCount(draft.caption ?? "", draft.hashtags) : draft.hashtags.length;
+}
+
 /** A pin's destination as the person typed it: https only, no credentials, at most 2000 characters; kept as URL.href. Null when it isn't one. */
 export function cleanPinLink(raw: string): string | null {
   const t = raw.trim();
@@ -90,8 +113,10 @@ export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number];
 /** New post takes these with a video from the brand's storage (a Studio reel or an uploaded clip): YouTube. */
 export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
+/** New post takes this with a video the person uploads and its caption (the server's ReelPostInput). */
+export const REEL_POST_CHANNEL = "INSTAGRAM_REEL";
 /** Every channel New post makes (one request-id space: a retry finds its post whatever the channel). */
-export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
+export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
 
 /**
  * Why a written post can't be made as it stands, or null. The server refuses with this message and the web shows it
@@ -109,6 +134,18 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   const [min, most] = CHANNEL_IMAGES[channel];
   if (post.photos < min) return "Choose the pin's image.";
   if (post.photos > most) return `This channel takes ${most} image at most.`;
+  return null;
+}
+
+/** Why a reel made from an uploaded video can't be made as it stands, or null: shared and counted as writtenPostProblem. */
+export function reelPostProblem(post: { text: string; hasVideo: boolean }): string | null {
+  const text = post.text.trim();
+  const max = captionMaxFor(REEL_POST_CHANNEL);
+  const tags = hashtagLimitFor(REEL_POST_CHANNEL).max;
+  if (!post.hasVideo) return "Choose the reel's video.";
+  if (!text) return "Write the reel's caption.";
+  if (text.length > max) return `The caption takes ${max} characters at most.`;
+  if (hashtagCount(text) > tags) return `Instagram takes ${tags} hashtags at most.`;
   return null;
 }
 

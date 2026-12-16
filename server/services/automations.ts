@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
+import { typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { publishRequirements, PublishingError, schedulePublication } from "@/server/services/publishing";
 import { requirePlan } from "@/server/services/subscriptions";
@@ -96,7 +97,9 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (!item.connectionId && item.workflowId) {
       const wf = await prisma.contentWorkflow.findFirst({ where: { id: item.workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { input: true } });
       const input = wf?.input as { start?: string; targets?: { channel: string; draftOnly?: boolean }[] } | null | undefined;
-      const draftOnly = input?.targets?.find((t) => t.channel === item.channel)?.draftOnly;
+      // A post whose type a person changed since keeps the plan of the type it was made as.
+      const planned = typeOfVersion(await typeChanges(prisma, itemId), 0, item.channel);
+      const draftOnly = input?.targets?.find((t) => t.channel === planned)?.draftOnly;
       if (draftOnly === true) return;
       if (draftOnly === undefined && input?.start !== "brief") return;
     }

@@ -32,6 +32,13 @@ describe("content rules", () => {
     expect(checkDraft("PINTEREST_PIN", { ...pin, caption: "Oak, oiled by hand. Save it." }).map((x) => x.check)).not.toContain("Pin description");
   });
 
+  it("counts the hashtags typed into an Instagram caption with the list's, each once", () => {
+    const tags = (caption: string, hashtags: string[], channel: Parameters<typeof checkDraft>[0] = "INSTAGRAM_POST") => checkDraft(channel, { ...good, caption: `${good.caption} ${caption}`, hashtags }).find((x) => x.check === "Hashtags");
+    expect(tags("#a #b #c", ["#c", "#d", "#e"])).toBeUndefined();
+    expect(tags("#a #b #c", ["#d", "#e", "#f"])).toMatchObject({ status: "blocker", note: "6 hashtags with the caption's; Instagram takes 5 at most." });
+    expect(tags("#a #b #c", ["#d", "#e", "#f"], "FACEBOOK_POST")).toBeUndefined();
+  });
+
   it("X caption over 280 flagged", () => {
     const caption = `${"Un chêne massif, huilé à la main. ".repeat(9)}Enregistrez ce post.`;
     expect(caption.length).toBeGreaterThan(280);
@@ -83,6 +90,9 @@ describe("content rules", () => {
   it("a reel's script is a note, except a Studio reel's, which is its voice-over", () => {
     expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [] }, undefined, { studio: false }).find((x) => x.check === "Reel script")?.status).toBe("warn");
     expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [] }, undefined, { studio: true }).find((x) => x.check === "Reel script")?.status).toBe("blocker");
+    // Its video is there already: nobody has to film it.
+    expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [], videoKey: "w/b/clip.mp4" }, undefined, { studio: false }).find((x) => x.check === "Reel script")).toBeUndefined();
+    expect(checkDraft("INSTAGRAM_REEL", { ...good, script: [], videoKey: "w/b/r.mp4" }, undefined, { studio: true }).find((x) => x.check === "Reel script")?.status).toBe("blocker");
   });
 
   it("flags French AI filler and missing asks", () => {

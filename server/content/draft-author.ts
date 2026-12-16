@@ -41,8 +41,8 @@ export async function personDrafts(db: Db, posts: readonly AuthoredPost[]): Prom
 
 /** The audit action of a chosen main version (publishing.ts makeMainVersion); its metadata: MainChoice. */
 export const MAIN_VERSION = "content.version.main";
-/** `version`: the copy made of `from`, which took over from `replaced`. `approvalKept`: `from`'s approval still held. */
-export type MainChoice = { version: number; from: number; replaced: number; approvalKept: boolean };
+/** `version`: the copy made of `from`, which took over from `replaced`. `approvalKept`: `from`'s approval still held. `type`: the post's type came back with it (post-type.ts). */
+export type MainChoice = { version: number; from: number; replaced: number; approvalKept: boolean; type?: { from: string; to: string; version: number } };
 /** Every main version chosen on these posts, newest first, with who chose it and when. */
 export async function mainChoices(db: Pick<Prisma.TransactionClient, "auditEvent">, scope: { workspaceId: string; brandId: string }, itemIds: readonly string[]) {
   if (!itemIds.length) return [];

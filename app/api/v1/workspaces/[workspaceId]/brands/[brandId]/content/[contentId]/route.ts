@@ -1,3 +1,4 @@
+import { ContentChannel } from "@prisma/client";
 import { z } from "zod";
 import { CAPTION_STORAGE_MAX, isHandReel } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
@@ -32,6 +33,8 @@ const Action = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("edit"),
     version: z.number().int().min(0),
+    // The type the post becomes (an Instagram post, carousel or reel: saveDraft checks it); left out, it keeps its own.
+    channel: z.enum(ContentChannel).optional(),
     body: z.object({ hook: text(500), caption: z.string().min(1).max(CAPTION_STORAGE_MAX), hashtags: list(30, 100), slides: list(20, 1000), script: list(30, 1000), pinTitle: text(200), altText: text(1000), pinLink: z.string().max(2000).optional(), photoKeys: z.array(z.string().max(300)).max(10).optional(),
       // The linked products: sent unchanged (the phone sends the whole body back) they carry over; a changed list is checked
       // by saveDraft (at most MAX_EDIT_PRODUCTS, added ids live in this brand). 20 here so a legacy list still round-trips.
@@ -179,7 +182,7 @@ export async function POST(request: Request, context: Params) {
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, saved: saved.status, ...(await storyExtras(scope, itemId, state.requirements)) });
     } else if (body.action === "edit") {
-      const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body });
+      const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body, channel: body.channel });
       // An agent's words still need their check: now rather than at the next daily run, so the person can schedule it
       // today. Words the person wrote wait for approval already (saveDraft).
       if (saved.status === "DRAFT_REVIEW") await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);

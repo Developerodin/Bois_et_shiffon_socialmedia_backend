@@ -17,12 +17,16 @@ vi.mock("@/server/storage/media", async (orig) => ({
   }),
   mediaSize: vi.fn(async () => { throw new Error("no storage in this test"); }),
   mediaHead: vi.fn(async () => { throw new Error("no storage in this test"); }),
+  deleteMedia: vi.fn(async () => {}),
 }));
 
 import { prisma } from "@/server/db/prisma";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { startAgentRun } from "@/server/agents/engine";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
+import { deleteMedia } from "@/server/storage/media";
+import { purgeStaleUploads } from "@/server/stories/uploads";
 import { executePublication, packageHash, releaseState } from "@/server/services/publishing";
 import { setPostDate } from "@/server/services/post-date";
 import { POST as PLAN } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/plan/route";
@@ -182,6 +186,30 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(2);
   });
 
+  it("hashtags typed in the caption count at a new approval; a reel approved before they did is booked and goes out", async () => {
+    const typed = { videoKey: await clip(), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] };
+    const id = await approvedReel(typed);
+    const codes = async () => (await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["publish.execute"]), approver.id)).readiness.blockers.map((b) => b.code);
+    expect(await codes()).not.toContain("hashtagsOver");
+    expect((await publish(id, 1)).status).toBe(200);
+    const [a] = await attempts(id);
+    await executePublication({ attemptId: a.id });
+    expect((await attempts(id))[0]).toMatchObject({ status: "PUBLISHED", error: null });
+    expect(published()).toBe(1);
+
+    // The same text waiting for a new approval: refused, and said beforehand.
+    const again = await approvedReel(typed);
+    await prisma.approvalDecision.deleteMany({ where: { contentItemId: again } });
+    await prisma.contentItem.update({ where: { id: again }, data: { status: "AWAITING_APPROVAL" } });
+    await prisma.qualityCheck.create({ data: { contentVersionId: (await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: again } })).id, overall: "PASS", results: [] } });
+    who.userId = approver.id;
+    expect((await problem(await post(again, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null }))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
+
+    // Over in its own list alone: never booked, as before.
+    const list = await approvedReel({ videoKey: await clip(), hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] });
+    expect((await problem(await publish(list, 1))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
+  });
+
   it("a video changed after approval is a new version that needs its own approval; the booked one stops at posting", async () => {
     const first = await clip();
     const id = await approvedReel({ videoKey: first });
@@ -197,6 +225,69 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     await executePublication({ attemptId: booked.id });
     expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: booked.id } })).toMatchObject({ status: "FAILED", error: expect.stringMatching(/^The draft changed after approval/) });
     expect(graph).not.toHaveBeenCalled();
+  });
+});
+
+describe("a reel made in New post from an uploaded video", () => {
+  let r = 0;
+  const requestId = () => `7c1d2e3f-4a5b-4c6d-8e7f-${String(++r).padStart(12, "0")}`;
+  const make = (extra: object) =>
+    create(new Request(`http://x/api/v1/workspaces/${ws}/brands/${brand}/content`, { method: "POST", body: JSON.stringify({ channel: "INSTAGRAM_REEL", text: "Oak, oiled by hand", ...extra }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand }) });
+  const reels = () => prisma.contentItem.count({ where: { brandId: brand, channel: "INSTAGRAM_REEL" } });
+
+  it("refuses another brand's clip, a YouTube upload, a refused one and one with no record, and makes nothing", async () => {
+    const before = await reels();
+    for (const key of [await clip({ brandId: otherBrand }), await clip({ kind: "youtube" }), await clip({ status: "REJECTED" }), `${ws}/${brand}/never-uploaded.mp4`]) {
+      const res = await make({ videoKey: key, requestId: requestId() });
+      expect(res.status, key).toBe(400);
+      expect((await problem(res)).code, key).toBe("reel.videoUnknown");
+    }
+    expect(await reels()).toBe(before);
+  });
+
+  it("two requests at once with one id make one reel", async () => {
+    const before = await reels();
+    const same = { videoKey: await clip(), requestId: requestId() };
+    const res = await Promise.all([make(same), make(same)]);
+    expect(res.map((x) => x.status).sort()).toEqual([200, 201]);
+    const [a, b] = await Promise.all(res.map(async (x) => ((await x.json()) as { id: string }).id));
+    expect(a).toBe(b);
+    expect(await reels()).toBe(before + 1);
+  });
+
+  it("waits for approval at once, and once approved it is booked with that video", async () => {
+    const key = await clip();
+    const { id } = (await (await make({ videoKey: key })).json()) as { id: string };
+    expect(await prisma.contentItem.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "AWAITING_APPROVAL", studio: false, ownerId: editor.id });
+    expect(startAgentRun).not.toHaveBeenCalled();
+    who.userId = approver.id;
+    const decided = await post(id, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true });
+    expect(decided.status, JSON.stringify(await decided.clone().json())).toBe(200);
+    expect((await publish(id, 1)).status).toBe(200);
+    expect((await attempts(id))[0]!.target).toMatchObject({ videoKey: key, videoUrl: null, media: [] });
+  });
+
+  it("asked for changes, it goes back to the person: no Creator run, and its video can be replaced", async () => {
+    const { id } = (await (await make({ videoKey: await clip() })).json()) as { id: string };
+    who.userId = approver.id;
+    expect((await post(id, { action: "decide", version: 1, verdict: "CHANGES_REQUESTED", note: "Show the legs too" })).status).toBe(200);
+    expect((await post(id, { action: "rewrite", version: 1 })).status).toBe(409);
+    expect(startAgentRun).not.toHaveBeenCalled();
+    who.userId = editor.id;
+    const next = await clip();
+    expect((await post(id, { action: "edit", version: 1, body: { ...body, hashtags: [], script: [], hook: "", caption: "Oak, oiled by hand", videoKey: next } })).status).toBe(200);
+    expect((await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id, version: 2 } })).body).toMatchObject({ videoKey: next });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id } })).status).toBe("AWAITING_APPROVAL");
+  });
+
+  it("the clean-up keeps the clip a reel uses and removes one no post was made from", async () => {
+    const [used, unused] = [await clip(), await clip()];
+    expect((await make({ videoKey: used })).status).toBe(201);
+    await prisma.mediaUpload.updateMany({ where: { key: { in: [used, unused] } }, data: { createdAt: new Date(Date.now() - 8 * 86_400_000) } });
+    await purgeStaleUploads();
+    expect((await prisma.mediaUpload.findMany({ where: { key: { in: [used, unused] } }, select: { key: true } })).map((x) => x.key)).toEqual([used]);
+    expect(deleteMedia).toHaveBeenCalledWith(unused);
+    expect(deleteMedia).not.toHaveBeenCalledWith(used);
   });
 });
 

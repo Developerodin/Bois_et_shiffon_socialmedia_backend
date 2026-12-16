@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, captionMaxFor, writtenPostProblem } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, captionMaxFor, countedHashtags, hashtagCount, reelPostProblem, writtenPostProblem } from "@/shared";
 
 const db = vi.hoisted(() => {
   const d = {
     contentItem: { create: vi.fn(), findFirst: vi.fn() },
     contentVersion: { create: vi.fn() },
     auditEvent: { create: vi.fn() },
+    mediaUpload: { findFirst: vi.fn() },
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn(),
   };
@@ -23,7 +24,7 @@ vi.mock("@/server/catalog/linked", () => ({ linkedProducts: vi.fn(async () => []
 vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object>()), postAiAllowed: m.allowed }));
 
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
-import { publishRequirements } from "@/server/services/publishing";
+import { createWrittenPost, publishRequirements } from "@/server/services/publishing";
 
 const RID = "0b9c3a4e-1f2d-4c5b-8a7e-6d5c4b3a2f10";
 const post = (b: object) => POST(new Request("http://x", { method: "POST", body: JSON.stringify(b) }), { params: Promise.resolve({ workspaceId: "w1", brandId: "b1" }) });
@@ -35,6 +36,7 @@ beforeEach(() => {
   m.allowed.mockResolvedValue(true);
   m.run.mockResolvedValue(null);
   m.products.mockResolvedValue(["p1"]);
+  db.mediaUpload.findFirst.mockResolvedValue({ id: "up1" });
   db.contentItem.create.mockImplementation(async ({ data }: { data: (typeof rows)[number] }) => {
     const row = { ...data, id: `i${rows.length + 1}` };
     rows.push(row);
@@ -87,6 +89,35 @@ describe("writtenPostProblem (shared by the route and New post)", () => {
   });
 });
 
+describe("reelPostProblem and hashtagCount (shared by the route and New post)", () => {
+  const ok = { text: "Oak table", hasVideo: true };
+  it("says the first thing missing, video before caption", () => {
+    expect(reelPostProblem(ok)).toBeNull();
+    expect(reelPostProblem({ text: "", hasVideo: false })).toBe("Choose the reel's video.");
+    expect(reelPostProblem({ ...ok, text: " \n " })).toBe("Write the reel's caption.");
+    expect(reelPostProblem({ ...ok, text: ` ${"a".repeat(2200)} ` })).toBeNull();
+    expect(reelPostProblem({ ...ok, text: "a".repeat(2201) })).toBe("The caption takes 2200 characters at most.");
+    expect(reelPostProblem({ ...ok, text: "#a #b #c #d #e" })).toBeNull();
+    expect(reelPostProblem({ ...ok, text: "#a #b #c #d #e #f" })).toBe("Instagram takes 5 hashtags at most.");
+  });
+  it.each([
+    ["no tag", "Oak # table, n°3", [], 0],
+    ["each one once, whatever its case", "#Oak #oak #OAK", ["#oak"], 1],
+    ["accented letters are part of the tag", "#chêne #chene #Chêne", [], 2],
+    ["the same accent typed two ways", "#che\u0302ne #ch\u00eane", [], 1],
+    ["tags stuck together", "#oak#pine", [], 2],
+    ["punctuation ends a tag", "(#oak), #pine. “#ash”", [], 3],
+    ["a # inside a word or a link", "C#sharp https://shop.example/a#oak shop.com/#pine", [], 0],
+    ["the caption's and the list's together", "New #oak", ["#pine", "ash", "#Oak"], 3],
+  ])("counts %s", (_name, caption, tags, n) => expect(hashtagCount(caption, tags as string[])).toBe(n));
+  it("counts the caption's only where Instagram posts it: other channels' limit is advice on the list", () => {
+    const draft = { caption: "#a #b", hashtags: ["#b", "#c"] };
+    expect(countedHashtags("INSTAGRAM_POST", draft)).toBe(3);
+    expect(countedHashtags("INSTAGRAM_REEL", draft)).toBe(3);
+    for (const channel of ["INSTAGRAM_STORY", "FACEBOOK_POST", "LINKEDIN_POST", "SOMETHING_NEW"]) expect(countedHashtags(channel, draft), channel).toBe(2);
+  });
+});
+
 describe("POST content with a written post", () => {
   it("makes the post and its first version, waiting for approval: no check and no writer", async () => {
     const res = await post({ channel: "FACEBOOK_POST", text: "  New table in oak\nCome and see  ", photoKeys: ["w1/b1/a.jpg"], requestId: RID });
@@ -126,6 +157,49 @@ describe("POST content with a written post", () => {
     expect(res.status).toBe(400);
     expect((await res.json()).title).toMatch(why);
     expect(rows).toHaveLength(0);
+  });
+
+  const REEL = { channel: "INSTAGRAM_REEL", text: "  Oak, oiled by hand\nSee it in store  ", videoKey: "w1/b1/clip.mp4" };
+  it("a reel from an uploaded video: the person's own, waiting for approval, no writer and no check", async () => {
+    const res = await post({ ...REEL, requestId: RID });
+    expect(res.status).toBe(201);
+    expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_REEL", status: "AWAITING_APPROVAL", title: "Oak, oiled by hand", brief: { written: true, handReel: true, requestId: RID }, productIds: [] });
+    expect(rows[0]).not.toHaveProperty("studio");
+    expect(db.contentVersion.create).toHaveBeenCalledWith({
+      data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "Oak, oiled by hand\nSee it in store", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: [], videoKey: "w1/b1/clip.mp4", productIds: [], said: [] } },
+    });
+    expect(db.mediaUpload.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { key: "w1/b1/clip.mp4", workspaceId: "w1", brandId: "b1", status: "VERIFIED", kind: "reel" } }));
+    expect(m.run).not.toHaveBeenCalled();
+  });
+
+  it("a reel's retry gets the same reel, even when its upload is no longer on record", async () => {
+    const first = await post({ ...REEL, requestId: RID });
+    db.mediaUpload.findFirst.mockResolvedValue(null);
+    const again = await createWrittenPost({ workspaceId: "w1", brandId: "b1", userId: "u1", channel: "INSTAGRAM_REEL", text: "Oak", photoKeys: [], videoKey: "w1/b1/clip.mp4", requestId: RID });
+    expect(again).toMatchObject({ item: { id: (await first.json()).id }, repeated: true });
+    expect(rows).toHaveLength(1);
+  });
+
+  it.each([
+    [{ videoKey: undefined }, "Choose the reel's video."],
+    [{ videoKey: "" }, "Choose the reel's video."],
+    [{ text: "   " }, "Write the reel's caption."],
+    [{ text: "a".repeat(2201) }, "The caption takes 2200 characters at most."],
+    [{ text: "a".repeat(6000) }, "The caption takes 2200 characters at most."],
+    [{ text: "#a #b #c #d #e #f" }, "Instagram takes 5 hashtags at most."],
+    [{ scheduledFor: "2020-01-01T10:00:00Z" }, "Pick a time in the future"],
+  ])("refuses a reel with %j", async (over, why) => {
+    const res = await post({ ...REEL, ...over });
+    expect(res.status).toBe(400);
+    const p = await res.json();
+    expect([p.title, p.detail]).toContain(why);
+    expect(rows).toHaveLength(0);
+  });
+
+  it("a video key on another channel's post isn't stored", async () => {
+    expect((await post({ channel: "FACEBOOK_POST", text: "Hi", videoKey: "w1/b1/clip.mp4" })).status).toBe(201);
+    await createWrittenPost({ workspaceId: "w1", brandId: "b1", userId: "u1", channel: "FACEBOOK_POST", text: "Hi", photoKeys: [], videoKey: "w1/b1/clip.mp4" });
+    for (const [args] of db.contentVersion.create.mock.calls) expect(args.data.body).not.toHaveProperty("videoKey");
   });
 
   it("an Instagram post without a product is still refused (NewPostInput unchanged)", async () => {

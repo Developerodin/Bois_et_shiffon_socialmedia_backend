@@ -1,3 +1,4 @@
+import type { ContentChannel } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { resolveBrandZone } from "@/server/brand-zone";
 import { postText } from "@/server/content/post-text";
@@ -5,7 +6,8 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
-import { currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
+import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
 import { CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
@@ -70,7 +72,7 @@ async function rendered(scope: Scope, item: { channel: string; title: string }, 
 /**
  * The Post Preview's read of ONE saved version (`version`, else the latest): never mixes versions; an unknown one is a
  * 404. Readiness (the drawer's own wording, releaseState without Pinterest's boards) only for the latest version: an
- * older one isn't what publishes.
+ * older one isn't what publishes, and shows as the type it was saved as (typeOfVersion), which `item.channel` then names.
  */
 export async function previewState(scope: Scope, itemId: string, perms: ReadonlySet<string>, version?: number) {
   const item = await loadPost(scope, itemId, perms);
@@ -115,6 +117,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   };
   if (!pick) return { ...base, version: null };
   const isLatest = pick.id === latest?.id;
+  const shown = { ...base.item, channel: isLatest ? item.channel : typeOfVersion(await typeChanges(prisma, item.id), pick.version, item.channel) };
   const [row, check, release] = await Promise.all([
     prisma.contentVersion.findFirst({ where: { id: pick.id }, select: { body: true } }),
     prisma.qualityCheck.findFirst({ where: { contentVersionId: pick.id }, orderBy: { createdAt: "desc" }, select: { overall: true } }),
@@ -122,6 +125,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   ]);
   return {
     ...base,
+    item: shown,
     version: {
       version: pick.version,
       state: stateOf(pick.id),
@@ -131,7 +135,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
       readiness: release?.readiness ?? null,
       // The brand's zone for any version (an older one has no releaseState): the date and attempts are the post's.
       timeZone: release?.date.timeZone ?? resolveBrandZone(profile?.timeZone).timeZone,
-      ...(await rendered(scope, item, (row?.body ?? {}) as Body, profile?.websiteUrl)),
+      ...(await rendered(scope, shown, (row?.body ?? {}) as Body, profile?.websiteUrl)),
     },
   };
 }
@@ -139,10 +143,14 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
 /**
  * An unsaved draft from the editor (`body`, already checked by the route's edit schema): what it would publish, its
  * media signed as a saved version's are (own keys only), and readiness judged on it as if saved and waiting for
- * approval. No version list, no approval: it isn't a version yet.
+ * approval. No version list, no approval: it isn't a version yet. `channel`: the type chosen in the editor, as saving
+ * takes it (the post's own is no change).
  */
-export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, edits: Body) {
-  const item = await loadPost(scope, itemId, perms);
+export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, edits: Body, channel?: ContentChannel) {
+  const post = await loadPost(scope, itemId, perms);
+  const newType = channel !== undefined && channel !== post.channel;
+  if (newType && !changeTypes(post).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
+  const item = newType ? { ...post, channel } : post;
   const [profile, brand, accounts, saved] = await Promise.all([
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
     prisma.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId }, select: { displayName: true } }),
@@ -151,7 +159,8 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   ]);
   // The edits over the latest saved body, as saveDraft merges them: fields the editor doesn't edit (the AI line,
   // presenter, language) stay; an emptied link field takes the link off.
-  const body: Body = { ...((saved?.body as Body | undefined) ?? {}), ...edits };
+  const before = (saved?.body as Body | undefined) ?? {};
+  const body: Body = newType ? { ...bodyForType({ ...before, ...edits }, channel), ...(channel === "INSTAGRAM_REEL" && edits.videoKey ? { videoKey: edits.videoKey } : {}) } : { ...before, ...edits };
   if (edits.pinLink !== undefined && !edits.pinLink) delete body.pinLink;
   // A YouTube post's settings merge as saving merges them (title, privacy, kids, tags as sent; the Short flag stays the
   // video's); other channels keep whatever the saved body had.

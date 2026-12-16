@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_SPEC, postedLength, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, countedHashtags, postedLength, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 import { REFUSE } from "@/server/services/publish-readiness";
@@ -83,11 +83,12 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
     if (firstLine.length > LIMITS.previewChars) add("First line", "warn", `${firstLine.length} characters; only the first ${LIMITS.previewChars} show before "more".`);
   }
   // The channel's hashtag limit (CHANNEL_SPEC): a blocker past it on Instagram, advice elsewhere.
-  if (body.hashtags.length > spec.hashtags.max) {
+  const tags = countedHashtags(channel, body);
+  if (tags > spec.hashtags.max) {
     const { max, over } = spec.hashtags;
     add("Hashtags", over, over === "blocker"
-      ? `${body.hashtags.length} hashtags; Instagram takes ${max} at most.`
-      : `${body.hashtags.length} hashtags; keep to ${max} at most: they are labels, not reach.`);
+      ? `${tags} hashtags${tags > body.hashtags.length ? " with the caption's" : ""}; Instagram takes ${max} at most.`
+      : `${tags} hashtags; keep to ${max} at most: they are labels, not reach.`);
   }
 
   const asks = new Set((caption.match(CTA) ?? []).map((m) => m.toLowerCase())).size;
@@ -107,7 +108,8 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   // Slides and a non-Studio reel's script are creative notes, never posted (CHANNEL_SPEC notPosted; owner's decision
   // 2026-12-03): advice only. A Studio reel's script is its voice-over, so it still blocks there.
   if (channel === "INSTAGRAM_CAROUSEL" && (body.slides?.length ?? 0) < 3) add("Carousel", "warn", "Creative notes: plan at least 3 slides (not posted).");
-  if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2) add("Reel script", post?.studio ? "blocker" : "warn", post?.studio ? "A Reel needs a beat-by-beat script." : "Creative notes: a beat-by-beat script helps whoever films it (not posted).");
+  // A non-Studio reel that has its video needs no script: nobody has to film it.
+  if (channel === "INSTAGRAM_REEL" && (body.script?.length ?? 0) < 2 && (post?.studio || !body.videoKey)) add("Reel script", post?.studio ? "blocker" : "warn", post?.studio ? "A Reel needs a beat-by-beat script." : "Creative notes: a beat-by-beat script helps whoever films it (not posted).");
   // No AI looks at the video itself, so this stays open for the person sending it (the brief: unresolved checks stay visible).
   if (channel === "INSTAGRAM_REEL" && body.videoKey) add("Visual check", "warn", "Not checked by AI: watch the video and confirm the product looks right.");
   // `person`: a rewrite can't add a video (rewrite-cap.ts personOnlyBlockers), so this alone starts no Creator run.

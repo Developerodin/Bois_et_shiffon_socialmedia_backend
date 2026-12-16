@@ -91,16 +91,36 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
 const post = (url: string, params: Record<string, string>) =>
   call<{ id: string; post_id?: string }>(url, { method: "POST", body: new URLSearchParams(params) }); // post_id: Page /photos
 
-/** Containers (Instagram, Threads) process asynchronously; publish only once they are FINISHED. */
-async function waitForContainer(url: string, field: "status_code" | "status", tries = 10) {
-  for (let i = 0; i < tries; i++) {
-    // Nothing is live until media_publish/threads_publish, so even a 5xx here is a safe "not posted".
-    const s = await call<Record<string, string>>(url.replace("FIELD", field)).catch((e) => {
-      throw e instanceof PublishRefused ? e : new PublishRefused(`The platform didn't confirm the upload (${e instanceof Error ? e.message : "error"}). Nothing was posted. Try again.`);
-    });
-    if (s[field] === "FINISHED") return;
-    if (s[field] === "ERROR" || s[field] === "EXPIRED") throw new PublishRefused(`The platform couldn't process this post (${s[field]})`);
-    await new Promise((r) => setTimeout(r, 3000));
+/**
+ * How long a reel may take to process (a 15-minute video needs far more than a photo), by the clock: one poll can take
+ * 33 s, so a count of tries would not bound it. It must stay well under releaseState's 10 minutes (a post still going
+ * out after that reads as "check the account") and the worker's stop_grace_period (docker-compose.yml). The job's lease
+ * is renewed while it runs (holdLease).
+ * Ceiling: a host that cuts requests short (jobs/run's maxDuration, 300 s, on Vercel) ends the job first.
+ */
+const REEL_WAIT_MS = 5 * 60_000;
+
+/**
+ * Containers (Instagram, Threads) process asynchronously; publish only once they are FINISHED. `withinMs`: wait that
+ * long by the clock instead of a number of tries; it cuts off the poll in flight too.
+ */
+async function waitForContainer(url: string, field: "status_code" | "status", { tries = 10, withinMs }: { tries?: number; withinMs?: number } = {}) {
+  const deadline = new AbortController();
+  const timer = withinMs === undefined ? undefined : setTimeout(() => deadline.abort(), withinMs);
+  try {
+    for (let i = 0; (withinMs !== undefined || i < tries) && !deadline.signal.aborted; i++) {
+      // Nothing is live until media_publish/threads_publish, so even a 5xx here is a safe "not posted".
+      const s = await call<Record<string, string>>(url.replace("FIELD", field), { signal: deadline.signal }).catch((e) => {
+        if (deadline.signal.aborted) return null;
+        throw e instanceof PublishRefused ? e : new PublishRefused(`The platform didn't confirm the upload (${e instanceof Error ? e.message : "error"}). Nothing was posted. Try again.`);
+      });
+      if (!s) break;
+      if (s[field] === "FINISHED") return;
+      if (s[field] === "ERROR" || s[field] === "EXPIRED") throw new PublishRefused(`The platform couldn't process this post (${s[field]})`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  } finally {
+    clearTimeout(timer);
   }
   // Nothing was published yet (publish is the next call), so this is a safe failure.
   throw new PublishRefused("The platform took too long to process the post. Try again.");
@@ -121,7 +141,7 @@ export const PUBLISHERS: Partial<
   },
 
   async INSTAGRAM(p, { id, token }) {
-    const ready = (cid: string, tries?: number) => waitForContainer(`${IG}/${cid}?fields=FIELD&access_token=${encodeURIComponent(token)}`, "status_code", tries);
+    const ready = (cid: string, limit?: { tries?: number; withinMs?: number }) => waitForContainer(`${IG}/${cid}?fields=FIELD&access_token=${encodeURIComponent(token)}`, "status_code", limit);
     const permalink = (mediaId: string) => call<{ permalink?: string }>(`${IG}/${mediaId}?fields=permalink&access_token=${encodeURIComponent(token)}`).catch(() => ({ permalink: undefined }));
     if (p.story) {
       const { frames, skip, onPublishing, onPublished } = p.story;
@@ -131,7 +151,7 @@ export const PUBLISHERS: Partial<
       const made = await Promise.allSettled(todo.map(async (i) => {
         const f = frames[i];
         const c = await post(`${IG}/${id}/media`, { media_type: "STORIES", [f.kind === "video" ? "video_url" : "image_url"]: f.url, access_token: token });
-        await ready(c.id, f.kind === "video" ? 60 : undefined);
+        await ready(c.id, f.kind === "video" ? { tries: 60 } : undefined);
         return c.id;
       }));
       const failed = made.find((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -153,9 +173,9 @@ export const PUBLISHERS: Partial<
     }
     let c: { id: string };
     if (p.videoUrl) {
-      // Reels: video processing takes longer (up to ~2.5 min, still within the job's time).
+      // Reels: video processing takes longer (REEL_WAIT_MS).
       c = await post(`${IG}/${id}/media`, { media_type: "REELS", video_url: p.videoUrl, caption: p.text, share_to_feed: "true", access_token: token });
-      await ready(c.id, 50);
+      await ready(c.id, { withinMs: REEL_WAIT_MS });
     } else if (p.imageUrls.length > 1) {
       const children: string[] = [];
       for (const url of p.imageUrls) {
