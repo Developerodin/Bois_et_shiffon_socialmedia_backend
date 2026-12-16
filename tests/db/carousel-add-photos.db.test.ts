@@ -59,7 +59,7 @@ const key = (n: number) => `${ws}/${brand}/0000000${n}-aaaa.jpg`;
 const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: ["One", "Two"], script: [], pinTitle: "", altText: "A table" };
 async function approvedCarousel(extra: object = {}) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST carousel", channel: "INSTAGRAM_CAROUSEL", status: "APPROVED" } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, photoKeys: [key(1)], ...extra } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: "agent", body: { ...body, photoKeys: [key(1)], ...extra } } });
   await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(item, version) } });
   return item.id;
 }

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { WORKFLOW_NOTICE_KEYS } from "@/server/auth/permissions";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
+import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import type { WorkflowNoticeEvent, WorkflowStage, WorkflowView } from "@/shared";
@@ -53,11 +54,18 @@ export function workflowNotice(view: Pick<WorkflowView, "status" | "stages">, bl
   return { event: blocked > 0 ? "blocked" : "attention" };
 }
 
-/** A workflow's drafts that Quality blocked and nobody has fixed yet: still in draft review with a blocker check. */
-const blockedDrafts = (scope: Scope, workflowId: string) =>
-  prisma.contentItem.count({
+/**
+ * A workflow's drafts that Quality blocked and nobody has fixed yet: still in draft review with a blocker check. Not a
+ * person's: its check is advice (draft-author.ts), so nobody is told it needs fixes.
+ */
+async function blockedDrafts(scope: Scope, workflowId: string) {
+  const rows = await prisma.contentItem.findMany({
     where: { workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "DRAFT_REVIEW", versions: { some: { checks: { some: { overall: "BLOCKER" } } } } },
+    select: { id: true },
   });
+  const standings = await draftStandings(prisma, rows.map((r) => r.id));
+  return rows.filter((r) => !standings.get(r.id)?.checkOptional).length;
+}
 
 /**
  * Who hears about it: whoever started it while they can still open it, and for the gates and the drafts everyone who

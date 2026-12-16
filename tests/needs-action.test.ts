@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { isOverdue, OVERDUE_STATUSES, SCHEDULED_GRACE_MS } from "@/shared";
+import { isBlocked, isOverdue, OVERDUE_STATUSES, SCHEDULED_GRACE_MS } from "@/shared";
+
+describe("isBlocked: a post that needs fixing", () => {
+  const checked = (status: string, checkOptional?: boolean) => isBlocked({ status, publishIssue: null, latest: { check: { overall: "BLOCKER" }, checkOptional } });
+  it("a blocking check counts on an agent's draft at review only", () => {
+    expect(checked("DRAFT_REVIEW")).toBe(true);
+    for (const status of ["AWAITING_APPROVAL", "APPROVED", "SCHEDULED", "REJECTED"]) expect(checked(status), status).toBe(false);
+    expect(checked("DRAFT_REVIEW", true)).toBe(false);
+  });
+  it("a failed publish and a blocked story still count", () => {
+    expect(isBlocked({ status: "APPROVED", latest: null, publishIssue: "FAILED" })).toBe(true);
+    expect(isBlocked({ status: "BLOCKED", latest: null, publishIssue: null })).toBe(true);
+  });
+});
 
 describe("isOverdue: the one overdue rule (Overview, calendar filter, Today, chat)", () => {
   const now = new Date("2026-12-04T09:00:00Z");

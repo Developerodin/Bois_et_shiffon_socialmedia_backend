@@ -9,7 +9,7 @@ export const POST_STAGES = ["planned", "brief", "check", "awaiting", "approved",
 export type PostStage = (typeof POST_STAGES)[number];
 
 /** The parts of a post its stage is read from. */
-export type StagedPost = { status: string; brief?: unknown; publishIssue?: "FAILED" | "CHECK" | null; studio?: boolean; workflowId?: string | null; latest?: { check?: { overall?: string } | null } | null };
+export type StagedPost = { status: string; brief?: unknown; publishIssue?: "FAILED" | "CHECK" | null; studio?: boolean; workflowId?: string | null; latest?: { check?: { overall?: string } | null; checkOptional?: boolean } | null };
 
 const BY_STATUS: Partial<Record<string, PostStage>> = {
   PLANNED: "planned", BRIEF_READY: "brief", DRAFT_REVIEW: "check", AWAITING_APPROVAL: "awaiting", APPROVED: "approved", SCHEDULED: "scheduled", PUBLISHED: "published", REVIEWED: "published",
@@ -23,7 +23,7 @@ export const toWriteByHand = (p: { status: string; brief?: unknown }): boolean =
  * publish that went wrong, which wins over the status). Rejected and cancelled posts are at no stage.
  */
 export function postStage(p: StagedPost): PostStage | null {
-  if (isBlocked({ status: p.status, publishIssue: p.publishIssue ?? null, latest: p.latest?.check?.overall ? { check: { overall: p.latest.check.overall } } : null })) return "attention";
+  if (isBlocked({ status: p.status, publishIssue: p.publishIssue ?? null, latest: p.latest?.check?.overall ? { check: { overall: p.latest.check.overall }, checkOptional: p.latest.checkOptional } : null })) return "attention";
   if (toWriteByHand(p)) return null; // "Needs a brief" would promise an agent that never comes
   return BY_STATUS[p.status] ?? null;
 }

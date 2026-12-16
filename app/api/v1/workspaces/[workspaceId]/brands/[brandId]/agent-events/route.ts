@@ -25,12 +25,12 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (runId !== null && !RUN_ID_PATTERN.test(runId)) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: "runId: up to 40 letters, digits, - or _" });
     const agentKey = url.searchParams.get("agentKey");
     if (agentKey !== null && !AGENTS.some((a) => a.key === agentKey)) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: "agentKey: not an agent" });
-    // First load: latest `limit` events; later polls: everything after the cursor.
     const runWhere = runId !== null ? { ...where, runId, ...(agentKey !== null ? { agentKey } : {}) } : null;
     const rows = runWhere !== null
       ? Number.isFinite(after)
         ? await prisma.agentEvent.findMany({ where: { ...runWhere, id: { gt: after } }, orderBy: { id: "asc" }, take: 200 })
         : (await prisma.agentEvent.findMany({ where: runWhere, orderBy: { id: "desc" }, take: 200 })).reverse()
+      // The whole log (no runId): first load, the latest `limit` events; later polls, those after the cursor.
       : Number.isFinite(after)
       ? await prisma.agentEvent.findMany({ where: { ...where, id: { gt: after } }, orderBy: { id: "asc" }, take: limit })
       : (await prisma.agentEvent.findMany({ where, orderBy: { id: "desc" }, take: limit })).reverse();

@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_SPEC, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, postedLength, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 import { REFUSE } from "@/server/services/publish-readiness";
@@ -70,7 +70,7 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   // The posted text (postText: caption, AI line, hashtags), counted as scheduling counts it, against the channel's own
   // limit in CHANNEL_SPEC. YouTube's is checked in bytes by youtubeProblem below. Facebook's levels are advice only.
   else if (spec.text.max !== null && channel !== "YOUTUBE_VIDEO") {
-    const posted = postText(body).length;
+    const posted = postedLength(channel, postText(body));
     if (posted > spec.text.max) add(LENGTH_CHECK[channel] ?? "Caption length", "blocker", `${posted} characters with the hashtags; ${LENGTH_OWNER[channel] ?? "the limit is"} ${spec.text.max}.`);
   } else if (spec.text.soft) {
     const posted = postText(body).length;

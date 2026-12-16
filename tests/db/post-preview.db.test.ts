@@ -103,12 +103,12 @@ describe("Post Preview read", () => {
     expect(p.version.state).toBe("none");
   });
 
-  it("no raw body leaves the route: creative notes stay out; versions are {version, state}; accounts {id, displayName, provider}", async () => {
+  it("no raw body leaves the route: creative notes stay out; versions are {version, state, from}; accounts {id, displayName, provider}", async () => {
     who.userId = users.approver!;
     const id = await carousel();
     const p = await (await get(id)).json();
     expect(JSON.stringify(p)).not.toMatch(/Hook note|Slide note/);
-    expect(Object.keys(p.versions[0]).sort()).toEqual(["state", "version"]);
+    expect(Object.keys(p.versions[0]).sort()).toEqual(["from", "state", "version"]);
     expect(Object.keys(p.accounts[0]).sort()).toEqual(["displayName", "id", "provider"]);
   });
 
@@ -135,6 +135,9 @@ describe("Post Preview read", () => {
     expect(p.unsaved.pictures).toEqual([{ key: own("z"), url: `https://signed.example/${own("z")}` }, { key: "https://evil.example/x.jpg", url: null }]);
     expect(p.unsaved.readiness.blockers.map((b: { code: string }) => b.code)).toContain("approval");
     expect(JSON.stringify(p)).not.toMatch(/NOTE/);
+    // One hashtag over what Instagram takes, said while still editing.
+    const over = await (await post({ caption: "Local edit", hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] })).json();
+    expect(over.unsaved.readiness.blockers).toContainEqual(expect.objectContaining({ code: "hashtagsOver" }));
     // A viewer can't preview an unsaved draft.
     who.userId = users.viewer!;
     expect((await post({ caption: "x" })).status).toBe(403);
@@ -171,7 +174,7 @@ describe("Post Preview read", () => {
     await prisma.approvalDecision.create({ data: { contentItemId: item.id, contentVersionId: v.id, workspaceId: ws, brandId: brand, verdict: "APPROVED", userId: users.approver!, packageHash: "stale" } });
     const p = await (await get(item.id)).json();
     expect(p.version.state).toBe("none");
-    expect(p.versions).toEqual([{ version: 1, state: "none" }]);
+    expect(p.versions).toEqual([{ version: 1, state: "none", from: null }]);
   });
 
   it("the post's account and board go only to people who publish or approve", async () => {
@@ -208,5 +211,17 @@ describe("Post Preview read", () => {
     // short: false is not the editor's to change: the video decides it, as saving keeps it.
     expect(await post({ caption: "New", youtube: { title: "  Edited title ", short: false } })).toMatchObject({ platform: "youtube", title: "Edited title", short: true, description: "New\n\n#Shorts" });
     expect(await post({ caption: "New" })).toMatchObject({ title: "Saved title", short: true });
+  });
+
+  it("an unsaved YouTube title over YouTube's limit is a blocker, as saving it would be refused", async () => {
+    const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "YT", channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL" } });
+    const settings = { title: "Saved title", privacy: "public", madeForKids: false, short: true, tags: ["oak"] };
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { caption: "Saved", videoKey: `${ws}/${brand}/clip.mp4`, youtube: settings }, createdBy: "agent" } });
+    const blockers = async (title: string) => {
+      const res = await unsaved(new Request("http://x/api", { method: "POST", headers: { "X-Workspace-Id": ws, "content-type": "application/json" }, body: JSON.stringify({ body: { caption: "New", youtube: { title } } }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: item.id }) });
+      return ((await res.json()).unsaved.readiness.blockers as { code: string }[]).map((b) => b.code);
+    };
+    expect(await blockers("x".repeat(150))).toContain("youtube");
+    expect(await blockers("Fine")).not.toContain("youtube");
   });
 });

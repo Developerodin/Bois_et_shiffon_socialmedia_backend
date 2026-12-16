@@ -90,7 +90,7 @@ async function clip(opts: { brandId?: string; status?: string; kind?: string } =
 const body = { hook: "Oak", caption: "Oak table.", hashtags: ["#oak"], slides: [], script: ["One", "Two"], pinTitle: "", altText: "" };
 async function approvedReel(extra: object = {}, opts: { studio?: boolean } = {}) {
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST reel", channel: "INSTAGRAM_REEL", status: "APPROVED", studio: opts.studio ?? false } });
-  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, ...extra } } });
+  const version = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: "agent", body: { ...body, ...extra } } });
   await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: item.id, contentVersionId: version.id, verdict: "APPROVED", userId: approver.id, packageHash: packageHash(item, version) } });
   return item.id;
 }
@@ -371,7 +371,7 @@ const agentCtx = () =>
 describe("a rewrite of a reel with a video (owner's call: keep the video or choose a new one)", () => {
   async function reelInReview(extra: object) {
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST reel rewrite", channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW", brief: { keyMessage: "Oil twice a year" } } });
-    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, ...extra } } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: "agent", body: { ...body, ...extra } } });
     // Blocked for its text, so the Creator rewrites it.
     await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "BLOCKER", results: [{ check: "Hook", status: "blocker", note: "Too vague" }] } });
     return item.id;
@@ -435,7 +435,7 @@ describe("a rewrite of a reel with a video (owner's call: keep the video or choo
 
   it("the Creator doesn't carry a video to any other channel", async () => {
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST post rewrite", channel: "INSTAGRAM_POST", status: "DRAFT_REVIEW", brief: { keyMessage: "Oil twice a year" } } });
-    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: { ...body, videoKey: await clip() } } });
+    const v = await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: "agent", body: { ...body, videoKey: await clip() } } });
     await prisma.qualityCheck.create({ data: { contentVersionId: v.id, overall: "BLOCKER", results: [{ check: "Hook", status: "blocker", note: "Too vague" }] } });
     await creatorAgent.run(agentCtx(), { itemId: item.id });
     const v2 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: item.id, version: 2 } });
@@ -455,7 +455,7 @@ describe("Quality on a reel with no video", () => {
     expect(checkDraft("INSTAGRAM_REEL", { ...reel, videoKey: "k" }, undefined, { studio: false }).some((r) => r.check === "Video")).toBe(false);
 
     const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "TEST reel quality", channel: "INSTAGRAM_REEL", status: "DRAFT_REVIEW" } });
-    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: editor.id, body: reel } });
+    await prisma.contentVersion.create({ data: { contentItemId: item.id, version: 1, createdBy: "agent", body: reel } });
     await qualityAgent.run(agentCtx(), { itemId: item.id });
     const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: item.id } } });
     expect(check.overall).toBe("BLOCKER");
@@ -476,7 +476,7 @@ describe("a reel a person planned from an idea", () => {
   }
   const row = (id: string) => prisma.contentItem.findUniqueOrThrow({ where: { id } });
 
-  it("is finished by the person alone: text, video, check, approval, schedule; the Brief writer and Creator leave it", async () => {
+  it("is finished by the person alone: text, video, approval, schedule, with the check only if asked for; the Brief writer and Creator leave it", async () => {
     const id = await planned();
     await briefAgent.run(agentCtx(), {}).catch(() => null); // other posts of this file may be waiting, or none
     expect(await statusOf(id)).toBe("PLANNED");
@@ -486,20 +486,25 @@ describe("a reel a person planned from an idea", () => {
     expect(carry.status, await carry.clone().text()).toBe(409);
     expect((await row(id)).workflowId).toBeNull();
 
-    // The person's text, with a problem a rewrite could fix: the check names it and the missing video, and nobody rewrites it.
+    // The person's text waits for approval at once. The check they ask for names its problems, changes nothing, and nobody rewrites it.
     const tooMany = Array.from({ length: 9 }, (_, i) => `#oak${i}`);
     expect((await edit(id, 0, { hashtags: tooMany })).status).toBe(200);
-    await qualityAgent.run(agentCtx(), { itemId: id });
+    expect(await statusOf(id)).toBe("AWAITING_APPROVAL");
+    await qualityAgent.run(agentCtx(), { itemId: id, version: 1 });
     const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: id } } });
     expect((check.results as { check: string; status: string }[]).filter((r) => r.status === "blocker").map((r) => r.check)).toEqual(expect.arrayContaining(["Video", "Hashtags"]));
-    expect(await statusOf(id)).toBe("DRAFT_REVIEW");
+    expect(await statusOf(id)).toBe("AWAITING_APPROVAL");
     await expect(creatorAgent.run(agentCtx(), { itemId: id })).rejects.toThrow("Nothing to write");
-    expect((await problem(await post(id, { action: "rewrite", version: 1 }))).title).toBe("Edit the reel to fix it.");
+    expect((await problem(await post(id, { action: "rewrite", version: 1 }))).title).toBe("This draft is already checked. Edit it, or ask the approver for changes.");
+    // What Instagram refuses, and the missing video, still stop the approval.
+    who.userId = approver.id;
+    const asIs = { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: (await row(id)).scheduledFor!.toISOString(), noAutoPublish: true };
+    expect((await problem(await post(id, asIs))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
+    who.userId = editor.id;
     expect(await versionsOf(id)).toBe(1);
 
     const key = await clip();
     expect((await edit(id, 1, { videoKey: key })).status).toBe(200);
-    await qualityAgent.run(agentCtx(), { itemId: id });
     expect(await statusOf(id)).toBe("AWAITING_APPROVAL");
     const { scheduledFor } = await row(id);
     who.userId = approver.id;
@@ -514,7 +519,6 @@ describe("a reel a person planned from an idea", () => {
   it("sent back by the approver, it waits for the person: no Creator run starts", async () => {
     const id = await planned();
     expect((await edit(id, 0, { videoKey: await clip() })).status).toBe(200);
-    await qualityAgent.run(agentCtx(), { itemId: id });
     vi.mocked(startAgentRun).mockClear();
     who.userId = approver.id;
     expect((await post(id, { action: "decide", version: 1, verdict: "CHANGES_REQUESTED", note: "Warmer, please" })).status).toBe(200);

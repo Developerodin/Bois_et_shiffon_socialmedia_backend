@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { brandZone } from "@/server/brand-zone";
 import { zoneToday } from "@/server/data/sources";
+import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { brandOwners } from "@/server/services/publishing";
 import { ownedBySql, visibleTaskSql, type TaskViewer } from "@/server/tasks/access";
@@ -127,15 +128,18 @@ async function postsNeedingAction(scope: TaskScope, now: Date): Promise<PostRow[
     take: POSTS,
     select: {
       id: true, title: true, channel: true, status: true, scheduledFor: true, byHand: true,
-      versions: { orderBy: { version: "desc" }, take: 1, select: { checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true } } } },
+      versions: { orderBy: { version: "desc" }, take: 1, select: { createdBy: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true } } } },
       publications: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true } },
     },
   });
+  // A person's draft at review waits for approval, as the posts list reads it (draft-author.ts).
+  const standings = await draftStandings(prisma, items.filter((i) => i.status === "DRAFT_REVIEW" && i.versions[0] && i.versions[0].createdBy !== "agent").map((i) => i.id));
   return items
+    .map((i) => ({ ...i, status: (standings.get(i.id)?.status as typeof i.status | undefined) ?? i.status }))
     .filter((i) => {
       const scheduledFor = i.scheduledFor?.toISOString() ?? null;
       const publishIssue = publishIssueOf(i.publications[0]?.status, i.status);
-      const latest = i.versions[0] ? { check: i.versions[0].checks[0] ?? null } : null;
+      const latest = i.versions[0] ? { check: i.versions[0].checks[0] ?? null, checkOptional: standings.get(i.id)?.checkOptional } : null;
       return isOverdue({ status: i.status, scheduledFor, byHand: i.byHand }, now) || isBlocked({ status: i.status, publishIssue, latest });
     })
     .map((i) => ({ id: i.id, title: i.title, channel: i.channel, status: i.status, scheduledFor: i.scheduledFor?.toISOString() ?? null }));

@@ -50,7 +50,7 @@ describe("approvedExamples", () => {
     approvals([{ item: "i1", version: "v1", caption: "one" }]);
     const out = await approvedExamples(scope, "INSTAGRAM_POST");
     expect(db.approvalDecision.findMany).toHaveBeenCalledWith({
-      where: { ...scope, verdict: "APPROVED", byClient: false, productOverride: { equals: Prisma.DbNull }, item: { channel: "INSTAGRAM_POST" } },
+      where: { ...scope, verdict: "APPROVED", byClient: false, item: { channel: "INSTAGRAM_POST" }, OR: [{ productOverride: { equals: Prisma.DbNull } }, { productOverride: { path: ["anyway"], equals: false } }] },
       orderBy: { createdAt: "desc" },
       take: 20,
       select: { contentItemId: true, contentVersionId: true },

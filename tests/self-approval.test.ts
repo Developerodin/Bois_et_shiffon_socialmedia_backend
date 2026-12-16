@@ -7,6 +7,7 @@ const db = vi.hoisted(() => {
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn(async (arg: unknown): Promise<unknown> => (typeof arg === "function" ? (arg as (tx: unknown) => unknown)(d) : Promise.all(arg as unknown[]))),
     contentItem: { findFirst: vi.fn(), update: vi.fn(async () => ({})) },
+    contentVersion: { findMany: vi.fn(async () => []) },
     approvalDecision: { findFirst: vi.fn(async () => null), findMany: vi.fn(async (): Promise<object[]> => []), create: vi.fn(async ({ data }: { data: object }) => ({ id: "d-new", ...data })) },
     auditEvent: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },
     brandProfile: { findFirst: vi.fn(async () => null) },
@@ -74,7 +75,7 @@ describe("approving your own draft", () => {
   });
 
   it("reads the members only where Approve shows: awaiting approval, or approved (approve anyway)", async () => {
-    for (const status of ["DRAFT_REVIEW", "SCHEDULED", "PUBLISHING", "PUBLISHED"]) {
+    for (const status of ["BRIEF_READY", "SCHEDULED", "PUBLISHING", "PUBLISHED"]) {
       db.contentItem.findFirst.mockResolvedValue(item("ana", { status }));
       expect((await view("ana")).approveRefusal, status).toBeNull();
     }

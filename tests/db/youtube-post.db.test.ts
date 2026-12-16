@@ -53,18 +53,18 @@ const yt = (source: object, more: object = {}) => ({ channel: "YOUTUBE_VIDEO", t
 const latestBody = async (id: string) => (await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: id }, orderBy: { version: "desc" } })).body as Record<string, unknown>;
 
 describe("POST content, YouTube", () => {
-  it("makes a Short from the brand's reel, carrying its video, products and AI disclosure, and asks for the check", async () => {
+  it("makes a Short from the brand's reel, carrying its video, products and AI disclosure, and waits for approval with no check", async () => {
     const requestId = "6d2b8f1a-3c4e-4f6a-9b7c-1e2d3f4a5b6c";
     const res = await post(yt({ kind: "reel", id: reelId }, { requestId }));
     expect(res.status).toBe(201);
     const { id } = (await res.json()) as { id: string };
     const item = await prisma.contentItem.findUniqueOrThrow({ where: { id } });
-    expect(item).toMatchObject({ channel: "YOUTUBE_VIDEO", status: "DRAFT_REVIEW", title: "Oak table care", productIds: ["p1"], studio: false });
+    expect(item).toMatchObject({ channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL", title: "Oak table care", productIds: ["p1"], studio: false });
     expect(await latestBody(id)).toMatchObject({
       caption: "Three steps.", videoKey: `${ws}/${brand}/reel.mp4`, aiDisclosure: true, language: "fr",
       youtube: { title: "Oak table care", privacy: "unlisted", madeForKids: false, short: true, tags: ["oak"] },
     });
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "quality", input: { itemId: id, version: 1 } }));
+    expect(run).not.toHaveBeenCalled();
     const again = await post(yt({ kind: "reel", id: reelId }, { requestId }));
     expect(((await again.json()) as { id: string }).id).toBe(id);
   });

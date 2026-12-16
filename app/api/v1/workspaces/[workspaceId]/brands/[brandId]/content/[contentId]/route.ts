@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { CAPTION_STORAGE_MAX, isHandReel, YOUTUBE_PRIVACY } from "@/shared";
+import { CAPTION_STORAGE_MAX, isHandReel } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
+import { YouTubeEdit } from "@/server/youtube/edit-input";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { pinterestBoards } from "@/server/integrations/publishers";
@@ -9,10 +10,11 @@ import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
-import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
+import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
 import { parseStoryInput } from "@/server/stories/body";
@@ -37,7 +39,7 @@ const Action = z.discriminatedUnion("action", [
       // A non-Studio reel's video: a verified clip of this brand (saveDraft checks it); any other post refuses a new one.
       videoKey: z.string().min(1).max(300).optional(),
       // A YouTube post's settings (checked by saveDraft with youtubeProblem); ignored on other channels.
-      youtube: z.object({ title: z.string().max(300).optional(), privacy: z.enum(YOUTUBE_PRIVACY).optional(), madeForKids: z.boolean().optional(), tags: z.array(z.string().max(100)).max(50).optional() }).optional() }),
+      youtube: YouTubeEdit.optional() }),
   }),
   // noAutoPublish: the app's Schedule approves and then schedules itself, so auto-publish stays out of its way.
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.
@@ -61,7 +63,7 @@ const Action = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.enum(["cancel", "posted", "not-posted"]), attemptId: z.string().min(1), url: z.string().max(2000).optional() }),
   // The app's "Fix it" / "Try again": the writer (re)writes a post that's waiting for a draft, blocked or sent back,
-  // or the check runs again on a draft that never got one.
+  // or the check runs on a draft that has none (a person's draft: their "Run quality check", only advice).
   z.object({ action: z.literal("rewrite"), version: z.number().int().min(0) }),
   // A story's save: `story` is checked by parseStoryInput (which also strips server fields).
   z.object({ action: z.literal("editStory"), version: z.number().int().min(0), story: z.unknown() }),
@@ -81,13 +83,15 @@ const Action = z.discriminatedUnion("action", [
   // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
+  // "Make this the main version": `from`, an older version, over `version`, the latest the person was shown.
+  z.object({ action: z.literal("makeMain"), version: z.number().int().min(1), from: z.number().int().min(1) }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
   // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.
   z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -144,6 +148,15 @@ export async function POST(request: Request, context: Params) {
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, dateChange: { from: change.from, to: change.to, timeZone: change.timeZone, warnings: change.warnings, replayed: change.replayed } });
     }
+    if (body.action === "makeMain") {
+      const { checked, ...madeMain } = await makeMainVersion({ ...scope, itemId, version: body.version, from: body.from });
+      // An agent's version that was never checked: its check now, or at the next daily run when today's allowance is spent.
+      if (!checked && madeMain.status === "DRAFT_REVIEW" && (await postAiAllowed(scope.workspaceId))) {
+        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: madeMain.version } }).catch(() => null);
+        kickRunner();
+      }
+      return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), madeMain });
+    }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);
       return Response.json({ id: copy.id }, { status: 201 });
@@ -167,36 +180,43 @@ export async function POST(request: Request, context: Params) {
       return Response.json({ ...state, saved: saved.status, ...(await storyExtras(scope, itemId, state.requirements)) });
     } else if (body.action === "edit") {
       const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body });
-      // Check this edit now rather than at the next daily run, so the person can schedule it today.
-      await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
+      // An agent's words still need their check: now rather than at the next daily run, so the person can schedule it
+      // today. Words the person wrote wait for approval already (saveDraft).
+      if (saved.status === "DRAFT_REVIEW") await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
       kickRunner();
     } else if (body.action === "rewrite") {
       const item = await prisma.contentItem.findFirst({
         where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, studio: false },
         select: {
+          id: true,
+          studio: true,
           status: true,
           channel: true,
           brief: true,
-          versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
+          versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, version: true, createdBy: true, body: true, checks: { orderBy: { createdAt: "desc" }, take: 1, select: { overall: true, results: true } } } },
           decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } },
         },
       });
       const latest = item?.versions[0];
       const story = item?.channel === "INSTAGRAM_STORY";
       // A story whose writer failed (or never started) is BLOCKED; "Fix it" reopens it.
-      if (!item || !["BRIEF_READY", "DRAFT_REVIEW", ...(story ? ["BLOCKED"] : [])].includes(item.status) || (latest?.version ?? 0) !== body.version) {
+      // A person's draft waiting for approval: only its optional check can be asked for. Once checked, or before an
+      // approver asks for changes, the Creator leaves it alone.
+      const byPerson = !!item && (await personDrafts(prisma, [item])).has(item.id);
+      const back = !!item && !!latest && sentBack(item.decisions[0], latest.id);
+      if (!item || !["BRIEF_READY", "DRAFT_REVIEW", ...(story ? ["BLOCKED"] : []), ...(byPerson ? ["AWAITING_APPROVAL"] : [])].includes(item.status) || (latest?.version ?? 0) !== body.version) {
         throw new PublishingError("This post isn't waiting for the writer any more. Reload it.", 409);
       }
       // A draft with no check yet needs the check, not a new draft (the writer leaves people's edits alone).
-      const unchecked = item.status === "DRAFT_REVIEW" && latest && !latest.checks[0];
+      const unchecked = !back && (item.status === "DRAFT_REVIEW" || byPerson) && latest && !latest.checks[0];
+      if (byPerson && !back && !unchecked) throw new PublishingError("This draft is already checked. Edit it, or ask the approver for changes.", 409);
       // The writer leaves YouTube posts alone (creator.ts): only their missing check can be asked for again.
       if (item.channel === "YOUTUBE_VIDEO" && !unchecked) throw new PublishingError("Edit the YouTube post to fix it.", 409);
       // So does it a reel a person planned (HAND_REEL): its text and video are theirs.
       if (isHandReel(item.brief) && !unchecked) throw new PublishingError("Edit the reel to fix it.", 409);
       // Blockers only a person can fix (or a story's media): the Creator would skip it. Not when an approver sent it
       // back: the Creator rewrites that from their note.
-      const sentBack = item.decisions[0]?.verdict === "CHANGES_REQUESTED" && item.decisions[0].contentVersionId === latest?.id;
-      if (item.status === "DRAFT_REVIEW" && latest?.checks[0]?.overall === "BLOCKER" && !sentBack && rewriteCantHelp(item.channel, latest.checks[0].results)) {
+      if (item.status === "DRAFT_REVIEW" && latest?.checks[0]?.overall === "BLOCKER" && !back && rewriteCantHelp(item.channel, latest.checks[0].results)) {
         throw new PublishingError("A new draft can't fix this: it needs a person (see the findings).", 409);
       }
       // A story with no version whose charge was refunded pays again (5 credits, once per retry); anything else is free.
@@ -225,7 +245,7 @@ export async function POST(request: Request, context: Params) {
         kickRunner();
       }
       if (rewrite) {
-        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId } }).catch(() => null);
+        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId, decisionId: decision.id } }).catch(() => null);
         kickRunner();
       }
     } else if (body.action === "publish") {

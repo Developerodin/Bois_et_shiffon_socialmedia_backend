@@ -87,15 +87,15 @@ describe("writtenPostProblem (shared by the route and New post)", () => {
 });
 
 describe("POST content with a written post", () => {
-  it("makes the post and its first version, then starts the check (not the writer)", async () => {
+  it("makes the post and its first version, waiting for approval: no check and no writer", async () => {
     const res = await post({ channel: "FACEBOOK_POST", text: "  New table in oak\nCome and see  ", photoKeys: ["w1/b1/a.jpg"], requestId: RID });
     expect(res.status).toBe(201);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ channel: "FACEBOOK_POST", status: "DRAFT_REVIEW", title: "New table in oak", brief: { written: true, requestId: RID }, productIds: ["p1"] });
+    expect(rows[0]).toMatchObject({ channel: "FACEBOOK_POST", status: "AWAITING_APPROVAL", title: "New table in oak", brief: { written: true, requestId: RID }, productIds: ["p1"] });
     expect(db.contentVersion.create).toHaveBeenCalledWith({
       data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "New table in oak\nCome and see", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: ["w1/b1/a.jpg"], productIds: ["p1"] } },
     });
-    expect(m.run).toHaveBeenCalledWith(expect.objectContaining({ agentKey: "quality", input: { itemId: "i1", version: 1 } }));
+    expect(m.run).not.toHaveBeenCalled();
   });
 
   it("a retry with the same requestId gets the same post", async () => {
@@ -104,7 +104,6 @@ describe("POST content with a written post", () => {
     expect(again.status).toBe(200);
     expect((await again.json()).id).toBe((await first.json()).id);
     expect(rows).toHaveLength(1);
-    expect(m.run).toHaveBeenCalledTimes(1);
   });
 
   it("a pin keeps its title and checked link; the title names it", async () => {

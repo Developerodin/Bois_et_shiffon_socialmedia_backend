@@ -4,7 +4,7 @@ const db = vi.hoisted(() => {
   const d = {
     contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), count: vi.fn(async () => 0) },
     contentVersion: { create: vi.fn(), findMany: vi.fn(async () => [] as unknown[]) },
-    auditEvent: { create: vi.fn() },
+    auditEvent: { create: vi.fn(), findMany: vi.fn(async () => [] as unknown[]) },
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },
@@ -47,7 +47,7 @@ const draftBody = { hook: "h", caption: "Enregistrez.", hashtags: [], slides: []
 const sentBack = (switchProducts: boolean) =>
   item({
     status: "DRAFT_REVIEW",
-    versions: [{ id: "v1", version: 1, body: draftBody, checks: [{ overall: "WARN", results: [] }] }],
+    versions: [{ id: "v1", version: 1, createdBy: "agent", body: draftBody, checks: [{ overall: "WARN", results: [] }] }],
     decisions: [{ verdict: "CHANGES_REQUESTED", contentVersionId: "v1", note: "Oslo Sofa is out of stock", switchProducts }],
   });
 const savedBody = () => db.contentVersion.create.mock.calls[0][0].data.body as { productIds: string[] };
@@ -83,7 +83,7 @@ describe("Creator and linked products", () => {
       { check: "Product: Milo Sofa", status: "blocker", note: "€10.00 is no longer a price of Milo Sofa (now €12.00)", kind: "price", productId: "p1", field: "price", amount: 10 },
       { check: "First line", status: "warn", note: "Too long" },
     ];
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, body: { ...draftBody, productIds: ["p1"] }, checks: [{ overall: "BLOCKER", results }] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, createdBy: "agent", body: { ...draftBody, productIds: ["p1"] }, checks: [{ overall: "BLOCKER", results }] }] })]);
     await creatorAgent.run(ctx, {});
     const report = String(ai.mock.calls[0][0].prompt).split("Quality report to fix:\n")[1].split("\n\n")[0];
     expect(report).toContain("no longer a price of Milo Sofa");
@@ -167,7 +167,7 @@ describe("Creator and linked products", () => {
 describe("Quality and linked products", () => {
   it("saves product rows unchanged and reads the previous snapshot from the newest earlier checked version", async () => {
     const body = { ...draftBody, caption: "Le canapé Milo à 1 200 €. Enregistrez.", productIds: ["p1"] };
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v3", version: 3, body, checks: [] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v3", version: 3, createdBy: "agent", body, checks: [] }] })]);
     const old = { check: "Product: Milo Sofa", status: "pass", note: "ok", kind: "price", productId: "p1", field: "price", amount: 1200 };
     db.qualityCheck.findMany.mockResolvedValue([
       { results: [old], version: { contentItemId: "i1", version: 1 } },
@@ -179,7 +179,7 @@ describe("Quality and linked products", () => {
     expect(saved.results).toContainEqual(expect.objectContaining({ check: "Product prices", status: "warn", kind: "price", amount: 1200 }));
 
     vi.clearAllMocks();
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v3", version: 3, body, checks: [] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v3", version: 3, createdBy: "agent", body, checks: [] }] })]);
     db.qualityCheck.findMany.mockResolvedValue([{ results: [old], version: { contentItemId: "i1", version: 2 } }]);
     await qualityAgent.run(ctx, {});
     saved = db.qualityCheck.create.mock.calls[0][0].data;
@@ -193,7 +193,7 @@ describe("the rewrite cap (owner answer 4)", () => {
   const blockedAt = (versions: number) =>
     item({
       status: "DRAFT_REVIEW",
-      versions: [{ id: `v${versions}`, version: versions, body: { ...draftBody, productIds: ["p1"] }, checks: [{ overall: "BLOCKER", results: [{ check: "First line", status: "blocker", note: "Too long" }] }] }],
+      versions: [{ id: `v${versions}`, version: versions, createdBy: "agent", body: { ...draftBody, productIds: ["p1"] }, checks: [{ overall: "BLOCKER", results: [{ check: "First line", status: "blocker", note: "Too long" }] }] }],
     });
   const history = (versions: number) =>
     Array.from({ length: versions }, (_, k) => ({ id: `v${k + 1}`, contentItemId: "i1", version: k + 1, createdBy: "agent", checks: [{ overall: "BLOCKER" }] }));
@@ -219,7 +219,7 @@ describe("the rewrite cap (owner answer 4)", () => {
   });
   it("blockers only a person can fix aren't rewritten automatically", async () => {
     const results = [{ check: "Product identity", status: "blocker", note: "x", person: true }];
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, body: draftBody, checks: [{ overall: "BLOCKER", results }] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, createdBy: "agent", body: draftBody, checks: [{ overall: "BLOCKER", results }] }] })]);
     db.contentVersion.findMany.mockResolvedValue(history(1));
     await expect(creatorAgent.run(ctx, {})).rejects.toThrow(/Nothing to write/);
   });
@@ -253,7 +253,7 @@ describe("Creator links and claims to confirm", () => {
 });
 
 describe("Quality's Phase 5 rows", () => {
-  const draft = (over: object = {}) => item({ status: "DRAFT_REVIEW", workflowId: "wf1", versions: [{ id: "v1", version: 1, body: { ...draftBody, productIds: ["p1"], ...over }, checks: [] }] });
+  const draft = (over: object = {}) => item({ status: "DRAFT_REVIEW", workflowId: "wf1", versions: [{ id: "v1", version: 1, createdBy: "agent", body: { ...draftBody, productIds: ["p1"], ...over }, checks: [] }] });
   const saved = () => db.qualityCheck.create.mock.calls[0][0].data as { overall: string; results: { check: string; status: string; fix?: string; person?: boolean }[] };
 
   it("blocks a manual workflow's post linked to a product it wasn't started with", async () => {
@@ -266,7 +266,7 @@ describe("Quality's Phase 5 rows", () => {
   });
   it("a brand post in a catalogue workflow needs no product", async () => {
     db.contentWorkflow.findMany.mockResolvedValue([{ id: "wf1", input: { productMode: "catalogue", productIds: [] } }]);
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", workflowId: "wf1", productIds: [], versions: [{ id: "v1", version: 1, body: { ...draftBody, productIds: [] }, checks: [] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", workflowId: "wf1", productIds: [], versions: [{ id: "v1", version: 1, createdBy: "agent", body: { ...draftBody, productIds: [] }, checks: [] }] })]);
     await qualityAgent.run(ctx, {});
     expect(saved().results.map((r) => r.check)).not.toContain("Product present");
     expect(saved().overall).not.toBe("BLOCKER");
@@ -295,7 +295,7 @@ describe("Quality's Phase 5 rows", () => {
     expect(rows(1)).toEqual([expect.objectContaining({ status: "pass" })]);
   });
   it("keeps the AI's fix only on a problem", async () => {
-    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, body: draftBody, checks: [] }] })]);
+    db.contentItem.findMany.mockResolvedValue([item({ status: "DRAFT_REVIEW", versions: [{ id: "v1", version: 1, createdBy: "agent", body: draftBody, checks: [] }] })]);
     ai.mockResolvedValueOnce({ results: [{ check: "Brand voice", status: "warn", note: "Stiff", fix: " Warmer. " }, { check: "Call to action", status: "pass", note: "ok", fix: "nothing" }] });
     await qualityAgent.run(ctx, {});
     expect(saved().results).toContainEqual({ check: "Brand voice", status: "warn", note: "Stiff", fix: "Warmer." });

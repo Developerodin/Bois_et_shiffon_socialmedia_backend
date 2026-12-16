@@ -6,7 +6,7 @@ const db = vi.hoisted(() => {
   const tx = {
     $executeRaw: vi.fn(async () => 0),
     contentItem: { findFirst: fn(), update: fn(), findMany: fn() },
-    contentVersion: { create: fn() },
+    contentVersion: { create: fn(), findMany: vi.fn(async () => []) },
     approvalDecision: { create: fn(), findFirst: fn() },
     auditEvent: { create: fn() },
     brandProfile: { findFirst: fn() },

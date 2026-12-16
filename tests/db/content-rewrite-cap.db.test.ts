@@ -126,10 +126,10 @@ describe("Quality's product rows on a manual workflow's post", () => {
     expect(draft.prompt).toContain('"description":"Oak table, solid wood."');
     expect(draft.links).toEqual({ siteHost: "oak.example", productKeys: ["oak.example/products/oak-table"], handles: [] });
 
-    // A person links the walnut shelf's page in the caption and swaps the product (as an approver's switch would).
+    // The next draft links the walnut shelf's page in the caption and swaps the product (as an approver's switch would).
     const v1 = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: post.id } });
     await prisma.contentVersion.create({
-      data: { contentItemId: post.id, version: 2, createdBy: owner.id, body: { ...(v1.body as object), caption: "Voir https://www.oak.example/products/walnut-shelf", productIds: [products.walnut], needsConfirmation: ["Livré en 48 h"] } },
+      data: { contentItemId: post.id, version: 2, createdBy: "agent", body: { ...(v1.body as object), caption: "Voir https://www.oak.example/products/walnut-shelf", productIds: [products.walnut], needsConfirmation: ["Livré en 48 h"] } },
     });
     await qualityAgent.run(ctx({ results: [] }), { workflowId: wf.id });
     const check = await prisma.qualityCheck.findFirstOrThrow({ where: { version: { contentItemId: post.id, version: 2 } } });

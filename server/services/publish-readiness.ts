@@ -31,6 +31,8 @@ export const REFUSE = {
   noBoards: "This Pinterest account has no boards. Make one on Pinterest first.",
   textOver: (limit: number) => `The text is over this channel's ${limit}-character limit`,
   pinTitleOver: (limit: number) => `The pin title is over Pinterest's ${limit}-character limit. Edit the post first.`,
+  captionEmpty: "The caption is empty. Edit the post first.",
+  hashtagsOver: (limit: number) => `Instagram takes ${limit} hashtags at most. Edit the post first.`,
   altTextOver: (limit: number) => `The alt text is over Pinterest's ${limit}-character limit. Edit the post first.`,
   framesNotReady: "Every frame needs its finished picture or clip before the story can go out. Nothing was posted.",
 } as const;
@@ -38,7 +40,7 @@ export const REFUSE = {
 export type ReadinessAction = "addPicture" | "removePicture" | "connect" | "chooseVideo" | "shorten" | "approve" | null;
 export type ReadinessCode =
   | "published" | "scheduled" | "approval" | "manual" | "product" | "connect" | "story" | "youtube"
-  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "pinTitleOver" | "altTextOver" | "noBoard";
+  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard";
 export type Blocker = { code: ReadinessCode; message: string; action: ReadinessAction };
 export type Readiness = { ready: boolean; blockers: Blocker[] };
 
@@ -71,6 +73,8 @@ export type ReadinessFacts = {
   /** The posted text's length and the channel's limit (none: no limit). */
   textLength: number;
   textLimit?: number;
+  /** The draft's hashtags, over a limit the platform itself sets (none: no limit, or not over it). */
+  hashtagsOver?: number | null;
   /** A Pin's posted title and alt text lengths against CHANNEL_SPEC `fields` (other channels: no limits). */
   fields: { pinTitle?: number; altText?: number };
   pinTitleLength: number;
@@ -105,6 +109,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     if (f.requirements.needsVideo && !f.hasVideo) add("noVideo", REFUSE.reelNoVideo, f.studio ? null : "chooseVideo");
     else if (f.requirements.needsVideo && !f.studio && !f.videoVerified) add("videoUnknown", REFUSE.reelVideoUnknown, "chooseVideo");
     if (f.textLimit && f.textLength > f.textLimit) add("textOver", REFUSE.textOver(f.textLimit), "shorten");
+    if (f.hashtagsOver) add("hashtagsOver", REFUSE.hashtagsOver(f.hashtagsOver), "shorten");
     if (f.fields.pinTitle && f.pinTitleLength > f.fields.pinTitle) add("pinTitleOver", REFUSE.pinTitleOver(f.fields.pinTitle), "shorten");
     if (f.fields.altText && f.altTextLength > f.fields.altText) add("altTextOver", REFUSE.altTextOver(f.fields.altText), "shorten");
   }

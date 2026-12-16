@@ -43,7 +43,7 @@ describe("New post's refusals in plain words", () => {
     ["a post without a product", ig({ product: undefined })],
     ["a product without a name", ig({ product: { title: " ", photoKey: "k" } })],
     ["a product without a photo", ig({ product: { title: "Milo", photoKey: "" } })],
-    ["a long direction", ig({ direction: "x".repeat(501) })],
+    ["a long direction", ig({ direction: "x".repeat(2001) })],
     ["a made-up request id", ig({ requestId: "nope" })],
     ["a date without its offset", ig({ scheduledFor: "2026-12-01T10:00" })],
     ["a written post without text", written({ text: undefined })],
