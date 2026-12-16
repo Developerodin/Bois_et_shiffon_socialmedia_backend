@@ -162,7 +162,7 @@ function logRefusal(attemptId: string, provider: IntegrationProvider, raw: strin
  * What a publish error leaves on the attempt and the account. A refusal of a kind (refusalKind) gets its plain message
  * and code (shared/publish-refusal.ts), and marks the account for reconnect when the kind asks. Anything else keeps the
  * platform's text with Meta's ids and links masked (scrubRefusal), and an old-style token refusal ("401 …", "access
- * token") still marks the account, as before. The account keeps the cause alone (loginProblem), never this message.
+ * token") still marks the account, as before. The account keeps the cause alone (loginProblem, or that Meta refuses it for our app), never this message.
  * Meta's raw text goes to the server log only.
  */
 async function settleRefusal(attempt: { id: string; provider: IntegrationProvider }, conn: { id: string }, e: unknown) {
@@ -172,7 +172,7 @@ async function settleRefusal(attempt: { id: string; provider: IntegrationProvide
   if (message !== raw) logRefusal(attempt.id, attempt.provider, raw, e);
   if (kind ? REFUSALS[kind].reconnect : e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
     const answer = e instanceof PublishRefused ? (e.answer?.body as { error?: unknown } | null | undefined) : null;
-    await markReconnect(conn.id, loginProblem(attempt.provider, answer?.error));
+    await markReconnect(conn.id, kind === "app-access" ? "meta-app-access" : loginProblem(attempt.provider, answer?.error));
   }
   return { message, code: kind ? REFUSALS[kind].code : null };
 }

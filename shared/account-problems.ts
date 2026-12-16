@@ -72,6 +72,16 @@ export const ACCOUNT_PROBLEMS = {
     text: "Meta is asking this person to confirm something on their account.",
     steps: ["Open facebook.com and sign in.", "Do what it asks.", "Press Reconnect."], buttons: ["facebook", "reconnect"], bell: "now",
   },
+  /** Instagram and Threads, where the person signs in with that app. */
+  "meta-confirm-in-app": {
+    text: "Meta is waiting for this person to confirm something in the app.",
+    steps: ["Open Instagram or Threads and sign in.", "Do what it asks.", "Press Reconnect."], buttons: ["reconnect"], bell: "now",
+  },
+  /** The login works, but not with our app: reconnecting alone changes nothing. */
+  "meta-app-access": {
+    text: "Meta refused this account for our app.",
+    steps: ["Ask an admin to add this person to the Meta app: it may not be active for them, or they lost their role.", "Then press Reconnect."], buttons: ["reconnect"], bell: "now",
+  },
   "meta-app-removed": {
     text: "Our app was removed from this Meta account.",
     steps: [RECONNECT, "Allow access again."], buttons: ["reconnect"], bell: "now",
@@ -236,7 +246,7 @@ export const CONNECT_PROBLEMS = {
   "connect-no-youtube-channel": { text: "This Google account has no YouTube channel. Create one on youtube.com, then connect again.", bell: "once" },
   "connect-no-google-ads": { text: "This Google login has no Google Ads accounts.", bell: "once" },
   "connect-no-meta-ads": { text: "This Meta login has no active ad accounts. Sign in with the account that runs your ads.", bell: "once" },
-  "connect-no-page": { text: "No Facebook Pages were granted.", bell: "once" },
+  "connect-no-page": { text: "No Facebook Pages were granted. Connect again and tick your Page.", bell: "once" },
   "connect-no-business-profile": { text: "This Google account doesn't manage a Business Profile. Sign in with the account that does.", bell: "once" },
   // Our own daily share of Google Ads, not the person's tries (connect-daily-limit).
   "connect-google-ads-allowance": { text: "Nothing was connected: we've asked Google Ads as much as we may today. Try again tomorrow.", bell: "once" },

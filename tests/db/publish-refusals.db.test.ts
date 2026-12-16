@@ -57,8 +57,7 @@ describe("a publish refused for a reason outside the post", () => {
     expect(done.error).toBe("Facebook needs reconnecting — Meta refused this account for our app (the app may not be active for it, or the person lost their role). An admin can add them to the Meta app, then reconnect.");
     expect(done.target).toMatchObject({ errorCode: "connection.reconnect" });
     const c = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
-    expect(c.status).toBe("ERROR");
-    expect(c).toMatchObject({ problem: "meta-access-ended", lastError: "Meta no longer accepts this login." });
+    expect(c).toMatchObject({ status: "ERROR", problem: "meta-app-access", lastError: "Meta refused this account for our app." });
     expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: itemId } })).status).toBe("APPROVED");
     // The platform's words, ids and all, are in the server log only.
     expect(warn.mock.calls.flat().join(" ")).toMatch(/Cannot call API for app 1234567/);
