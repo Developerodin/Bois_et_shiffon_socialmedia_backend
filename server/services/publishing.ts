@@ -1132,6 +1132,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     return;
   }
   // Refresh an expiring token before posting. Nothing has been sent yet, so any failure here is safe to retry.
+  // Ceiling: publishing has one try (runner.ts), so a post taken by a server that lacks the provider's app keys fails for
+  // good, though another server could have sent it; the account isn't marked. Upgrade: hand the job back, a limited
+  // number of times, on CredentialsUnavailable.
   let token: string;
   try {
     token = await accessToken(conn);

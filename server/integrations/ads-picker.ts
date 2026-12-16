@@ -2,7 +2,7 @@ import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { GoogleAdsStop } from "@/server/data/google-ads";
 import type { MetaReadError } from "@/server/data/meta-ads";
-import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
+import { GOOGLE_ADS_NOT_SET_UP, ProviderError } from "@/server/integrations/providers";
 import { ReconnectNeeded } from "@/server/services/connections";
 
 /**
@@ -22,6 +22,10 @@ export function adsProblem(error: unknown, platform: { label: string; slug: stri
   }
   if (error instanceof ReconnectNeeded) {
     return problemResponse({ type: "https://api.brandpilot/errors/reconnect", title: "Reconnect needed", status: 409, detail: `${platform.label} access expired. Reconnect it in Connections.` });
+  }
+  // The login's access couldn't be renewed just now (accessToken): our own fixed answer, as for any read that got none.
+  if (error instanceof ProviderError) {
+    return problemResponse({ type: `https://api.brandpilot/errors/${platform.slug}`, title: platform.label, status: 502, detail: `${platform.label} didn't answer. Try again in a minute.` });
   }
   return fromAccessError(error);
 }

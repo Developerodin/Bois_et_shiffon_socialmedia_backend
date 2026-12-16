@@ -11,6 +11,8 @@ vi.mock("@/server/services/connections", async () => ({
 vi.mock("@/server/integrations/publishers", async (orig) => ({ ...(await orig<object>()), createPinterestBoard: db.create }));
 
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/[connectionId]/pinterest/boards/route";
+import { accessToken } from "@/server/services/connections";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { PublishRefused } from "@/server/integrations/publishers";
 import { ProviderError } from "@/server/integrations/providers";
 
@@ -61,5 +63,16 @@ describe("POST pinterest/boards", () => {
     const res = await call({ name: "K", privacy: "PUBLIC" });
     expect(res.status).toBe(status);
     expect((await res.json()).detail).toMatch(detail);
+  });
+
+  it.each([
+    [new CredentialsUnavailable("keys-missing:PINTEREST"), 503, /can't be read right now/],
+    [new ProviderError("The account's access couldn't be renewed just now"), 502, /Nothing was made/],
+  ])("%s before anything is sent: never says a board may have been made, or to reconnect", async (err, status, detail) => {
+    vi.mocked(accessToken).mockRejectedValueOnce(err);
+    const res = await call({ name: "K", privacy: "PUBLIC" });
+    expect(res.status).toBe(status);
+    expect((await res.json()).detail).toMatch(detail);
+    expect(db.create).not.toHaveBeenCalled();
   });
 });

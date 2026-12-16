@@ -40,8 +40,11 @@ type Adapter = {
 };
 
 export class ProviderError extends Error {
-  /** The HTTP status when the provider answered (set by `call`); undefined for errors raised before a request. */
-  constructor(message: string, readonly status?: number) {
+  /**
+   * The HTTP status when the provider answered (set by `call`); undefined for errors raised before a request. `code`:
+   * OAuth's error name ("invalid_client") or Meta's and Google's numeric `error.code`, when the answer had one.
+   */
+  constructor(message: string, readonly status?: number, readonly code?: string | number) {
     super(message);
   }
 }
@@ -60,14 +63,16 @@ const expiry = (seconds?: number) => (seconds ? new Date(Date.now() + seconds * 
 export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
   const body = (await res.json().catch(() => ({}))) as T & {
-    error?: { message?: string } | string;
+    error?: { message?: string; code?: unknown } | string;
     error_message?: string;
     error_description?: string;
   };
   if (!res.ok) {
     const e = body.error;
     const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e;
-    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status);
+    const raw = typeof e === "object" ? e?.code : e;
+    const code = (typeof raw === "string" && /^[A-Za-z_]{1,60}$/.test(raw)) || (typeof raw === "number" && Number.isInteger(raw)) ? raw : undefined;
+    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status, code);
   }
   return body;
 }

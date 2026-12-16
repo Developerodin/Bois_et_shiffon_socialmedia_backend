@@ -8,7 +8,7 @@ import { META_RUNNING, MetaReadError } from "@/server/data/meta-ads";
 import { campaignRefOf } from "@/server/data/sources";
 import { readKey } from "@/server/db/read-cache";
 import { AdsPickerError, adsProblem, brandReadLimit, googleReadError, metaReadError } from "@/server/integrations/ads-picker";
-import { GOOGLE_ADS_NOT_SET_UP } from "@/server/integrations/providers";
+import { GOOGLE_ADS_NOT_SET_UP, ProviderError } from "@/server/integrations/providers";
 import { ReconnectNeeded } from "@/server/services/connections";
 import { AD_PLATFORMS } from "@/shared";
 
@@ -73,6 +73,12 @@ describe("googleReadError", () => {
   it("reconnect asks to reconnect", () => {
     expect(caught(() => googleReadError(new GoogleAdsStop("reconnect")))).toBeInstanceOf(ReconnectNeeded);
   });
+});
+
+it("adsProblem: an access that couldn't be renewed just now is 502 in our words, never reconnect", async () => {
+  const res = adsProblem(new ProviderError("The account's access couldn't be renewed just now"), { label: "Google Ads", slug: "google-ads" });
+  expect(res.status).toBe(502);
+  expect(await res.json()).toMatchObject({ detail: "Google Ads didn't answer. Try again in a minute." });
 });
 
 describe("brandReadLimit", () => {

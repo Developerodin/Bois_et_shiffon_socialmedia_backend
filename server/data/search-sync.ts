@@ -5,6 +5,7 @@ import { prisma } from "@/server/db/prisma";
 import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult } from "@/server/data/search-console";
 import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
+import { ProviderError } from "@/server/integrations/providers";
 import { accessToken } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
@@ -132,6 +133,7 @@ async function liveSites(scope: Scope, connectionId: string) {
     return { conn, sites: await readSites(conn) };
   } catch (e) {
     if (e instanceof ReconnectNeeded) throw new SearchSiteError(409, "Reconnect Google to allow Search Console.");
+    if (e instanceof ProviderError) throw new SearchSiteError(502, "Search Console didn't answer. Try again later."); // the access couldn't be renewed
     if (!(e instanceof SearchSitesStop)) throw e;
     if (e.stop === "reconnect" || e.stop === "missing_scope") throw new SearchSiteError(409, "Reconnect Google to allow Search Console.");
     if (e.stop === "rate_limited") throw new SearchSiteError(503, "Search Console is busy. Try again later.");
