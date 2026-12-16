@@ -1,7 +1,7 @@
 import type { IntegrationConnection } from "@prisma/client";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { storedCredentials } from "@/server/services/stored-credentials";
 import { ASKCART_ACCOUNT, AskCartError, askCartConfig, askCartRevoke, askCartTokenRequest } from "@/server/shopify/askcart";
 
@@ -19,18 +19,19 @@ export const tokenFields = (tok: { access_token: string; refresh_token?: string 
  * Per-brand: the stored token, refreshed first when AskCart gave it a lifetime and it ends within 5 minutes (only
  * when it also gave a refresh token; a long-lived opaque token is used as is). A refused refresh, or an expired token
  * with no refresh, marks the connection and throws ReconnectNeeded; a network failure keeps a still-valid token.
- * A connection left from the other mode (single-store after the switch to per-brand) throws ReconnectNeeded("AskCart
- * mode …"), which askCartReason words as "connect again".
+ * A server without AskCart's settings, or in the other mode than the connection was made in, is our fault
+ * (CredentialsUnavailable): the servers share one database and job list, and another may have them.
  */
 export async function askCartToken(conn: IntegrationConnection): Promise<string> {
   if (conn.status !== "ACTIVE") throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
   const cfg = askCartConfig();
   if (conn.externalAccountId === ASKCART_ACCOUNT) {
-    if (cfg?.mode !== "single-store") throw new ReconnectNeeded("AskCart mode changed");
+    if (cfg?.mode !== "single-store") throw new CredentialsUnavailable("askcart-setup");
     return cfg.secret;
   }
   if (!conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
   const creds = await storedCredentials<Creds>(conn, conn.encryptedCredentials);
+  if (!cfg) throw new CredentialsUnavailable("askcart-setup");
   const expiresAt = conn.tokenExpiresAt?.getTime();
   if (!expiresAt || expiresAt - Date.now() > REFRESH_AHEAD_MS) return creds.accessToken;
   return refreshLocked(conn.id);
@@ -40,6 +41,8 @@ export async function askCartToken(conn: IntegrationConnection): Promise<string>
  * The refresh, one at a time per connection: under an advisory lock, the stored row is read again, so a run that waited
  * behind another refresh uses the token it just stored instead of spending the (possibly rotated) refresh token again
  * and marking a working connection ERROR. A refusal only marks the row it read (same credentials), never a newer one.
+ * A refresh that fails through a fault of ours (no client id here, or AskCart refusing it) marks nothing; it isn't
+ * reported here, inside the transaction, but by the job that catches it (our-faults.ts).
  * ponytail: the AskCart call runs inside the transaction, holding one DB connection for up to its 30 s timeout per
  * refresh; fine at a refresh an hour per brand.
  */
@@ -67,9 +70,11 @@ async function refreshLocked(id: string) {
     try {
       next = tokenFields(await askCartTokenRequest({ grant_type: "refresh_token", refresh_token: creds.refreshToken }));
     } catch (e) {
-      if (e instanceof AskCartError && e.status >= 400 && e.status < 500 && !e.rateLimited) return lost();
+      const code = e instanceof AskCartError ? e.code : null;
+      const fault = code === "not_configured" ? "askcart-setup" : code === "invalid_client" || code === "unauthorized_client" ? "askcart-refused" : null;
+      if (!fault && e instanceof AskCartError && e.status >= 400 && e.status < 500 && !e.rateLimited) return lost();
       if (expiresAt > Date.now()) return creds.accessToken;
-      throw e;
+      throw fault ? new CredentialsUnavailable(fault) : e;
     }
     // A refresh that answers without a new refresh token keeps the old one.
     const credentials = { ...next.credentials, refreshToken: next.credentials.refreshToken ?? creds.refreshToken };

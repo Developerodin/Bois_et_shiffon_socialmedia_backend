@@ -3,7 +3,7 @@ import { Prisma, type IntegrationConnection } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { grantedScopes, SHOPIFY_HISTORY_SCOPE, SHOPIFY_ORDER_SCOPES, SHOPIFY_REFUSED } from "@/server/catalog/shopify";
 import { accessToken, markReconnect } from "@/server/services/connections";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { AskCartError, askCartReason, askCartShop, isAskCart } from "@/server/shopify/askcart";
 import { isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { askCartToken } from "@/server/shopify/askcart-token";
@@ -223,13 +223,13 @@ function ordersRead(settings: unknown, visibleSince: string | undefined, now: Da
 /** In DataSource.settings (ISO instants, UTC). */
 export type OrdersRead = { ordersFrom?: string; ordersTo?: string };
 
-/** One read through AskCart or the pasted token; an AskCart refusal marks the connection (its fault, like a token's). */
+/** One read through AskCart or the pasted token; an AskCart refusal marks the connection (its fault, like a token's), a fault of ours (CredentialsUnavailable) doesn't. */
 async function readOrders(conn: IntegrationConnection, read: Date | { createdFrom: string; createdTo: string }, signal: AbortSignal): Promise<FetchOrdersResult> {
   if (!isAskCart(conn)) return fetchOrders({ shop: conn.externalAccountId, accessToken: await accessToken(conn) }, read, signal);
   try {
     return await fetchAskCartOrders(await askCartToken(conn), read, signal);
   } catch (e) {
-    // AskCart refused our access, lost the store, or the connection is from the other mode.
+    // AskCart refused the store's token, or lost the store.
     if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartReason(e));
     throw e;
   }
@@ -346,7 +346,7 @@ registerSync("SHOPIFY_ORDERS", (ctx) => syncShopifyOrders(ctx), { halveOnCap: tr
 export type TurnOn =
   | { ok: true; sourceId: string }
   /** askCart: the connection reads through AskCart, so the problem is worded without tokens. */
-  | { ok: false; problem: "not-connected" | "missing-scope" | "refused" | "unreachable" | "needs-askcart"; askCart?: true };
+  | { ok: false; problem: "not-connected" | "missing-scope" | "refused" | "unreachable" | "ours" | "needs-askcart"; askCart?: true };
 
 /**
  * Turn the orders sync on for one of the brand's Shopify connections: its stored token only (a token never comes in a
@@ -374,6 +374,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
         await markReconnect(conn.id, askCartReason(e));
         return { ok: false, problem: "refused", askCart: true };
       }
+      if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours", askCart: true };
       return { ok: false, problem: e instanceof AskCartError && e.code === "access_denied" ? "missing-scope" : "unreachable", askCart: true };
     }
     return { ok: true, sourceId: await startOrders(scope, conn, shop, conn.displayName) };
@@ -383,6 +384,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
     ({ scopes } = await grantedScopes(shop, await accessToken(conn)));
   } catch (e) {
     console.warn("[shopify] orders scope check failed", scope.brandId, e instanceof Error ? e.message : e);
+    if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours" };
     if (!(e instanceof ReconnectNeeded)) return { ok: false, problem: "unreachable" };
     await markReconnect(conn.id, SHOPIFY_REFUSED);
     return { ok: false, problem: "refused" };

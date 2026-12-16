@@ -12,7 +12,7 @@ vi.mock("@/server/jobs/queue", () => ({ enqueueJob: vi.fn() }));
 
 import { sameRow, shopifyRows } from "@/server/catalog/sync";
 import { fetchAskCartOrders } from "@/server/data/shopify-orders";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import {
   ASKCART_KEY_REFUSED, ASKCART_REFUSED, ASKCART_SCOPE_MISSING, AskCartError, isAskCartStoreLapsed, askCartCatalog, askCartConfig, askCartVariants, askCartOrders, askCartReason, askCartRequest, askCartRevoke,
   askCartShop, askCartTokenRequest, isAskCart, PACE_MS, resetAskCartPace,
@@ -92,14 +92,21 @@ describe("askCartGet", () => {
   });
 
   it.each([
-    [error(401, "unauthorized"), ASKCART_KEY_REFUSED],
-    [error(503, "store_not_connected", {}, { "retry-after": "60" }), ASKCART_REFUSED],
-    [error(403, "insufficient_scope", { scope: "read:orders" }), ASKCART_SCOPE_MISSING],
-  ])("%j → ReconnectNeeded with a readable reason", async (res, reason) => {
+    ["tok_store", error(401, "unauthorized"), ASKCART_KEY_REFUSED],
+    ["tok_store", error(403, "insufficient_scope", { scope: "read:orders" }), ASKCART_SCOPE_MISSING],
+    [SECRET, error(503, "store_not_connected", {}, { "retry-after": "60" }), ASKCART_REFUSED],
+  ])("with %s, %j → ReconnectNeeded with a readable reason", async (bearer, res, reason) => {
     stubFetch(res);
-    const e = await thrown(askCartShop(SECRET));
+    const e = await thrown(askCartShop(bearer));
     expect(e).toBeInstanceOf(ReconnectNeeded);
     expect(askCartReason(e)).toBe(reason);
+  });
+
+  it.each([error(401, "unauthorized"), error(403, "insufficient_scope", { scope: "read:orders" })])("our shared secret refused, %j: our fault, never a reconnect", async (res) => {
+    stubFetch(res);
+    const e = await thrown(askCartShop(SECRET));
+    expect(e).toBeInstanceOf(CredentialsUnavailable);
+    expect(e).toMatchObject({ fault: "askcart-refused" });
   });
 
   it("503 store_reconnect_needed is temporary: an AskCartError (our token stays valid), not ReconnectNeeded, and not waited on", async () => {
@@ -308,9 +315,14 @@ describe("fetchAskCartOrders", () => {
     "%j throws ReconnectNeeded for the caller to mark the connection",
     async (res) => {
       stubFetch({ body: page([order(1, "2026-11-03T10:00:00Z")], { complete: false, nextCursor: "c1" }) }, res);
-      expect(await thrown(fetchAskCartOrders(SECRET, SINCE))).toBeInstanceOf(ReconnectNeeded);
+      expect(await thrown(fetchAskCartOrders("tok_store", SINCE))).toBeInstanceOf(ReconnectNeeded);
     },
   );
+
+  it.each([error(401, "unauthorized"), error(403, "insufficient_scope")])("our shared secret refused midway, %j: thrown as our fault, so the caller marks nothing", async (res) => {
+    stubFetch({ body: page([order(1, "2026-11-03T10:00:00Z")], { complete: false, nextCursor: "c1" }) }, res);
+    expect(await thrown(fetchAskCartOrders(SECRET, SINCE))).toBeInstanceOf(CredentialsUnavailable);
+  });
 
   it.each([
     [error(403, "access_denied"), "missing_scope"],

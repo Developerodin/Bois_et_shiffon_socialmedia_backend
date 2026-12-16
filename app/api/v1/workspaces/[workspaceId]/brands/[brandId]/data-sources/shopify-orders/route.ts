@@ -5,6 +5,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listDataSources } from "@/server/data/sources";
 import { turnOnShopifyOrders, type TurnOn } from "@/server/data/shopify-orders-sync";
 import { kickRunner } from "@/server/jobs/runner";
+import { ACCOUNT_PROBLEMS } from "@/shared";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -17,6 +18,7 @@ const PROBLEMS: Record<Extract<TurnOn, { ok: false }>["problem"], { status: numb
   "missing-scope": { status: 422, title: "Shopify needs order access", detail: "Add read_orders to the app in Shopify, reinstall it and paste the new token." },
   refused: { status: 422, title: "Shopify refused the token", detail: "Shopify refused the stored token. Reconnect Shopify with a new token." },
   unreachable: { status: 502, title: "Couldn't reach Shopify", detail: "Couldn't reach Shopify. Try again in a minute." },
+  ours: { status: 502, title: "A problem on our side", detail: ACCOUNT_PROBLEMS.ours.text },
   "needs-askcart": { status: 422, title: "Orders need our app (AskCart)", detail: "This store is connected through Shopify MCP, which reads products only. Orders need our app (AskCart): connect Shopify with AskCart in Connections." },
 };
 /** The same problems for a store read through AskCart: there is no token to paste. */

@@ -30,8 +30,9 @@ import { prisma } from "@/server/db/prisma";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { runCatalogSync } from "@/server/catalog/sync";
 import { ConnectionError, disconnect } from "@/server/services/connections";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { ASKCART_MODE_CHANGED, ASKCART_STORE_LAPSED, resetAskCartPace } from "@/server/shopify/askcart";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { ASKCART_STORE_LAPSED, resetAskCartPace } from "@/server/shopify/askcart";
+import { ACCOUNT_PROBLEMS } from "@/shared";
 import { completeAskCartConnect } from "@/server/shopify/askcart-connect";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/integrations/shopify/askcart/route";
@@ -276,7 +277,7 @@ describe("per-brand mode: review fixes", () => {
     expect(await conn("ac-a")).toMatchObject({ status: "ACTIVE" });
   });
 
-  it("a single-store connection left after switching to per-brand asks to connect again", async () => {
+  it("a single-store connection left after switching to per-brand is our setup, not the store: never marked", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await prisma.integrationConnection.create({
       // What single-store connect stores (askcart/route.ts): an empty token, sealed.
@@ -284,9 +285,9 @@ describe("per-brand mode: review fixes", () => {
     });
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
-    await expect(runCatalogSync({ workspaceId: ws, brandId: "ac-a" })).rejects.toBeInstanceOf(ReconnectNeeded);
+    await expect(runCatalogSync({ workspaceId: ws, brandId: "ac-a" })).rejects.toBeInstanceOf(CredentialsUnavailable);
     expect(f).not.toHaveBeenCalled();
-    expect(await conn("ac-a")).toMatchObject({ status: "ERROR", lastError: ASKCART_MODE_CHANGED });
+    expect(await conn("ac-a")).toMatchObject({ status: "ACTIVE", lastError: null });
   });
 });
 
@@ -349,6 +350,10 @@ describe("INTERIM single-store mode", () => {
     expect((await connect("ac-a")).status).toBe(422);
     vi.stubGlobal("fetch", vi.fn(async () => json({ error: "upstream_error" }, 502)));
     expect((await connect("ac-a")).status).toBe(502);
+    // Our own secret refused: our side, not "couldn't reach" and not the store.
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "unauthorized" }, 401)));
+    const ours = await connect("ac-a");
+    expect([ours.status, ((await ours.json()) as { detail: string }).detail]).toEqual([502, ACCOUNT_PROBLEMS.ours.text]);
     auth.perms = new Set();
     try {
       expect((await connect("ac-a")).status).toBe(403);

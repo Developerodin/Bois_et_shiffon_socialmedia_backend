@@ -1,6 +1,6 @@
 import type { IntegrationConnection, Prisma, ProductSource } from "@prisma/client";
 import { z } from "zod";
-import type { CatalogSync, SyncReason } from "@/shared";
+import { ACCOUNT_PROBLEMS, type CatalogSync, type SyncReason } from "@/shared";
 import type { PERSON_FIELDS } from "@/server/catalog/products";
 import { SHOPIFY_REFUSED, shopifyVariants, type ShopifyVariant } from "@/server/catalog/shopify";
 import { prisma } from "@/server/db/prisma";
@@ -9,8 +9,10 @@ import { shopifySized } from "@/server/research/brand-assets";
 import { htmlText, safeFetch, safeFetchBytes } from "@/server/research/crawl";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { ASKCART_STORE_LAPSED, AskCartError, askCartCatalog, askCartReason, isAskCart, isAskCartStoreLapsed } from "@/server/shopify/askcart";
+import { reportFault } from "@/server/services/our-faults";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 import { askCartToken } from "@/server/shopify/askcart-token";
-import { CatalogMcpError, catalogMcpProfileUrl, isShopifyMcp, mcpCatalog } from "@/server/shopify/catalog-mcp";
+import { catalogMcpProfileUrl, isShopifyMcp, mcpCatalog } from "@/server/shopify/catalog-mcp";
 
 /**
  * Product catalogue sync (docs/superpowers/specs/2026-11-05-product-catalogue-design.md).
@@ -25,7 +27,7 @@ export const CATALOG_PAGES_JOB = "catalog.pages";
 
 type Scope = { workspaceId: string; brandId: string };
 /** `error` null: a status, not a failure ("reading"). */
-export type Note = { error: string | null; reason: SyncReason };
+export type Note = { error: string | null; reason: SyncReason; cause?: CatalogSync["cause"] };
 
 /** What a sync writes: every field it owns, except stockCheckedAt and archivedAt, which saving sets. */
 export type SyncedRow = {
@@ -309,7 +311,7 @@ async function shopifyFeed(conn: IntegrationConnection, signal: AbortSignal, wal
   if (isShopifyMcp(conn)) {
     // Storefront Catalog MCP: public, no token; the account id is the store's host. Products only.
     const profile = catalogMcpProfileUrl();
-    if (!profile) throw new CatalogMcpError(0, "no_profile_url");
+    if (!profile) throw new CredentialsUnavailable("mcp-profile");
     const read = await mcpCatalog(conn.externalAccountId, profile, MAX_ROWS, signal);
     const rows = shopifyRows(read.variants, read.currency);
     if (read.skipped) {
@@ -568,14 +570,14 @@ const lastSync = async (scope: Scope) =>
 export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number; connectionId?: string }, note: Note | null, db: Db = prisma) =>
   db.brandProfile.updateMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId },
-    data: { catalogSync: { ...sync, error: note?.error ?? null, reason: note?.reason ?? null } },
+    data: { catalogSync: { ...sync, error: note?.error ?? null, reason: note?.reason ?? null, ...(note?.cause && { cause: note.cause }) } },
   });
 
 const Payload = z.object({ workspaceId: z.string(), brandId: z.string() });
 
 /**
  * Job handler. Network errors throw (retried); a refused Shopify token marks the connection and throws
- * ReconnectNeeded (the runner doesn't retry it). Every fetch of one sync shares a 4-minute deadline.
+ * ReconnectNeeded (the runner doesn't retry it); a fault of ours marks nothing, is reported and retried. Every fetch of one sync shares a 4-minute deadline.
  */
 export async function runCatalogSync(payload: unknown) {
   const scope = Payload.parse(payload);
@@ -633,8 +635,10 @@ export async function runCatalogSync(payload: unknown) {
     // A failed run keeps the walk, so the next run carries on, unless AskCart refused the request itself (400:
     // invalid_cursor): resuming it would fail forever, so the next run starts over.
     const keepWalk = walk && !(error instanceof AskCartError && error.status === 400);
-    const note = refused ? { ...REFUSED, error: refusal } : isAskCartStoreLapsed(error) ? { ...FAILED, error: ASKCART_STORE_LAPSED } : FAILED;
+    const ours = error instanceof CredentialsUnavailable;
+    const note = ours ? { ...FAILED, error: ACCOUNT_PROBLEMS.ours.text, cause: "ours" as const } : refused ? { ...REFUSED, error: refusal } : isAskCartStoreLapsed(error) ? { ...FAILED, error: ASKCART_STORE_LAPSED } : FAILED;
     await record(scope, { at, source: found.source, ...kept, ...store, ...(keepWalk && { walk }) }, note);
+    if (ours) await reportFault(error.fault);
     throw error;
   }
 }
