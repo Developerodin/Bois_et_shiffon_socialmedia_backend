@@ -161,7 +161,7 @@ function problemIn(status: number, body: Record<string, unknown> | null, reason:
 }
 
 /** What an account_status we don't read means. Names only in Meta's reference; 8 is "pending settlement". */
-const STATUS_PROBLEMS: Record<number, AccountProblemId> = {
+export const STATUS_PROBLEMS: Record<number, AccountProblemId> = {
   2: "meta-account-disabled", 3: "meta-payment-due", 7: "meta-account-review", 8: "meta-payment-due", 100: "meta-account-closed", 101: "meta-account-closed",
 };
 
@@ -388,9 +388,9 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
 /** Someone waits for this read and their browser stops at 30 s: one longer try, not the sync's three. */
 const LIVE = { retries: 0, timeoutMs: 25_000 };
 
-/** A live read that couldn't finish; the reason is ours, never Meta's text. */
+/** A live read that couldn't finish; the reason is ours, never Meta's text. `problem`: the cause Meta's code names (problemIn). */
 export class MetaReadError extends Error {
-  constructor(readonly reason: StopReason) {
+  constructor(readonly reason: StopReason, readonly problem?: AccountProblemId) {
     super(`Meta Ads ${reason}`);
   }
 }
@@ -464,7 +464,7 @@ export async function fetchAdBreakdown(token: string, accountId: string, range: 
     };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason, e.problem);
   }
 }
 
@@ -510,7 +510,7 @@ export async function fetchAdReach(token: string, accountId: string, range: Date
     return { campaigns, adSets, account };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason, e.problem);
   }
 }
 
@@ -655,7 +655,7 @@ export async function fetchAdCreatives(token: string, accountId: string, campaig
     };
   } catch (e) {
     if (!(e instanceof Stop)) throw e;
-    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason);
+    throw new MetaReadError(e.reason === "reduce" || e.reason === "disabled" ? "failed" : e.reason, e.problem);
   }
 }
 
@@ -912,7 +912,7 @@ export async function fetchMetaTargeting(token: string, accountId: string, deadl
     if (e.reason === "capped" && pages === 0) throw new MetaReadError("failed");
     // "disabled" only comes from the account check of the daily read, never on this path; mapped to a lasting answer
     // (409, no "try again") should that change.
-    throw new MetaReadError(e.reason === "reduce" ? "capped" : e.reason === "disabled" ? "permission" : e.reason);
+    throw new MetaReadError(e.reason === "reduce" ? "capped" : e.reason === "disabled" ? "permission" : e.reason, e.problem);
   }
   return Object.fromEntries([...raw].map(([id, groups]) => [id, mergeGroups(groups)]));
 }

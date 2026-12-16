@@ -15,7 +15,7 @@ describe("the causes", () => {
   });
 
   it("links go to https pages of a fixed list of hosts", () => {
-    const hosts = ["www.facebook.com", "adsmanager.facebook.com", "myaccount.google.com", "ads.google.com", "search.google.com", "admin.shopify.com"];
+    const hosts = ["www.facebook.com", "adsmanager.facebook.com", "myaccount.google.com", "ads.google.com", "analytics.google.com", "search.google.com", "admin.shopify.com"];
     for (const { url } of Object.values(PROBLEM_LINKS)) {
       expect(new URL(url).protocol).toBe("https:");
       expect(hosts).toContain(new URL(url).hostname);

@@ -1,13 +1,15 @@
 import { call, ProviderError } from "@/server/integrations/providers";
+import { GOOGLE_REFUSALS } from "@/server/data/search-console";
 import { addDays, previousRange, rangeDays } from "@/server/data/sources";
-import type { DateRange, SiteAnalytics, SiteFigures, SitePropertyDto, SiteRow, SiteStep } from "@/shared";
+import { problemOf } from "@/server/services/reconnect-needed";
+import type { AccountProblemId, DateRange, SiteAnalytics, SiteFigures, SitePropertyDto, SiteRow, SiteStep } from "@/shared";
 
 /**
  * Google Analytics (GA4) client: Admin API for the list of properties, Data API for one report. Pure: takes an access
  * token, reads live and stores nothing (server/services/site-analytics.ts caches). The token rides in a header and
  * Google's own error text never leaves here: only a fixed reason does.
  *
- * Failure modes: 401 → "reconnect"; 403 → "permission" (the login lost the property, or the API is off in our Cloud
+ * Failure modes (`problem` on the error: the known cause): 401 → "reconnect"; 403 → "permission" (the login lost the property, or the API is off in our Cloud
  * project); 429 → "rate_limited" (a property allows 200,000 tokens a day; one report here spends about 15); anything
  * else, a timeout or a network error → "failed". A report is whole or it is an error, never partly filled.
  * Google leaves out days and steps without data: those are real zeros and are filled in as 0.
@@ -23,7 +25,7 @@ const STEPS: SiteStep[] = ["view_item", "add_to_cart", "begin_checkout", "purcha
 
 export type AnalyticsStop = "reconnect" | "permission" | "rate_limited" | "failed";
 export class GoogleAnalyticsError extends Error {
-  constructor(readonly reason: AnalyticsStop) {
+  constructor(readonly reason: AnalyticsStop, readonly problem?: AccountProblemId) {
     super(`Google Analytics ${reason}`);
   }
 }
@@ -39,7 +41,9 @@ async function google<T>(token: string, url: string, body?: unknown): Promise<T>
     const status = e instanceof ProviderError ? e.status : undefined;
     const reason: AnalyticsStop = status === 401 ? "reconnect" : status === 403 ? "permission" : status === 429 ? "rate_limited" : "failed";
     console.error("[google-analytics]", reason, status ?? (e instanceof Error ? e.name : "error"));
-    throw new GoogleAnalyticsError(reason);
+    // Only a report (it has a body) is about one property; a refused list is no property's.
+    const refused = () => GOOGLE_REFUSALS[(e as ProviderError).reason ?? ""] ?? (body ? "google-analytics-access" : undefined);
+    throw new GoogleAnalyticsError(reason, reason === "permission" ? refused() : reason !== "failed" ? undefined : (status ?? 0) >= 500 ? "provider-down" : problemOf(e));
   }
 }
 

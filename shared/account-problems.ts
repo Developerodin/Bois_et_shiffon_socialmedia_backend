@@ -4,6 +4,7 @@ export const PROBLEM_LINKS = {
   adsManager: { label: "Open Ads Manager", url: "https://adsmanager.facebook.com/" },
   facebook: { label: "Open Facebook", url: "https://www.facebook.com/" },
   googleAccount: { label: "Open Google account", url: "https://myaccount.google.com/security" },
+  googleAnalytics: { label: "Open Google Analytics", url: "https://analytics.google.com/" },
   googleAds: { label: "Open Google Ads", url: "https://ads.google.com/" },
   searchConsole: { label: "Open Search Console", url: "https://search.google.com/search-console" },
   shopifyAdmin: { label: "Open Shopify admin", url: "https://admin.shopify.com/" },
@@ -141,6 +142,11 @@ export const ACCOUNT_PROBLEMS = {
   "google-site-access": {
     text: "This Google account can't read this website in Search Console any more.",
     steps: ["Ask an owner in Search Console to add this account again.", "Or choose another website.", SYNC], buttons: ["searchConsole", "choose", "sync"], bell: "now",
+  },
+  /** Met only when someone opens the website's numbers, so no notice. */
+  "google-analytics-access": {
+    text: "This Google account can't read this Analytics property any more.",
+    steps: ["Ask an Analytics administrator to add this account again.", "Or choose another website."], buttons: ["googleAnalytics", "choose"], bell: "never",
   },
   "google-ads-access": {
     text: "This Google login can't open this Google Ads account.",

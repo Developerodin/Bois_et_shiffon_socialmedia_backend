@@ -103,14 +103,13 @@ function reasonOf(e: ProviderError): StopReason {
   return "failed";
 }
 
+/** Google's name for a 403 any of its APIs can answer, as the cause it means (Google's ErrorInfo). "ours": the API is off in our project. */
+export const GOOGLE_REFUSALS: Record<string, AccountProblemId> = { ACCESS_TOKEN_SCOPE_INSUFFICIENT: "google-scope-missing", SERVICE_DISABLED: "ours", accessNotConfigured: "ours" };
 /**
- * Google's name for a 403, as the cause it means (webmaster-tools/v1/errors and Google's ErrorInfo; not yet met on a real
- * sync). "ours": the Search Console API is off in our project. "insufficientPermissions" alone can mean the login or the
- * site, so it keeps the general sentence.
+ * The same with Search Console's own (webmaster-tools/v1/errors); not yet met on a real sync. "insufficientPermissions"
+ * alone can mean the login or the site, so it keeps the general sentence.
  */
-const REASON_PROBLEMS: Record<string, AccountProblemId> = {
-  ACCESS_TOKEN_SCOPE_INSUFFICIENT: "google-scope-missing", SERVICE_DISABLED: "ours", accessNotConfigured: "ours", forbidden: "google-site-access",
-};
+const REASON_PROBLEMS: Record<string, AccountProblemId> = { ...GOOGLE_REFUSALS, forbidden: "google-site-access" };
 const problemIn = (e: ProviderError, reason: StopReason): AccountProblemId | undefined =>
   reason === "permission" ? REASON_PROBLEMS[e.reason ?? ""] : reason === "failed" && (e.status ?? 0) >= 500 ? "provider-down" : undefined;
 

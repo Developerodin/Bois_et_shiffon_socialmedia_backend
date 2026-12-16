@@ -80,10 +80,10 @@ describe("fetchMetaTargeting, the request", () => {
     expect(f).toHaveBeenCalledTimes(2);
   });
 
-  it.each([[400, 190, "reconnect"], [403, 10, "permission"], [400, 17, "rate_limited"]])("%i code %i is %s, without Meta's text", async (status, code, reason) => {
+  it.each([[400, 190, "reconnect", "meta-access-ended"], [403, 10, "permission", "meta-permission"], [400, 17, "rate_limited", undefined], [400, 341, "failed", "provider-busy"]])("%i code %i is %s, without Meta's text", async (status, code, reason, problem) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     stub(() => json(status, { error: { code, message: `private ${TOKEN}` } }));
-    await expect(fetchMetaTargeting(TOKEN, "act_123", later())).rejects.toMatchObject({ reason });
+    await expect(fetchMetaTargeting(TOKEN, "act_123", later())).rejects.toMatchObject({ reason, problem });
     expect(JSON.stringify(log.mock.calls)).not.toContain("private");
   });
 

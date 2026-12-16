@@ -89,7 +89,7 @@ const scopeMissing = (body: unknown) => {
 const STATUS_PROBLEMS: Record<string, AccountProblemId> = { CANCELED: "google-ads-inactive", CLOSED: "google-ads-inactive", SUSPENDED: "google-ads-suspended" };
 
 /** Google hasn't approved our Cloud project for live accounts. */
-const PROJECT_NOT_APPROVED = "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION";
+export const PROJECT_NOT_APPROVED = "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION";
 
 /** An HTTP answer as one of our outcomes: null (fine), "auth" (renew and retry), "retry", or a stop. */
 export function classify(status: number, body: unknown): null | "auth" | "retry" | GoogleAdsStop {

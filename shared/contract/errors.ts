@@ -1,3 +1,5 @@
+import type { AccountProblemId } from "../account-problems";
+
 /** RFC 7807-style error body every API route answers with. */
 export type ApiProblem = {
   type: string;
@@ -5,6 +7,8 @@ export type ApiProblem = {
   status: number;
   detail?: string;
   code?: string;
+  /** Why an account's live read failed, when known: an id of ACCOUNT_PROBLEMS (account-problems.ts). `detail` stays readable without it. */
+  cause?: AccountProblemId;
   errors?: Record<string, string[]>;
   /** Extra machine-readable fields some problems carry (e.g. a story's `expiredFrames`). */
   [extra: string]: unknown;

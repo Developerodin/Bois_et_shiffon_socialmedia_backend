@@ -49,6 +49,18 @@ describe("readSiteAnalytics", () => {
     for (const c of f.mock.calls) expect(JSON.parse(String(c[1]!.body)).requests.length).toBeLessThanOrEqual(5);
   });
 
+  it.each([
+    ["the property", undefined, "google-analytics-access"], ["the permission", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "google-scope-missing"], ["our project", "SERVICE_DISABLED", "ours"],
+  ])("a 403 says whether it is %s", async (_what, reason, problem) => {
+    const refused = () => json(403, { error: { code: 403, message: "secret text", status: "PERMISSION_DENIED", ...(reason && { details: [{ reason }] }) } });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stub(refused(), refused());
+    await expect(readSiteAnalytics(TOKEN, "properties/1", range)).rejects.toMatchObject({ reason: "permission", problem });
+    stub(refused());
+    // The list of properties is no one property's: its plain refusal names no cause.
+    await expect(listProperties(TOKEN)).rejects.toMatchObject({ problem: reason ? problem : undefined });
+  });
+
   it.each([[401, "reconnect"], [403, "permission"], [429, "rate_limited"], [500, "failed"]])("%i is %s, without Google's text", async (status, reason) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     stub(json(status, { error: { message: `secret detail ${TOKEN}` } }), json(status, { error: { message: "secret detail" } }));

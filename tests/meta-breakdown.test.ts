@@ -51,10 +51,10 @@ describe("fetchAdBreakdown", () => {
     expect(f).toHaveBeenCalledTimes(4);
   });
 
-  it.each([[400, 190, "reconnect"], [403, 200, "permission"], [400, 17, "rate_limited"], [400, 100, "failed"]])("%i code %i is %s, without Meta's text", async (status, code, reason) => {
+  it.each([[400, 190, "reconnect", "meta-access-ended"], [403, 200, "permission", "meta-permission"], [400, 17, "rate_limited", undefined], [400, 100, "failed", undefined]])("%i code %i is %s, without Meta's text", async (status, code, reason, problem) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     stub(() => json(status, { error: { code, message: `private ${TOKEN}` } }));
-    await expect(fetchAdBreakdown(TOKEN, "123", range)).rejects.toMatchObject({ reason, message: `Meta Ads ${reason}` });
+    await expect(fetchAdBreakdown(TOKEN, "123", range)).rejects.toMatchObject({ reason, problem, message: `Meta Ads ${reason}` });
     expect(JSON.stringify(log.mock.calls)).not.toContain("private");
   });
 });
