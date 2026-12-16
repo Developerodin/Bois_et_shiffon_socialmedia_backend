@@ -304,7 +304,7 @@ export async function saidOn(
   const text = draftText(draft.body);
   const lastRows = last ? [...(saidOf(last.body) ?? []), ...(Array.isArray(last.checks[0]?.results) ? last.checks[0].results : [])] : [];
   const isOffer = (r: unknown) => offerSnapshotOf([r]) !== null;
-  const offer = last && draftWords(last.body) === draftWords(draft.body) ? lastRows.find(isOffer) : undefined;
+  const offer = last && draftWords(draft.channel, last.body) === draftWords(draft.channel, draft.body) ? lastRows.find(isOffer) : undefined;
   const at = new Date(Math.max(Date.now(), draft.scheduledFor?.getTime() ?? 0));
   return [
     ...productRows(linked, text, uniquePrices([...snapshotOf(saidOf(last?.body)), ...prices])).filter((r) => snapshotOf([r]).length > 0),

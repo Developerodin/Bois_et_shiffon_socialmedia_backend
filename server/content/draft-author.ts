@@ -18,14 +18,15 @@ type Db = Pick<Prisma.TransactionClient, "contentVersion">;
 
 /**
  * The words of a draft that go out: its caption, hashtags and pin title, whatever their spacing and the hashtags'
- * order. Its notes (hook, slides, script), alt text, pictures, video, pin link and products aren't: changing only
+ * order. A pin without a title posts its hook as one (shared pinTitleOf), so the hook counts there. Its other notes
+ * (the hook elsewhere, slides, script), alt text, pictures, video, pin link and products aren't: changing only
  * those leaves an agent's draft the agent's, so it can't be used to get past the check.
  */
-export function draftWords(body: unknown): string {
-  const b = (body ?? {}) as { caption?: unknown; hashtags?: unknown; pinTitle?: unknown };
+export function draftWords(channel: string, body: unknown): string {
+  const b = (body ?? {}) as { caption?: unknown; hashtags?: unknown; pinTitle?: unknown; hook?: unknown };
   const text = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
   const tags = (Array.isArray(b.hashtags) ? b.hashtags : []).map((h) => text(h).replace(/^#+/, "").toLowerCase()).filter(Boolean);
-  return JSON.stringify([text(b.caption), [...new Set(tags)].sort(), text(b.pinTitle)]);
+  return JSON.stringify([text(b.caption), [...new Set(tags)].sort(), text(b.pinTitle) || (channel === "PINTEREST_PIN" ? text(b.hook) : "")]);
 }
 
 /** The posts among `posts` whose latest draft a person wrote. One read, and none when an agent saved every latest draft. */
@@ -33,8 +34,9 @@ export async function personDrafts(db: Db, posts: readonly AuthoredPost[]): Prom
   const mine = posts.filter((p) => !p.studio && p.channel !== "INSTAGRAM_STORY" && p.versions[0] && p.versions[0].createdBy !== "agent");
   if (!mine.length) return new Set();
   const written = await db.contentVersion.findMany({ where: { contentItemId: { in: mine.map((p) => p.id) }, createdBy: "agent" }, select: { contentItemId: true, body: true } });
-  const agents = new Set(written.map((v) => `${v.contentItemId} ${draftWords(v.body)}`));
-  return new Set(mine.filter((p) => !agents.has(`${p.id} ${draftWords(p.versions[0]!.body)}`)).map((p) => p.id));
+  const channels = new Map(mine.map((p) => [p.id, p.channel]));
+  const agents = new Set(written.map((v) => `${v.contentItemId} ${draftWords(channels.get(v.contentItemId)!, v.body)}`));
+  return new Set(mine.filter((p) => !agents.has(`${p.id} ${draftWords(p.channel, p.versions[0]!.body)}`)).map((p) => p.id));
 }
 
 /** The audit action of a chosen main version (publishing.ts makeMainVersion); its metadata: MainChoice. */

@@ -28,7 +28,13 @@ describe("who wrote a draft", () => {
     expect(await isPersons(post("u1", body(), { studio: true }), [])).toBe(false);
     expect(await isPersons(post("u1", body(), { channel: "INSTAGRAM_STORY" }), [])).toBe(false);
   });
-  it("an empty body reads without failing", () => expect(draftWords(null)).toBe(draftWords({})));
+  it("a pin without a title posts its hook as the title, so that counts as its words; elsewhere the hook is a note", async () => {
+    const pin = (b: object) => post("u1", b, { channel: "PINTEREST_PIN" });
+    expect(await isPersons(pin(body({ hook: "Minus half" })), [body({ hook: "Oak" })])).toBe(true);
+    expect(await isPersons(pin(body({ pinTitle: "Oak table", hook: "Other" })), [body({ pinTitle: "Oak table", hook: "Oak" })])).toBe(false);
+    expect(await isPersons(pin(body({ pinTitle: "Oak" })), [body({ hook: "Oak" })])).toBe(false);
+  });
+  it("an empty body reads without failing", () => expect(draftWords("INSTAGRAM_POST", null)).toBe(draftWords("INSTAGRAM_POST", {})));
 });
 
 describe("the status a draft reads at", () => {
