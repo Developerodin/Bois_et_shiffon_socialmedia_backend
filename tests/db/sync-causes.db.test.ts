@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IntegrationProvider } from "@prisma/client";
-import { record, type Note } from "@/server/catalog/sync";
+import "@/server/jobs/runner"; // registers every kind's runner
+import { record, runCatalogSync, type Note } from "@/server/catalog/sync";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { listDataSources, registerSync, runDataSync, type SyncRunner } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
@@ -19,6 +20,14 @@ const source = (kind: DataSourceKind, extra: object = {}) => prisma.dataSource.c
 const run = (s: { id: string; kind: DataSourceKind }) =>
   runDataSync({ dataSourceId: s.id, ...scope(), kind: s.kind, mode: "manual" }, { jobId: "j1", token: "t", signal: new AbortController().signal } as never).then(() => null, (e: Error) => e);
 const stored = async (id: string) => (await prisma.dataSource.findUniqueOrThrow({ where: { id } })).lastResult as Record<string, unknown>;
+/** An Instagram post of yesterday, due a read. */
+async function post(connectionId: string) {
+  const item = await prisma.contentItem.create({ data: { ...scope(), title: "P", channel: "INSTAGRAM_POST" } });
+  const at = new Date(Date.now() - 24 * 3_600_000);
+  await prisma.publicationAttempt.create({
+    data: { ...scope(), contentItemId: item.id, contentVersionId: `v-${item.id}`, packageHash: "h", connectionId, provider: "INSTAGRAM", target: {}, status: "PUBLISHED", runAt: at, publishedAt: at, externalId: `e-${item.id}`, createdByUserId: "u1" },
+  });
+}
 
 beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-sync-causes" } })).id;
@@ -26,13 +35,20 @@ beforeAll(async () => {
   await prisma.brandProfile.create({ data: scope() });
 });
 beforeEach(async () => {
+  await prisma.publicationAttempt.deleteMany();
+  await prisma.postMetric.deleteMany();
+  await prisma.contentItem.deleteMany();
   await prisma.dataSource.deleteMany();
   await prisma.job.deleteMany();
   await prisma.integrationConnection.deleteMany();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => void vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe("a data source's cause", () => {
   /** A kind's runner replaced for the case. */
@@ -107,5 +123,54 @@ describe("the catalogue's result", () => {
     await prisma.brandProfile.updateMany({ where: scope(), data: { catalogSync: { at, source: "SHOPIFY", count: 4, error: null, reason: null } } });
     await rec("2026-12-01T00:00:00.000Z", FAILED);
     expect(await saved()).toMatchObject({ reason: "failed", okAt: at });
+  });
+});
+
+describe("a refused token marks its connection only while it is still the one stored", () => {
+  const answerThen = (status: number, body: unknown, during: () => Promise<unknown>) =>
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      await during();
+      return new Response(JSON.stringify(body), { status });
+    }));
+  const store = (id: string, accessToken: string) => prisma.integrationConnection.update({ where: { id }, data: { encryptedCredentials: encryptCredentials({ accessToken }, 1) } });
+  const status = async (id: string) => (await prisma.integrationConnection.findUniqueOrThrow({ where: { id } })).status;
+  const META_190 = { error: { code: 190, message: "x" } };
+
+  const cases: [string, IntegrationProvider, number, unknown, (c: { id: string }) => Promise<unknown>][] = [
+    ["ads", "META_ADS", 400, META_190, async (c) => run(await source("META_ADS", { connectionId: c.id, settings: { currency: "EUR", reportsIn: "Europe/Paris" } }))],
+    ["orders", "SHOPIFY", 401, {}, async (c) => run(await source("SHOPIFY_ORDERS", { connectionId: c.id }))],
+    ["products", "SHOPIFY", 401, {}, () => runCatalogSync(scope()).catch(() => null)],
+  ];
+  it.each(cases)("%s", async (_name, provider, code, body, sync) => {
+    const c = await prisma.integrationConnection.update({ where: { id: (await add(provider)).id }, data: provider === "SHOPIFY" ? { externalAccountId: "shop.myshopify.com" } : {} });
+    answerThen(code, body, () => store(c.id, "reconnected"));
+    await sync(c);
+    expect(await status(c.id)).toBe("ACTIVE");
+    // The same token in a new envelope, as a renewal during the run leaves it: still refused.
+    await prisma.dataSource.deleteMany();
+    await store(c.id, "tok2");
+    answerThen(code, body, () => store(c.id, "tok2"));
+    await sync(c);
+    expect(await status(c.id)).toBe("ERROR");
+  });
+
+  it("posts", async () => {
+    const c = await add("INSTAGRAM");
+    await post(c.id);
+    answerThen(400, META_190, () => store(c.id, "reconnected"));
+    await run(await source("POST_METRICS", { externalId: "" }));
+    expect(await status(c.id)).toBe("ACTIVE");
+    answerThen(400, META_190, async () => {});
+    await run(await prisma.dataSource.findFirstOrThrow({ where: scope() }));
+    expect(await status(c.id)).toBe("ERROR");
+  });
+
+  it("AskCart single-store stores no token, so it is marked without comparing", async () => {
+    vi.stubEnv("ASKCART_URL", "https://askcart.test");
+    vi.stubEnv("ASKCART_SECRET", "s");
+    const c = await prisma.integrationConnection.update({ where: { id: (await add("SHOPIFY", "")).id }, data: { externalAccountId: "askcart", scopes: ["askcart"] } });
+    answerThen(503, { error: "store_not_connected" }, async () => {});
+    await run(await source("SHOPIFY_ORDERS", { connectionId: c.id }));
+    expect(await status(c.id)).toBe("ERROR");
   });
 });

@@ -10,13 +10,21 @@ import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/recon
  * also needs the right key for its version (holdsRightKey, key-check.ts): some callers mark on any ReconnectNeeded
  * (shopify-orders-sync), and a server with a wrong or missing key would otherwise show "Needs reconnect" to everyone
  * for accounts that still work (the shared database). One read and one decrypt, on this failure path only. `envelope`:
- * mark only while the row still stores it.
+ * mark only while the row still stores it. `token` (the syncs, which can hold one for minutes): the token that was
+ * refused; a row that stores another by now was reconnected or renewed meanwhile and is left alone. Compared by token,
+ * not envelope: a renewal during the run stores a new envelope with the very token that was refused. An account whose
+ * stored token is empty (AskCart single-store) isn't compared.
  */
-export async function markReconnect(connectionId: string, reason: string, envelope?: string) {
+export async function markReconnect(connectionId: string, reason: string, envelope?: string, token?: string) {
   const row = await prisma.integrationConnection.findUnique({ where: { id: connectionId }, select: { credentialKeyVersion: true, encryptedCredentials: true } });
   if (row?.encryptedCredentials && !opens(row.encryptedCredentials) && !(await holdsRightKey(envelopeVersion(row.encryptedCredentials) ?? row.credentialKeyVersion))) {
     console.error("[connections] not marked: this server doesn't hold the right credentials key (server setup)", connectionId);
     return;
+  }
+  if (token && row?.encryptedCredentials && opens(row.encryptedCredentials)) {
+    const stored = decryptCredentials<{ accessToken?: string }>(row.encryptedCredentials).accessToken;
+    if (stored && stored !== token) return;
+    envelope = row.encryptedCredentials; // and nothing new was saved since this read
   }
   await prisma.integrationConnection.updateMany({
     // With the envelope that failed: a reconnect saved since then stores a new one and is left alone.

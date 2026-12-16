@@ -286,15 +286,18 @@ export async function websiteFeed(websiteUrl: string, signal?: AbortSignal): Pro
   return capRows({ rows, complete: false, note: PARTIAL });
 }
 
+/** What a Shopify connection reads with; throws ReconnectNeeded. "" for Shopify MCP, which has no token. */
+const shopToken = async (conn: IntegrationConnection) => (isAskCart(conn) ? askCartToken(conn) : isShopifyMcp(conn) ? "" : accessToken(conn));
+
 /**
- * The connection's store (its account id is the shop domain), token via accessToken(), which throws ReconnectNeeded.
- * An AskCart connection reads through AskCart instead (no token here; it throws ReconnectNeeded the same way), a
- * Shopify MCP one through the store's public Catalog MCP (never ReconnectNeeded: its failures are retried).
+ * The connection's store (its account id is the shop domain), read with `token` (shopToken). An AskCart connection reads
+ * through AskCart instead, a Shopify MCP one through the store's public Catalog MCP (no token, never ReconnectNeeded:
+ * its failures are retried).
  */
-async function shopifyFeed(conn: IntegrationConnection, signal: AbortSignal, walk: Walk | undefined, at: string, last: CatalogSync | null): Promise<Fetched> {
+async function shopifyFeed(conn: IntegrationConnection, token: string, signal: AbortSignal, walk: Walk | undefined, at: string, last: CatalogSync | null): Promise<Fetched> {
   if (isAskCart(conn)) {
     // A walk carries on from the last run's cursor, so a store past one run's MAX_ROWS completes over several runs.
-    const read = await askCartCatalog(await askCartToken(conn), walk?.cursor ?? null, MAX_ROWS, signal);
+    const read = await askCartCatalog(token, walk?.cursor ?? null, MAX_ROWS, signal);
     const rows = shopifyRows(read.variants, read.currency);
     // A variant missing from a product sent incomplete isn't gone: a walk that met one archives nothing.
     // ponytail: a store that is busy on every walk never archives a deleted product; upgrade path: keep the product
@@ -327,7 +330,7 @@ async function shopifyFeed(conn: IntegrationConnection, signal: AbortSignal, wal
     }
     return capRows({ rows, complete: read.complete, note: read.complete ? undefined : PARTIAL });
   }
-  const { variants, currency, complete } = await shopifyVariants(conn.externalAccountId, await accessToken(conn), signal);
+  const { variants, currency, complete } = await shopifyVariants(conn.externalAccountId, token, signal);
   return capRows({ rows: shopifyRows(variants, currency), complete, note: complete ? undefined : PARTIAL });
 }
 
@@ -603,9 +606,11 @@ export async function runCatalogSync(payload: unknown) {
   const shopLast = found.source === "SHOPIFY" && (isAskCart(found.shop) || isShopifyMcp(found.shop)) ? await lastSync(scope) : null;
   const walk = found.source === "SHOPIFY" ? walkOf(shopLast, found.shop.id) : undefined;
   const store = found.source === "SHOPIFY" ? { connectionId: found.shop.id } : null;
+  let token: string | undefined;
   try {
+    if (found.source === "SHOPIFY") token = await shopToken(found.shop);
     // A SITE brand's feed is checked every day too: once the site has one, the feed takes over (and archives SITE rows).
-    const fetched = found.source === "SHOPIFY" ? await shopifyFeed(found.shop, signal, walk, at, shopLast) : await websiteFeed(found.websiteUrl, signal);
+    const fetched = found.source === "SHOPIFY" ? await shopifyFeed(found.shop, token!, signal, walk, at, shopLast) : await websiteFeed(found.websiteUrl, signal);
     // A SITE brand stays one when its feed URL turns readers away for a day: only a feed that answers moves it.
     // A feed that worked must say "not a feed" on two different days before its products are left for the pages.
     const last = found.source === "WEBSITE" ? found.last : null;
@@ -635,7 +640,7 @@ export async function runCatalogSync(payload: unknown) {
     if (error instanceof CatalogBusy) throw error;
     const refused = error instanceof ReconnectNeeded;
     const refusal = refused && found.source === "SHOPIFY" && isAskCart(found.shop) ? askCartReason(error) : SHOPIFY_REFUSED;
-    if (refused && found.source === "SHOPIFY") await markReconnect(found.shop.id, refusal);
+    if (refused && found.source === "SHOPIFY") await markReconnect(found.shop.id, refusal, undefined, token);
     // Messages here carry statuses and Shopify error codes only, never a token.
     console.warn("[catalog] sync failed", scope.brandId, found.source, error instanceof Error ? error.message : error);
     // A SITE brand keeps its reader's progress on screen.

@@ -37,7 +37,11 @@ registerSync(
     attributionDays: ATTRIBUTION_DAYS,
     chunkDays: CHUNK_DAYS,
     label: "Meta",
-    read: async (ctx, _settings, window) => fetchAdWindow(await accessToken(ctx.connection!), ctx.source.externalId, window.from, window.to),
+    read: async (ctx, _settings, window) => {
+      const token = await accessToken(ctx.connection!);
+      const read = await fetchAdWindow(token, ctx.source.externalId, window.from, window.to);
+      return read.stoppedReason === "reconnect" ? { ...read, refusedToken: token } : read;
+    },
   }),
   { afterRun },
 );

@@ -130,7 +130,7 @@ export function adSyncRunner(opts: {
       await reportFault(read.fault);
       return { count: 0, complete: false, reason: "failed", cause: "ours" };
     }
-    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, `Access expired. Reconnect ${connection.displayName}.`);
+    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, `Access expired. Reconnect ${connection.displayName}.`, undefined, read.refusedToken);
     if (read.disabled) console.warn(`[ads] ${opts.label} ad account disabled`, source.brandId, source.id);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {
       throw new Error(`ad account currency or time zone changed at ${opts.label}`);

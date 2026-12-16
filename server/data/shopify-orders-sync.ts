@@ -174,8 +174,6 @@ export async function syncShopifyOrders(ctx: OrdersContext, now = new Date()): P
   const since = ctx.source.cursor ? new Date(ctx.source.cursor) : new Date(now.getTime() - FIRST_RUN_DAYS * 86_400_000);
   const read = await readOrders(conn, since, ctx.signal);
   const stop = read.stoppedReason;
-  // A refused token is the connection's fault (products stop too); a missing scope or permission is not.
-  if (stop === "reconnect") await markReconnect(conn.id, SHOPIFY_REFUSED);
   if (stop === "reconnect" || stop === "failed" || stop === "permission" || stop === "missing_scope") {
     return { count: 0, reason: stopReason(stop) };
   }
@@ -223,14 +221,24 @@ function ordersRead(settings: unknown, visibleSince: string | undefined, now: Da
 /** In DataSource.settings (ISO instants, UTC). */
 export type OrdersRead = { ordersFrom?: string; ordersTo?: string };
 
-/** One read through AskCart or the pasted token; an AskCart refusal marks the connection (its fault, like a token's), a fault of ours (CredentialsUnavailable) doesn't. */
+/**
+ * One read through AskCart or the pasted token. A refused token marks the connection (products stop too), and so does
+ * AskCart refusing it; a missing scope or permission, or a fault of ours (CredentialsUnavailable), doesn't.
+ */
 async function readOrders(conn: IntegrationConnection, read: Date | { createdFrom: string; createdTo: string }, signal: AbortSignal): Promise<FetchOrdersResult> {
-  if (!isAskCart(conn)) return fetchOrders({ shop: conn.externalAccountId, accessToken: await accessToken(conn) }, read, signal);
+  if (!isAskCart(conn)) {
+    const token = await accessToken(conn);
+    const got = await fetchOrders({ shop: conn.externalAccountId, accessToken: token }, read, signal);
+    if (got.stoppedReason === "reconnect") await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
+    return got;
+  }
+  let token: string | undefined;
   try {
-    return await fetchAskCartOrders(await askCartToken(conn), read, signal);
+    token = await askCartToken(conn);
+    return await fetchAskCartOrders(token, read, signal);
   } catch (e) {
     // AskCart refused the store's token, or lost the store.
-    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartReason(e));
+    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartReason(e), undefined, token);
     throw e;
   }
 }
@@ -286,8 +294,9 @@ async function historySignal(ctx: OrdersContext, conn: IntegrationConnection, re
 async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationConnection; window: { from: string; to: string } }): Promise<SyncOutcome> {
   const conn = ctx.connection;
   if (!isAskCart(conn)) {
-    const { scopes } = await grantedScopes(conn.externalAccountId, await accessToken(conn), ctx.signal).catch(async (e) => {
-      if (e instanceof ReconnectNeeded) await markReconnect(conn.id, SHOPIFY_REFUSED);
+    const token = await accessToken(conn);
+    const { scopes } = await grantedScopes(conn.externalAccountId, token, ctx.signal).catch(async (e) => {
+      if (e instanceof ReconnectNeeded) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
       throw e;
     });
     if (!scopes.includes(SHOPIFY_HISTORY_SCOPE)) return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } };
@@ -297,7 +306,6 @@ async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationCo
     return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false, ...(read.visibleSince ? { visibleSince: read.visibleSince } : {}) }, unset: ["backfill"] } };
   }
   const stop = read.stoppedReason;
-  if (stop === "reconnect") await markReconnect(conn.id, SHOPIFY_REFUSED);
   if (stop === "reconnect" || stop === "failed" || stop === "permission" || stop === "missing_scope") {
     return { count: 0, reason: stopReason(stop) };
   }

@@ -30,8 +30,9 @@ export type AdSetDay = Omit<CampaignDay, "addsToCart" | "paymentInfo"> & { adSet
  */
 export type AdDayResult = { day: string; campaigns: CampaignDay[]; adSets?: AdSetDay[] };
 /** `busy`: the platform reported high usage on the last page read (Meta, USAGE_STOP_PCT); follow-up reads wait.
+ * `refusedToken`: Meta, with "reconnect": the token it refused (markReconnect compares it; never logged or stored).
  * `fault`: it stopped on a fault of ours (our-faults.ts), not the account's, whatever `stoppedReason` says. */
-export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true; fault?: FaultId };
+export type AdWindow = { days: AdDayResult[]; currency: string | null; timeZone: string | null; stoppedReason?: StopReason; disabled?: true; busy?: true; fault?: FaultId; refusedToken?: string };
 
 /**
  * One campaign as a platform's campaign read returns it (fetchMetaCampaigns, fetchGoogleCampaigns), written into

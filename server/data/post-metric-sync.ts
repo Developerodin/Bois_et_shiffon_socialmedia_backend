@@ -160,7 +160,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
     // A refused token (190 / 401) is the connection's own state: Connections shows it; the other connections go on.
     if (stop === "reconnect") {
       const conn = connections.find((c) => c.id === r.connectionId);
-      if (conn) await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`);
+      if (conn) await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`, undefined, toRead.find((c) => c.connectionId === conn.id)?.token);
     } else if (stop) stops.push(stop);
     for (const p of r.posts) {
       if (p.ok) rows.push({ attemptId: p.attemptId, metrics: p.metrics });
