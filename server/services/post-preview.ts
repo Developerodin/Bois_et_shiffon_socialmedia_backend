@@ -4,7 +4,8 @@ import { postText } from "@/server/content/post-text";
 import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
-import { currentApproval, hashtagsOver, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
+import { draftStandings, mainChoices } from "@/server/content/draft-author";
+import { currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, verifiedClip } from "@/server/services/publishing";
 import { CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
@@ -18,7 +19,7 @@ const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagr
  */
 export type PreviewVersionState = "approvedCurrent" | "approvedEarlier" | "none";
 
-type Scope = { workspaceId: string; brandId: string; userId?: string };
+type Scope = { workspaceId: string; brandId: string; userId?: string; clientReviewer?: boolean };
 type Body = PublishBody & { frames?: { renderedKey?: string; mediaKind?: "photo" | "video"; headline?: string }[]; cta?: string; link?: string };
 
 /** The post. Its account and planned board go only to people who publish or approve (they pick an account). */
@@ -78,13 +79,17 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const pick = version === undefined ? latest : versions.find((v) => v.version === version) ?? (await prisma.contentVersion.findFirst({ where: { contentItemId: item.id, version }, select: { id: true, version: true } }));
   if (version !== undefined && !pick) throw new PublishingError("This version doesn't exist", 404, "preview.noVersion");
   const latestFull = latest ? await prisma.contentVersion.findFirst({ where: { id: latest.id }, select: { id: true, body: true } }) : null;
-  const [approval, decisions, profile, brand, accounts] = await Promise.all([
+  const [approval, decisions, profile, brand, accounts, mains, standings] = await Promise.all([
     currentApproval(item.id, latestFull, item.channel),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { contentVersionId: true, verdict: true } }),
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
     prisma.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId }, select: { displayName: true } }),
     destinations(scope, item.channel, perms),
+    mainChoices(prisma, scope, [item.id]),
+    // A person's draft at review waits for approval, as the posts list reads it (draft-author.ts).
+    draftStandings(prisma, item.status === "DRAFT_REVIEW" ? [item.id] : []),
   ]);
+  const copyOf = new Map(mains.map((m) => [m.version, m.from]));
   // The last decision per version (decisions are newest first).
   const last = new Map<string, string>();
   for (const d of decisions) if (!last.has(d.contentVersionId)) last.set(d.contentVersionId, d.verdict);
@@ -93,17 +98,19 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   // Scheduled, going-out or published attempts and the version each carries (normally the latest: editing a booked
   // post means cancelling it first). Status, time and version only.
   const live = await prisma.publicationAttempt.findMany({
-    where: { contentItemId: item.id, status: { in: ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] } },
+    where: { contentItemId: item.id, status: { in: [...LIVE_STATUSES] } },
     orderBy: { createdAt: "desc" }, take: 10, select: { status: true, runAt: true, publishedAt: true, contentVersionId: true },
   });
   const numberOf = new Map(versions.map((v) => [v.id, v.version]));
   const missing = live.map((a) => a.contentVersionId).filter((id) => !numberOf.has(id));
   if (missing.length) for (const v of await prisma.contentVersion.findMany({ where: { id: { in: missing }, contentItemId: item.id }, select: { id: true, version: true } })) numberOf.set(v.id, v.version);
   const base = {
-    item,
+    item: { ...item, status: (standings.get(item.id)?.status as typeof item.status | undefined) ?? item.status },
     brandName: brand?.displayName ?? "",
     accounts,
-    versions: versions.map((v) => ({ version: v.version, state: stateOf(v.id) })),
+    // `from`: a copy of that older version, made the main one again (makeMainVersion).
+    versions: versions.map((v) => ({ version: v.version, state: stateOf(v.id), from: copyOf.get(v.version) ?? null })),
+    canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, live) === null,
     attempts: live.map((a) => ({ status: a.status, at: (a.publishedAt ?? a.runAt).toISOString(), version: numberOf.get(a.contentVersionId) ?? null })),
   };
   if (!pick) return { ...base, version: null };
@@ -120,6 +127,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
       state: stateOf(pick.id),
       latest: isLatest,
       quality: check?.overall ?? null,
+      checkOptional: release?.checkOptional ?? false,
       readiness: release?.readiness ?? null,
       // The brand's zone for any version (an older one has no releaseState): the date and attempts are the post's.
       timeZone: release?.date.timeZone ?? resolveBrandZone(profile?.timeZone).timeZone,

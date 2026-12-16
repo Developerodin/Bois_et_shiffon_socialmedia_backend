@@ -16,7 +16,7 @@ import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.c
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, snapshotOf, type ProductRow } from "@/server/content/product-checks";
-import { personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, productIdsForPhoto } from "@/server/content/knowledge";
@@ -742,6 +742,89 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       });
     }
     return { ...version, status };
+  }, TX);
+}
+
+/**
+ * Why this post's main version (the latest) can't be changed now, or null. The posts that keep their own way (Studio
+ * reels, stories) and a post that is booked, going out or out: an attempt of another version isn't seen as a duplicate
+ * by scheduling (it looks at the version), so a new version mustn't be approved straight away beside one.
+ */
+export function mainVersionRefusal(item: { status: string; channel: string; studio: boolean }, attempts: readonly { status: string }[]): PublishingError | null {
+  if (item.studio || item.channel === "INSTAGRAM_STORY") return new PublishingError("Reels made in the Studio and stories don't have a main version to choose", 400, "main.notHere");
+  if (item.status === "SCHEDULED") return new PublishingError("This post is scheduled. Cancel it first, then choose the main version.", 409, "main.notNow");
+  if (!EDITABLE.includes(item.status) || attempts.some((a) => (LIVE_STATUSES as readonly string[]).includes(a.status))) return new PublishingError("This post is out or going out. Its main version can't change.", 409, "main.notNow");
+  return null;
+}
+
+/**
+ * "Make this the main version" (owner, 2026-12-16): the latest version is what goes out everywhere, so an older one is
+ * taken back as a new version with its exact body (`from` stays in the history, and so does the one it replaces). The
+ * copy keeps who wrote it (createdBy, so the optional check and the four-eyes rule read it as they read `from`) and
+ * `from`'s latest check: an agent's blocked version is blocked again.
+ *
+ * Approval: the copy has its own packageHash (the version id is in it), so an approval of `from` is carried over as a
+ * decision of its own on the copy, by the same approver, but only where it would hold for `from` today: the newest
+ * decision on this content is that approval, the planned date is still the one approved, its media is still stored, and
+ * nothing about its products, offer or the channel's limits refuses it. Otherwise it waits for approval (or its check).
+ * Nothing is scheduled: the person does that.
+ *
+ * `version`: the latest the person was shown; two people at once: the second gets a 409. Failure modes: a repeated
+ * request is that same 409; a storage error reads as missing media, so it asks for an approval rather than keep one.
+ */
+export async function makeMainVersion(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; from: number; clientReviewer?: boolean }) {
+  if (input.clientReviewer) throw new PublishingError("Only the team can choose the main version", 403, "main.client");
+  // Storage is asked before the lock (a version's body never changes), not inside the transaction.
+  const kept = await prisma.contentVersion.findFirst({ where: { contentItemId: input.itemId, version: input.from, item: { workspaceId: input.workspaceId, brandId: input.brandId } }, select: { body: true, item: { select: { channel: true } } } });
+  const keptBody = (kept?.body ?? {}) as { videoKey?: unknown };
+  const stored = kept ? [...approvedMedia(kept.item.channel, kept.body), ...(publishRequirements(kept.item.channel).needsVideo || kept.item.channel === "YOUTUBE_VIDEO" ? [String(keptBody.videoKey ?? "")] : [])] : [];
+  const mediaThere = (await Promise.all(stored.map((k) => (k ? mediaExists(k).catch(() => false) : false)))).every(Boolean);
+  return prisma.$transaction(async (tx) => {
+    await lock(tx, input.itemId);
+    const { item, latest } = await loadItem(input, input.itemId, tx);
+    const attempts = await tx.publicationAttempt.findMany({ where: { contentItemId: item.id, status: LIVE }, select: { status: true } });
+    const refusal = mainVersionRefusal(item, attempts);
+    if (refusal) throw refusal;
+    if (latest && latest.version !== input.version) throw new PublishingError("Someone saved a newer draft meanwhile. Reload the post and choose again.", 409, "draft.changed");
+    const versions = await tx.contentVersion.findMany({ where: { contentItemId: item.id }, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } });
+    const from = versions.find((v) => v.version === input.from);
+    if (!latest || !from) throw new PublishingError("This version doesn't exist", 404, "main.noVersion");
+    // Stored as jsonb, whose key order is its own: the same content reads as the same text.
+    const content = (b: unknown) => JSON.stringify(b);
+    if (content(from.body) === content(latest.body)) throw new PublishingError(`v${from.version} is already the main version`, 400, "main.already");
+
+    const same = versions.filter((v) => content(v.body) === content(from.body));
+    const last = await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, contentVersionId: { in: same.map((v) => v.id) } }, orderBy: { createdAt: "desc" } });
+    const approvedOn = last?.verdict === "APPROVED" ? same.find((v) => v.id === last.contentVersionId) : undefined;
+    const holds =
+      !!last && !!approvedOn && last.packageHash === packageHash(item, approvedOn) && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
+      !textRefusal(item.channel, from.body as Body, item.title) && overCap(item.channel, approvedMedia(item.channel, from.body)) === null &&
+      !(await productGate(tx, input, { latest: approvedOn, approval: last, at: new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0)) })).some((i) => i.refuses);
+
+    const version = latest.version + 1;
+    const check = from.checks[0];
+    const made = await tx.contentVersion.create({
+      data: {
+        contentItemId: item.id, version, body: from.body as Prisma.InputJsonValue, createdBy: from.createdBy, model: from.model,
+        ...(check ? { checks: { create: { overall: check.overall, results: check.results as Prisma.InputJsonValue, agentRunId: check.agentRunId, createdAt: check.createdAt } } } : {}),
+      },
+    });
+    const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
+    const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
+    if (holds) {
+      const { id, createdAt: _at, contentVersionId: _v, packageHash: _h, productOverride, ...decision } = last;
+      const override = ProductOverride.parse({ ...((productOverride as object | null) ?? { productIds: [], states: {}, anyway: false }), carried: { decisionId: id, from: from.version } });
+      await tx.approvalDecision.create({ data: { ...decision, contentVersionId: made.id, packageHash: packageHash(item, made), productOverride: override as Prisma.InputJsonValue } });
+    }
+    const body = from.body as { productIds?: unknown } | null;
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
+    await tx.auditEvent.create({
+      data: {
+        workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
+        action: MAIN_VERSION, entityType: "ContentItem", entityId: item.id, metadata: { version, from: from.version, replaced: latest.version, approvalKept: holds } satisfies MainChoice,
+      },
+    });
+    return { version, from: from.version, status, approvalKept: holds, checked: !!check };
   }, TX);
 }
 
@@ -1724,7 +1807,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const standing = await draftStanding(prisma, item, latest);
   // A blocked agent draft the team can decide on (approve anyway, send back, reject).
   const blocked = standing.blocked && !scope.clientReviewer;
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed, mains] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -1739,6 +1822,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.photo.removed" }, orderBy: { createdAt: "desc" }, take: 20 }),
     // Auto-publish's latest refusal (automations.ts autoPublishFailed).
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
+    mainChoices(prisma, scope, [item.id]),
   ]);
   const zone = resolveBrandZone(brandProfile?.timeZone);
   // Shown while it is about the latest version and nothing was booked since (a person scheduling it settles it).
@@ -1781,7 +1865,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
-  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : []))])];
+  const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : [])), ...mains.flatMap((m) => (m.by ? [m.by] : []))])];
   // Every decision and attempt names the version it was on, not only one on the latest (one read of their version numbers).
   const versionIds = [...new Set([...decisions.map((d) => d.contentVersionId), ...attempts.map((a) => a.contentVersionId)])];
   const [users, versions] = await Promise.all([
@@ -1887,6 +1971,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       const m = e.metadata as { pictures?: number[]; from?: number; to?: number };
       return { by: e.actorUserId ? who(e.actorUserId) : "Someone", pictures: m.pictures ?? [], from: m.from ?? null, to: m.to ?? null, at: e.createdAt.toISOString() };
     }),
+    // The older versions people made the main one again: which, as which version, over which, and whether its approval held.
+    mainVersions: mains.map((m) => ({ by: m.by ? who(m.by) : "Someone", version: m.version, from: m.from, replaced: m.replaced, at: m.at.toISOString(), approvalKept: m.approvalKept })),
+    // Whether this person can make an older version the main one now (makeMainVersion).
+    canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none).
     goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !(perms.has("publish.execute") || perms.has("content.approve")) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
@@ -1917,6 +2005,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     decisions: decisions.map((d) => ({
       id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, scheduledFor: d.scheduledFor, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
       version: versionOf.get(d.contentVersionId) ?? null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
+      // Given on that version and kept for this copy of it (makeMainVersion).
+      carriedFrom: ProductOverride.safeParse(d.productOverride).data?.carried?.from ?? null,
     })),
     attempts: attempts.map((a) => {
       // A story attempt also says which frames are out (0-based `i`), how many there are, and its refusal's code.

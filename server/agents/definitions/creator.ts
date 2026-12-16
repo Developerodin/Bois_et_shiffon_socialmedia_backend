@@ -15,7 +15,7 @@ import { linkAllowance } from "@/server/content/post-links";
 import { blockedRewriteCounts, capReached, personOnlyBlockers } from "@/server/content/rewrite-cap";
 import { checkDraft, type CheckResult } from "@/server/content/rules";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
-import { personDrafts } from "@/server/content/draft-author";
+import { mainChoices, personDrafts } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { storeImage } from "@/server/research/brand-assets";
 import { lock, postAiAllowed, TX } from "@/server/services/publishing";
@@ -96,7 +96,9 @@ export const creatorAgent: AgentDefinition = {
     const byPerson = await personDrafts(prisma, items);
     const blocked = (i: (typeof items)[number]) => !byPerson.has(i.id) && i.versions[0]?.checks[0]?.overall === "BLOCKER" && !storyMediaOnly(i) && !sentBack(i);
     const rewrites = itemId ? new Map<string, number>() : await blockedRewriteCounts(prisma, items.filter(blocked).map((i) => i.id));
-    const automatic = (i: (typeof items)[number]) => !!itemId || (!capReached(rewrites.get(i.id) ?? 0) && !personOnlyBlockers(i.versions[0]?.checks[0]?.results));
+    // A blocked version a person made the main one again is their choice: only a Rewrite they press replaces it.
+    const chosen = new Set((itemId ? [] : await mainChoices(prisma, scope, items.filter(blocked).map((i) => i.id))).map((m) => `${m.itemId} ${m.version}`));
+    const automatic = (i: (typeof items)[number]) => !!itemId || (!chosen.has(`${i.id} ${i.versions[0]?.version}`) && !capReached(rewrites.get(i.id) ?? 0) && !personOnlyBlockers(i.versions[0]?.checks[0]?.results));
     const todo = items
       .filter((i) => !paidUnwritten(i))
       .filter((i) => i.status === "BRIEF_READY" || (blocked(i) && automatic(i)) || sentBack(i))

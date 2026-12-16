@@ -103,12 +103,12 @@ describe("Post Preview read", () => {
     expect(p.version.state).toBe("none");
   });
 
-  it("no raw body leaves the route: creative notes stay out; versions are {version, state}; accounts {id, displayName, provider}", async () => {
+  it("no raw body leaves the route: creative notes stay out; versions are {version, state, from}; accounts {id, displayName, provider}", async () => {
     who.userId = users.approver!;
     const id = await carousel();
     const p = await (await get(id)).json();
     expect(JSON.stringify(p)).not.toMatch(/Hook note|Slide note/);
-    expect(Object.keys(p.versions[0]).sort()).toEqual(["state", "version"]);
+    expect(Object.keys(p.versions[0]).sort()).toEqual(["from", "state", "version"]);
     expect(Object.keys(p.accounts[0]).sort()).toEqual(["displayName", "id", "provider"]);
   });
 
@@ -174,7 +174,7 @@ describe("Post Preview read", () => {
     await prisma.approvalDecision.create({ data: { contentItemId: item.id, contentVersionId: v.id, workspaceId: ws, brandId: brand, verdict: "APPROVED", userId: users.approver!, packageHash: "stale" } });
     const p = await (await get(item.id)).json();
     expect(p.version.state).toBe("none");
-    expect(p.versions).toEqual([{ version: 1, state: "none" }]);
+    expect(p.versions).toEqual([{ version: 1, state: "none", from: null }]);
   });
 
   it("the post's account and board go only to people who publish or approve", async () => {

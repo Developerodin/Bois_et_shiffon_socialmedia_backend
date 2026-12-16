@@ -4,7 +4,7 @@ const db = vi.hoisted(() => {
   const d = {
     contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), count: vi.fn(async () => 0) },
     contentVersion: { create: vi.fn(), findMany: vi.fn(async () => [] as unknown[]) },
-    auditEvent: { create: vi.fn() },
+    auditEvent: { create: vi.fn(), findMany: vi.fn(async () => [] as unknown[]) },
     approvalDecision: { findMany: vi.fn(async () => [] as unknown[]) },
     product: { findMany: vi.fn(async () => [] as unknown[]) },
     brandProfile: { findFirst: vi.fn(async () => null) },

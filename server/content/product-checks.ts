@@ -42,11 +42,13 @@ export type Snapshot = PriceEntry[];
  * campaign ids whose offer had ended (server/content/offer-checks.ts `offerIssues`). `quality`: the quality check's
  * blockers approved anyway, by name. `said`: for a draft approved without a quality check, the rows a check would have
  * kept (the prices its text says and its offer's terms, as they were at the approval), which the gate compares later;
- * `anyway` false marks a row kept only for those, which overrode nothing.
+ * `carried`: an approval given on another version with the same content, which a chosen main version kept
+ * (publishing.ts makeMainVersion). `anyway` false marks a row kept only for those two, which overrode nothing.
  */
 export const ProductOverride = z.object({
   productIds: z.array(z.string()), states: z.record(z.string(), z.enum(BAD_STATES)), offers: z.array(z.string()).optional(),
   quality: z.array(z.string()).optional(), said: z.array(z.record(z.string(), z.unknown())).optional(), anyway: z.literal(false).optional(),
+  carried: z.object({ decisionId: z.string(), from: z.number() }).optional(),
 });
 export type ProductOverride = z.infer<typeof ProductOverride>;
 /** A decision's override when it approved something anyway; null for none, or for one that only keeps what the text said. */

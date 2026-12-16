@@ -37,6 +37,17 @@ export async function personDrafts(db: Db, posts: readonly AuthoredPost[]): Prom
   return new Set(mine.filter((p) => !agents.has(`${p.id} ${draftWords(p.versions[0]!.body)}`)).map((p) => p.id));
 }
 
+/** The audit action of a chosen main version (publishing.ts makeMainVersion); its metadata: MainChoice. */
+export const MAIN_VERSION = "content.version.main";
+/** `version`: the copy made of `from`, which took over from `replaced`. `approvalKept`: `from`'s approval still held. */
+export type MainChoice = { version: number; from: number; replaced: number; approvalKept: boolean };
+/** Every main version chosen on these posts, newest first, with who chose it and when. */
+export async function mainChoices(db: Pick<Prisma.TransactionClient, "auditEvent">, scope: { workspaceId: string; brandId: string }, itemIds: readonly string[]) {
+  if (!itemIds.length) return [];
+  const rows = await db.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: { in: [...itemIds] }, action: MAIN_VERSION }, orderBy: { createdAt: "desc" }, select: { entityId: true, actorUserId: true, createdAt: true, metadata: true } });
+  return rows.map((r) => ({ itemId: r.entityId, by: r.actorUserId, at: r.createdAt, ...(r.metadata as unknown as MainChoice) }));
+}
+
 type Decision = { verdict: string; contentVersionId: string };
 /** The approver asked for changes on this very draft (`last`: the post's newest decision). */
 export const sentBack = (last: Decision | null | undefined, versionId: string) => last?.verdict === "CHANGES_REQUESTED" && last.contentVersionId === versionId;

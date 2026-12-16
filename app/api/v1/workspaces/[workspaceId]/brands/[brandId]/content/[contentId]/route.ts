@@ -10,7 +10,7 @@ import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
-import { decide, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
@@ -83,13 +83,15 @@ const Action = z.discriminatedUnion("action", [
   // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
+  // "Make this the main version": `from`, an older version, over `version`, the latest the person was shown.
+  z.object({ action: z.literal("makeMain"), version: z.number().int().min(1), from: z.number().int().min(1) }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
   // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.
   z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -145,6 +147,15 @@ export async function POST(request: Request, context: Params) {
       const change = await setPostDate({ ...scope, perms: scope.perms, itemId, from: body.from ? new Date(body.from) : null, to: body.scheduledFor ? new Date(body.scheduledFor) : null, requestId: body.requestId });
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, dateChange: { from: change.from, to: change.to, timeZone: change.timeZone, warnings: change.warnings, replayed: change.replayed } });
+    }
+    if (body.action === "makeMain") {
+      const { checked, ...madeMain } = await makeMainVersion({ ...scope, itemId, version: body.version, from: body.from });
+      // An agent's version that was never checked: its check now, or at the next daily run when today's allowance is spent.
+      if (!checked && madeMain.status === "DRAFT_REVIEW" && (await postAiAllowed(scope.workspaceId))) {
+        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: madeMain.version } }).catch(() => null);
+        kickRunner();
+      }
+      return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), madeMain });
     }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);
