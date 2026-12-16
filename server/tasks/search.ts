@@ -22,6 +22,9 @@ const none = (): SearchResultsDto => ({ tasks: [], projects: [], posts: [], prod
  * over 100 is a 400.
  * `only: "post"` (the task panel's post picker) reads posts alone, on its own 30-a-minute limit, so typing there
  * neither runs the other four queries nor uses up the top bar's searches.
+ * A post is also found by its idea's name (in `idea`, so the list can say why it is there). That name is no secret
+ * from a searcher: the ideas, Track and the posts list, which names each post's idea, all ask brand.read too. Only a
+ * post is ever answered, so an idea without one (a dismissed one, say) is not found here.
  * ponytail: title trigram indexes aren't brand-scoped; add btree_gin (brandId, title gin_trgm_ops) if search slows on large catalogues.
  */
 export async function searchBrand(scope: TaskScope, v: TaskViewer, raw: string, only?: "post"): Promise<SearchResultsDto> {
@@ -43,7 +46,23 @@ export async function searchBrand(scope: TaskScope, v: TaskViewer, raw: string, 
       .then((rows) => rows.map((r) => ({ kind, id: r.id, title: r.title })));
   };
   const skip = Promise.resolve<SearchResultDto[]>([]);
-  const findPosts = () => find("post", "ContentItem", "title", "c", Prisma.sql`${brand("c")} AND c.status <> 'CANCELLED'`);
+  // Two reads joined, not one with OR: each keeps its index (titles their trigram one, the brand's ideas their own, the
+  // posts of an idea opportunityId). ponytail: an idea's name has no trigram index, so every idea of the brand is read:
+  // 10,000 posts and 5,000 ideas (of 5 such brands) take 2 to 21 ms, 2026-12-16 on Docker Postgres; add one past that.
+  const shown = Prisma.sql`${brand("c")} AND c.status <> 'CANCELLED'`;
+  const findPosts = () =>
+    prisma
+      .$queryRaw<{ id: string; title: string; idea: string | null }[]>(
+        Prisma.sql`SELECT h.id, h.title, max(h.idea) AS idea FROM (
+            SELECT c.id, c.title, NULL AS idea FROM "ContentItem" c WHERE ${shown} AND c.title ILIKE ${like}
+            UNION ALL
+            SELECT c.id, c.title, o.title FROM "Opportunity" o JOIN "ContentItem" c ON c."opportunityId" = o.id
+            WHERE ${brand("o")} AND o.title ILIKE ${like} AND ${shown}
+          ) h
+          GROUP BY h.id, h.title
+          ORDER BY GREATEST(similarity(h.title, ${q}), similarity(max(h.idea), ${q})) DESC, h.id LIMIT ${Prisma.raw(String(PER_KIND))}`,
+      )
+      .then((rows) => rows.map((r): SearchResultDto => ({ kind: "post", id: r.id, title: r.title, ...(r.idea ? { idea: r.idea } : {}) })));
   if (only === "post") return { ...none(), posts: await findPosts() };
   const [tasks, projects, posts, products, campaigns] = await Promise.all([
     v.canRead ? find("task", "Task", "title", "t", visibleTaskSql(v)) : skip,

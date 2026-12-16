@@ -145,6 +145,8 @@ export type SearchResultDto = {
   kind: "task" | "project" | "post" | "product" | "campaign";
   id: string;
   title: string;
+  /** A post's idea, when the search matches the idea's name; older servers don't search it. */
+  idea?: string;
 };
 
 /** GET search: up to 5 hits per kind, best match first; a kind the viewer can't read is always empty. */
