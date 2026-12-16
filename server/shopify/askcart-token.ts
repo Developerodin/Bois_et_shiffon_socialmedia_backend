@@ -1,6 +1,7 @@
 import type { IntegrationConnection } from "@prisma/client";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
+import { reconcileProblems } from "@/server/notifications/problems";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markedWith, storedCredentials } from "@/server/services/stored-credentials";
 import { ASKCART_ACCOUNT, AskCartError, askCartConfig, askCartRevoke, askCartTokenRequest } from "@/server/shopify/askcart";
@@ -34,7 +35,10 @@ export async function askCartToken(conn: IntegrationConnection): Promise<string>
   if (!cfg) throw new CredentialsUnavailable("askcart-setup");
   const expiresAt = conn.tokenExpiresAt?.getTime();
   if (!expiresAt || expiresAt - Date.now() > REFRESH_AHEAD_MS) return creds.accessToken;
-  return refreshLocked(conn.id);
+  return refreshLocked(conn.id).catch(async (e) => {
+    if (e instanceof ReconnectNeeded) await reconcileProblems(conn); // its mark is made inside the lock, not by markReconnect
+    throw e;
+  });
 }
 
 /**

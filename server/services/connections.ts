@@ -4,6 +4,7 @@ import { requireBrandAccess } from "@/server/auth/access";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { requirePermission } from "@/server/auth/permissions";
 import { hitRateLimit } from "@/server/auth/rate-limit";
+import { reconcileProblems } from "@/server/notifications/problems";
 import { hashToken, newToken } from "@/server/auth/tokens";
 import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
@@ -424,6 +425,7 @@ export async function saveConnections(input: {
     await enqueueSourceSync(s, "manual", { key: `data:${s.id}:reconnect:${saved[0].updatedAt.getTime()}` })
       .catch((e) => console.warn("[connections] sync after reconnect not queued", s.kind, s.brandId, e instanceof Error ? e.name : "error"));
   }
+  await reconcileProblems(input, { connected: input.provider });
   return saved;
 }
 
@@ -520,7 +522,11 @@ async function replayedConnect(stateHash: string, input: { provider: Integration
  * Returns null when there was nothing to disconnect, else how many scheduled posts were cancelled.
  * ponytail: no provider-side revoke call; the user can also remove the app in the platform's settings.
  */
-export const disconnect = (input: Disconnecting) => prisma.$transaction((tx) => disconnectIn(tx, input));
+export async function disconnect(input: Disconnecting) {
+  const done = await prisma.$transaction((tx) => disconnectIn(tx, input));
+  if (done) await reconcileProblems(input);
+  return done;
+}
 
 type Disconnecting = { workspaceId: string; brandId: string; connectionId: string; userId: string };
 

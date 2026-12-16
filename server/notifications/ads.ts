@@ -11,11 +11,11 @@ import { prisma } from "@/server/db/prisma";
  */
 export const adAlertRecipients = (scope: { workspaceId: string; brandId: string }) => alertRecipients(scope, AD_ALERT_KEYS);
 
-/** Active holders of every one of `keys` on a live (not archived) brand: an alert notice's recipients (ads and SEO). */
-export async function alertRecipients(scope: { workspaceId: string; brandId: string }, keys: readonly PermissionKey[]) {
-  const brand = await prisma.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId, status: { not: "ARCHIVED" } }, select: { id: true } });
+/** Active holders of every one of `keys` on a live (not archived) brand: an alert notice's recipients (ads and SEO). `db`: the caller's transaction. */
+export async function alertRecipients(scope: { workspaceId: string; brandId: string }, keys: readonly PermissionKey[], db: Prisma.TransactionClient = prisma) {
+  const brand = await db.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId, status: { not: "ARCHIVED" } }, select: { id: true } });
   if (!brand) return [];
-  return keyHolders(prisma, scope.workspaceId, scope.brandId, keys, { clients: true, activeOnly: true });
+  return keyHolders(db, scope.workspaceId, scope.brandId, keys, { clients: true, activeOnly: true });
 }
 
 /**

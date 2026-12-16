@@ -7,6 +7,7 @@ import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { enqueueJob, type Lease } from "@/server/jobs/queue";
+import { sourceSynced } from "@/server/notifications/problems";
 import { reportFault } from "@/server/services/our-faults";
 import { CredentialsUnavailable, KnownFailure, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markedCause } from "@/server/services/stored-credentials";
@@ -360,13 +361,14 @@ async function recordSync(
   const status = opts.quiet ? {} : { status: reason === "reconnect" || reason === "permission" ? ("ERROR" as const) : ("ACTIVE" as const) };
   const write = prisma.dataSource.updateMany({ where, data: { ...data, lastResult, ...status } });
   const patch = opts.settings;
-  if (!patch || (!patch.unset?.length && !Object.keys(patch.set ?? {}).length)) return void (await write);
-  await prisma.$transaction([
+  if (!patch || (!patch.unset?.length && !Object.keys(patch.set ?? {}).length)) await write;
+  else await prisma.$transaction([
     write,
     prisma.$executeRaw`
       UPDATE "DataSource" SET "settings" = (COALESCE("settings", '{}'::jsonb) - ${patch.unset ?? []}::text[]) || ${JSON.stringify(patch.set ?? {})}::jsonb
       WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "status" <> 'OFF'`,
   ]);
+  await sourceSynced(source, kept);
 }
 
 /**
