@@ -239,8 +239,9 @@ async function readOrders(conn: IntegrationConnection, read: Date | { createdFro
     token = await askCartToken(conn);
     return await fetchAskCartOrders(token, read, signal);
   } catch (e) {
-    // AskCart refused the store's token, or lost the store.
-    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartProblem(e), undefined, token);
+    // AskCart refused the store's token, or lost the store. Refused before we had a token: marked only while the
+    // credentials this run started with are still stored.
+    if (e instanceof ReconnectNeeded) await markReconnect(conn.id, askCartProblem(e), conn.encryptedCredentials ?? undefined, token);
     throw e;
   }
 }
@@ -376,12 +377,14 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
   if (isShopifyMcp(conn)) return { ok: false, problem: "needs-askcart" };
   if (isAskCart(conn)) {
     // AskCart holds the scopes; asking for the shop proves it answers. access_denied on orders shows on the first run.
+    let token: string | undefined;
     try {
-      await askCartShop(await askCartToken(conn));
+      token = await askCartToken(conn);
+      await askCartShop(token);
     } catch (e) {
       console.warn("[askcart] orders turn-on check failed", scope.brandId, e instanceof Error ? e.message : e);
       if (e instanceof ReconnectNeeded) {
-        await markReconnect(conn.id, askCartProblem(e));
+        await markReconnect(conn.id, askCartProblem(e), conn.encryptedCredentials ?? undefined, token);
         return { ok: false, problem: "refused", askCart: true };
       }
       if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours", askCart: true };
@@ -391,15 +394,17 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
     return { ok: true, sourceId: await startOrders(scope, conn, shop, conn.displayName) };
   }
   let scopes: string[];
+  let token: string | undefined;
   try {
-    ({ scopes } = await grantedScopes(shop, await accessToken(conn)));
+    token = await accessToken(conn);
+    ({ scopes } = await grantedScopes(shop, token));
   } catch (e) {
     console.warn("[shopify] orders scope check failed", scope.brandId, e instanceof Error ? e.message : e);
     if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours" };
     const cause = problemOf(e);
     if (cause && cause !== "provider-down" && cause !== "provider-busy") return { ok: false, problem: "refused", cause };
     if (!(e instanceof ReconnectNeeded)) return { ok: false, problem: "unreachable" };
-    if (!e.problem) await markReconnect(conn.id, "shopify-token-refused");
+    if (!e.problem) await markReconnect(conn.id, "shopify-token-refused", conn.encryptedCredentials ?? undefined, token);
     return { ok: false, problem: "refused" };
   }
   await prisma.integrationConnection.updateMany({ where: { id: conn.id, workspaceId: scope.workspaceId, brandId: scope.brandId }, data: { scopes } });

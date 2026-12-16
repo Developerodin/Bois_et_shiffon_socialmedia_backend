@@ -114,13 +114,16 @@ export const YOUTUBE_RESUMES = 3;
 /**
  * The channel's access while its upload runs: read again before each chunk (accessToken refreshes it 30 minutes before
  * it expires, so an upload longer than that keeps going) and refreshed whatever its expiry after a 401. A refresh
- * Google refuses marks the account for reconnect (accessToken); a disconnect midway stops the upload.
+ * Google refuses marks the account for reconnect (accessToken); a disconnect midway stops the upload. `onToken` hears
+ * of every token handed out, so a refusal marks the account by the one that was refused.
  */
-const youtubeAccess = (connectionId: string): YouTubeAccess => {
+const youtubeAccess = (connectionId: string, onToken: (token: string) => void): YouTubeAccess => {
   const fresh = async (force: boolean) => {
     const conn = await prisma.integrationConnection.findFirst({ where: { id: connectionId, status: "ACTIVE" } });
     if (!conn?.encryptedCredentials) throw new ReconnectNeeded("The account was disconnected");
-    return accessToken(conn, { force });
+    const token = await accessToken(conn, { force });
+    onToken(token);
+    return token;
   };
   return { current: () => fresh(false), renew: () => fresh(true) };
 };
@@ -163,16 +166,17 @@ function logRefusal(attemptId: string, provider: IntegrationProvider, raw: strin
  * and code (shared/publish-refusal.ts), and marks the account for reconnect when the kind asks. Anything else keeps the
  * platform's text with Meta's ids and links masked (scrubRefusal), and an old-style token refusal ("401 …", "access
  * token") still marks the account, as before. The account keeps the cause alone (loginProblem, or that Meta refuses it for our app), never this message.
- * Meta's raw text goes to the server log only.
+ * Meta's raw text goes to the server log only. `token`: the one it posted with; an account reconnected since (a post can
+ * take minutes) is left alone.
  */
-async function settleRefusal(attempt: { id: string; provider: IntegrationProvider }, conn: { id: string }, e: unknown) {
+async function settleRefusal(attempt: { id: string; provider: IntegrationProvider }, conn: { id: string }, e: unknown, token: string) {
   const raw = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
   const kind = refusalKind(attempt.provider, e);
   const message = kind ? REFUSALS[kind].message(attempt.provider) : scrubRefusal(attempt.provider, raw);
   if (message !== raw) logRefusal(attempt.id, attempt.provider, raw, e);
   if (kind ? REFUSALS[kind].reconnect : e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
     const answer = e instanceof PublishRefused ? (e.answer?.body as { error?: unknown } | null | undefined) : null;
-    await markReconnect(conn.id, kind === "app-access" ? "meta-app-access" : loginProblem(attempt.provider, answer?.error));
+    await markReconnect(conn.id, kind === "app-access" ? "meta-app-access" : loginProblem(attempt.provider, answer?.error), undefined, token);
   }
   return { message, code: kind ? REFUSALS[kind].code : null };
 }
@@ -1164,7 +1168,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       await fail("The post's video couldn't be read from storage. Nothing was posted. Try again, or make the post again from its video.", "APPROVED");
       return;
     }
-    youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id) };
+    youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id, (t) => { token = t; }) };
   }
   // A non-Studio reel's video must be in storage before Instagram is asked to fetch it: a signed link is made for any
   // key, so a missing file would only show as Instagram's refusal. Missing: stop, nothing sent, someone attaches it again.
@@ -1177,7 +1181,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   }
   // The text fields exactly as the Post Preview shows them (shared/publish-content.ts).
   const content = publishContent({ channel: item.channel, body, itemTitle: item.title, websiteUrl: profile?.websiteUrl });
-  await deliver(conn, async () => {
+  await deliver(conn, () => token, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
@@ -1186,8 +1190,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     );
   });
 
-  /** The platform call and its outcome, for every post but a story (and for a YouTube upload picked up again). */
-  async function deliver(conn: { id: string; displayName: string }, run: () => Promise<{ externalId: string; externalUrl: string | null }>) {
+  /** The platform call and its outcome, for every post but a story (and for a YouTube upload picked up again). `used`: the last token it was made with. */
+  async function deliver(conn: { id: string; displayName: string }, used: () => string, run: () => Promise<{ externalId: string; externalUrl: string | null }>) {
   try {
     const res = await run();
     await finish("PUBLISHED", { externalId: res.externalId, externalUrl: safeHttpUrl(res.externalUrl)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
@@ -1198,7 +1202,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     if (e instanceof PublishStopped) return void (await finish("FAILED", { error: "Publishing stopped before posting. Nothing was posted. Try again." }, "APPROVED"));
     // A refusal: in plain words when it is of a kind (with its code: never a YouTube attempt's, so a.target is still the
     // row's; only a YouTube upload rewrites it midway), else the platform's text, Meta's ids masked.
-    const { message, code } = await settleRefusal(a, conn, e);
+    const { message, code } = await settleRefusal(a, conn, e, used());
     if (e instanceof PublishRefused) await finish("FAILED", { error: message, ...(code ? { target: { ...(a.target as object), errorCode: code } } : {}) }, "APPROVED");
     else await finish("PENDING_VERIFY", { error: `We couldn't confirm whether it posted (${message}). Check the account before trying again.` }, "SCHEDULED");
   }
@@ -1235,9 +1239,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     const y = await youtubePayload(version.body as Body, target);
     if (!y) return void (await unsure("the video couldn't be read from storage"));
-    await deliver(conn, () =>
+    await deliver(conn, () => token, () =>
       PUBLISHERS.YOUTUBE!(
-        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom }, access: youtubeAccess(conn.id) } },
+        { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, beforePublish, youtube: { ...y, session: { resumeFrom }, access: youtubeAccess(conn.id, (t) => { token = t; }) } },
         { id: conn.externalAccountId, token },
       ),
     );
@@ -1272,7 +1276,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       const msg = e instanceof Error ? e.message : "";
       if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
       else if (refusalKind(a.provider, e)) {
-        const r = await settleRefusal(a, conn!, e);
+        const r = await settleRefusal(a, conn!, e, token);
         await fail(r.message, "APPROVED", r.code!);
       }
       else await fail("Couldn't read Instagram's daily limit. Nothing was posted. Try again.", "APPROVED", "story.limitUnknown");
@@ -1323,7 +1327,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       // is settled as a post's (settleRefusal: plain words for a kind, else Meta's ids masked).
       const raw = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
       const business = e instanceof PublishRefused && NOT_BUSINESS.test(raw);
-      const settled = business ? { message: scrubRefusal(a.provider, raw), code: null } : await settleRefusal(a, conn!, e);
+      const settled = business ? { message: scrubRefusal(a.provider, raw), code: null } : await settleRefusal(a, conn!, e, token);
       const msg = settled.message;
       const inFlight = progress.find((f) => f.state === "publishing");
       // A publish call whose answer we didn't get: that frame may be out. A person checks it (settleFrame).

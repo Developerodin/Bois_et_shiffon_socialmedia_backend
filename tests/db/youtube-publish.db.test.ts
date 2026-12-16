@@ -111,6 +111,23 @@ describe("publishing a YouTube post", () => {
     }
   });
 
+  it("a renewed token turned away too flags the account: it is the one stored now", async () => {
+    const before = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
+    vi.stubEnv("GOOGLE_CLIENT_ID", "id");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "s");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).includes("oauth2.googleapis.com/token")
+        ? new Response(JSON.stringify({ access_token: "fresh-token", expires_in: 3600 }), { status: 200 })
+        : new Response(JSON.stringify({ error: { code: 401, message: "Invalid Credentials" } }), { status: 401 })));
+    const a = await schedule(await approvedPost());
+    await executePublication({ attemptId: a.id });
+    const after = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } });
+    expect(after.status).toBe("ERROR");
+    expect(decryptCredentials<{ accessToken: string }>(after.encryptedCredentials!).accessToken).toBe("fresh-token");
+    await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "ACTIVE", problem: null, lastError: null, encryptedCredentials: before.encryptedCredentials, tokenExpiresAt: before.tokenExpiresAt } });
+  });
+
   it("takes nothing but the approved video", async () => {
     const itemId = await approvedPost();
     await expect(schedule(itemId, { videoUrl: "https://x.example/v.mp4" })).rejects.toThrow(PublishingError);

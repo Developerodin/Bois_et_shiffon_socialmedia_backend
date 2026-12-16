@@ -68,6 +68,20 @@ describe("a publish refused for a reason outside the post", () => {
     expect(JSON.stringify(state)).not.toMatch(/1234567|7654321/);
   });
 
+  it("a post refused with an old token leaves the account alone once it was reconnected meanwhile", async () => {
+    const conn = await account("META");
+    const itemId = await approvedPost("FACEBOOK_POST");
+    const a = await schedulePublication({ ...scope(), userId, itemId, version: 1, connectionId: conn });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      await prisma.integrationConnection.update({ where: { id: conn }, data: { encryptedCredentials: encryptCredentials({ accessToken: "reconnected" }, 1) } });
+      return new Response(JSON.stringify({ error: { message: "Session expired", type: "OAuthException", code: 190 } }), { status: 400 });
+    }));
+    await executePublication({ attemptId: a.id });
+    expect((await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("FAILED");
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
+  });
+
   it("Threads' expired token (190) asks for a reconnect in its own words", async () => {
     const conn = await account("THREADS");
     const itemId = await approvedPost("THREADS_POST");

@@ -109,6 +109,18 @@ describe("GOOGLE_ADS sync", () => {
     expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).status).toBe("ERROR");
   });
 
+  it("a reconnect stop leaves a login reconnected during the run alone", async () => {
+    const s = await source();
+    const before = await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn.id } });
+    google.fetchGoogleAdWindow.mockImplementation(async () => {
+      await prisma.integrationConnection.update({ where: { id: conn.id }, data: { encryptedCredentials: encryptCredentials({ accessToken: "reconnected" }, 1) } });
+      return window([], { stoppedReason: "reconnect" });
+    });
+    await expect(runSync("GOOGLE_ADS", ctx(s, { from: "2026-11-01", to: "2026-11-01" }))).rejects.toThrow();
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn.id } })).status).toBe("ACTIVE");
+    await prisma.integrationConnection.update({ where: { id: conn.id }, data: { encryptedCredentials: before.encryptedCredentials } });
+  });
+
   it("a server that can't read the stored access (wrong key): the job fails and is retried, the source and the connection stay ACTIVE", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const s = await source();

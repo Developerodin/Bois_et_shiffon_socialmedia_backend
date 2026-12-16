@@ -132,7 +132,9 @@ export function adSyncRunner(opts: {
       await reportFault(read.fault);
       return { count: 0, complete: false, reason: opts.platform === "META" && read.stoppedReason === "permission" ? "permission" : "failed", cause: "ours" };
     }
-    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, read.refusal ?? loginProblem(connection.provider), undefined, read.refusedToken);
+    // Google's has no token here (accessToken already marked the login it refused to renew): marked again only while the
+    // credentials this run started with are still stored, so one reconnected meanwhile is left alone.
+    if (read.stoppedReason === "reconnect") await markReconnect(connection.id, read.refusal ?? loginProblem(connection.provider), connection.encryptedCredentials ?? undefined, read.refusedToken);
     if (read.disabled) console.warn(`[ads] ${opts.label} ad account disabled`, source.brandId, source.id);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {
       throw new KnownFailure(`ad account currency or time zone changed at ${opts.label}`, "ad-account-changed");

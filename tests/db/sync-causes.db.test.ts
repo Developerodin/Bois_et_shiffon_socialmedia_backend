@@ -7,6 +7,7 @@ import { Prisma, type IntegrationProvider } from "@prisma/client";
 import "@/server/jobs/runner"; // registers every kind's runner
 import { record, runCatalogSync, type Note } from "@/server/catalog/sync";
 import { encryptCredentials } from "@/server/crypto/credentials";
+import { turnOnShopifyOrders } from "@/server/data/shopify-orders-sync";
 import { listDataSources, registerSync, runDataSync, type SyncRunner } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { CatalogMcpError } from "@/server/shopify/catalog-mcp";
@@ -204,6 +205,16 @@ describe("a refused token marks its connection only while it is still the one st
     expect(await status(c.id)).toBe("ACTIVE");
     answerThen(400, META_190, async () => {});
     await run(await prisma.dataSource.findFirstOrThrow({ where: scope() }));
+    expect(await status(c.id)).toBe("ERROR");
+  });
+
+  it("turning orders on", async () => {
+    const c = await prisma.integrationConnection.update({ where: { id: (await add("SHOPIFY")).id }, data: { externalAccountId: "shop.myshopify.com" } });
+    answerThen(401, {}, () => store(c.id, "reconnected"));
+    expect(await turnOnShopifyOrders(scope(), c.id)).toMatchObject({ ok: false, problem: "refused" });
+    expect(await status(c.id)).toBe("ACTIVE");
+    answerThen(401, {}, async () => {});
+    await turnOnShopifyOrders(scope(), c.id);
     expect(await status(c.id)).toBe("ERROR");
   });
 
