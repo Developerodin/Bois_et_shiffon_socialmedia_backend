@@ -214,7 +214,11 @@ describe("fetchSearchWindow", () => {
     ["the API off in our project", 403, { errors: [{ reason: "accessNotConfigured" }] }, "permission", "ours"],
     ["the API off in our project (new form)", 403, { details: [{ reason: "SERVICE_DISABLED" }] }, "permission", "ours"],
     ["a reason we don't know", 403, { errors: [{ reason: "something new <b>" }] }, "permission", undefined],
-    ["quota", 403, { message: "Quota exceeded", errors: [{ reason: "quotaExceeded" }] }, "rate_limited", undefined],
+    ["a lost site whose address reads like a limit", 403, { message: "User does not have sufficient permission for site 'sc-domain:corporate-quota.com'", errors: [{ reason: "forbidden" }] }, "permission", "google-site-access"],
+    ["such an address and no reason", 403, { message: "no permission for site 'sc-domain:corporate.com'" }, "permission", undefined],
+    ["quota", 403, { errors: [{ reason: "quotaExceeded" }] }, "rate_limited", undefined],
+    ["too fast", 403, { errors: [{ reason: "userRateLimitExceeded" }] }, "rate_limited", undefined],
+    ["too fast (new form)", 403, { details: [{ reason: "RATE_LIMIT_EXCEEDED" }] }, "rate_limited", undefined],
     ["down", 503, {}, "failed", "provider-down"],
     ["a 400", 400, {}, "failed", undefined],
   ])("%s: the stop stays, its cause is named", async (_name, status, error, stoppedReason, problem) => {

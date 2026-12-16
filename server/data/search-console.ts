@@ -92,10 +92,13 @@ export type SearchWindow = { days: SearchDayResult[]; stoppedReason?: StopReason
 
 type Row = { keys?: string[]; clicks?: number; impressions?: number; position?: number };
 
+/** Google's names for a limit answered with 403 (quotaExceeded, userRateLimitExceeded, RATE_LIMIT_EXCEEDED). Never its text: that names the site. */
+const LIMITED = /quota|rate_?limit|dailyLimit/i;
+
 function reasonOf(e: ProviderError): StopReason {
   const status = e.status;
   if (status === 401 || /invalid_grant/.test(e.message)) return "reconnect";
-  if (status === 429 || (status === 403 && /quota|rate/i.test(e.message))) return "rate_limited";
+  if (status === 429 || (status === 403 && LIMITED.test(e.reason ?? ""))) return "rate_limited";
   if (status === 403) return "permission";
   return "failed";
 }
