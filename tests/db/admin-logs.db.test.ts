@@ -40,7 +40,7 @@ beforeAll(async () => {
   await prisma.emailOutbox.createMany({
     data: [
       { to: "Ann@x.test", subject: "Reset your password", text: "BODY", html: "BODY", status: "FAILED", attempts: 2, error: "550 see https://mail.test/help?t=TOKEN", createdAt: ago(1) },
-      { to: "bob@x.test", subject: "482913 is your Espanda sign-in code", text: "BODY", status: "SENT", attempts: 1, sentAt: ago(2), createdAt: ago(2) },
+      { to: "bob@x.test", subject: "482913 is your Bois & Chiffons sign-in code", text: "BODY", status: "SENT", attempts: 1, sentAt: ago(2), createdAt: ago(2) },
       { to: "", subject: "Your weekly digest", text: "[digest]", ref: "digest:d", status: "SENT", createdAt: ago(3) },
     ],
   });

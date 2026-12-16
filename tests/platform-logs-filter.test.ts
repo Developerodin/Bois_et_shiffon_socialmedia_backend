@@ -75,8 +75,8 @@ describe("what the Jobs and E-mail logs make of a stored text", () => {
   });
 
   it.each([
-    '554 5.7.1 Message refused, Subject: 482913 is your Espanda sign-in code',
-    'Error: Email send failed: 554 "482913 is your Espanda sign-in code" looks like spam',
+    '554 5.7.1 Message refused, Subject: 482913 is your Bois & Chiffons sign-in code',
+    'Error: Email send failed: 554 "482913 is your Bois & Chiffons sign-in code" looks like spam',
   ])("never shows a sign-in code a mail server quotes: %s", (stored) => {
     expect(safeError(stored)).not.toContain("482913");
     expect(safeError(stored)).toContain("554");
@@ -104,7 +104,7 @@ describe("what the Jobs and E-mail logs make of a stored text", () => {
 
   it("names an e-mail without its subject, which can hold a sign-in code", () => {
     const about = (subject: string, ref: string | null = null) => emailAbout({ subject, ref });
-    expect(about("482913 is your Espanda sign-in code")).toBe("code");
+    expect(about("482913 is your Bois & Chiffons sign-in code")).toBe("code");
     expect(about("You're invited to Lisbon Ceramics")).toBe("invitation");
     expect(about("Reset your password")).toBe("password-reset");
     expect(about("Your weekly digest", "digest:d1")).toBe("digest");
