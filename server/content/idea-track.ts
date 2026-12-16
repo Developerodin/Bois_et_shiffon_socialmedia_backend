@@ -50,7 +50,7 @@ const RUN_MAX_MS = 30 * 60_000;
  * The posts a Creator run has right now: the one its last event says it is writing, or the one it was started for and
  * hasn't saved. A run that only waits in the queue, or has posts still to come, has none.
  */
-async function writingNow(s: Scope, now: Date): Promise<Set<string>> {
+export async function writingNow(s: Scope, now: Date): Promise<Set<string>> {
   const runs = await prisma.agentRun.findMany({
     where: { workspaceId: s.workspaceId, brandId: s.brandId, agentKey: "creator", status: "RUNNING", startedAt: { gte: new Date(now.getTime() - RUN_MAX_MS) } },
     select: { input: true, events: { orderBy: { id: "desc" }, take: 1, select: { data: true, entityId: true } } },
@@ -60,6 +60,10 @@ async function writingNow(s: Scope, now: Date): Promise<Set<string>> {
     return typeof id === "string" && last?.entityId !== id ? [id] : [];
   }));
 }
+
+/** The statuses the Creator writes at: a run on any other post has moved it on already. */
+const WRITABLE: readonly string[] = STAGE_WAITING_STATUSES.creator;
+export const canBeWriting = (status: string): boolean => WRITABLE.includes(status);
 
 /** The brand's posts but the cancelled ones, each with its step. `writing`: also read the Creator's runs. */
 async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]> {
@@ -76,10 +80,9 @@ async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]>
       WHERE i."workspaceId" = ${s.workspaceId} AND i."brandId" = ${s.brandId} AND i.status <> 'CANCELLED'`,
     writing ? writingNow(s, now) : new Set<string>(),
   ]);
-  const writable: readonly string[] = STAGE_WAITING_STATUSES.creator;
   return rows.map((r) => {
     const publishIssue = publishIssueOf(r.attempt, r.status);
-    return { ...r, publishIssue, step: postStep({ ...stageFields(r), publishIssue }, busy.has(r.id) && writable.includes(r.status)) };
+    return { ...r, publishIssue, step: postStep({ ...stageFields(r), publishIssue }, busy.has(r.id) && canBeWriting(r.status)) };
   });
 }
 

@@ -38,7 +38,7 @@ describe("searchBrand", () => {
     expect(db.$queryRaw).toHaveBeenCalledTimes(5);
     for (const sql of sqls()) {
       expect(text(sql)).toContain("ILIKE");
-      expect(text(sql)).toContain("ORDER BY similarity(");
+      expect(text(sql)).toMatch(/ORDER BY (GREATEST\()?similarity\(/);
       expect(text(sql)).toContain("LIMIT 5");
       expect(sql.values).toContain("%50\\%\\_off\\\\x%");
       expect(sql.values).toContain("50%_off\\x");
@@ -96,12 +96,12 @@ describe("searchBrand", () => {
       throw new AccessDeniedError("stop");
     });
     const list = (path: string) => import(`@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/${path}/route`);
-    for (const [kind, path] of [["posts", "content"], ["products", "products"], ["campaigns", "campaigns"], ["projects", "work-projects"], ["tasks", "tasks"]] as const) {
+    for (const [kind, path] of [["posts", "content"], ["products", "products"], ["campaigns", "campaigns"], ["ideas", "opportunities"], ["projects", "work-projects"], ["tasks", "tasks"]] as const) {
       m.authorize.mockClear();
       await (await list(path)).GET(new Request("http://x/api"), { params: Promise.resolve({ workspaceId: "w1", brandId: "b1" }) }).catch(() => null);
       keys[kind] = m.authorize.mock.calls[0]![2];
     }
-    expect(keys).toEqual({ posts: "brand.read", products: "brand.read", campaigns: "brand.read", projects: "tasks.read", tasks: "tasks.read" });
+    expect(keys).toEqual({ posts: "brand.read", products: "brand.read", campaigns: "brand.read", ideas: "brand.read", projects: "tasks.read", tasks: "tasks.read" });
     // Search asks brand.read at the route and tasks.read (through the viewer) for tasks and projects.
     const reader = scopeOf(["brand.read"]);
     await searchBrand(reader, taskViewer(reader), "menu");
