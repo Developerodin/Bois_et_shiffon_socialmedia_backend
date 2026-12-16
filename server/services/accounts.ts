@@ -61,7 +61,7 @@ export async function inviterCanStillGive(inv: { workspaceId: string; brandId: s
 const INVITE_TTL_MS = 7 * 24 * 60 * 60_000;
 const RESET_TTL_MS = 60 * 60_000;
 export const Password = z.string().min(MIN_PASSWORD_LENGTH, `Password must be at least ${MIN_PASSWORD_LENGTH} characters`).max(200);
-const normEmail = (e: string) => e.trim().toLowerCase();
+export const normEmail = (e: string) => e.trim().toLowerCase();
 
 // ---------- invitations ----------
 
@@ -287,6 +287,11 @@ export async function acceptInvitation(
   const passwordHash = needsPassword ? await bcrypt.hash(input.password!, 12) : undefined;
 
   await prisma.$transaction(async (tx) => {
+    await lockWorkspace(tx, inv.workspaceId);
+    // Judged again under the lock, role read afresh: the inviter may have lost the right since the check above.
+    if (!(await inviterCanStillGive(await tx.invitation.findUniqueOrThrow({ where: { id: inv.id }, include: { role: true } })))) {
+      throw new AccountFlowError("This invitation is no longer valid. Ask for a new one.", 409);
+    }
     // Single use: only the first concurrent accept flips acceptedAt.
     const claimed = await tx.invitation.updateMany({
       where: { id: inv.id, acceptedAt: null, revokedAt: null },
@@ -301,7 +306,10 @@ export async function acceptInvitation(
         : {},
       create: { email: inv.email, name: input.name || null, passwordHash, status: "ACTIVE", emailVerified: new Date() },
     });
-    await joinFromInvitation(tx, inv, user.id);
+    // Thrown inside the transaction: the claim above is undone and the invitation stays open.
+    if (!(await joinFromInvitation(tx, inv, user.id))) {
+      throw new AccountFlowError("You're already a member of this workspace, so this invitation can't change your role.", 409, { code: "invitation.alreadyMember" });
+    }
     await ensurePersonalWorkspace(tx, user);
     await tx.auditEvent.create({
       data: {
@@ -353,15 +361,29 @@ export async function claimUnverifiedAccount(userId: string, provider: string) {
   });
 }
 
-/** Workspace invite: the invited workspace role. Project invite: Member (never a downgrade) + the project role. */
+/**
+ * Everything that changes who is in a workspace, or with which workspace role, locks the workspace row first: joining by
+ * invitation, role changes, removals and primary-owner hand-overs. They run one at a time per workspace, so the owner
+ * checks (primary owner, last owner) and an inviter's right can't be passed by two at once. They are rare: the lock
+ * costs nothing in practice. `memberRole`, `assertCanGive` and `inviterCanStillGive` read outside the transaction; they
+ * run after the lock, so they see what the previous holder committed.
+ * NO KEY: writes of rows that point at the workspace (an invitation being sent) don't wait for it, so they can't
+ * deadlock with a removal that closes the same person's invitations.
+ */
+export async function lockWorkspace(tx: Tx, workspaceId: string) {
+  await tx.$queryRaw`SELECT 1 FROM "Workspace" WHERE "id" = ${workspaceId} FOR NO KEY UPDATE`;
+}
+
+/**
+ * Workspace invite: the invited workspace role; false, with nothing written, for someone who is already a member (an old
+ * invitation never changes the role they have). Project invite: Member, unless they are in the workspace, + the project
+ * role, unless they have one there. The caller holds the workspace lock.
+ */
 export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; roleId: string; brandId: string | null }, userId: string) {
   if (!inv.brandId) {
-    await tx.workspaceMember.upsert({
-      where: { workspaceId_userId: { workspaceId: inv.workspaceId, userId } },
-      update: { roleId: inv.roleId },
-      create: { workspaceId: inv.workspaceId, userId, roleId: inv.roleId },
-    });
-    return;
+    if (await tx.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId: inv.workspaceId, userId } }, select: { id: true } })) return false;
+    await tx.workspaceMember.create({ data: { workspaceId: inv.workspaceId, userId, roleId: inv.roleId } });
+    return true;
   }
   const member = await tx.role.findUniqueOrThrow({ where: { workspaceId_slug: { workspaceId: inv.workspaceId, slug: "member" } } });
   await tx.workspaceMember.upsert({
@@ -371,9 +393,10 @@ export async function joinFromInvitation(tx: Tx, inv: { workspaceId: string; rol
   });
   await tx.brandMember.upsert({
     where: { brandId_userId: { brandId: inv.brandId, userId } },
-    update: { roleId: inv.roleId },
+    update: {},
     create: { workspaceId: inv.workspaceId, brandId: inv.brandId, userId, roleId: inv.roleId },
   });
+  return true;
 }
 
 /** Everyone owns a workspace of their own to add projects to, invited or not. */

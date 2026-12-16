@@ -1,27 +1,32 @@
 import { prisma } from "@/server/db/prisma";
-import { ensurePersonalWorkspace, inviterCanStillGive, joinFromInvitation } from "@/server/services/accounts";
+import { ensurePersonalWorkspace, inviterCanStillGive, joinFromInvitation, lockWorkspace } from "@/server/services/accounts";
 
 /**
  * Runs once when "Continue with Google" creates a new account (Google has verified the email).
  * Pending invitations for that email are accepted — the verified address proves the same thing
- * the emailed invite link does; one whose inviter could no longer give its role is left unaccepted.
+ * the emailed invite link does; one whose inviter could no longer give its role, or that would change the role of
+ * someone who is already a member, is left unaccepted.
  * Everyone also gets a workspace of their own as Owner.
  * ponytail: open sign-up means anyone with a Google account can create a workspace and run agents
  * (OpenAI cost). Add an allow-list, waitlist or per-workspace run quota before a public launch.
  */
 export async function provisionGoogleUser(user: { id: string; email: string; name?: string | null }) {
   const email = user.email.trim().toLowerCase();
-  // Inviter checks read outside the transaction (they hit the DB through the shared client); the claim below
-  // still only takes an invitation nobody else accepted or revoked in the meantime.
+  // By workspace, so two sign-ups at once lock theirs in the same order (no deadlock); within one, the workspace
+  // invitation before the project ones, which would make them a Member first.
   const open = await prisma.invitation.findMany({
     where: { email, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
-    include: { role: true },
+    select: { id: true, workspaceId: true },
+    orderBy: [{ workspaceId: "asc" }, { brandId: { sort: "asc", nulls: "first" } }],
   });
-  const invites: typeof open = [];
-  for (const inv of open) if (await inviterCanStillGive(inv)) invites.push(inv);
   return prisma.$transaction(async (tx) => {
     let joined = 0;
-    for (const inv of invites) {
+    for (const { id, workspaceId } of open) {
+      await lockWorkspace(tx, workspaceId);
+      // Read and judged under the lock, as acceptInvitation does.
+      const inv = await tx.invitation.findUniqueOrThrow({ where: { id }, include: { role: true } });
+      if (!(await inviterCanStillGive(inv))) continue;
+      if (!inv.brandId && (await tx.workspaceMember.count({ where: { workspaceId, userId: user.id } }))) continue;
       const claimed = await tx.invitation.updateMany({
         where: { id: inv.id, acceptedAt: null, revokedAt: null },
         data: { acceptedAt: new Date() },
@@ -35,5 +40,5 @@ export async function provisionGoogleUser(user: { id: string; email: string; nam
     }
     const own = await ensurePersonalWorkspace(tx, { ...user, email });
     return { joined, workspaceId: own?.id ?? null };
-  });
+  }, { maxWait: 10_000, timeout: 20_000 }); // about ten reads and writes per invitation
 }
