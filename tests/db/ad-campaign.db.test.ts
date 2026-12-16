@@ -120,6 +120,14 @@ describe("adsCampaigns with campaign reads", () => {
     expect(r.map((c) => [c.accountId, c.campaignId, c.status])).toEqual([["act_1", "spent", "ACTIVE"], ["act_2", "fresh", null], ["act_1", "idle", "ACTIVE"]]);
   });
 
+  it("a status not read again for over 3 days reads as not known: the spend list under active, no status or budget under all", async () => {
+    await prisma.adCampaign.updateMany({ where: { campaignId: { not: "paused" } }, data: { readAt: new Date(now.getTime() - 73 * 3_600_000) } });
+    await prisma.adCampaign.updateMany({ where: { campaignId: "paused" }, data: { status: "REMOVED", readAt: new Date(now.getTime() - 73 * 3_600_000) } });
+    expect((await adsCampaigns(scope(), range, live, "active", now)).map((c) => [c.campaignId, c.status])).toEqual([["spent", null], ["unread", null]]);
+    const all = await adsCampaigns(scope(), range, live, "all", now);
+    expect(all.map((c) => [c.campaignId, c.status, c.budget])).toEqual([["spent", null, null], ["unread", null, null], ["paused", "REMOVED", null], ["ended", null, null], ["idle", null, null]]);
+  });
+
   it("the export names a read campaign by its read name", async () => {
     const r = await adsExportRows(scope(), range, live);
     expect(r.map((x) => x.campaign)).toEqual(["New name", "Old unread", "Campaign paused"]);

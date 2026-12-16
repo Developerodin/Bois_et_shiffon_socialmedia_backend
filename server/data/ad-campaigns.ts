@@ -15,7 +15,8 @@ import type { CampaignRead, CampaignsRead } from "./ad-window";
  *   (syncedThrough, lastResult, alerts). It is only logged.
  * - A complete read upserts every campaign it returned and marks REMOVED those of this account (brandId, platform,
  *   accountId) it no longer returned. They are never deleted: AdDay rows point at them. This differs from
- *   replaceAdDays (sources.ts / ad-sync.ts), where a row the provider dropped for a day is gone.
+ *   replaceAdDays (sources.ts / ad-sync.ts), where a row the provider dropped for a day is gone. A campaign edited
+ *   during the read can, rarely, be skipped by the platform's paging: it reads REMOVED until the next read puts it back.
  */
 export const READ_EVERY_MS = 6 * 60 * 60_000;
 

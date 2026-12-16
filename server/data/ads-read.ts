@@ -420,7 +420,10 @@ type CampaignRow = {
  * left out of its sums); a campaign's days in a currency with no rate keep their own row, after the euro ones; a
  * campaign without spend reads zeros in EUR. A budget is in EUR at the rate in effect today (owner 2026-12-14: a budget
  * is a setting, not a day's spend), its account amount in `budget.original`; a currency with no rate keeps its own.
+ * A status, delivery or budget the campaign read hasn't confirmed for STATUS_KEPT_MS is given as not known (null), as
+ * before the first read: the days can keep syncing while every campaign read fails ("[ads] campaign read stopped").
  */
+const STATUS_KEPT_MS = 3 * 86_400_000;
 export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date(), opts: { report?: boolean } = {}): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
@@ -460,13 +463,15 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const wanted = !filter ? [spentIds]
     : filter === "all" ? [spentIds, { status: { not: "REMOVED" as const } }]
     : [spentIds, { status: "ACTIVE" as const, OR: [{ endAt: null }, { endAt: { gt: now } }] }];
+  const since = new Date(now.getTime() - STATUS_KEPT_MS);
   const [read, readAccountRows] = await Promise.all([
     prisma.adCampaign.findMany({ where: { ...inLive, AND: [{ OR: wanted }] }, orderBy: [{ accountId: "asc" }, { name: "asc" }] }),
-    // "active" keeps an unread account's spend rows: which accounts have any campaign read.
-    filter === "active" ? prisma.adCampaign.findMany({ where: inLive, distinct: ["platform", "accountId"], select: { platform: true, accountId: true } }) : [],
+    // "active" keeps an unread account's spend rows: which accounts have any campaign read lately.
+    filter === "active" ? prisma.adCampaign.groupBy({ by: ["platform", "accountId"], where: { ...inLive, readAt: { gte: since } } }) : [],
   ]);
   const key = campaignKey;
-  const info = new Map(read.map((c) => [key(c), c]));
+  // A removed campaign stays removed however long ago that was read; the others only count while read lately.
+  const info = new Map(read.filter((c) => c.status === "REMOVED" || c.readAt >= since).map((c) => [key(c), c]));
   const state = (c: (typeof read)[number] | undefined) =>
     !c ? null : c.status === "ACTIVE" && c.endAt && c.endAt <= now ? ("ENDED" as const) : c.status;
   // Google's delivery word, as a value the web has a label for. A campaign marked removed here (missing from the
@@ -507,7 +512,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
 
   // A campaign read but with no spend in the range shows with zeros, in its account's currency (no AdDay row to take
   // it from). "all" leaves out removed campaigns that didn't spend; "active" keeps only the ongoing ones.
-  // An account with no campaign read yet (just after deploy or connecting) keeps its spend
+  // An account with no campaign read yet (just after deploy or connecting), or none lately, keeps its spend
   // list under "active" too, so the list is never empty only because nothing was read yet (owner, 2026-12-08).
   const ongoing = (c: (typeof read)[number]) => c.status === "ACTIVE" && !(c.endAt && c.endAt <= now);
   const readAccounts = new Set(readAccountRows.map((c) => `${c.platform}|${c.accountId}`));
@@ -515,7 +520,7 @@ export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial
   const kept = filter === "active"
     ? rows.filter((r) => { const c = info.get(key(r)); return c ? ongoing(c) : !readAccounts.has(`${r.platform}|${r.accountId}`); })
     : rows;
-  const idle = read.filter((c) => !spent.has(key(c)) && (filter === "active" ? ongoing(c) : c.status !== "REMOVED"));
+  const idle = read.filter((c) => !spent.has(key(c)) && (filter === "active" ? info.has(key(c)) && ongoing(c) : c.status !== "REMOVED"));
   const currency = await accountCurrencies(scope, idle);
   const zeros = idle.flatMap((c) => {
     const cur = currency.get(`${c.platform}|${c.accountId}`);
