@@ -463,6 +463,19 @@ describe("fetchAdCreatives", () => {
     expect(await read()).toMatchObject({ looks: true, ads: [{ text: "Hello", picture: "https://cdn/t.jpg" }] });
     expect(urls[3].startsWith(`${GRAPH}/71?`)).toBe(true);
   });
+  it("books every call past the first three before making it, and leaves it out when the account has none left", async () => {
+    const refused: Parameters<typeof stub>[0] = [[400, { error: { code: 100 } }], page([row("1"), row("2")]), page([{ id: "1", creative: { id: "71" } }, { id: "2", creative: { id: "72" } }]), [400, { error: { code: 100 } }], [200, { product_set_id: "9" }], [200, { body: "B" }], page([{ id: "5", image_url: "https://cdn/oak.jpg" }])];
+    const more = vi.fn(async (calls: number) => calls > 0);
+    const booked = () => fetchAdCreatives(TOKEN, ACCT, "111", range, Date.now() + 60_000, more);
+    stub([...refused]);
+    await booked();
+    expect(more.mock.calls).toEqual([[1], [2], [1]]); // without the deleted ads, the two creatives, the one product set
+    expect(urls).toHaveLength(3 + 1 + 2 + 1);
+    more.mockImplementation(async (calls) => calls < 2);
+    stub([...refused]);
+    expect(await booked()).toMatchObject({ looks: false, ads: [{ spend: "10.50" }, { spend: "10.50" }] });
+    expect(urls).toHaveLength(4);
+  });
   it("a lost login is an error, and a campaign without ads asks nothing more", async () => {
     stub([page([row("1")]), [401, { error: { code: 190 } }]]);
     await expect(read()).rejects.toMatchObject({ reason: "reconnect" });

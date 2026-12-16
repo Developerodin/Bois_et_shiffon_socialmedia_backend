@@ -532,6 +532,8 @@ type AdLook = {
 /** Every ad status, so ads archived or deleted since come back too (Meta leaves them out by default). */
 const AD_STATUSES = ["ACTIVE", "PAUSED", "DELETED", "PENDING_REVIEW", "DISAPPROVED", "PREAPPROVED", "PENDING_BILLING_INFO", "CAMPAIGN_PAUSED", "ARCHIVED", "ADSET_PAUSED", "IN_PROCESS", "WITH_ISSUES"];
 const CREATIVE_FIELDS = "title,body,image_url,thumbnail_url,object_type,video_id,product_set_id,object_story_spec,asset_feed_spec";
+/** Books this many more calls on the ad account's allowance; false when it has none left. */
+type BookCalls = (calls: number) => Promise<boolean>;
 /** Creatives read one by one when Meta refuses to read them together. */
 const CREATIVES_ONE_BY_ONE = 8;
 const httpsUrl = (v: unknown) => (typeof v === "string" && URL.canParse(v) && new URL(v).protocol === "https:" ? v : null);
@@ -566,9 +568,10 @@ function lookOf(ad: AdLook | undefined): Pick<AdCreative, "on" | "format" | "pic
  * What these ads of one campaign look like, by ad id: the campaign's ads with their creative's id, then the creatives.
  * Two plain reads, as Meta's reference has the thumbnail's size only as parameters of the creative's own read. The
  * creatives are asked together (`ids`, which the reference doesn't describe); refused, the first CREATIVES_ONE_BY_ONE
- * are read in the documented form. Archived ads aren't in the list, so they have no look.
+ * are read in the documented form. Archived ads aren't in the list, so they have no look. `more` books the calls past
+ * those two reads before they are made (fetchAdCreatives); refused, they aren't made.
  */
-async function readLooks(token: string, campaignId: string, adIds: string[], deadline: number): Promise<Map<string, AdLook>> {
+async function readLooks(token: string, campaignId: string, adIds: string[], deadline: number, more: BookCalls): Promise<Map<string, AdLook>> {
   const once = () => ({ retries: 0, timeoutMs: Math.max(1, deadline - Date.now()) });
   const wanted = new Set(adIds);
   const looks = new Map<string, AdLook>();
@@ -583,6 +586,7 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
     creatives = (await graph(token, `${GRAPH}/?${new URLSearchParams({ ids: creativeIds.join(","), ...params })}`, once())).body as typeof creatives;
   } catch (e) {
     if (!(e instanceof Stop) || e.reason !== "failed") throw e;
+    if (!(await more(Math.min(creativeIds.length, CREATIVES_ONE_BY_ONE)))) throw e;
     const one = async (id: string) => [id, (await graph(token, `${GRAPH}/${id}?${new URLSearchParams(params)}`, once())).body as AdLook["creative"]] as const;
     const read = await Promise.allSettled(creativeIds.slice(0, CREATIVES_ONE_BY_ONE).map(one));
     const kept = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
@@ -593,6 +597,7 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
   // A catalogue ad has no picture of its own (Meta picks the products per person): its set's first product stands in as
   // the example. One small read per set, for at most CREATIVES_ONE_BY_ONE sets; a refused one leaves that ad without one.
   const sets = [...new Set([...looks.values()].flatMap((l) => l.creative?.product_set_id ?? []))].filter((id) => META_ID.test(id)).slice(0, CREATIVES_ONE_BY_ONE);
+  if (!sets.length || !(await more(sets.length))) return looks;
   await Promise.allSettled(sets.map(async (id) => {
     const { body } = await graph(token, `${GRAPH}/${id}/products?${new URLSearchParams({ fields: "name,image_url", limit: "1" })}`, once());
     const product = (body as { data?: AdLook["product"][] } | null)?.data?.[0];
@@ -607,8 +612,10 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
  * look like (readLooks). That failing for a reason of its own (one ad gone, a field refused) keeps the
  * figures with `looks` false; a login or rate problem is an error. Deleted ads are asked for too (AD_STATUSES); if Meta
  * refuses that, without them, so the rows may add up to less than the campaign: `spend` is their sum, unrounded.
+ * Three calls as a rule (the caller books them); `more` is asked before any extra one a refusal or a catalogue ad needs
+ * (at most 17), and false leaves it out. Not booked: further pages of a campaign with very many ads.
  */
-export async function fetchAdCreatives(token: string, accountId: string, campaignId: string, range: DateRange, deadline: number) {
+export async function fetchAdCreatives(token: string, accountId: string, campaignId: string, range: DateRange, deadline: number, more: BookCalls = async () => true) {
   if (!META_ID.test(campaignId)) throw new Error("not a Meta campaign id");
   let rows: AdRow[] = [];
   const read = (filters: object[]) => {
@@ -629,14 +636,14 @@ export async function fetchAdCreatives(token: string, accountId: string, campaig
     try {
       await read([{ field: "ad.effective_status", operator: "IN", value: AD_STATUSES }]);
     } catch (e) {
-      if (!(e instanceof Stop) || e.reason !== "failed") throw e;
+      if (!(e instanceof Stop) || e.reason !== "failed" || !(await more(1))) throw e;
       await read([]);
     }
     const top = rows.slice(0, AD_CREATIVES_SHOWN);
     let found: Map<string, AdLook> | null = new Map();
     if (top.length) {
       try {
-        found = await readLooks(token, campaignId, top.map((r) => r.ad_id!), deadline);
+        found = await readLooks(token, campaignId, top.map((r) => r.ad_id!), deadline, more);
       } catch (e) {
         if (!(e instanceof Stop) || e.reason === "reconnect" || e.reason === "rate_limited") throw e;
         found = null;

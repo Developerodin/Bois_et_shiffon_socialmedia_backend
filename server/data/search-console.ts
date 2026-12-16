@@ -142,11 +142,17 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
   return (r.siteEntry ?? []).filter((s) => s.permissionLevel !== "siteUnverifiedUser");
 }
 
-/** One query whose 400 (Google doesn't offer it for this site) counts as no rows. */
-const optionalRows = async (token: string, siteUrl: string, range: DateRange, body: object) =>
-  (await google<{ rows?: Row[] }>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, { refusedIs: {} })).rows ?? [];
+/** One query's rows over the whole range. */
+const rangeRows = async (token: string, siteUrl: string, range: DateRange, body: object, opts: { refusedIs?: { rows?: Row[] } } = {}) =>
+  (await google<{ rows?: Row[] }>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, opts)).rows ?? [];
+/** The same for what Google doesn't offer every site (the branded split, a result type): its 400 counts as no rows. */
+const optionalRows = (token: string, siteUrl: string, range: DateRange, body: object) => rangeRows(token, siteUrl, range, body, { refusedIs: {} });
 
-/** Clicks per page, split branded or not by Google, from `range.from`: one call, the 25,000 most clicked page-and-kind pairs. */
+/**
+ * Clicks per page, split branded or not by Google, from `range.from`: one call, the 25,000 most clicked page-and-kind
+ * pairs. Ceiling: past that a page's less clicked half can be cut, so a page found both ways can count as found one way.
+ * Upgrade: read on with startRow.
+ */
 export async function fetchBrandedPages(token: string, siteUrl: string, range: DateRange): Promise<{ page: string; branded: boolean; clicks: number }[]> {
   const rows = await optionalRows(token, siteUrl, range, { dimensions: ["page", "brandedClassification"], rowLimit: 25_000 });
   return rows.flatMap((r) => {
@@ -166,22 +172,24 @@ const figures = (rows: readonly Row[]): SearchAiFigures => {
 /**
  * The site in Google's generative AI results (`scope: "generativeAi"`, read in the query reference and
  * support.google.com/webmasters/answer/16984139 on 2026-12-15): AI Overviews and AI Mode, data from SEARCH_AI_SINCE, no
- * position and no search terms. Seven calls; any failure but a 400 throws, as fetchSearchSources.
+ * position and no search terms. Seven calls; any failure throws, but for a 400 on one of the two extra places (Lens,
+ * Discover), which counts as none: a refused main query must never read as "Google has no AI results".
  */
 export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange): Promise<SearchAiDto["report"]> {
   if (range.to < SEARCH_AI_SINCE) return null;
   const now = { from: range.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : range.from, to: range.to };
   const before = previousRange(range);
   const compared = before.from >= SEARCH_AI_SINCE;
-  const ai = (body: object, r: DateRange = now) => optionalRows(token, siteUrl, r, { scope: "generativeAi", ...body });
+  const ai = (body: object, r: DateRange = now) => rangeRows(token, siteUrl, r, { scope: "generativeAi", ...body });
+  const place = (type: string) => optionalRows(token, siteUrl, now, { scope: "generativeAi", type });
   const [dates, pages, countries, devices, all, lens, discover] = await Promise.all([
     ai({ dimensions: ["date"], rowLimit: 1_000 }, compared ? { from: before.from, to: now.to } : now),
     ai({ dimensions: ["page"], rowLimit: AI_ASKED }),
     ai({ dimensions: ["country"], rowLimit: 300 }),
     ai({ dimensions: ["device"] }),
-    optionalRows(token, siteUrl, now, {}),
-    ai({ type: "webMultimodal" }),
-    ai({ type: "discover" }),
+    rangeRows(token, siteUrl, now, {}),
+    place("webMultimodal"),
+    place("discover"),
   ]);
   const byDay = new Map(dates.map((r) => [r.keys?.[0], r]));
   const listed = (rows: Row[], name: (key: string) => string = (k) => k): SearchAiRow[] =>

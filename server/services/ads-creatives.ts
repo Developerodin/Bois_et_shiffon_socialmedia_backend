@@ -3,7 +3,7 @@ import { fetchAdCreatives, MetaReadError } from "@/server/data/meta-ads";
 import { D } from "@/server/data/ads-read";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
-import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
+import { AdsPickerError, adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
 import { eurFactor } from "@/server/services/ads-breakdown";
 import { reachSource } from "@/server/services/ads-reach";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
@@ -40,9 +40,14 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
     await adsPickerLimit(`ads-creatives:${scope.brandId}:${scope.userId}`, READS_PER_MIN, "Meta");
     await brandReadLimit(`ads-creatives:${scope.brandId}`, "Meta", "Ads have been asked for too often. Try again in an hour.");
     await adsLiveLimit(source.externalId, 3);
+    // The calls past those three, when Meta refuses a read or an ad is a catalogue's: over the allowance, they are left out.
+    const more = (calls: number) => adsLiveLimit(source.externalId, calls).then(() => true, (e: unknown) => {
+      if (e instanceof AdsPickerError) return false;
+      throw e;
+    });
     const token = await accessToken(conn);
     try {
-      return { ...(await fetchAdCreatives(token, source.externalId, ref.campaignId, held, Date.now() + DEADLINE_MS)), readAt: new Date().toISOString() };
+      return { ...(await fetchAdCreatives(token, source.externalId, ref.campaignId, held, Date.now() + DEADLINE_MS, more)), readAt: new Date().toISOString() };
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
       metaReadError(e, source.lastResult);

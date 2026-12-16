@@ -46,7 +46,7 @@ export async function brandReadLimit(key: string, asked: string, message = `${as
 }
 
 /**
- * One allowance per ad account for the live Meta reads (the breakdown: 4 calls, reach: 3), counted in calls and shared
+ * One allowance per ad account for the live Meta reads (the breakdown: 4 calls, reach: 3, a campaign's ads: 3 and up to 17 more), counted in calls and shared
  * by every brand on that `act_`, so several brands can't spend one account's Meta quota between them (S-M2). A
  * refused read adds nothing. Ceiling: 120 calls an hour per account, far under Meta's default-tier insights quota
  * (600 + 400 × active ads an hour); the daily syncs keep their share. Upgrade path: read Meta's usage headers here.

@@ -78,6 +78,17 @@ describe("fetchSearchAi", () => {
     expect(asked.every((b) => b.startDate === "2026-05-18")).toBe(true);
     expect(await fetchSearchAi("t", "s", { from: "2026-04-01", to: "2026-05-17" })).toBeNull();
   });
+  it("a refused main query is an error, never 'no AI results'; a place Google doesn't offer counts as none", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const no = () => Response.json({ error: { message: "no" } }, { status: 400 });
+    const range = { from: "2026-12-01", to: "2026-12-03" };
+    google((b) => (b.type ? no() : ai(b)));
+    expect(await fetchSearchAi("t", "s", range)).toMatchObject({ totals: { clicks: 10 }, places: [{ name: "web" }] });
+    for (const main of ["date", "page"]) {
+      google((b) => (b.scope && b.dimensions?.[0] === main ? no() : ai(b)));
+      await expect(fetchSearchAi("t", "s", range)).rejects.toMatchObject({ reason: "failed" });
+    }
+  });
   it("names countries by their two letters", () => {
     expect(["fra", "deu", "gbr", "che", "usa"].map(alpha2)).toEqual(["FR", "DE", "GB", "CH", "US"]);
   });
