@@ -12,6 +12,7 @@ import { confirmRow, draftText as textOf, linkedIds, pinLinkRow, productIdentity
 import { checkDraft, overallOf, type CheckResult, type DraftBody } from "@/server/content/rules";
 import { workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
+import { toApproval } from "@/server/content/person-drafts";
 import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
@@ -54,23 +55,14 @@ async function languageTool(text: string): Promise<CheckResult | null> {
   }
 }
 
-/** A person's draft left at review from before its check became optional: on to approval, unless it changed meanwhile. */
-const toApproval = (itemId: string, versionId: string) =>
-  prisma.$transaction(async (tx) => {
-    await lock(tx, itemId);
-    const now = await tx.contentItem.findUnique({ where: { id: itemId }, select: { status: true, versions: { orderBy: { version: "desc" }, take: 1, select: { id: true } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } } } });
-    if (now?.status !== "DRAFT_REVIEW" || now.versions[0]?.id !== versionId || sentBack(now.decisions[0], versionId)) return false;
-    await tx.contentItem.update({ where: { id: itemId }, data: { status: "AWAITING_APPROVAL" } });
-    return true;
-  }, TX);
-
 /**
  * Quality check: deterministic rules (server/content/rules.ts) + optional LanguageTool + an AI
  * review of voice, product accuracy, language and CTA. Pass/warn → awaiting approval (a person
  * approves); blocker → stays in draft review for the Creator or an editor to fix, or an approver to decide.
  * A draft whose words a person wrote (draft-author.ts) is checked only when someone asks for that version (the content
- * route's `rewrite`): the result is advice and never changes the post's status. One left at review from before the
- * check became optional is moved on to approval by the next run, checked or not.
+ * route's `rewrite`): the result is advice and never changes the post's status. One still at review from before the
+ * check became optional goes to approval in the daily sweep (person-drafts.ts); a run that meets one first moves it too,
+ * so a check asked for it isn't held up.
  */
 export const qualityAgent: AgentDefinition = {
   key: "quality",

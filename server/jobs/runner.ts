@@ -29,6 +29,7 @@ import { notifyOverdueTasks, notifyRechecks, pruneNotifications } from "@/server
 import { catalogueSynced, sweepProblems } from "@/server/notifications/problems";
 import { notifyDisconnected } from "@/server/content/disconnected";
 import { settleIdeas } from "@/server/content/idea-lifecycle";
+import { settlePersonDrafts } from "@/server/content/person-drafts";
 import { purgeStaleTaskFiles } from "@/server/tasks/files";
 import type { Job } from "@prisma/client";
 import { pruneBeats } from "@/server/jobs/heartbeat";
@@ -207,7 +208,7 @@ async function dailySweep() {
   // read (server/data/fx.ts), one short job outside the data cap; "story reads" queues reads the publish paths missed.
   // "digest" queues Monday's digests for after those syncs, last: a workspace-wide insert that must never hold up the
   // steps before it.
-  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
+  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["people's drafts", settlePersonDrafts], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
     try {
       await step(now);
     } catch (e) {

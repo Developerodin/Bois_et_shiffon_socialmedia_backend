@@ -57,7 +57,7 @@ export const sentBack = (last: Decision | null | undefined, versionId: string) =
 /**
  * The status to read a post at. A person's draft saved before the check became optional can still sit at DRAFT_REVIEW
  * (blocked, or never checked): it reads as awaiting approval, unless an approver sent it back. Nothing is written here;
- * the Quality agent's next run, a decision or a save moves the row.
+ * the daily sweep moves the row (person-drafts.ts settlePersonDrafts), or a decision or a save before it.
  */
 export const standingOf = <S extends string>(status: S, byPerson: boolean, isSentBack: boolean): S | "AWAITING_APPROVAL" =>
   status === "DRAFT_REVIEW" && byPerson && !isSentBack ? "AWAITING_APPROVAL" : status;
