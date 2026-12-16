@@ -58,8 +58,8 @@ export async function writeCampaigns(source: Source, platform: AdPlatform, campa
         brandId: source.brandId,
         platform,
         accountId: source.externalId,
+        // Those already removed too: readAt says when the account was last read (ads-read.ts), also with none live left.
         campaignId: { notIn: rows.map((c) => c.campaignId) },
-        status: { not: "REMOVED" },
       },
       data: { status: "REMOVED", readAt: now },
     }),

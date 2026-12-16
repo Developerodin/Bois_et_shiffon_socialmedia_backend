@@ -128,6 +128,12 @@ describe("adsCampaigns with campaign reads", () => {
     expect(all.map((c) => [c.campaignId, c.status, c.budget])).toEqual([["spent", null, null], ["unread", null, null], ["paused", "REMOVED", null], ["ended", null, null], ["idle", null, null]]);
   });
 
+  it("active: an account whose complete reads only find archived campaigns stays read, however long ago they were archived", async () => {
+    await writeCampaigns(src("act_1"), "META", [], new Date("2026-11-20T00:00:00Z")); // all archived then
+    await writeCampaigns(src("act_1"), "META", [], now);
+    expect(await adsCampaigns(scope(), range, live, "active", now)).toEqual([]);
+  });
+
   it("the export names a read campaign by its read name", async () => {
     const r = await adsExportRows(scope(), range, live);
     expect(r.map((x) => x.campaign)).toEqual(["New name", "Old unread", "Campaign paused"]);
