@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, captionMaxFor, hashtagCount, reelPostProblem, writtenPostProblem } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, captionMaxFor, countedHashtags, hashtagCount, reelPostProblem, writtenPostProblem } from "@/shared";
 
 const db = vi.hoisted(() => {
   const d = {
@@ -110,6 +110,12 @@ describe("reelPostProblem and hashtagCount (shared by the route and New post)", 
     ["a # inside a word or a link", "C#sharp https://shop.example/a#oak shop.com/#pine", [], 0],
     ["the caption's and the list's together", "New #oak", ["#pine", "ash", "#Oak"], 3],
   ])("counts %s", (_name, caption, tags, n) => expect(hashtagCount(caption, tags as string[])).toBe(n));
+  it("counts the caption's only where Instagram posts it: other channels' limit is advice on the list", () => {
+    const draft = { caption: "#a #b", hashtags: ["#b", "#c"] };
+    expect(countedHashtags("INSTAGRAM_POST", draft)).toBe(3);
+    expect(countedHashtags("INSTAGRAM_REEL", draft)).toBe(3);
+    for (const channel of ["INSTAGRAM_STORY", "FACEBOOK_POST", "LINKEDIN_POST", "SOMETHING_NEW"]) expect(countedHashtags(channel, draft), channel).toBe(2);
+  });
 });
 
 describe("POST content with a written post", () => {
@@ -160,7 +166,7 @@ describe("POST content with a written post", () => {
     expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_REEL", status: "AWAITING_APPROVAL", title: "Oak, oiled by hand", brief: { written: true, handReel: true, requestId: RID }, productIds: [] });
     expect(rows[0]).not.toHaveProperty("studio");
     expect(db.contentVersion.create).toHaveBeenCalledWith({
-      data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "Oak, oiled by hand\nSee it in store", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: [], videoKey: "w1/b1/clip.mp4", productIds: [] } },
+      data: { contentItemId: "i1", version: 1, createdBy: "u1", body: { hook: "", caption: "Oak, oiled by hand\nSee it in store", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: [], videoKey: "w1/b1/clip.mp4", productIds: [], said: [] } },
     });
     expect(db.mediaUpload.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { key: "w1/b1/clip.mp4", workspaceId: "w1", brandId: "b1", status: "VERIFIED", kind: "reel" } }));
     expect(m.run).not.toHaveBeenCalled();

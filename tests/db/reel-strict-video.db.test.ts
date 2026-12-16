@@ -186,6 +186,27 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(2);
   });
 
+  it("hashtags in the caption count when scheduling; a reel booked before they did still goes out", async () => {
+    const over = await approvedReel({ videoKey: await clip(), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] });
+    expect((await problem(await publish(over, 1))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
+    expect(await attempts(over)).toHaveLength(0);
+
+    const booked = await approvedReel({ videoKey: await clip() });
+    expect((await publish(booked, 1)).status).toBe(200);
+    // As one booked under the old count: the same approved draft, now read as over.
+    const v = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: booked } });
+    const more = { ...(v.body as object), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] };
+    const now = await prisma.contentVersion.update({ where: { id: v.id }, data: { body: more } });
+    const item = await prisma.contentItem.findUniqueOrThrow({ where: { id: booked } });
+    const sealed = packageHash(item, now);
+    await prisma.approvalDecision.updateMany({ where: { contentItemId: booked }, data: { packageHash: sealed } });
+    await prisma.publicationAttempt.updateMany({ where: { contentItemId: booked }, data: { packageHash: sealed } });
+    const [a] = await attempts(booked);
+    await executePublication({ attemptId: a.id });
+    expect((await attempts(booked))[0]).toMatchObject({ status: "PUBLISHED", error: null });
+    expect(published()).toBe(1);
+  });
+
   it("a video changed after approval is a new version that needs its own approval; the booked one stops at posting", async () => {
     const first = await clip();
     const id = await approvedReel({ videoKey: first });

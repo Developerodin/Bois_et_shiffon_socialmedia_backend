@@ -89,6 +89,15 @@ export function hashtagCount(caption: string, hashtags: readonly string[] = []):
   return tags.size;
 }
 
+/**
+ * A draft's hashtags as its channel's limit (hashtagLimitFor) counts them: with the caption's where the limit is the
+ * platform's own (Instagram) and the caption is posted; elsewhere the limit is advice on the list alone.
+ */
+export function countedHashtags(channel: string, draft: { caption?: string; hashtags: readonly string[] }): number {
+  const spec = (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel];
+  return spec?.hashtags.over === "blocker" && !spec.notPosted.includes("caption") ? hashtagCount(draft.caption ?? "", draft.hashtags) : draft.hashtags.length;
+}
+
 /** A pin's destination as the person typed it: https only, no credentials, at most 2000 characters; kept as URL.href. Null when it isn't one. */
 export function cleanPinLink(raw: string): string | null {
   const t = raw.trim();

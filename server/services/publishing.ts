@@ -10,7 +10,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, hasOtherApprover, isClientMember, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -366,9 +366,9 @@ function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSe
   return null;
 }
 /** The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null. */
-export const hashtagsOver = (channel: ContentChannel, body: { hashtags?: unknown }) => {
+export const hashtagsOver = (channel: ContentChannel, body: { caption?: string; hashtags?: unknown }) => {
   const { max, over } = CHANNEL_SPEC[channel].hashtags;
-  return over === "blocker" && Array.isArray(body.hashtags) && body.hashtags.length > max ? max : null;
+  return over === "blocker" && countedHashtags(channel, { caption: body.caption, hashtags: Array.isArray(body.hashtags) ? body.hashtags.map(String) : [] }) > max ? max : null;
 };
 
 // Callers queue on the per-post lock; allow for a slow database link before giving up.
@@ -706,7 +706,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if (item.studio && scenes) {
       const { hashtagLengthMax, captionMax } = CAPTION_LIMITS;
       const hashtagsMax = CHANNEL_SPEC[item.channel].hashtags.max;
-      if (body.hashtags.length > hashtagsMax) throw new PublishingError(`A reel takes at most ${hashtagsMax} hashtags.`, 400);
+      if (countedHashtags(item.channel, body) > hashtagsMax) throw new PublishingError(`A reel takes at most ${hashtagsMax} hashtags.`, 400);
       if (body.hashtags.some((h) => h.length > hashtagLengthMax)) throw new PublishingError(`A hashtag takes at most ${hashtagLengthMax} characters.`, 400);
       if (body.caption.length > captionMax) throw new PublishingError(`The caption is over ${captionMax} characters.`, 400);
       body.hook = scenes[0]?.onScreenText ?? "";
