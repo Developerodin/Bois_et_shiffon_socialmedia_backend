@@ -136,8 +136,10 @@ function unreadDays(sources: { settings: unknown; syncedThrough: Date | null; en
 
 /**
  * The brand's zone and its order sources, as unreadDays takes them. A disconnected store that never brought an order
- * (the wrong store, connected by mistake) is left out beside another store: it has nothing to miss, and its short span
- * would list every older day as not read. One that did bring orders counts: they are in the figures.
+ * though its orders were read (the wrong store, connected by mistake) is left out beside another store: it has nothing to
+ * miss, and its short span would list every older day as not read. One that did bring orders counts (they are in the
+ * figures), and so does one whose orders were never read: in doubt a day is listed.
+ * Limit: a right store read once, without an order yet, then disconnected is left out as well.
  * ponytail: no index on ShopOrder.connectionId, so with a disconnected store this reads the brand's order rows.
  */
 export async function orderStores(scope: Scope) {
@@ -149,9 +151,10 @@ export async function orderStores(scope: Scope) {
   ]);
   const stores = sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt }));
   const ended = stores.flatMap((s) => (s.endedAt && s.connectionId ? [s.connectionId] : []));
-  if (!ended.length || ended.length === stores.length) return { timeZone, stores };
+  if (!ended.length) return { timeZone, stores };
   const brought = await prisma.shopOrder.groupBy({ by: ["connectionId"], where: { workspaceId: scope.workspaceId, brandId: scope.brandId, connectionId: { in: ended } } });
-  return { timeZone, stores: stores.filter((s) => !s.endedAt || brought.some((b) => b.connectionId === s.connectionId)) };
+  const kept = stores.filter((s) => !s.endedAt || brought.some((b) => b.connectionId === s.connectionId) || !(s.syncedThrough || (s.settings as OrdersRead | null)?.ordersTo));
+  return { timeZone, stores: kept.length ? kept : stores };
 }
 
 /** The unread days worth a warning: none when the only one is the brand's today, which is never complete, unless today is all that was asked for. */

@@ -398,6 +398,19 @@ describe("sales summary: days not surely read", () => {
     expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08"]);
     await prisma.integrationConnection.delete({ where: { id: conn.id } });
   });
+
+  it("a wrong store stays out once the right one is disconnected too; one whose orders were never read keeps its days listed", async () => {
+    const gone = (name: string, at: string) => prisma.integrationConnection.create({ data: { ...brandScope(), provider: "SHOPIFY", externalAccountId: name, displayName: name, status: "REVOKED", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u", updatedAt: new Date(at) } });
+    const [right, wrong] = [await gone("right", "2026-11-09T22:00:00Z"), await gone("wrong", "2026-11-12T10:00:00Z")];
+    const of = async (externalId: string, settings: object, connectionId: string) => prisma.dataSource.update({ where: { id: (await store(externalId, settings)).id }, data: { connectionId } });
+    await of("right", span, right.id);
+    await upsertOrders({ ...brandScope(), connectionId: right.id }, [order("right1", "2026-11-06T10:00:00Z", { processedAt: "2026-11-06T10:00:00Z" })]);
+    const other = await of("wrong", { ...span, ordersFrom: "2026-11-08T10:00:00.000Z" }, wrong.id);
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual([]);
+    await prisma.dataSource.update({ where: { id: other.id }, data: { settings: {} } });
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09"]);
+    await prisma.integrationConnection.deleteMany({ where: { id: { in: [right.id, wrong.id] } } });
+  });
 });
 
 describe("catalogue: AskCart's vendor, tags and collections", () => {
