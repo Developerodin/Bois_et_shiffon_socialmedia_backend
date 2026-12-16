@@ -115,7 +115,24 @@ describe("fetchOrders", () => {
 
   it("ACCESS_DENIED (no read_orders) is a missing scope, not a reconnect", async () => {
     stubFetch({ body: { errors: [{ message: "Access denied for orders field.", extensions: { code: "ACCESS_DENIED" } }] } });
-    expect(await fetchOrders(CONN, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: "missing_scope" });
+    expect(await fetchOrders(CONN, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: "missing_scope", problem: "shopify-permission" });
+  });
+
+  it.each<[string, { status?: number; body: unknown }, string, string | undefined]>([
+    ["frozen", { status: 402, body: { errors: "Unavailable Shop" } }, "failed", "shopify-frozen"],
+    ["blocked", { status: 403, body: { errors: "Forbidden" } }, "reconnect", "shopify-locked"],
+    ["gone", { status: 404, body: { errors: "Not Found" } }, "failed", "shopify-not-found"],
+    ["locked", { status: 423, body: { errors: "Locked" } }, "failed", "shopify-locked"],
+    ["busy", { status: 429, body: {} }, "failed", "provider-busy"],
+    ["rejected, which we don't know", { status: 430, body: {} }, "failed", undefined],
+    ["a code we don't know", { body: { errors: [{ message: "m", extensions: { code: "SOMETHING_NEW" } }] } }, "failed", undefined],
+    ["customer data", { body: { errors: [{ message: "This app is not approved to access the Order object. See https://shopify.dev/docs/apps/launch/protected-customer-data", extensions: { code: "ACCESS_DENIED" } }] } }, "missing_scope", "shopify-customer-data"],
+  ])("%s: the stop stays, its cause is named", async (_name, reply, stoppedReason, problem) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    stubFetch(reply);
+    const r = await fetchOrders(CONN, SINCE);
+    expect(r).toMatchObject({ orders: [], stoppedReason });
+    expect(r.problem).toBe(problem);
   });
 
   it("stops as capped after 50 pages, keeping them all", async () => {
@@ -147,7 +164,7 @@ describe("fetchOrders", () => {
   it("a 5xx returns failed and no orders, without throwing", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     stubFetch({ body: page([REFUNDED], "c1") }, { status: 500, body: { errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] } });
-    expect(await fetchOrders(CONN, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: "failed" });
+    expect(await fetchOrders(CONN, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: "failed", problem: "provider-down" });
   });
 });
 

@@ -2,7 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Prisma } from "@prisma/client";
 import { shopifyQuery } from "@/server/catalog/shopify";
 import { str } from "@/server/catalog/sync";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import type { AccountProblemId } from "@/shared";
 import { AskCartError, askCartOrders, type AskCartLineItem, type AskCartMoney, type AskCartOrder, type AskCartPage } from "@/server/shopify/askcart";
 import type { SyncStop } from "@/server/data/sync-stop";
 
@@ -156,6 +157,8 @@ export type FetchOrdersResult = {
   cursorEnd: Date;
   /** Set when the run stopped before the last page. */
   stoppedReason?: SyncStop;
+  /** The known cause behind a stop that read nothing (problemOf). */
+  problem?: AccountProblemId;
   /**
    * AskCart incremental reads only: whether Shopify lets AskCart read every order (read_all_orders). false when any
    * page carried AskCart's read_all_orders_pending warning; true when none did and at least one page reached Shopify
@@ -252,7 +255,7 @@ export function mapOrder(o: OrderNode): ShopOrderRow {
  * `rate_limited` (still throttled after the helper's retries) and `capped` (50 pages, 3 minutes or the job's deadline) return the pages
  * finished so far: because pages are sorted by updatedAt they form a contiguous prefix and `cursorEnd` covers exactly
  * them, so the caller writes them and advances — capped is progress, not a failure.
- * `reconnect` (401/403), `missing_scope` (ACCESS_DENIED: the token lacks read_orders, the catalogue keeps working) and
+ * `reconnect` (401, or 403 with the `problem` that says the store is blocked), `missing_scope` (ACCESS_DENIED: the token lacks read_orders, the catalogue keeps working) and
  * `failed` (5xx, network, timeout, a GraphQL error) return no orders. Only bugs throw; the token never reaches a message.
  * ponytail: 50 × ORDERS_PAGE orders a run; a busier store catches up over several runs from `cursorEnd`.
  * `read_orders` only reaches the last 60 days, whatever `sinceUpdatedAt` says.
@@ -295,7 +298,8 @@ export async function fetchOrders(
         console.info("[shopify-orders] requestedQueryCost", cost.requestedQueryCost, "for", ORDERS_PAGE, "orders a page");
       }
     } catch (err) {
-      const none = (stoppedReason: SyncStop): FetchOrdersResult => ({ orders: [], cursorEnd: sinceUpdatedAt, stoppedReason });
+      const problem = problemOf(err);
+      const none = (stoppedReason: SyncStop): FetchOrdersResult => ({ orders: [], cursorEnd: sinceUpdatedAt, stoppedReason, ...(problem && { problem }) });
       // ACCESS_DENIED is a missing scope (read_orders), not a dead token: the connection must not be marked for reconnect.
       if (err instanceof ReconnectNeeded) return none(err.message === "Shopify ACCESS_DENIED" ? "missing_scope" : "reconnect");
       // The job's deadline hit mid-page: the pages before it are a sorted prefix, so keep them.
@@ -461,7 +465,7 @@ export async function fetchAskCartOrders(bearer: string, read: Date | CreatedWin
       ...(allOrders === false && visibleSince ? { visibleSince } : {}),
     };
   };
-  const none = (stoppedReason: SyncStop): FetchOrdersResult => ({ orders: [], cursorEnd: sinceUpdatedAt, stoppedReason });
+  const none = (stoppedReason: SyncStop, problem?: AccountProblemId): FetchOrdersResult => ({ orders: [], cursorEnd: sinceUpdatedAt, stoppedReason, ...(problem && { problem }) });
 
   for (let page = 0; page < ASKCART_MAX_PAGES; page++) {
     if (page > 0 && (Date.now() - started > MAX_MS || signal?.aborted)) return done("capped");
@@ -480,7 +484,7 @@ export async function fetchAskCartOrders(bearer: string, read: Date | CreatedWin
       if (err instanceof AskCartError && err.code === "access_denied") return none("missing_scope");
       if (err instanceof AskCartError || err instanceof TypeError || (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))) {
         console.error("[askcart-orders] failed", err.name, err instanceof AskCartError ? err.message : "");
-        return none("failed");
+        return none("failed", problemOf(err));
       }
       throw err;
     }

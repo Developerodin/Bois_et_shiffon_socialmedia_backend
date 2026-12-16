@@ -1,10 +1,16 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mcpCatalog = vi.hoisted(() => vi.fn());
+vi.mock("@/server/shopify/catalog-mcp", async (orig) => ({ ...(await orig<object>()), mcpCatalog }));
+
 import type { IntegrationProvider } from "@prisma/client";
 import "@/server/jobs/runner"; // registers every kind's runner
 import { record, runCatalogSync, type Note } from "@/server/catalog/sync";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { listDataSources, registerSync, runDataSync, type SyncRunner } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
+import { CatalogMcpError } from "@/server/shopify/catalog-mcp";
+import { liveFaults } from "@/server/services/our-faults";
 import { saveConnections } from "@/server/services/connections";
 import { KnownFailure, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { DATA_SYNC_ERRORS, type AccountProblemId, type DataSourceKind } from "@/shared";
@@ -243,5 +249,78 @@ describe("posts' numbers", () => {
     const s = await source("POST_METRICS", { externalId: "" });
     await run(s);
     expect(await stored(s.id)).toMatchObject({ reason: "partial", cause: "account-skipped", error: "One account was skipped because it needs reconnecting." });
+  });
+});
+
+describe("Shopify", () => {
+  const answer = (status: number, body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "retry-after": "0" } })));
+  const shop = async (data: object = {}, token = "tok") =>
+    prisma.integrationConnection.update({ where: { id: (await add("SHOPIFY", token)).id }, data: { externalAccountId: "shop.myshopify.com", ...data } });
+  const state = async (id: string) => {
+    const c = await prisma.integrationConnection.findUniqueOrThrow({ where: { id } });
+    return [c.status, c.lastError];
+  };
+  const catalogue = async () => (await prisma.brandProfile.findFirstOrThrow({ where: scope() })).catalogSync as Record<string, unknown>;
+  const denied = (message = "Access denied") => ({ errors: [{ message, extensions: { code: "ACCESS_DENIED" } }] });
+
+  it.each<[string, number, unknown, [string, string], string, string]>([
+    ["frozen", 402, { errors: "x" }, ["failed", "failed"], "shopify-frozen", "This Shopify store is frozen because of an unpaid bill."],
+    ["blocked", 403, { errors: "x" }, ["shopify-refused", "reconnect"], "shopify-locked", "Shopify has blocked or locked this store."],
+    ["not found", 404, { errors: "x" }, ["failed", "failed"], "shopify-not-found", "Shopify can't find this store. It may be closed, or its address changed."],
+    ["a missing permission", 200, denied(), ["shopify-refused", "permission"], "shopify-permission", "The Shopify app isn't allowed to read this."],
+    ["customer data", 200, denied("see /protected-customer-data"), ["shopify-refused", "permission"], "shopify-customer-data", "Shopify needs approval before the app may read customer data."],
+    ["down", 502, {}, ["failed", "failed"], "provider-down", "Your store didn't answer. We try again by ourselves."],
+  ])("%s: products and orders say so, the connection isn't marked", async (_name, status, body, [products, orders], cause, error) => {
+    const c = await shop();
+    answer(status, body);
+    await runCatalogSync(scope()).catch(() => null);
+    expect(await catalogue()).toMatchObject({ reason: products, cause, error });
+    const s = await source("SHOPIFY_ORDERS", { connectionId: c.id });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: orders, cause, error });
+    expect(await state(c.id)).toEqual(["ACTIVE", null]);
+  });
+
+  it("a refused token (401) marks the connection as before and stores no cause", async () => {
+    const c = await shop();
+    answer(401, {});
+    await runCatalogSync(scope()).catch(() => null);
+    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", error: "Shopify refused the access token. Reconnect with a new token." });
+    expect(await catalogue()).not.toHaveProperty("cause");
+    expect(await state(c.id)).toEqual(["ERROR", "Shopify refused the access token. Reconnect with a new token."]);
+  });
+
+  it("AskCart lost the store: orders say it too; busy is busy", async () => {
+    vi.stubEnv("ASKCART_URL", "https://askcart.test");
+    vi.stubEnv("ASKCART_SECRET", "s");
+    const c = await shop({ externalAccountId: "askcart", scopes: ["askcart"] }, "");
+    const s = await source("SHOPIFY_ORDERS", { connectionId: c.id });
+    answer(503, { error: "store_reconnect_needed" });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "failed", cause: "askcart-store-lapsed", error: "AskCart lost its access to the store." });
+    answer(503, { error: "shopify_throttled" });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "rate_limited", cause: "provider-busy" });
+    expect(await state(c.id)).toEqual(["ACTIVE", null]);
+  });
+
+  it("orders left on a store reconnected through Shopify MCP", async () => {
+    const c = await shop({ externalAccountId: "shop.test", scopes: ["mcp"] }, "");
+    const s = await source("SHOPIFY_ORDERS", { connectionId: c.id });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "permission", cause: "shopify-mcp-unavailable" });
+  });
+
+  it("products through Shopify MCP: the store stopped offering it, or our profile is refused (ours)", async () => {
+    vi.stubEnv("UCP_PROFILE_URL", "https://app.test/profile");
+    await shop({ externalAccountId: "shop.test", scopes: ["mcp"] }, "");
+    mcpCatalog.mockRejectedValueOnce(new CatalogMcpError(404, "not_mcp"));
+    await runCatalogSync(scope()).catch(() => null);
+    expect(await catalogue()).toMatchObject({ reason: "failed", cause: "shopify-mcp-unavailable" });
+    await prisma.transientEntry.deleteMany();
+    mcpCatalog.mockRejectedValueOnce(new CatalogMcpError(200, "profile_unreachable"));
+    await runCatalogSync(scope()).catch(() => null);
+    expect(await catalogue()).toMatchObject({ reason: "failed", cause: "ours" });
+    expect(await liveFaults()).toHaveLength(1);
   });
 });

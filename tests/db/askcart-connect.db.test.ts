@@ -31,7 +31,7 @@ import { decryptCredentials, encryptCredentials } from "@/server/crypto/credenti
 import { runCatalogSync } from "@/server/catalog/sync";
 import { ConnectionError, disconnect } from "@/server/services/connections";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { ASKCART_STORE_LAPSED, resetAskCartPace } from "@/server/shopify/askcart";
+import { resetAskCartPace } from "@/server/shopify/askcart";
 import { ACCOUNT_PROBLEMS } from "@/shared";
 import { completeAskCartConnect } from "@/server/shopify/askcart-connect";
 import { askCartToken } from "@/server/shopify/askcart-token";
@@ -426,6 +426,6 @@ describe("INTERIM single-store mode", () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ error: "store_reconnect_needed" }, 503)));
     await expect(runCatalogSync({ workspaceId: ws, brandId: "ac-a" })).rejects.toThrow("AskCart 503 store_reconnect_needed");
     expect(await conn("ac-a")).toMatchObject({ status: "ACTIVE" });
-    expect(await lastSync("ac-a")).toMatchObject({ reason: "failed", error: ASKCART_STORE_LAPSED });
+    expect(await lastSync("ac-a")).toMatchObject({ reason: "failed", cause: "askcart-store-lapsed", error: "AskCart lost its access to the store." });
   });
 });

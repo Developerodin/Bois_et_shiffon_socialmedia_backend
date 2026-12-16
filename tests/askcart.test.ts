@@ -326,12 +326,14 @@ describe("fetchAskCartOrders", () => {
 
   it.each([
     [error(403, "access_denied"), "missing_scope"],
-    [error(502, "upstream_error"), "failed"],
+    [error(502, "upstream_error"), "failed", "provider-down"],
+    [error(503, "store_reconnect_needed"), "failed", "askcart-store-lapsed"],
+    [error(400, "one_mode_only"), "failed"],
     [error(404, "not_found"), "failed"],
-  ])("%j → %s with no orders", async (res, reason) => {
+  ])("%j → %s with no orders", async (res, reason, problem?: string) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     stubFetch({ body: page([order(1, "2026-11-03T10:00:00Z")], { complete: false, nextCursor: "c1" }) }, res);
-    expect(await fetchAskCartOrders(SECRET, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: reason });
+    expect(await fetchAskCartOrders(SECRET, SINCE)).toEqual({ orders: [], cursorEnd: SINCE, stoppedReason: reason, ...(problem && { problem }) });
   });
 
   it("an order without its totals stops the run as failed, nothing written", async () => {

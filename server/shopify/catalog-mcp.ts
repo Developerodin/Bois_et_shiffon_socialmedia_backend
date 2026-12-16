@@ -1,3 +1,4 @@
+import type { AccountProblemId } from "@/shared";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { appUrl } from "@/server/auth/tokens";
@@ -51,6 +52,11 @@ export class CatalogMcpError extends Error {
   /** Shopify couldn't fetch or read our agent profile: our setup, not the store's. */
   get profileProblem() {
     return this.code === "profile_unreachable" || this.code === "invalid_profile_url" || this.code === "invalid_profile";
+  }
+  /** The known cause, for the product sync (problemOf); a profile problem is thrown as ours instead (catalog/sync.ts). */
+  get problem(): AccountProblemId | undefined {
+    if (this.busy) return this.status === 429 ? "provider-busy" : "provider-down";
+    return this.code === "not_mcp" || this.code === "redirected" || this.code === "no_search_catalog" ? "shopify-mcp-unavailable" : undefined;
   }
 }
 

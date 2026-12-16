@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import type { ShopifyVariant } from "@/server/catalog/shopify";
 import { BodyTooLarge, cappedText } from "@/server/integrations/capped-text";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import type { AccountProblemId } from "@/shared";
 
 /**
  * Client for AskCart's partner API (contract: the AskCart repo's docs/partner-api.md; plan 2026-11-24-phase-3-crm,
@@ -41,11 +42,6 @@ export const ASKCART_REFUSED = "AskCart can't reach the store. Open AskCart in S
 export const ASKCART_KEY_REFUSED = "AskCart no longer accepts this platform's access to the store. Connect Shopify via AskCart again.";
 export const ASKCART_SCOPE_MISSING = "This platform's AskCart access doesn't cover this data. Connect Shopify via AskCart again to grant it.";
 /**
- * Not a reconnect: AskCart's own Shopify access lapsed (503 store_reconnect_needed). Our token stays valid; the
- * merchant opens AskCart once in Shopify admin and the next sync works.
- */
-export const ASKCART_STORE_LAPSED = "AskCart lost its access to the store. Open AskCart once in Shopify admin; the next sync then works.";
-/**
  * The reason shown in Connections for a ReconnectNeeded from AskCart: the store's token (401), a scope it lacks (403),
  * or the store's install (legacy secret's 503).
  */
@@ -53,7 +49,10 @@ export const askCartReason = (e: Error) =>
   e.message.startsWith("AskCart 401") ? ASKCART_KEY_REFUSED
   : e.message.startsWith("AskCart 403") ? ASKCART_SCOPE_MISSING
   : ASKCART_REFUSED;
-/** AskCart's own Shopify access lapsed: temporary, not our connection's fault (see ASKCART_STORE_LAPSED). */
+/**
+ * Not a reconnect: AskCart's own Shopify access lapsed (503 store_reconnect_needed). Our token stays valid; the merchant
+ * opens AskCart once in Shopify admin and the next sync works.
+ */
 export const isAskCartStoreLapsed = (e: unknown) => e instanceof AskCartError && e.code === "store_reconnect_needed";
 
 /** Any other non-2xx answer, a body that isn't JSON or one over the cap. Carries the status and AskCart's code only. */
@@ -64,6 +63,11 @@ export class AskCartError extends Error {
   /** AskCart's own 60-a-minute limit (429) or Shopify's throttle (503 shopify_throttled), still there after the retries. */
   get rateLimited() {
     return this.status === 429 || this.code === "shopify_throttled";
+  }
+  /** The known cause, for the syncs (problemOf). "bad_body" is our own 502 for an answer we couldn't read. */
+  get problem(): AccountProblemId | undefined {
+    if (this.code === "store_reconnect_needed") return "askcart-store-lapsed";
+    return this.rateLimited ? "provider-busy" : this.status >= 500 && this.code !== "bad_body" ? "provider-down" : undefined;
   }
 }
 

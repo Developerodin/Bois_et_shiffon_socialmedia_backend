@@ -169,13 +169,13 @@ export async function syncShopifyOrders(ctx: OrdersContext, now = new Date()): P
   const conn = ctx.connection;
   if (!conn) return { count: 0, reason: stopReason("reconnect") };
   // The Catalog MCP has no orders (turnOnShopifyOrders refuses it); a source left on a store reconnected that way stops.
-  if (isShopifyMcp(conn)) return { count: 0, reason: stopReason("missing_scope") };
+  if (isShopifyMcp(conn)) return { count: 0, reason: stopReason("missing_scope"), cause: "shopify-mcp-unavailable" };
   if (ctx.window) return syncOrderHistory({ ...ctx, connection: conn, window: ctx.window });
   const since = ctx.source.cursor ? new Date(ctx.source.cursor) : new Date(now.getTime() - FIRST_RUN_DAYS * 86_400_000);
   const read = await readOrders(conn, since, ctx.signal);
   const stop = read.stoppedReason;
   if (stop === "reconnect" || stop === "failed" || stop === "permission" || stop === "missing_scope") {
-    return { count: 0, reason: stopReason(stop) };
+    return { count: 0, reason: stopReason(stop, read.problem), ...(read.problem && { cause: read.problem }) };
   }
   const scope = { workspaceId: ctx.source.workspaceId, brandId: ctx.source.brandId, connectionId: conn.id };
   // One statement per page of rows; the client returns them oldest update first, so a write that throws leaves the
@@ -223,13 +223,14 @@ export type OrdersRead = { ordersFrom?: string; ordersTo?: string };
 
 /**
  * One read through AskCart or the pasted token. A refused token marks the connection (products stop too), and so does
- * AskCart refusing it; a missing scope or permission, or a fault of ours (CredentialsUnavailable), doesn't.
+ * AskCart refusing it; a missing scope or permission, a store Shopify blocked (a stop with a `problem`) or a fault of ours
+ * (CredentialsUnavailable) doesn't.
  */
 async function readOrders(conn: IntegrationConnection, read: Date | { createdFrom: string; createdTo: string }, signal: AbortSignal): Promise<FetchOrdersResult> {
   if (!isAskCart(conn)) {
     const token = await accessToken(conn);
     const got = await fetchOrders({ shop: conn.externalAccountId, accessToken: token }, read, signal);
-    if (got.stoppedReason === "reconnect") await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
+    if (got.stoppedReason === "reconnect" && !got.problem) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
     return got;
   }
   let token: string | undefined;
@@ -296,7 +297,7 @@ async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationCo
   if (!isAskCart(conn)) {
     const token = await accessToken(conn);
     const { scopes } = await grantedScopes(conn.externalAccountId, token, ctx.signal).catch(async (e) => {
-      if (e instanceof ReconnectNeeded) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
+      if (e instanceof ReconnectNeeded && !e.problem) await markReconnect(conn.id, SHOPIFY_REFUSED, undefined, token);
       throw e;
     });
     if (!scopes.includes(SHOPIFY_HISTORY_SCOPE)) return { count: 0, reason: null, stopChain: true, settings: { set: { allOrders: false }, unset: ["backfill"] } };
@@ -307,7 +308,7 @@ async function syncOrderHistory(ctx: OrdersContext & { connection: IntegrationCo
   }
   const stop = read.stoppedReason;
   if (stop === "reconnect" || stop === "failed" || stop === "permission" || stop === "missing_scope") {
-    return { count: 0, reason: stopReason(stop) };
+    return { count: 0, reason: stopReason(stop, read.problem), ...(read.problem && { cause: read.problem }) };
   }
   const scope = { workspaceId: ctx.source.workspaceId, brandId: ctx.source.brandId, connectionId: conn.id };
   let written = 0;
@@ -394,7 +395,7 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
     console.warn("[shopify] orders scope check failed", scope.brandId, e instanceof Error ? e.message : e);
     if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours" };
     if (!(e instanceof ReconnectNeeded)) return { ok: false, problem: "unreachable" };
-    await markReconnect(conn.id, SHOPIFY_REFUSED);
+    if (!e.problem) await markReconnect(conn.id, SHOPIFY_REFUSED);
     return { ok: false, problem: "refused" };
   }
   await prisma.integrationConnection.updateMany({ where: { id: conn.id, workspaceId: scope.workspaceId, brandId: scope.brandId }, data: { scopes } });

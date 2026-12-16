@@ -255,3 +255,12 @@ describe("mapping", () => {
     expect(isShopifyMcp({ scopes: ["askcart"] })).toBe(false);
   });
 });
+
+describe("CatalogMcpError.problem", () => {
+  it.each([
+    [200, "not_mcp", "shopify-mcp-unavailable"], [0, "redirected", "shopify-mcp-unavailable"], [200, "no_search_catalog", "shopify-mcp-unavailable"],
+    [429, "upstream_busy", "provider-busy"], [503, "upstream_busy", "provider-down"], [200, "tool_error", undefined], [200, "rpc_-32000", undefined],
+  ])("%s %s → %s", (status, code, problem) => {
+    expect(new CatalogMcpError(status, code).problem).toBe(problem);
+  });
+});

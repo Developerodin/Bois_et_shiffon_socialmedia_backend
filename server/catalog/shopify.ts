@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReconnectNeeded } from "@/server/services/connections";
+import { KnownFailure } from "@/server/services/reconnect-needed";
+import type { AccountProblemId } from "@/shared";
 
 /**
  * Shopify Admin GraphQL for the product catalogue: a custom-app Admin API access token, pasted by the owner
@@ -36,9 +38,19 @@ export function throttleWaitMs(cost: Cost | undefined) {
 export const THROTTLE_RETRIES = 5;
 
 /**
+ * What a refused status says about the store (shopify.dev/docs/api/usage/response-codes; none met on a real sync yet).
+ * A 403 on GraphQL means the store was flagged as fraudulent: the token itself is refused with a 401.
+ */
+const STATUS_PROBLEMS: Record<number, AccountProblemId> = { 402: "shopify-frozen", 403: "shopify-locked", 404: "shopify-not-found", 423: "shopify-locked", 429: "provider-busy" };
+/** An approval the app lacks rather than a scope. Shopify's message links its protected-customer-data page (from its docs; check live). */
+const CUSTOMER_DATA = /protected[- ]customer[- ]data/i;
+
+/**
  * One Admin GraphQL call. The shop is re-validated here so the token can only ever go to *.myshopify.com, and
  * redirects are refused: fetch keeps custom headers (the token) on a cross-origin redirect.
- * A refused token (401/403, ACCESS_DENIED) throws ReconnectNeeded; THROTTLED waits for the bucket and retries.
+ * A refused token (401) throws ReconnectNeeded, and so do a blocked store (403) and a missing permission (ACCESS_DENIED),
+ * with the `problem` that says it isn't the token. THROTTLED waits for the bucket and retries. Any other failure throws an
+ * error, a KnownFailure when the status or code says why.
  * Error text carries the status and Shopify's error codes only, never the token or the request.
  */
 export async function shopifyQuery<T>(
@@ -57,21 +69,28 @@ export async function shopifyQuery<T>(
       body: JSON.stringify({ query, variables }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     });
-    if (res.status === 401 || res.status === 403) throw new ReconnectNeeded(`Shopify ${res.status}`);
+    if (res.status === 401 || res.status === 403) throw new ReconnectNeeded(`Shopify ${res.status}`, STATUS_PROBLEMS[res.status]);
     const body = (await res.json().catch(() => null)) as {
       data?: T;
-      errors?: { message?: string; extensions?: { code?: string } }[];
+      /** A plain string on some refused statuses. */
+      errors?: { message?: string; extensions?: { code?: string } }[] | string;
       extensions?: { cost?: Cost };
     } | null;
     // A message can echo the request, token included: scrub it before it reaches any error text.
-    const codes = body?.errors?.map((e) => (e.extensions?.code ?? e.message ?? "").split(accessToken).join("[token]")) ?? [];
-    if (codes.includes("ACCESS_DENIED")) throw new ReconnectNeeded("Shopify ACCESS_DENIED");
+    const errors = Array.isArray(body?.errors) ? body.errors : [];
+    const codes = errors.map((e) => (e.extensions?.code ?? e.message ?? "").split(accessToken).join("[token]"));
+    const customerData = errors.some((e) => CUSTOMER_DATA.test(e.message ?? ""));
+    if (codes.includes("ACCESS_DENIED")) throw new ReconnectNeeded("Shopify ACCESS_DENIED", customerData ? "shopify-customer-data" : "shopify-permission");
     const cost = body?.extensions?.cost;
     if (codes.includes("THROTTLED") && attempt < THROTTLE_RETRIES) {
       await sleep(throttleWaitMs(cost), undefined, { signal });
       continue;
     }
-    if (!res.ok || !body?.data || codes.length) throw new Error(`Shopify ${res.status}${codes.length ? `: ${codes.join(", ").slice(0, 300)}` : ""}`);
+    if (!res.ok || !body?.data || codes.length) {
+      const said = `Shopify ${res.status}${codes.length ? `: ${codes.join(", ").slice(0, 300)}` : ""}`;
+      const problem = customerData ? "shopify-customer-data" : codes.includes("THROTTLED") ? "provider-busy" : STATUS_PROBLEMS[res.status] ?? (res.status >= 500 ? "provider-down" : undefined);
+      throw problem ? new KnownFailure(said, problem) : new Error(said);
+    }
     return { data: body.data, cost };
   }
 }
