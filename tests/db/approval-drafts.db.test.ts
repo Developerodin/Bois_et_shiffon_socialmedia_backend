@@ -23,6 +23,7 @@ import { prisma } from "@/server/db/prisma";
 import { draftStandings } from "@/server/content/draft-author";
 import { offerStated } from "@/server/content/knowledge";
 import { approvedExamples } from "@/server/content/examples";
+import { settlePersonDrafts } from "@/server/content/person-drafts";
 import { postTimeline } from "@/server/content/timeline";
 import { autoPublish } from "@/server/services/automations";
 import { packageHash } from "@/server/services/publishing";
@@ -182,6 +183,7 @@ describe("an agent's draft the quality check blocked", () => {
     const id = await blockedPost();
     const refused = "This post isn't waiting for approval";
     expect((await approve("client", id, 1)).body.title).toBe(refused);
+    expect((await anyway("client", id, 1)).status).toBe(403);
     expect((await turnDown("client", id, 1, "CHANGES_REQUESTED", "n")).body.title).toBe(refused);
     expect((await turnDown("client", id, 1, "REJECTED", "n")).body.title).toBe(refused);
     expect((await anyway("boss", await blockedPost({ channel: "INSTAGRAM_REEL", studio: true }), 1)).body.title).toBe(refused);
@@ -487,6 +489,21 @@ describe("what a person's text says about prices and offers", () => {
     expect((await approve("approver", linked.id, 1)).status).toBe(200);
     await prisma.campaign.update({ where: { id: c.id }, data: { archivedAt: new Date() } });
     expect((await publish(linked.id, 1)).body.title).toMatch(/withdrawn/);
+  });
+});
+
+describe("a person's drafts stored at review from before the check became optional", () => {
+  it("the daily sweep moves them to approval once, and nothing else, without a notice", async () => {
+    const mine = await post("DRAFT_REVIEW", [{}, { by: users.editor, body: words("Mine."), check: "BLOCKER" }]);
+    const back = await post("DRAFT_REVIEW", [{ by: users.editor, check: null }]);
+    await decided(back, 1, "CHANGES_REQUESTED");
+    const others = [back, await blockedPost(), await post("DRAFT_REVIEW", [{}, { by: users.editor, body: words("Draft 1.", { altText: "x" }) }]), await post("DRAFT_REVIEW", [{ by: users.editor }], { channel: "INSTAGRAM_REEL", studio: true })];
+    const notices = await prisma.notification.count();
+    expect(await settlePersonDrafts()).toBeGreaterThanOrEqual(1);
+    expect((await row(mine)).status).toBe("AWAITING_APPROVAL");
+    for (const id of others) expect((await row(id)).status).toBe("DRAFT_REVIEW");
+    expect(await settlePersonDrafts()).toBe(0);
+    expect(await prisma.notification.count()).toBe(notices);
   });
 });
 
