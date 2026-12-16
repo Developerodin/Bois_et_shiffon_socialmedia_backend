@@ -8,6 +8,7 @@ import { enqueueJob } from "@/server/jobs/queue";
 import { shopifySized } from "@/server/research/brand-assets";
 import { htmlText, safeFetch, safeFetchBytes } from "@/server/research/crawl";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { causeOf, markedCause } from "@/server/services/stored-credentials";
 import { AskCartError, askCartCatalog, askCartProblem, isAskCart } from "@/server/shopify/askcart";
 import { reportFault } from "@/server/services/our-faults";
 import { CredentialsUnavailable, problemOf } from "@/server/services/reconnect-needed";
@@ -602,7 +603,8 @@ export async function runCatalogSync(payload: unknown) {
   }
   if (found.source === "SHOPIFY" && found.shop.status !== "ACTIVE") {
     // The connection's own lastError (e.g. set by a refused sync) is the message; the app says "reconnect".
-    return void (await record(scope, { at, source: "SHOPIFY", count: 0, connectionId: found.shop.id }, { ...REFUSED, error: found.shop.lastError ?? REFUSED.error }));
+    const cause = causeOf(found.shop);
+    return void (await record(scope, { at, source: "SHOPIFY", count: 0, connectionId: found.shop.id }, { ...REFUSED, error: found.shop.lastError ?? REFUSED.error, ...(cause && { cause }) }));
   }
   const signal = AbortSignal.timeout(DEADLINE_MS);
   const shopLast = found.source === "SHOPIFY" && (isAskCart(found.shop) || isShopifyMcp(found.shop)) ? await lastSync(scope) : null;
@@ -653,7 +655,9 @@ export async function runCatalogSync(payload: unknown) {
     // invalid_cursor): resuming it would fail forever, so the next run starts over.
     const keepWalk = walk && !(error instanceof AskCartError && error.status === 400);
     const general = refused ? { ...REFUSED, error: ACCOUNT_PROBLEMS[refusal].text } : FAILED;
-    const note = cause ? { ...general, error: problemText(cause, SYNC_PROVIDER.SHOPIFY_ORDERS) ?? general.error, cause } : general;
+    // A refused token's cause is the one its mark kept.
+    const why = cause ?? (refused && found.source === "SHOPIFY" ? await markedCause(scope, found.shop.id) : undefined);
+    const note = why ? { ...general, error: problemText(why, SYNC_PROVIDER.SHOPIFY_ORDERS) ?? general.error, cause: why } : general;
     await record(scope, { at, source: found.source, ...kept, ...store, ...(keepWalk && { walk }) }, note);
     if (error instanceof CredentialsUnavailable) await reportFault(error.fault);
     throw error;

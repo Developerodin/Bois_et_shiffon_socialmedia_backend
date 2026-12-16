@@ -15,7 +15,7 @@ import { MAX_AD_ACCOUNTS, PROVIDERS, ProviderError, providerConfig, tooManyAdAcc
 import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
-import { ACCOUNT_PROBLEMS, type AccountProblemId, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
+import type { ConnectFailureId, ConnectionProblem, DataSourceKind } from "@/shared";
 import { isMetaProvider, META_APP_INACTIVE, scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
@@ -30,7 +30,7 @@ export class ConnectionError extends Error {
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { reportFault, type FaultId } from "@/server/services/our-faults";
 import { CredentialsUnavailable, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
+import { causeOf, markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
 
@@ -156,15 +156,11 @@ export function listProviders() {
   ];
 }
 
-/**
- * `problem` in a connection's answer. A cause is sent only beside its own sentence (markedWith): a server from before
- * causes were kept writes its own text and leaves the column, so an old cause never explains a new mark. The ceiling: a
- * cause whose sentence is reworded is no longer sent for rows marked before; they keep their stored sentence.
- */
+/** `problem` in a connection's answer: why it doesn't work (causeOf), or that it soon won't. */
 function connectionProblem(c: IntegrationConnection): { problem?: ConnectionProblem } {
   if (c.status !== "ACTIVE") {
-    const known = c.problem !== null && Object.hasOwn(ACCOUNT_PROBLEMS, c.problem) && ACCOUNT_PROBLEMS[c.problem as AccountProblemId].text === c.lastError;
-    return known ? { problem: { cause: c.problem as AccountProblemId } } : {};
+    const cause = causeOf(c);
+    return cause ? { problem: { cause } } : {};
   }
   const left = (c.tokenExpiresAt?.getTime() ?? 0) - Date.now();
   // Meta Ads' personal login is the only one that is used until it ends without renewing (noRefresh).

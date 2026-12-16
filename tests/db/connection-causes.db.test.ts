@@ -132,13 +132,12 @@ describe("why a login can't be renewed", () => {
 });
 
 describe("why a login is refused while reading", () => {
-  it("Meta Ads: the connection has the cause, the sync its reason as before", async () => {
+  it("Meta Ads: the connection has the cause, and the sync too beside its reason", async () => {
     const c = await add("META_ADS");
     answer(meta(190, 460), 400);
     const last = await run("META_ADS", c.id);
     await marked(c.id, "meta-password-changed");
-    expect(last).toMatchObject({ reason: "reconnect" });
-    expect(last).not.toHaveProperty("cause");
+    expect(last).toMatchObject({ reason: "reconnect", cause: "meta-password-changed" });
   });
 
   it("posts, a channel's numbers, the inbox and the ad account list", async () => {
@@ -312,9 +311,9 @@ describe("why connecting failed, on the way back", () => {
     ["our app paused", "META_ADS", () => answer({ error: { message: "App not active: PROVIDER TEXT", code: 200 } }, 400), "ours"],
     ["no keys here", "GOOGLE", () => void vi.stubEnv("GOOGLE_CLIENT_ID", ""), "ours"],
     ["refused", "PINTEREST", () => answer({ error: "invalid_grant" }, 400), "connect-refused"],
-    ["a box left unticked", "YOUTUBE", () => answer({ access_token: "a", expires_in: 3600, scope: "openid" }), "connect-permission-missing"],
-    ["no Page", "META", () => answer({ access_token: "a", data: [] }), "connect-no-account"],
-    ["no Business Profile", "GOOGLE_BUSINESS", () => answer({ access_token: "a", expires_in: 3600, scope: "openid" }), "connect-no-account"],
+    ["a box left unticked", "YOUTUBE", () => answer({ access_token: "a", expires_in: 3600, scope: "openid" }), "connect-youtube-permission"],
+    ["no Page", "META", () => answer({ access_token: "a", data: [] }), "connect-no-page"],
+    ["no Business Profile", "GOOGLE_BUSINESS", () => answer({ access_token: "a", expires_in: 3600, scope: "openid" }), "connect-no-business-profile"],
   ])("%s", async (_name, provider, stub, id) => {
     stub();
     const q = await arrive(provider);

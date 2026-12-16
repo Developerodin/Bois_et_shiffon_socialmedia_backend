@@ -9,6 +9,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { enqueueJob, type Lease } from "@/server/jobs/queue";
 import { reportFault } from "@/server/services/our-faults";
 import { CredentialsUnavailable, KnownFailure, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { markedCause } from "@/server/services/stored-credentials";
 import { brandZone } from "@/server/brand-zone";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 
@@ -350,7 +351,9 @@ async function recordSync(
   const prev = source.lastResult as StoredSyncResult | null;
   const okAt = reason || opts.quiet ? (prev?.okAt ?? null) : at;
   const kept = opts.quiet ? (prev?.reason ?? null) : reason;
-  const cause = kept ? (opts.quiet ? prev?.cause : opts.cause) : undefined;
+  // A refused login's reason is kept with the account (markReconnect): the result says it too.
+  const marked = reason === "reconnect" && !opts.cause && source.connectionId ? await markedCause(source, source.connectionId) : undefined;
+  const cause = kept ? (opts.quiet ? prev?.cause : (opts.cause ?? marked)) : undefined;
   const lastResult: DataSyncResult = { at, startedAt, okAt, reason: kept, ...(cause && { cause }), count, error: syncError(source.kind, kept, cause) };
   const where = { id: source.id, workspaceId: source.workspaceId, brandId: source.brandId, status: { not: "OFF" as const } };
   // A permission or rate stop isn't the connection's fault; the source stays on and tries again tomorrow.

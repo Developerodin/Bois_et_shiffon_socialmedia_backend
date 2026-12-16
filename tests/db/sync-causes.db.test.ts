@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 const mcpCatalog = vi.hoisted(() => vi.fn());
 vi.mock("@/server/shopify/catalog-mcp", async (orig) => ({ ...(await orig<object>()), mcpCatalog }));
 
-import type { IntegrationProvider } from "@prisma/client";
+import { Prisma, type IntegrationProvider } from "@prisma/client";
 import "@/server/jobs/runner"; // registers every kind's runner
 import { record, runCatalogSync, type Note } from "@/server/catalog/sync";
 import { encryptCredentials } from "@/server/crypto/credentials";
@@ -281,13 +281,26 @@ describe("Shopify", () => {
     expect(await state(c.id)).toEqual(["ACTIVE", null]);
   });
 
-  it("a refused token (401) marks the connection as before and stores no cause", async () => {
+  it("a refused token (401) marks the connection, and its cause goes with the products' and the orders' results, then and later", async () => {
     const c = await shop();
     answer(401, {});
     await runCatalogSync(scope()).catch(() => null);
-    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", error: "Shopify no longer accepts this access token. The app was probably removed or its token changed." });
+    const refused = { cause: "shopify-token-refused", error: "Shopify no longer accepts this access token. The app was probably removed or its token changed." };
+    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", ...refused });
+    expect(await state(c.id)).toEqual(["ERROR", refused.error]);
+    await prisma.brandProfile.updateMany({ where: scope(), data: { catalogSync: Prisma.DbNull } });
+    await runCatalogSync(scope());
+    expect(await catalogue()).toMatchObject({ reason: "shopify-refused", ...refused });
+    const s = await source("SHOPIFY_ORDERS", { connectionId: c.id });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "reconnect", ...refused });
+    // Marked by a server from before causes were kept: the general sentence, no cause.
+    await prisma.integrationConnection.update({ where: { id: c.id }, data: { lastError: "Old words" } });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "reconnect", error: DATA_SYNC_ERRORS.reconnect });
+    expect(await stored(s.id)).not.toHaveProperty("cause");
+    await runCatalogSync(scope());
     expect(await catalogue()).not.toHaveProperty("cause");
-    expect(await state(c.id)).toEqual(["ERROR", "Shopify no longer accepts this access token. The app was probably removed or its token changed."]);
   });
 
   it("AskCart lost the store: orders say it too; busy is busy", async () => {
@@ -379,8 +392,7 @@ describe("Google", () => {
     expect(await status(c.id)).toBe("ACTIVE");
     refuse(async () => {});
     await run(s);
-    expect(await stored(s.id)).toMatchObject({ reason: "reconnect" });
-    expect(await stored(s.id)).not.toHaveProperty("cause");
+    expect(await stored(s.id)).toMatchObject({ reason: "reconnect", cause: "google-access-ended" });
     expect(await status(c.id)).toBe("ERROR");
   });
 
