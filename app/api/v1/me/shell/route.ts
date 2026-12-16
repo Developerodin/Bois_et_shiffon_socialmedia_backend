@@ -4,6 +4,7 @@ import { requestUserId } from "@/server/auth/request-user";
 import { effectivePermissions } from "@/server/auth/permissions";
 import { isPlatformAdmin } from "@/server/auth/platform-admin";
 import { prisma } from "@/server/db/prisma";
+import { openRequestCount } from "@/server/services/support-requests";
 import { loadRoleLabel } from "@/server/shell/load-role-label";
 import { loadShellContext } from "@/server/shell/load-shell-context";
 
@@ -28,7 +29,7 @@ export async function GET(request: Request) {
     activeWorkspaceId ? effectivePermissions(activeWorkspaceId, userId) : new Set<string>(),
     activeWorkspaceId && activeBrandId ? effectivePermissions(activeWorkspaceId, userId, activeBrandId) : new Set<string>(),
     activeWorkspaceId ? loadRoleLabel(activeWorkspaceId, userId) : null,
-    isPlatformAdmin(userId),
+    isPlatformAdmin(userId).then(async (is) => ({ is, openRequests: is ? await openRequestCount() : undefined })),
   ]);
 
   const body = {
@@ -40,7 +41,8 @@ export async function GET(request: Request) {
     roleLabel,
     workspacePermissions: [...workspacePermissions],
     brandPermissions: [...brandPermissions],
-    isPlatformAdmin: platformAdmin,
+    isPlatformAdmin: platformAdmin.is,
+    openRequests: platformAdmin.openRequests,
   } satisfies ShellResponse;
   return Response.json(body);
 }

@@ -8,7 +8,7 @@ import { planOptions, planUse } from "@/server/services/subscriptions";
 
 /**
  * The platform admin console (/admin): every workspace and person, their roles and permissions, spend, usage and
- * logs. Read-only, except the audit records that an admin opened a workspace or a person (record*View).
+ * logs. Read-only, except the audit records that an admin opened a workspace, a person or the Requests page (record*View).
  * Spend is the ledger's stored cost (AiWorkflowRun, ApiCall). Calls from before 2026-10-29 that have no stored
  * cost aren't in any sum here (npm run usage prices them from tokens); Usage & Spend says how many there were.
  * Test-set calls are logged under workspace "eval"; they're left out of customer figures unless asked for.
@@ -611,3 +611,7 @@ export const recordWorkspaceView = (workspaceId: string, viewerUserId: string) =
 export const recordPersonView = (userId: string, viewerUserId: string) =>
   recordView({ actorUserId: viewerUserId, action: "platform.person_viewed", entityType: "User", entityId: userId }, () =>
     prisma.user.findUnique({ where: { id: userId }, select: { id: true } }));
+
+/** Reading what customers reported: one row for the whole page, with nothing from the messages. */
+export const recordRequestsView = (viewerUserId: string) =>
+  recordView({ actorUserId: viewerUserId, action: "platform.requests_viewed", entityType: "SupportRequest", entityId: "list" }, async () => true);

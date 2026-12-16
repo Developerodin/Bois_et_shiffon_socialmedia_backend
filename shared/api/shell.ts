@@ -17,6 +17,8 @@ export type ShellResponse = {
   /** Permission keys in the active workspace plus the active brand's grant; empty when there is no active brand. */
   brandPermissions: string[];
   isPlatformAdmin: boolean;
+  /** Platform admins only: problems customers reported that nobody has resolved yet. Left out when it couldn't be counted. */
+  openRequests?: number;
 };
 
 /** POST /api/v1/me/context: make a workspace (and optionally one of its brands) the active one. */

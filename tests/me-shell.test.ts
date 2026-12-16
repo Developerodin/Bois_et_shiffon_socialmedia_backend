@@ -7,9 +7,10 @@ const m = vi.hoisted(() => ({
   perms: vi.fn(),
   role: vi.fn(),
   admin: vi.fn(),
+  openRequests: vi.fn(),
 }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: m.userId }));
-vi.mock("@/server/db/prisma", () => ({ prisma: { user: { findUnique: m.findUser } } }));
+vi.mock("@/server/db/prisma", () => ({ prisma: { user: { findUnique: m.findUser }, supportRequest: { count: m.openRequests } } }));
 vi.mock("@/server/shell/load-shell-context", () => ({ loadShellContext: m.shell }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: m.perms }));
 vi.mock("@/server/shell/load-role-label", () => ({ loadRoleLabel: m.role }));
@@ -36,6 +37,7 @@ beforeEach(() => {
   );
   m.role.mockResolvedValue("Owner");
   m.admin.mockResolvedValue(false);
+  m.openRequests.mockResolvedValue(3);
 });
 
 describe("GET /api/v1/me/shell", () => {
@@ -74,5 +76,24 @@ describe("GET /api/v1/me/shell", () => {
     m.shell.mockResolvedValue({ workspaces: [], brands: [], activeWorkspaceId: null, activeBrandId: null, hasActiveBrand: false });
     m.admin.mockResolvedValue(true);
     expect(await call()).toMatchObject({ workspacePermissions: [], brandPermissions: [], roleLabel: null, isPlatformAdmin: true });
+  });
+
+  it("counts the open requests for a platform admin, and not for anyone else", async () => {
+    expect(await call()).not.toHaveProperty("openRequests");
+    expect(m.openRequests).not.toHaveBeenCalled();
+    m.admin.mockResolvedValue(true);
+    expect((await call()).openRequests).toBe(3);
+    expect(m.openRequests).toHaveBeenCalledWith({ where: { resolvedAt: null } });
+  });
+
+  it("still answers, without the count, when counting fails", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.admin.mockResolvedValue(true);
+    m.openRequests.mockRejectedValue(Object.assign(new Error("no table"), { code: "P2021" }));
+    const body = await call();
+    expect(body.isPlatformAdmin).toBe(true);
+    expect(body).not.toHaveProperty("openRequests");
+    expect(logged).toHaveBeenCalledWith("[support] open requests not counted:", "Error P2021");
+    logged.mockRestore();
   });
 });

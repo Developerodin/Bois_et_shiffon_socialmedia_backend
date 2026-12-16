@@ -1,7 +1,11 @@
+import type { RequestStatus } from "@/shared";
 import { memberRole } from "@/server/auth/permissions";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { canReportSuspension } from "@/server/auth/suspended-report";
 import { prisma } from "@/server/db/prisma";
 import { AccountFlowError } from "@/server/services/accounts";
+import { nameLookup, PAGE } from "@/server/services/platform-admin";
+import { errorLabel } from "@/server/text";
 
 /**
  * Problems customers describe to the platform admins ("Report a problem", and the form a suspended person gets after
@@ -40,5 +44,54 @@ export async function createSupportRequest(input: { userId: string; message: str
     if (input.ip && !(await hit(limitKey("support:ip", input.ip), 30, 1))) throw new AccountFlowError("You've sent several messages already. Try again in an hour.", 429);
     if (!(await hit(limitKey("support:user", userId), 10, 24))) throw new AccountFlowError("You've sent several messages already. Try again tomorrow.", 429);
     await tx.supportRequest.create({ data: { userId, workspaceId, page, message } });
+  });
+}
+
+/** One page for the platform admins. The caller records the reading (recordRequestsView). */
+export async function listSupportRequests(status: RequestStatus, page: number) {
+  const open = status === "open";
+  const where = { resolvedAt: open ? null : { not: null } };
+  const [total, found] = await Promise.all([
+    prisma.supportRequest.count({ where }),
+    prisma.supportRequest.findMany({
+      where,
+      orderBy: [open ? { createdAt: "desc" } : { resolvedAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * PAGE,
+      take: PAGE,
+      include: { user: { select: { id: true, name: true, email: true, status: true, deletedAt: true, isPlatformAdmin: true } }, workspace: { select: { id: true, name: true } } },
+    }),
+  ]);
+  const names = await nameLookup(found.map((r) => ({ userId: r.resolvedByUserId })));
+  return {
+    total,
+    hasMore: total > page * PAGE,
+    rows: found.map(({ id, createdAt, message, page, user, workspace, resolvedAt, resolvedByUserId }) => ({
+      id, createdAt, message, page, workspace, resolvedAt,
+      person: { id: user.id, name: user.name, email: user.email, status: user.status },
+      canReactivate: canReportSuspension(user),
+      resolvedBy: names({ userId: resolvedByUserId }).who,
+    })),
+  };
+}
+
+/** For the number in the console's menu. Undefined when it can't be counted: the console must still open. */
+export async function openRequestCount() {
+  try {
+    return await prisma.supportRequest.count({ where: { resolvedAt: null } });
+  } catch (error) {
+    console.error("[support] open requests not counted:", errorLabel(error));
+    return undefined;
+  }
+}
+
+/** Once: of two admins at the same moment, one gets the 409. The change and its log row are one transaction. */
+export async function resolveSupportRequest(adminId: string, id: string) {
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.supportRequest.updateMany({ where: { id, resolvedAt: null }, data: { resolvedAt: new Date(), resolvedByUserId: adminId } });
+    if (count !== 1) {
+      // Refused already; this read only picks the sentence.
+      throw (await tx.supportRequest.count({ where: { id } })) ? new AccountFlowError("Another admin already resolved this.", 409) : new AccountFlowError("This request no longer exists.", 404);
+    }
+    await tx.auditEvent.create({ data: { actorUserId: adminId, action: "platform.request_resolved", entityType: "SupportRequest", entityId: id } });
   });
 }

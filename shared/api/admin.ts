@@ -249,6 +249,34 @@ export type AdminPerson = {
   audit: AdminLogRow[];
 };
 
+export const REQUEST_STATUSES = ["open", "resolved"] as const;
+export type RequestStatus = (typeof REQUEST_STATUSES)[number];
+/**
+ * GET /admin/requests?status=&page=: the problems customers reported, newest first (resolved ones by when they were
+ * resolved). Reading it is recorded. POST /admin/requests/:id/resolve (no body): 409 when another admin already did, 404
+ * once the request is gone; `detail` is the sentence to show.
+ */
+export type AdminRequests = Paged & {
+  page: number;
+  /** The filter as understood: anything but "resolved" is "open". */
+  status: RequestStatus;
+  rows: {
+    id: string;
+    createdAt: string;
+    /** The customer's own words, with their line breaks. Plain text. */
+    message: string;
+    /** The path they were on; null for a suspended person. */
+    page: string | null;
+    person: { id: string; name: string | null; email: string; status: string };
+    /** The account is suspended and can be reactivated now. */
+    canReactivate: boolean;
+    workspace: { id: string; name: string } | null;
+    resolvedAt: string | null;
+    /** The admin's e-mail. */
+    resolvedBy: string | null;
+  }[];
+};
+
 /** GET /admin/workspaces?q=&sort=&page= */
 export type AdminWorkspaces = Paged & Fx & {
   page: number;

@@ -16,3 +16,6 @@ export const cleanMessage = (t: string) => {
   const clean = t.toWellFormed().replace(/\r\n?/g, "\n").replace(UNSAFE_IN_MESSAGE, " ").trim();
   return /[^\s\u200c\u200d]/.test(clean) ? clean : "";
 };
+
+/** An error for a log line by its name and code only: its message can quote the data it failed on. */
+export const errorLabel = (error: unknown) => `${error instanceof Error ? error.name : typeof error} ${(error as { code?: unknown } | null)?.code ?? ""}`.trim();

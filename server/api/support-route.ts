@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { fromAccessError, problemResponse, uploadLengthStatus } from "@/server/api/http-error";
 import { accountErrorResponse, invalid } from "@/server/api/workspace-route";
-import { cleanMessage } from "@/server/text";
+import { cleanMessage, errorLabel } from "@/server/text";
 import { SUPPORT_MESSAGE_MAX } from "@/shared";
 
 const Body = z.object({ message: z.string(), page: z.string().nullish(), workspaceId: z.string().nullish() });
@@ -22,6 +22,6 @@ export async function supportBody(request: Request): Promise<z.infer<typeof Body
 export function supportError(error: unknown) {
   const refusal = accountErrorResponse(error);
   if (refusal) return refusal;
-  console.error("[support] message not saved:", error instanceof Error ? error.name : typeof error, (error as { code?: unknown } | null)?.code ?? "");
+  console.error("[support] message not saved:", errorLabel(error));
   return fromAccessError(error);
 }
