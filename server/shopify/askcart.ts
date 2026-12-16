@@ -61,6 +61,7 @@ export class AskCartError extends Error {
   /** The known cause, for the syncs (problemOf). "bad_body" is our own 502 for an answer we couldn't read. */
   get problem(): AccountProblemId | undefined {
     if (this.code === "store_reconnect_needed") return "askcart-store-lapsed";
+    if (this.code === "access_denied") return "askcart-data-access";
     return this.rateLimited ? "provider-busy" : this.status >= 500 && this.code !== "bad_body" ? "provider-down" : undefined;
   }
 }

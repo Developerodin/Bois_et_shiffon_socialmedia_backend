@@ -325,7 +325,7 @@ describe("fetchAskCartOrders", () => {
   });
 
   it.each([
-    [error(403, "access_denied"), "missing_scope"],
+    [error(403, "access_denied"), "missing_scope", "askcart-data-access"],
     [error(502, "upstream_error"), "failed", "provider-down"],
     [error(503, "store_reconnect_needed"), "failed", "askcart-store-lapsed"],
     [error(400, "one_mode_only"), "failed"],

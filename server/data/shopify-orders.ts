@@ -481,7 +481,7 @@ export async function fetchAskCartOrders(bearer: string, read: Date | CreatedWin
       }
       if (signal?.aborted) return done("capped");
       if (err instanceof AskCartError && err.rateLimited) return done("rate_limited");
-      if (err instanceof AskCartError && err.code === "access_denied") return none("missing_scope");
+      if (err instanceof AskCartError && err.code === "access_denied") return none("missing_scope", err.problem);
       if (err instanceof AskCartError || err instanceof TypeError || (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"))) {
         console.error("[askcart-orders] failed", err.name, err instanceof AskCartError ? err.message : "");
         return none("failed", problemOf(err));

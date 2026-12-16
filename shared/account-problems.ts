@@ -70,7 +70,7 @@ export const ACCOUNT_PROBLEMS = {
   },
   "meta-confirm-account": {
     text: "Meta is asking this person to confirm something on their account.",
-    steps: ["Open facebook.com and sign in.", "Do what it asks.", "Press Reconnect here."], buttons: ["facebook", "reconnect"], bell: "now",
+    steps: ["Open facebook.com and sign in.", "Do what it asks.", "Press Reconnect."], buttons: ["facebook", "reconnect"], bell: "now",
   },
   "meta-app-removed": {
     text: "Our app was removed from this Meta account.",
@@ -134,7 +134,7 @@ export const ACCOUNT_PROBLEMS = {
   },
   "google-ads-access": {
     text: "This Google login can't open this Google Ads account.",
-    steps: ["In Google Ads, open Access and security and add this login.", "Or reconnect with another login.", SYNC], buttons: ["googleAds", "sync"], bell: "now",
+    steps: ["In Google Ads, open Access and security and add this login.", "Or reconnect with another login.", SYNC], buttons: ["googleAds", "connections", "sync"], bell: "now",
   },
   "google-ads-inactive": {
     text: "This Google Ads account isn't active.",
@@ -197,6 +197,11 @@ export const ACCOUNT_PROBLEMS = {
   "askcart-store-lapsed": {
     text: "AskCart lost its access to the store.",
     steps: ["Open AskCart once in Shopify admin.", SYNC], buttons: ["shopifyAdmin", "sync"], bell: "now",
+  },
+  /** AskCart's own app lacks a Shopify permission: reconnecting here only renews our access to AskCart. */
+  "askcart-data-access": {
+    text: "AskCart isn't allowed to read this data from your store.",
+    steps: ["In Shopify admin, open Settings, Apps, AskCart and approve any permission it asks for.", "Open AskCart once.", SYNC], buttons: ["shopifyAdmin", "sync"], bell: "now",
   },
 } as const satisfies Record<string, AccountProblem>;
 export type AccountProblemId = keyof typeof ACCOUNT_PROBLEMS;
