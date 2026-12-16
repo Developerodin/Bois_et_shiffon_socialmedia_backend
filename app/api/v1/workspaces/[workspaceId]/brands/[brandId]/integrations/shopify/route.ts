@@ -42,7 +42,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     } catch (e) {
       console.warn("[shopify] connect check failed", shop, e instanceof Error ? e.message : e);
       const known = connectProblemOf(e) ?? (e instanceof ReconnectNeeded ? "shopify-token-refused" : undefined);
-      await connectFailed({ ...scope, provider: "SHOPIFY", problem: known });
+      // A store that isn't there is an address typed wrong: the page says it, the bell doesn't.
+      if (known !== "shopify-not-found") await connectFailed({ ...scope, provider: "SHOPIFY", problem: known });
       return e instanceof ReconnectNeeded
         ? invalid("Shopify refused this token. Check that the app is installed and has the read_products and read_inventory scopes.", known)
         : problemResponse({ type: "https://api.brandpilot/errors/upstream", title: "Couldn't reach Shopify", status: 502, detail: `Couldn't reach ${shop}. Check the address and try again.`, ...(known && { connectProblem: known }) });

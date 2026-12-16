@@ -58,7 +58,8 @@ export async function reportFault(id: FaultId): Promise<void> {
   await mailAdmins(id);
 }
 
-const MAIL_EVERY_MS = 24 * 3_600_000;
+/** Under 24 h: a fault met once a day, a little earlier each time, is still said every day. */
+const MAIL_EVERY_MS = 23 * 3_600_000;
 
 /**
  * One e-mail per active platform admin, at most one a day per fault however many servers and syncs meet it (the claim).

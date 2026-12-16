@@ -53,7 +53,7 @@ beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-problem-notices" } })).id;
   await prisma.brand.create({ data: { id: "pn-a", workspaceId: ws, slug: "pn-a", displayName: "A" } });
   await prisma.brandProfile.create({ data: scope() });
-  const manage = await prisma.role.create({ data: { workspaceId: ws, slug: "owner", name: "owner", permissions: ["brand.read", "integrations.manage"] } });
+  const manage = await prisma.role.create({ data: { workspaceId: ws, slug: "owner", name: "owner", permissions: ["brand.read", "integrations.manage", "analytics.read", "ads.read", "crm.read", "crm.manage"] } });
   const read = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read"] } });
   for (const k of ["owner", "mate", "viewer"] as const) {
     ids[k] = (await prisma.user.create({ data: { email: `${k}@problem-notices.test` } })).id;
@@ -104,7 +104,7 @@ describe("a connection that stops working", () => {
     await markReconnect(c.id, "access-ended");
     expect(await open()).toEqual(["access-ended"]);
     await disconnect({ ...scope(), userId: ids.owner, connectionId: c.id });
-    expect(await open()).toEqual([]);
+    expect(await all()).toEqual([]); // gone, not "fixed"
   });
 
   it("two runs at once write one", async () => {
@@ -160,7 +160,7 @@ describe("the weekly reminder", () => {
     await add("INSTAGRAM", marked("meta-app-removed"));
     const start = Date.now();
     await sweepProblems(new Date(start));
-    await markRead(ids.owner, ws, "all");
+    await markRead(ids.owner, ws, "all", true);
     await sweepProblems(new Date(start + 6.9 * DAY));
     expect((await all()).map((r) => [r.data.week, !!r.readAt])).toEqual([[0, true]]);
     for (const [days, week] of [[7.1, 1], [8, 1], [14.1, 2], [40, 5]]) {
@@ -196,7 +196,7 @@ describe("a sync that fails", () => {
     expect(await open()).toEqual(["shopify-frozen"]);
     await ran(orders.id, T0 + DAY);
     expect(await open()).toHaveLength(1);
-    for (const nothing of [{ reason: "failed" }, { reason: "failed", cause: "ours" }, { reason: "partial" }, down] as const) {
+    for (const nothing of [{ reason: "failed" }, { reason: "failed", cause: "ours" }, { reason: "partial", cause: "account-skipped" }, down] as const) {
       await ran(quotes.id, T0 + DAY + HOUR, nothing);
       expect(await open()).toEqual(["shopify-frozen"]);
     }
@@ -234,7 +234,43 @@ describe("a sync that fails", () => {
     await ran(s.id, T0, frozen);
     await prisma.dataSource.update({ where: { id: s.id }, data: { status: "OFF" } });
     await sweepProblems(new Date(T0 + DAY));
+    expect(await all()).toEqual([]); // gone, not "fixed"
+  });
+
+  it("one that is always partial closes when it reads again, not when it only skipped the account", async () => {
+    const s = await source("POST_METRICS");
+    await ran(s.id, T0, { reason: "permission", cause: "meta-permission" });
+    expect(await open()).toEqual(["meta-permission"]);
+    await ran(s.id, T0 + DAY, { reason: "partial", cause: "account-skipped" });
+    expect(await open()).toEqual(["meta-permission"]);
+    await ran(s.id, T0 + 2 * DAY, { reason: "partial" });
     expect((await all()).map((r) => !!r.data.fixedAt)).toEqual([true]);
+  });
+
+  it("Google Ads switched off here: nothing rings, and an open one goes", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    await add("GOOGLE_ADS", marked("google-access-ended"));
+    await ran((await source("GOOGLE_ADS")).id, T0, { reason: "permission", cause: "google-ads-access" });
+    expect(await open()).toHaveLength(2);
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "");
+    await sweepProblems(new Date(T0 + DAY));
+    expect(await all()).toEqual([]);
+  });
+
+  it("a sync's notice is only for who can open its page", async () => {
+    const mate = { workspaceId_userId: { workspaceId: ws, userId: ids.mate } };
+    const { roleId } = await prisma.workspaceMember.findUniqueOrThrow({ where: mate });
+    const role = await prisma.role.create({ data: { workspaceId: ws, slug: "connector", name: "connector", permissions: ["brand.read", "integrations.manage"] } });
+    await prisma.workspaceMember.update({ where: mate, data: { roleId: role.id } });
+    await add("INSTAGRAM", marked("meta-app-removed"));
+    await ran((await source("META_ADS")).id, T0, { reason: "permission", cause: "meta-payment-due" });
+    expect(await open(ids.mate)).toEqual(["meta-app-removed"]);
+    expect((await open()).sort()).toEqual(["meta-app-removed", "meta-payment-due"]);
+    // Written while they could open it, read after they can't.
+    await prisma.notification.deleteMany({ where: { userId: ids.mate } });
+    await prisma.notification.updateMany({ data: { userId: ids.mate } });
+    expect((await listNotifications(ids.mate, ws, undefined, true)).notifications.map((x) => x.problem?.cause)).toEqual(["meta-app-removed"]);
+    await prisma.workspaceMember.update({ where: mate, data: { roleId } });
   });
 });
 
@@ -371,6 +407,7 @@ describe("reading", () => {
     expect(await countUnread(ids.owner, ws, true)).toBe(3);
     // A web from before them.
     expect([(await listNotifications(ids.owner, ws)).notifications, await countUnread(ids.owner, ws)]).toEqual([[], 0]);
+    expect([await markRead(ids.owner, ws, "all"), await countUnread(ids.owner, ws, true)]).toEqual([0, 3]);
     // Lost the permission.
     await prisma.notification.updateMany({ where: { userId: ids.mate }, data: { userId: ids.viewer } });
     expect([(await listNotifications(ids.viewer, ws, undefined, true)).notifications, await countUnread(ids.viewer, ws, true)]).toEqual([[], 0]);
@@ -396,7 +433,7 @@ describe("the person's own switch", () => {
   it("off clears theirs and writes no more, nobody else's change; on lets the sweep bring back what is broken", async () => {
     await add("INSTAGRAM", marked("meta-app-removed"));
     await sweepProblems(new Date());
-    await markRead(ids.owner, ws, "all");
+    await markRead(ids.owner, ws, "all", true);
     expect(await (await readSwitch(new Request("https://x"))).json()).toEqual({ on: true });
     expect(await (await put({ on: false })).json()).toEqual({ on: false });
     await sweepProblems(new Date());
@@ -484,6 +521,9 @@ describe("a connect that failed", () => {
   it("a pasted Shopify token and a store that doesn't answer ring; a mistyped form doesn't", async () => {
     const post = (route: typeof shopifyToken, body: object) => route(new Request("https://x", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve(scope()) });
     await post(shopifyToken, { shop: "", accessToken: "" });
+    expect(await all()).toEqual([]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+    expect((await post(shopifyToken, { shop: "typo.myshopify.com", accessToken: "shpat_0123456789" })).status).toBe(502);
     expect(await all()).toEqual([]);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 402 })));
     expect((await post(shopifyToken, { shop: "shop.myshopify.com", accessToken: "shpat_0123456789" })).status).toBe(502);

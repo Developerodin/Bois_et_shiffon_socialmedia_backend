@@ -1,15 +1,16 @@
 import type { IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
-import { PROBLEM_NOTICE_KEYS } from "@/server/auth/permissions";
+import { problemNoticeKeys } from "@/server/auth/permissions";
 import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { causeOf, loginProblem } from "@/server/services/reconnect-needed";
 import { isAskCart } from "@/server/shopify/askcart";
 import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, problemText, SYNC_PROVIDER, type AccountProblemId, type CatalogSync, type ConnectFailureId, type DataSourceKind, type DataSyncResult, type NotificationDto, type ProblemPlace } from "@/shared";
 
 /**
  * The bell's ACCOUNT_PROBLEM notices: a connection or a sync that doesn't work, one notice per cause and provider on a
- * business (five accounts with one cause are one), for the people who can fix it (PROBLEM_NOTICE_KEYS) and haven't
+ * business (five accounts with one cause are one), for the people who can fix it (problemNoticeKeys) and haven't
  * turned these notices off (User.problemNotices). Rows hold our own ids only: no account name, address or provider text.
  *
  * reconcileProblems compares what is wrong now with the open notices, so it can run twice, late or after a crash:
@@ -97,8 +98,9 @@ function syncAccount(provider: IntegrationProvider, place: ProblemPlace, last: R
     past: (key, seen) => {
       if (last.okAt && last.okAt > seen) return "fixed";
       if (bell === "now") return "changed";
-      // A run that stopped partway did get an answer.
-      return key.endsWith(":lasting") && last.reason === "partial" ? "fixed" : "unknown";
+      // A run that stopped partway did get an answer, and some sources are always partial. One that skipped the account,
+      // or couldn't read its access, only answers for the provider.
+      return last.reason === "partial" && (key.endsWith(":lasting") || (last.cause !== "account-skipped" && last.cause !== "ours")) ? "fixed" : "unknown";
     },
   };
 }
@@ -136,8 +138,10 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('problems:' || ${brandId}))`;
       const rows = await openRows(tx, scope);
-      const connections = await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" } } });
-      const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" } }, orderBy: { createdAt: "asc" } });
+      // Switched off, nothing reads Google Ads and no page shows it: as if it weren't there.
+      const off = googleAdsEnabled() ? [] : (["GOOGLE_ADS"] as const);
+      const connections = await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } });
+      const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" }, kind: { notIn: [...off] } }, orderBy: { createdAt: "asc" } });
       const catalogue = (await tx.brandProfile.findFirst({ where: scope, select: { catalogSync: true } }))?.catalogSync as (CatalogSync & { connectionId?: string }) | null | undefined;
       const failingKey = `problems-failing:${brandId}`;
       const failing = ((await tx.transientEntry.findUnique({ where: { key: failingKey } }))?.value ?? {}) as Record<string, string>;
@@ -187,8 +191,10 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
 
       // Before any notice is written, so it can't deadlock with the switch (setProblemNotices), which takes the same
       // rows first: whoever turns the notices off either is left out here, or waits and then clears what was written.
-      const to = current.size ? await alertRecipients(scope, PROBLEM_NOTICE_KEYS, tx) : [];
-      const people = to.length ? (await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "User" WHERE id = ANY(${to}::text[]) AND "problemNotices" ORDER BY id FOR SHARE`).map((u) => u.id) : [];
+      const to = new Map<ProblemPlace, string[]>();
+      for (const { place } of current.values()) if (!to.has(place)) to.set(place, await alertRecipients(scope, problemNoticeKeys(place), tx));
+      const all = [...new Set([...to.values()].flat())];
+      const people = all.length ? (await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "User" WHERE id = ANY(${all}::text[]) AND "problemNotices" ORDER BY id FOR SHARE`).map((u) => u.id) : [];
 
       for (const [key, group] of open) {
         const had = group[0].data.accounts;
@@ -197,7 +203,7 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
         let changed = false;
         for (const [id, seen] of Object.entries(had)) {
           if (cur && id in cur.accounts) continue;
-          const past = accounts.get(id)?.past(key, seen) ?? "fixed";
+          const past = accounts.get(id)?.past(key, seen) ?? "changed"; // not there any more: gone, not fixed
           if (past === "unknown") left[id] = seen;
           if (past === "changed") changed = true;
         }
@@ -211,7 +217,7 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
         const have = { ...left, ...cur?.accounts };
         for (const id of Object.keys(have)) have[id] = had[id] ?? have[id];
         if (Object.keys(have).sort().join() !== Object.keys(had).sort().join()) {
-          await tx.$executeRaw`UPDATE "Notification" SET data = data || jsonb_build_object('accounts', ${JSON.stringify(have)}::jsonb) WHERE id = ANY(${ids}::text[])`;
+          await tx.$executeRaw`UPDATE "Notification" SET data = data || ${JSON.stringify({ accounts: have, ...(cur && { place: cur.place }) })}::jsonb WHERE id = ANY(${ids}::text[])`;
         }
         if (cur) cur.accounts = have;
       }
@@ -220,7 +226,7 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
         const group = open.get(key) ?? [];
         const since = group.map((r) => r.data.since).sort()[0] ?? now.toISOString();
         const week = bellOf(cur.cause) === "once" ? 0 : Math.max(0, Math.floor((now.getTime() - Date.parse(since)) / WEEK));
-        const missing = people.filter((id) => !group.some((r) => r.userId === id && r.data.week === week));
+        const missing = people.filter((id) => to.get(cur.place)!.includes(id) && !group.some((r) => r.userId === id && r.data.week === week));
         const { provider, cause, place, until } = cur;
         const data = { provider, cause, place, since, week, accounts: cur.accounts, ...(until && { until }) } satisfies ProblemNoticeData;
         if (missing.length) {

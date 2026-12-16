@@ -59,7 +59,7 @@ describe("notification API", () => {
     expect(where).toEqual({ userId: "u1", workspaceId: "w1", readAt: null, id: { in: ["n-of-u2"] } });
 
     await markRead("u1", "w1", "all");
-    expect(db.notification.updateMany.mock.calls[1]![0].where).toEqual({ userId: "u1", workspaceId: "w1", readAt: null });
+    expect(db.notification.updateMany.mock.calls[1]![0].where).toEqual({ userId: "u1", workspaceId: "w1", readAt: null, kind: { not: "ACCOUNT_PROBLEM" } }); // a web that can't show those hasn't read them
 
     const res = await readPost(req("/read", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids: ["n-of-u2"] }) }));
     expect(res.status).toBe(200);

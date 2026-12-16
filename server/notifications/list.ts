@@ -240,9 +240,9 @@ export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: st
  * Mark the person's own unread notices read: by id, all, or a bell group (one kind on one business, up to its newest;
  * a WORKFLOW group also names its workflow, so another workflow's stay unread).
  */
-export async function markRead(userId: string, workspaceId: string, which: ReadWhich) {
-  const filter =
-    which === "all" ? {}
+export async function markRead(userId: string, workspaceId: string, which: ReadWhich, problems = false) {
+  const filter: Prisma.NotificationWhereInput =
+    which === "all" ? (problems ? {} : { kind: { not: "ACCOUNT_PROBLEM" } }) // a web that can't show them hasn't read them
     : Array.isArray(which) ? { id: { in: which } }
     : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) }, ...(which.workflowId ? { workflowId: which.workflowId } : {}) };
   const { count } = await prisma.notification.updateMany({

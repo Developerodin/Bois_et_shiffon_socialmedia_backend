@@ -162,7 +162,7 @@ export const ACCOUNT_PROBLEMS = {
   },
   "google-two-step": {
     text: "This Google account must turn on 2-Step Verification before Google Ads lets us in.",
-    steps: ["Turn it on in the Google account.", "Reconnect.", SYNC], buttons: ["googleAccount", "connections"], bell: "now",
+    steps: ["Turn it on in the Google account.", "Reconnect.", SYNC], buttons: ["googleAccount", "connections", "sync"], bell: "now",
   },
   /** Our own cap (google-ads-budget.ts), not Google's limit. */
   "google-ads-allowance": {

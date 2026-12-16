@@ -15,11 +15,11 @@ const Body = z.union([
   }),
 ]);
 
-/** Mark some (`ids`), a bell group (`group`) or all of the caller's notifications in the current workspace read. */
+/** Mark some (`ids`), a bell group (`group`) or all of the caller's notifications in the current workspace read. `?problems=1`: as the list's, for `all`. */
 export async function POST(request: Request) {
   return notificationRoute(request, async (userId, workspaceId) => {
     const body = Body.safeParse(await request.json().catch(() => null));
     if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: body.error.issues[0]?.message });
-    return Response.json({ updated: await markRead(userId, workspaceId, "ids" in body.data ? body.data.ids : "group" in body.data ? body.data.group : "all") });
+    return Response.json({ updated: await markRead(userId, workspaceId, "ids" in body.data ? body.data.ids : "group" in body.data ? body.data.group : "all", new URL(request.url).searchParams.get("problems") === "1") });
   });
 }
