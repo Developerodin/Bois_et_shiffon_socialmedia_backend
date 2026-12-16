@@ -108,7 +108,7 @@ describe("suspend", () => {
     await sendEmailCode({ email: "member@x.test" }, request);
     const code = (await prisma.emailOutbox.findFirstOrThrow({ where: { to: "member@x.test" } })).subject.split(" ")[0]!;
     await act("suspend", ids.member!);
-    await expect(verifyEmailCode({ email: "member@x.test", code }, request)).rejects.toMatchObject({ status: 400, message: "This account is suspended. Contact support to restore it." });
+    await expect(verifyEmailCode({ email: "member@x.test", code }, request)).rejects.toMatchObject({ status: 400, message: "This account is suspended. If you have a password or use Google, sign in on our website to tell us about it." });
   });
 
   it("stops their phone's notifications until they are reactivated", async () => {

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { AccountSuspended, canUsePassword, checkPassword, LoginRateLimited } from "@/server/auth/password-check";
 import { issueMobileToken } from "@/server/auth/request-user";
 import { clientIp, hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { canReportSuspension } from "@/server/auth/suspended-report";
 import { readTicket, signTicket } from "@/server/auth/ticket";
 import { findUserByEmail } from "@/server/auth/user-by-email";
 import { prisma } from "@/server/db/prisma";
@@ -147,6 +148,13 @@ export async function emailNextStep(input: z.infer<typeof EmailInput>, request: 
   return { next: canUsePassword(user) ? "password" : "code" };
 }
 
+/**
+ * Why someone who proved who they are still can't come in. The form to write to us is on the website, after a password or
+ * Google; accounts made here by code may have neither, hence the "if". It is closed to invited, deleted and admin accounts.
+ */
+const accountClosed = (user: Parameters<typeof canReportSuspension>[0]) =>
+  new AccountFlowError(canReportSuspension(user) ? "This account is suspended. If you have a password or use Google, sign in on our website to tell us about it." : "This account can't be used.", 400);
+
 export const PasswordSignInInput = EmailInput.extend({ password: z.string().min(1).max(200) });
 export const RegisterInput = EmailInput.extend({ password: z.string().max(200) });
 export const RegisterVerifyInput = RegisterInput.extend({ code: Code });
@@ -154,7 +162,7 @@ export const RegisterVerifyInput = RegisterInput.extend({ code: Code });
 export async function passwordSignIn(input: z.infer<typeof PasswordSignInInput>, request: Request) {
   const user = await checkPassword(input.email, input.password, request).catch((e: unknown) => {
     if (e instanceof LoginRateLimited) throw new AccountFlowError("Too many attempts. Try again in 15 minutes, or sign in with an email code.", 429);
-    if (e instanceof AccountSuspended) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
+    if (e instanceof AccountSuspended) throw accountClosed(e.user);
     throw e;
   });
   if (!user) throw new AccountFlowError("Wrong email or password.", 400); // not 401: the app reads 401 as "session expired"
@@ -212,7 +220,7 @@ export async function verifyGoogleSignIn(input: z.infer<typeof GoogleInput>, req
 /** Finds or creates the account for an email the caller has proven, and issues the mobile token. */
 async function signInVerifiedEmail({ email, name }: { email: string; name: string | null }, provider: string, request: Request) {
   let user = await findUserByEmail(email);
-  if (user && (user.status !== "ACTIVE" || user.deletedAt)) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
+  if (user && (user.status !== "ACTIVE" || user.deletedAt)) throw accountClosed(user);
   if (!user) {
     user = await prisma.user.create({ data: { email, name, emailVerified: new Date() } });
     await provisionGoogleUser({ id: user.id, email, name });
@@ -264,7 +272,7 @@ export async function verifyPhoneCode({ phone, code }: z.infer<typeof PhoneCodeI
     return { needsEmail: true as const, phoneTicket };
   }
   const user = linked.user;
-  if (user.status !== "ACTIVE" || user.deletedAt) throw new AccountFlowError("This account is suspended. Contact support to restore it.", 400);
+  if (user.status !== "ACTIVE" || user.deletedAt) throw accountClosed(user);
   await prisma.auditEvent.create({
     data: { actorUserId: user.id, action: "auth.login", entityType: "User", entityId: user.id, metadata: { provider: "mobile-phone-code", ip: clientIp(request) } },
   });

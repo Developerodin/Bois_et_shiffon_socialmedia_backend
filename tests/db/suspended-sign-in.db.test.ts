@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { UserStatus } from "@prisma/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +20,13 @@ import "@/auth";
 import { POST as phoneSignIn } from "@/app/api/v1/mobile/password/route";
 import { readTicket } from "@/server/auth/ticket";
 import { prisma } from "@/server/db/prisma";
+import { verifyEmailCode, verifyPhoneCode } from "@/server/services/mobile-auth";
 
 /** What each kind of account gets on the web (password and Google) and on the phone. */
 const config = captured.config as Config;
 const PASSWORD = "correct horse battery";
+const SUSPENDED = "This account is suspended. If you have a password or use Google, sign in on our website to tell us about it.";
+const CLOSED = "This account can't be used.";
 const ids: Record<string, string> = {};
 const mail = (name: string) => `${name}@x.test`;
 const request = () => new Request("http://x/api/auth/callback/credentials", { method: "POST", headers: { "x-forwarded-for": "1.2.3.4" } });
@@ -108,12 +112,39 @@ describe("password on the web", () => {
 
 describe("password on the phone", () => {
   it("answers 400 with the suspended sentence, and gives no cookie", async () => {
-    expect(await phone("suspended")).toEqual({ status: 400, detail: "This account is suspended. Contact support to restore it." });
+    expect(await phone("suspended")).toEqual({ status: 400, detail: SUSPENDED });
     expect(jar.set).not.toHaveBeenCalled();
   });
 
   it("answers a wrong password the same for every account", async () => {
     for (const name of ["suspended", "unknown", "active", "admin"]) expect(await phone(name, "wrong password!!"), name).toEqual({ status: 400, detail: "Wrong email or password." });
+  });
+});
+
+describe("a proven e-mail or number on the phone", () => {
+  // "nopassword": the sentence says "if you have a password or use Google", as their account may have neither.
+  const CASES = [["suspended", SUSPENDED], ["nopassword", SUSPENDED], ["invited", CLOSED], ["deleted", CLOSED], ["admin", CLOSED]] as const;
+
+  it.each(CASES)("an e-mailed code says what %s can do", async (name, message) => {
+    const code = "123456";
+    const token = createHash("sha256").update(`${mail(name)}:${code}:${process.env.AUTH_SECRET}`).digest("hex");
+    await prisma.verificationToken.create({ data: { identifier: `mobile-code:${mail(name)}`, token, expires: new Date(Date.now() + 60_000) } });
+    await expect(verifyEmailCode({ email: mail(name), code }, request())).rejects.toMatchObject({ status: 400, message });
+    expect(await rows()).toEqual([]);
+  });
+
+  it.each(CASES)("a texted code says what %s can do", async (name, message) => {
+    for (const k of ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SERVICE_SID"]) vi.stubEnv(k, "test");
+    vi.stubGlobal("fetch", async () => Response.json({ status: "approved" }));
+    const phone = "+15550100123";
+    await prisma.account.create({ data: { userId: ids[name]!, type: "phone", provider: "phone", providerAccountId: phone } });
+    try {
+      await expect(verifyPhoneCode({ phone, code: "123456" }, request())).rejects.toMatchObject({ status: 400, message });
+    } finally {
+      await prisma.account.deleteMany({ where: { provider: "phone" } });
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });
 
