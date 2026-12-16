@@ -218,12 +218,23 @@ export const CONNECT_PROBLEMS = {
   "connect-refused": { text: "Nothing was connected: the platform refused. Press Connect to try again.", bell: "once" },
   "connect-permission-missing": { text: "A permission was left off. Connect again and leave everything ticked.", bell: "once" },
   "connect-no-account": { text: "This login has no account we can use here. Sign in with the one that has.", bell: "once" },
-  "connect-expired": { text: "This connect link expired. Press Connect to start again.", bell: "once" },
+  "connect-expired": { text: "This connect link expired or was already used. Press Connect to start again.", bell: "once" },
   "connect-signed-out": { text: "You were signed out. Press Connect to start again.", bell: "never" },
   "connect-not-allowed": { text: "You can't connect accounts for this business. Ask someone who manages connections.", bell: "never" },
   "connect-no-answer": { text: "The platform didn't answer. Try again in a few minutes.", bell: "once" },
   "connect-daily-limit": { text: "You've connected Google Ads too many times today. Try again tomorrow.", bell: "once" },
   "connect-too-many-accounts": { text: "This login can see too many ad accounts. Use one that has only this business's accounts.", bell: "once" },
+  // What one platform says exactly; the server's own message is this very sentence (cantConnect, providers.ts).
+  "connect-youtube-permission": { text: "Google didn't grant YouTube access. Connect again and allow YouTube to upload videos and see your channel.", bell: "once" },
+  "connect-google-ads-permission": { text: "Google didn't grant Google Ads access. Connect again and allow access to your Google Ads accounts.", bell: "once" },
+  "connect-meta-ads-permission": { text: "Meta didn't grant ad access. Connect again and allow access to your ad accounts.", bell: "once" },
+  "connect-no-youtube-channel": { text: "This Google account has no YouTube channel. Create one on youtube.com, then connect again.", bell: "once" },
+  "connect-no-google-ads": { text: "This Google login has no Google Ads accounts.", bell: "once" },
+  "connect-no-meta-ads": { text: "This Meta login has no active ad accounts. Sign in with the account that runs your ads.", bell: "once" },
+  "connect-no-page": { text: "No Facebook Pages were granted.", bell: "once" },
+  "connect-no-business-profile": { text: "This Google account doesn't manage a Business Profile. Sign in with the account that does.", bell: "once" },
+  // Our own daily share of Google Ads, not the person's tries (connect-daily-limit).
+  "connect-google-ads-allowance": { text: "Nothing was connected: we've asked Google Ads as much as we may today. Try again tomorrow.", bell: "once" },
   "connect-other-store": { text: "AskCart answered for a different store. Open the right store in Shopify, then connect again.", bell: "once" },
 } as const satisfies Record<string, { text: string; bell: "once" | "never" }>;
 export type ConnectProblemId = keyof typeof CONNECT_PROBLEMS;
