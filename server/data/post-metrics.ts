@@ -1,4 +1,5 @@
 import { GRAPH, IG_GRAPH, THREADS_GRAPH } from "@/server/integrations/providers";
+import { metaAppBlocked } from "@/server/data/meta-ads";
 import type { SyncStop } from "@/server/data/sync-stop";
 
 /**
@@ -52,6 +53,8 @@ export type ConnectionRead = {
   posts: PostRead[];
   /** Why the connection stopped early; absent when every post got an answer. */
   stoppedReason?: SyncStop;
+  /** Meta refused our app, not this account (metaAppBlocked), whatever the posts' reasons say. */
+  appBlocked?: true;
   /** Attempt ids not read this run (after a stop). */
   unread: string[];
 };
@@ -217,6 +220,7 @@ async function readConnection(f: Fetch, c: ConnectionToRead, stop: Stop): Promis
     if (!Array.isArray(answers)) {
       const r = answers.status === 0 ? "failed" : classify(answers.status, answers.body);
       out.stoppedReason = r === "not_found" || r === "too_few" || r === null ? "failed" : r;
+      if (metaAppBlocked(answers.body)) out.appBlocked = true;
       out.unread = c.posts.slice(i).map((p) => p.attemptId);
       break;
     }
@@ -242,6 +246,7 @@ async function readConnection(f: Fetch, c: ConnectionToRead, stop: Stop): Promis
         out.stoppedReason ??= r;
         return out.unread.push(p.attemptId);
       }
+      if (metaAppBlocked(a.body)) out.appBlocked = true;
       out.posts.push({ attemptId: p.attemptId, ok: false, reason: r === null ? "failed" : r, code: codeOf(a.body) });
     });
     // A GET loop stopped early: on the run's time cap, or on a network failure.

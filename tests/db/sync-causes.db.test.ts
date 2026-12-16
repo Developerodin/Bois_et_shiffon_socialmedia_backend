@@ -195,3 +195,53 @@ describe("Meta ads", () => {
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c.id } })).status).toBe("ACTIVE");
   });
 });
+
+describe("posts' numbers", () => {
+  const byToken = (answers: Record<string, [number, unknown]>) =>
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      const token = (init?.headers as Record<string, string>)?.authorization?.replace("Bearer ", "");
+      const [status, body] = answers[token ?? ""] ?? [200, { data: [] }];
+      return new Response(JSON.stringify(body), { status });
+    }));
+  /** One Instagram account per token, each with a post due. */
+  async function accounts(...tokens: string[]) {
+    const ids = [];
+    for (const token of tokens) {
+      const c = await prisma.integrationConnection.create({
+        data: { ...scope(), provider: "INSTAGRAM", externalAccountId: `ig-${token}`, displayName: "owner@shop.test", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u1", encryptedCredentials: encryptCredentials({ accessToken: token }, 1) },
+      });
+      await post(c.id);
+      ids.push(c.id);
+    }
+    return ids;
+  }
+  const error = (code: number, extra: object = {}): [number, unknown] => [400, { error: { code, message: "x", ...extra } }];
+
+  it.each<[string, Record<string, [number, unknown]>, string | null, string | undefined]>([
+    ["no permission", { a: error(10) }, "permission", "meta-permission"],
+    ["our app blocked", { a: error(200, { error_subcode: 5258005 }) }, "permission", "ours"],
+    ["busy", { a: error(4) }, "rate_limited", "provider-busy"],
+    ["an account skipped and nothing else wrong: no reason today, so nothing to word", { a: error(190), b: [200, { data: [] }] }, null, undefined],
+    ["a deleted post", { a: error(100, { error_subcode: 33 }) }, null, undefined],
+  ])("%s", async (_name, answers, reason, cause) => {
+    await accounts(...Object.keys(answers));
+    byToken(answers);
+    const s = await source("POST_METRICS", { externalId: "" });
+    await run(s);
+    const last = await stored(s.id);
+    expect(last.reason).toBe(reason);
+    expect(last.cause).toBe(cause);
+  });
+
+  it("an account that needs reconnecting is said when the run wasn't complete, and changes no reason", async () => {
+    const [, b] = await accounts("a", "b");
+    await post(b); // the second one is left unread once the first gets no answer
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      if ((init.headers as Record<string, string>).authorization === "Bearer a") return new Response(JSON.stringify({ error: { code: 190, message: "x" } }), { status: 400 });
+      throw new TypeError("fetch failed");
+    }));
+    const s = await source("POST_METRICS", { externalId: "" });
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "partial", cause: "account-skipped", error: "One account was skipped because it needs reconnecting." });
+  });
+});

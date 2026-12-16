@@ -122,6 +122,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const stops: SyncStop[] = [];
   const ours: CredentialsUnavailable[] = [];
   let notNow: ProviderError | null = null;
+  let skipped = false;
   for (const conn of connections) {
     let token: string;
     try {
@@ -139,6 +140,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
       }
       if (!(e instanceof ReconnectNeeded)) throw e;
       console.warn("[post-metrics] connection needs reconnecting; its posts skipped", conn.id);
+      skipped = true;
       continue;
     }
     const due = byConnection.get(conn.id)!;
@@ -155,10 +157,13 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const stopAt = Date.now() + READ_MS;
   const results = toRead.length ? await readPostMetrics(toRead, { stop: () => !!ctx.signal?.aborted || Date.now() > stopAt }) : [];
   const rows: { attemptId: string; metrics: PostMetrics }[] = [];
+  const blocked = results.some((r) => r.appBlocked);
+  if (blocked) await reportFault("meta-app-paused");
   for (const r of results) {
     const stop = r.stoppedReason;
     // A refused token (190 / 401) is the connection's own state: Connections shows it; the other connections go on.
     if (stop === "reconnect") {
+      skipped = true;
       const conn = connections.find((c) => c.id === r.connectionId);
       if (conn) await markReconnect(conn.id, `Access expired. Reconnect ${conn.displayName}.`, undefined, toRead.find((c) => c.connectionId === conn.id)?.token);
     } else if (stop) stops.push(stop);
@@ -172,7 +177,10 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   await pruneFinal(scope, now);
   const reason = outcomeReason(stops);
   // A permission or rate stop says more than "partial", so it keeps its own words.
-  return ours.length && (!reason || reason === "partial") ? { count, reason: "partial", cause: "ours" } : { count, reason };
+  if (ours.length && (!reason || reason === "partial")) return { count, reason: "partial", cause: "ours" };
+  // A skipped account alone leaves no reason, so it isn't said: the account's own row in Connections does.
+  const cause = reason === "permission" ? (blocked ? "ours" : "meta-permission") : reason === "partial" ? (blocked ? "ours" : skipped ? "account-skipped" : undefined) : undefined;
+  return { count, reason, ...(cause && { cause }) };
 }
 
 registerSync("POST_METRICS", (ctx) => syncPostMetrics(ctx));
