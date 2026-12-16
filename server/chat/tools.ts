@@ -8,7 +8,7 @@ import {
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
-import { MAX_SALES_DAYS, missedDays, salesSummary } from "@/server/data/sales-read";
+import { MAX_SALES_DAYS, missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
 import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
@@ -206,8 +206,8 @@ export function chatTools(scope: ChatScope) {
   };
   // Beside sales figures whose orders may not all be read. Awaited before the figures are read: a sync finishing in
   // between then leaves a warning too many, never one too few.
-  const unreadNote = async (range: DateRange) => {
-    const days = await missedDays(scope, range);
+  const unreadNote = async (range: DateRange, stores = orderStores(scope)) => {
+    const days = await missedDays(scope, range, stores);
     // Also when the model reads an earlier period by itself to compare: its total may be only a part.
     return days.length ? { unreadNote: `Orders may be missing for ${days.length} of these days, between ${days[0]} and ${days.at(-1)} (today is never complete): these figures may be too low. Say so, and don't report a rise or fall from them.` } : {};
   };
@@ -451,8 +451,9 @@ export function chatTools(scope: ChatScope) {
         if (refused) return refused;
         const range = await rangeOf(input, MAX_SALES_DAYS);
         if (!("from" in range)) return range;
-        const unread = await unreadNote(range);
-        const { currencies, comparable } = await salesSummary(scope, range);
+        const stores = orderStores(scope); // one read for both
+        const unread = await unreadNote(range, stores);
+        const { currencies, comparable } = await salesSummary(scope, range, stores);
         if (!currencies.length) return { ...range, ...unread, note: "No orders in this period (test and cancelled orders are left out), or the shop's orders aren't synced." };
         const withDays = rangeDays(range) <= 31;
         return {

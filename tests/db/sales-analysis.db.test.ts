@@ -392,6 +392,9 @@ describe("sales summary: days not surely read", () => {
     await prisma.dataSource.update({ where: { id: old.id }, data: { connectionId: conn.id } });
     expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08", "2026-11-09"]);
     await store("new", span);
+    // One that never brought an order (the wrong store, say) has nothing to miss beside another store.
+    expect(await unread("2026-11-06", "2026-11-09")).toEqual([]);
+    await upsertOrders({ ...brandScope(), connectionId: conn.id }, [order("old1", "2026-11-06T10:00:00Z", { processedAt: "2026-11-06T10:00:00Z" })]);
     expect(await unread("2026-11-06", "2026-11-09")).toEqual(["2026-11-07", "2026-11-08"]);
     await prisma.integrationConnection.delete({ where: { id: conn.id } });
   });

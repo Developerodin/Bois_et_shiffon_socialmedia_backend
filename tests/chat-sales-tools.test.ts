@@ -7,6 +7,7 @@ const perms = vi.hoisted(() => ({ set: new Set(["crm.read"]) }));
 const data = vi.hoisted(() => ({
   salesSummary: vi.fn(),
   missedDays: vi.fn(async (): Promise<string[]> => []),
+  orderStores: vi.fn(async () => ({ timeZone: "Europe/Paris", stores: [] })),
   brandTimeZone: vi.fn(async () => "Europe/Paris"),
   salesBreakdown: vi.fn(),
   topProducts: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: data.missedDays, salesSummary: data.salesSummary }));
+vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: data.missedDays, orderStores: data.orderStores, salesSummary: data.salesSummary }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), brandTimeZone: data.brandTimeZone }));
 vi.mock("@/server/data/sales-analysis", async (orig) => ({
   ...(await orig<object>()),
@@ -90,7 +91,7 @@ describe("sales tools: access and input", () => {
     vi.setSystemTime(new Date("2026-11-30T23:30:00Z")); // already 1 December in Paris
     data.salesSummary.mockResolvedValue({ currencies: [] });
     const out = await run(chatTools(scope).salesSummary, {});
-    expect(data.salesSummary).toHaveBeenCalledWith(scope, { from: "2026-11-02", to: "2026-12-01" });
+    expect(data.salesSummary).toHaveBeenCalledWith(scope, { from: "2026-11-02", to: "2026-12-01" }, expect.anything());
     expect(out).toMatchObject({ from: "2026-11-02", to: "2026-12-01", note: expect.stringContaining("No orders") });
   });
 
@@ -136,6 +137,16 @@ describe("salesSummary", () => {
     expect((longer.currencies as object[])[0]).not.toHaveProperty("days");
     expect(longer).not.toHaveProperty("previousNote");
     expect(longer).not.toHaveProperty("unreadNote");
+  });
+
+  it("reads the stores once, for the figures and the warning alike", async () => {
+    data.salesSummary.mockResolvedValue({ currencies, unread: [], comparable: true });
+    data.orderStores.mockClear();
+    await run(chatTools(scope).salesSummary, range);
+    expect(data.orderStores).toHaveBeenCalledTimes(1);
+    const read = data.orderStores.mock.results[0].value;
+    expect(data.missedDays).toHaveBeenLastCalledWith(scope, expect.anything(), read);
+    expect(data.salesSummary).toHaveBeenLastCalledWith(scope, expect.anything(), read);
   });
 
   it("says when days of the period itself may miss orders, as salesBreakdown does in the same words", async () => {

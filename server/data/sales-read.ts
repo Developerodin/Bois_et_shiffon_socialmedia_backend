@@ -134,23 +134,32 @@ function unreadDays(sources: { settings: unknown; syncedThrough: Date | null; en
   );
 }
 
-/** The brand's zone and its order sources, as unreadDays takes them. */
-async function orderStores(scope: Scope) {
+/**
+ * The brand's zone and its order sources, as unreadDays takes them. A disconnected store that never brought an order
+ * (the wrong store, connected by mistake) is left out beside another store: it has nothing to miss, and its short span
+ * would list every older day as not read. One that did bring orders counts: they are in the figures.
+ * ponytail: no index on ShopOrder.connectionId, so with a disconnected store this reads the brand's order rows.
+ */
+export async function orderStores(scope: Scope) {
   const [{ timeZone }, sources, gone] = await Promise.all([
     brandZone(scope),
     prisma.dataSource.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SHOPIFY_ORDERS", status: { not: "OFF" } }, select: { settings: true, syncedThrough: true, connectionId: true } }),
     // Nothing writes a disconnected connection again, so its updatedAt is when it ended.
     prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "SHOPIFY", status: "REVOKED" }, select: { id: true, updatedAt: true } }),
   ]);
-  return { timeZone, stores: sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt })) };
+  const stores = sources.map((s) => ({ ...s, endedAt: gone.find((c) => c.id === s.connectionId)?.updatedAt }));
+  const ended = stores.flatMap((s) => (s.endedAt && s.connectionId ? [s.connectionId] : []));
+  if (!ended.length || ended.length === stores.length) return { timeZone, stores };
+  const brought = await prisma.shopOrder.groupBy({ by: ["connectionId"], where: { workspaceId: scope.workspaceId, brandId: scope.brandId, connectionId: { in: ended } } });
+  return { timeZone, stores: stores.filter((s) => !s.endedAt || brought.some((b) => b.connectionId === s.connectionId)) };
 }
 
 /** The unread days worth a warning: none when the only one is the brand's today, which is never complete, unless today is all that was asked for. */
 const missed = (unread: string[], range: DateRange, timeZone: string) => (rangeDays(range) > 1 && unread.length === 1 && unread[0] === zoneToday(timeZone) ? [] : unread);
 
-/** The days of `range` to warn about beside its figures (the chat's sales tools), without reading the orders. */
-export async function missedDays(scope: Scope, range: DateRange): Promise<string[]> {
-  const { timeZone, stores } = await orderStores(scope);
+/** The days of `range` to warn about beside its figures (the chat's sales tools), without reading the orders. `read`: the stores, when the caller has them. */
+export async function missedDays(scope: Scope, range: DateRange, read = orderStores(scope)): Promise<string[]> {
+  const { timeZone, stores } = await read;
   return missed(unreadDays(stores, range, timeZone), range, timeZone);
 }
 
@@ -160,9 +169,9 @@ export async function missedDays(scope: Scope, range: DateRange): Promise<string
  * buckets each order on its brand-local date. One query (GROUPING SETS for the totals).
  * ponytail: sums raw rows; past ~100k orders in a range add a per-day rollup written by the sync.
  */
-export async function salesSummary(scope: Scope, range: DateRange): Promise<SalesSummaryDto> {
+export async function salesSummary(scope: Scope, range: DateRange, read = orderStores(scope)): Promise<SalesSummaryDto> {
   // The sources before the orders: a run finishing in between then leaves a day listed, never a false 0.
-  const { timeZone, stores } = await orderStores(scope);
+  const { timeZone, stores } = await read;
   const before = previousRange(range);
   const both = { from: before.from, to: range.to };
   // The ex-VAT read runs beside the main one (two queries at once on the pool).
