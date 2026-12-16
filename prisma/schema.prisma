@@ -755,7 +755,8 @@ model EmailOutbox {
   error     String?
   sentAt    DateTime?
   /// What the email is about, for the send path: "digest:<digestId>" is rebuilt from that Digest at send time (after
-  /// re-checking the reader) and scrubbed to "[digest]" after (scrubSent). Null for invites and resets.
+  /// re-checking the reader) and scrubbed to "[digest]" after (scrubSent). "reactivated:<…>" marks the mail about a reactivated
+  /// account. Null for invites and resets.
   ref       String?
   createdAt DateTime    @default(now())
 

@@ -136,7 +136,7 @@ describe("marking as resolved", () => {
     who.userId = admin2;
     const results = await Promise.all([one, resolveIt(r.id)]);
     expect(results.map((x) => x.status).sort()).toEqual([200, 409]);
-    expect(results.find((x) => x.status === 409)!.body.detail).toBe("Another admin already resolved this.");
+    expect(results.find((x) => x.status === 409)!.body.detail).toBe("This is already resolved.");
     expect(await prisma.auditEvent.count()).toBe(1);
   });
 

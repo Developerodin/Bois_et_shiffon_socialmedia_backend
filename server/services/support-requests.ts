@@ -90,7 +90,7 @@ export async function resolveSupportRequest(adminId: string, id: string) {
     const { count } = await tx.supportRequest.updateMany({ where: { id, resolvedAt: null }, data: { resolvedAt: new Date(), resolvedByUserId: adminId } });
     if (count !== 1) {
       // Refused already; this read only picks the sentence.
-      throw (await tx.supportRequest.count({ where: { id } })) ? new AccountFlowError("Another admin already resolved this.", 409) : new AccountFlowError("This request no longer exists.", 404);
+      throw (await tx.supportRequest.count({ where: { id } })) ? new AccountFlowError("This is already resolved.", 409) : new AccountFlowError("This request no longer exists.", 404);
     }
     await tx.auditEvent.create({ data: { actorUserId: adminId, action: "platform.request_resolved", entityType: "SupportRequest", entityId: id } });
   });

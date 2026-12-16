@@ -544,10 +544,11 @@ type Named = { userId?: string | null; workspaceId?: string | null; brandId?: st
 /** Names for the ids on a page of rows: people by email (incl. ones who've left), projects and workspaces. */
 export async function nameLookup(rows: Named[]) {
   const ids = (k: keyof Named) => [...new Set(rows.map((r) => r[k]).filter((x): x is string => !!x))];
+  const [users, projects, spaces] = [ids("userId"), ids("brandId"), ids("workspaceId")];
   const [people, brands, workspaces] = await Promise.all([
-    prisma.user.findMany({ where: { id: { in: ids("userId") } }, select: { id: true, email: true } }),
-    prisma.brand.findMany({ where: { id: { in: ids("brandId") } }, select: { id: true, displayName: true } }),
-    prisma.workspace.findMany({ where: { id: { in: ids("workspaceId") } }, select: { id: true, name: true } }),
+    users.length ? prisma.user.findMany({ where: { id: { in: users } }, select: { id: true, email: true } }) : [],
+    projects.length ? prisma.brand.findMany({ where: { id: { in: projects } }, select: { id: true, displayName: true } }) : [],
+    spaces.length ? prisma.workspace.findMany({ where: { id: { in: spaces } }, select: { id: true, name: true } }) : [],
   ]);
   const person = new Map(people.map((p) => [p.id, p.email]));
   const brand = new Map(brands.map((b) => [b.id, b.displayName]));
