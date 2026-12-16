@@ -1,6 +1,7 @@
 import type { AdPlatform, DataSource, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { markReconnect } from "@/server/services/connections";
+import { reportFault } from "@/server/services/our-faults";
 import type { AdDayResult, AdWindow } from "./ad-window";
 import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type SyncContext, type SyncRunner } from "./sources";
 
@@ -124,6 +125,11 @@ export function adSyncRunner(opts: {
 
     const read = await opts.read(ctx, settings, window); // ReconnectNeeded when expired: not retried
 
+    // Ours, and the provider charges every try: returned, so neither the job nor a history window asks again today.
+    if (read.fault) {
+      await reportFault(read.fault);
+      return { count: 0, complete: false, reason: "failed", cause: "ours" };
+    }
     if (read.stoppedReason === "reconnect") await markReconnect(connection.id, `Access expired. Reconnect ${connection.displayName}.`);
     if (read.disabled) console.warn(`[ads] ${opts.label} ad account disabled`, source.brandId, source.id);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {

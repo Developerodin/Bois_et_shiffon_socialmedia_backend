@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { accessToken, markReconnect } from "@/server/services/connections";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { ProviderError } from "@/server/integrations/providers";
+import { reportFault } from "@/server/services/our-faults";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { readPostMetrics, type ConnectionToRead, type MetricsProvider, type PostMetrics } from "./post-metrics";
 import { brandTimeZone, registerSync, stopReason, zoneToday, type SyncContext, type SyncOutcome } from "./sources";
 import type { SyncStop } from "./sync-stop";
@@ -118,11 +120,21 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const connections = await prisma.integrationConnection.findMany({ where: { id: { in: [...byConnection.keys()] }, ...scope, status: "ACTIVE" } });
   const toRead: ConnectionToRead[] = [];
   const stops: SyncStop[] = [];
+  const ours: CredentialsUnavailable[] = [];
   for (const conn of connections) {
     let token: string;
     try {
       token = await accessToken(conn);
     } catch (e) {
+      // One account that can't be read now (a fault of ours, or its renewal failing) doesn't hold back the others.
+      if (e instanceof CredentialsUnavailable) {
+        ours.push(e);
+        continue;
+      }
+      if (e instanceof ProviderError) {
+        stops.push("failed");
+        continue;
+      }
       if (!(e instanceof ReconnectNeeded)) throw e;
       console.warn("[post-metrics] connection needs reconnecting; its posts skipped", conn.id);
       continue;
@@ -132,6 +144,9 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
     if (posts.length < due.length) stops.push("capped");
     toRead.push({ connectionId: conn.id, provider: posts[0].provider, token, posts: posts.map((p) => ({ attemptId: p.id, postId: p.externalId })) });
   }
+  for (const fault of new Set(ours.map((e) => e.fault))) await reportFault(fault);
+  // Nothing to read but for our fault: thrown, so the job is retried and a server without it may read them.
+  if (ours.length && !toRead.length) throw ours[0];
 
   const stopAt = Date.now() + READ_MS;
   const results = toRead.length ? await readPostMetrics(toRead, { stop: () => !!ctx.signal?.aborted || Date.now() > stopAt }) : [];
@@ -151,7 +166,9 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
 
   const count = await upsertMetrics(scope, zoneToday(await brandTimeZone(scope), now), now, rows);
   await pruneFinal(scope, now);
-  return { count, reason: outcomeReason(stops) };
+  const reason = outcomeReason(stops);
+  // A permission or rate stop says more than "partial", so it keeps its own words.
+  return ours.length && (!reason || reason === "partial") ? { count, reason: "partial", cause: "ours" } : { count, reason };
 }
 
 registerSync("POST_METRICS", (ctx) => syncPostMetrics(ctx));

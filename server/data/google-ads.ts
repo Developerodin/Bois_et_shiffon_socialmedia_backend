@@ -67,6 +67,9 @@ function errorCode(body: unknown): { group: string; name: string; retryDelay: st
   return null;
 }
 
+/** Google hasn't approved our Cloud project for live accounts. */
+const PROJECT_NOT_APPROVED = "authorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION";
+
 /** An HTTP answer as one of our outcomes: null (fine), "auth" (renew and retry), "retry", or a stop. */
 export function classify(status: number, body: unknown): null | "auth" | "retry" | GoogleAdsStop {
   if (status >= 200 && status < 300) return null;
@@ -286,6 +289,8 @@ function daysBetween(from: string, to: string): string[] {
  *   as Google reports them even when negative (adjustments), so sums match Google's. Impressions, clicks: integers.
  * - `days` lists every day of the window (a day without rows has no campaigns); nothing is returned on a stop.
  * - An account not ENABLED → "permission" + disabled.
+ * - Google not having approved our project → `fault`: ours, not the account's. ACTION_NOT_PERMITTED stays a plain
+ *   "permission": since v25 Google may send it for what the login itself isn't allowed to do.
  */
 export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, from: string, to: string, signal?: AbortSignal): Promise<AdWindow> {
   const all = daysBetween(from, to);
@@ -331,7 +336,7 @@ export async function fetchGoogleAdWindow(access: GoogleAccess, target: Target, 
   } catch (e) {
     if (!(e instanceof GoogleAdsStop)) throw e;
     if (e.flags.projectNotApproved) console.error("[google-ads] project_not_approved");
-    return { ...out, days: [], stoppedReason: e.reason, ...(e.flags.disabled ? { disabled: true as const } : {}) };
+    return { ...out, days: [], stoppedReason: e.reason, ...(e.flags.disabled ? { disabled: true as const } : {}), ...(e.code === PROJECT_NOT_APPROVED ? { fault: "google-ads-project" as const } : {}) };
   }
 }
 

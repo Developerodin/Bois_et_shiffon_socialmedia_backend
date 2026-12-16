@@ -326,8 +326,14 @@ describe("fetchGoogleAdWindow", () => {
     stub(windowAnswer({ customer: err("not_enabled") }));
     expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ days: [], stoppedReason: "permission", disabled: true });
     stub(windowAnswer({ customer: err("not_approved") }));
-    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ stoppedReason: "permission" });
+    expect(await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03")).toMatchObject({ stoppedReason: "permission", fault: "google-ads-project" });
     expect(logged()).toContain("project_not_approved");
+    // ACTION_NOT_PERMITTED may be the login's own missing rights: still the account's permission, not a fault of ours.
+    const [status, body] = err("not_approved");
+    stub(windowAnswer({ customer: [status, JSON.parse(JSON.stringify(body).replaceAll("CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION", "ACTION_NOT_PERMITTED"))] }));
+    const refused = await fetchGoogleAdWindow(access(), TARGET, "2026-11-01", "2026-11-03");
+    expect(refused).toMatchObject({ stoppedReason: "permission" });
+    expect(refused).not.toHaveProperty("fault");
   });
 
   it("a malformed number or a row outside the window is failed", async () => {

@@ -2,12 +2,13 @@ import type { SyncStop } from "./sync-stop";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AdsCampaignRef } from "./ads-read";
-import { AD_BUDGET_PLATFORMS, AD_ID, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import { ACCOUNT_PROBLEMS, type AccountProblemId, AD_BUDGET_PLATFORMS, AD_ID, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, READ_KEY, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { enqueueJob, type Lease } from "@/server/jobs/queue";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { reportFault } from "@/server/services/our-faults";
+import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { brandZone } from "@/server/brand-zone";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 
@@ -38,7 +39,7 @@ const switchedOffKinds = (): DataSourceKind[] => AD_SOURCE_KINDS.filter((k) => !
  * Errors: throw ReconnectNeeded for a refused token (status ERROR, not retried), anything else to retry (maxAttempts 3).
  * A missing permission, a provider rate limit or a stop mid-window is not thrown: return reason "permission",
  * "rate_limited" or "partial". Provider text may go to the log (never URLs: tokens ride in query strings), never into
- * `lastResult` (StoredSyncResult), whose `error` only holds DATA_SYNC_ERRORS strings; beside it are counts, times and
+ * `lastResult` (StoredSyncResult), whose `error` only holds DATA_SYNC_ERRORS and ACCOUNT_PROBLEMS strings; beside it are counts, times and
  * a running job's `runningSince` stamp.
  */
 export const DATA_SYNC_JOB = "data.sync";
@@ -87,7 +88,10 @@ export type SyncOutcome = {
   count: number;
   /** Every day of the window was read and written. A complete backfill window advances syncedThrough. */
   complete?: boolean;
-  reason?: Extract<DataSyncReason, "partial" | "permission" | "rate_limited"> | null;
+  /** `failed` returned rather than thrown: the run isn't retried (a refusal that would only be charged again). */
+  reason?: Extract<DataSyncReason, "partial" | "permission" | "rate_limited" | "failed"> | null;
+  /** The known cause behind `reason` (shared/account-problems.ts): its sentence is shown instead of the reason's. */
+  cause?: AccountProblemId;
   /** Daily and manual runs: the days read. A complete one moves syncedThrough on contiguously (never starts it). */
   window?: DayWindow;
   /** Shopify's updated_at high-water mark, saved as DataSource.cursor */
@@ -321,9 +325,13 @@ export async function enqueueDailyDataSyncs(now = new Date()) {
   return sources.length;
 }
 
+/** A result's fixed sentence: its cause's when known, else its reason's. Only while there is a reason. */
+const syncError = (reason: DataSyncReason | null | undefined, cause: AccountProblemId | undefined) =>
+  reason ? ((cause && ACCOUNT_PROBLEMS[cause]?.text) ?? DATA_SYNC_ERRORS[reason] ?? null) : null;
+
 /**
  * Saves the run's result. Only fixed strings reach `error`; `okAt` moves on a run with no reason. A run that stopped
- * its chain (`quiet`: not a success, not a failure) keeps the previous okAt, reason, error and status, so it never
+ * its chain (`quiet`: not a success, not a failure) keeps the previous okAt, reason, cause, error and status, so it never
  * hides an earlier stop. `settings` is merged in by one jsonb statement in the same transaction: `- unset` then
  * `|| set`, top-level keys only, so keys it doesn't name are kept. A source that is OFF is never written (switched to
  * another account while this run read): nothing here may switch it back on.
@@ -334,13 +342,14 @@ async function recordSync(
   count: number,
   data: Prisma.DataSourceUpdateManyMutationInput = {},
   startedAt: string | null = null,
-  opts: { quiet?: boolean; settings?: SyncOutcome["settings"] } = {},
+  opts: { quiet?: boolean; cause?: AccountProblemId; settings?: SyncOutcome["settings"] } = {},
 ) {
   const at = new Date().toISOString();
   const prev = source.lastResult as StoredSyncResult | null;
   const okAt = reason || opts.quiet ? (prev?.okAt ?? null) : at;
   const kept = opts.quiet ? (prev?.reason ?? null) : reason;
-  const lastResult: DataSyncResult = { at, startedAt, okAt, reason: kept, count, error: kept ? DATA_SYNC_ERRORS[kept] : null };
+  const cause = kept ? (opts.quiet ? prev?.cause : opts.cause) : undefined;
+  const lastResult: DataSyncResult = { at, startedAt, okAt, reason: kept, ...(cause && { cause }), count, error: syncError(kept, cause) };
   const where = { id: source.id, workspaceId: source.workspaceId, brandId: source.brandId, status: { not: "OFF" as const } };
   // A permission or rate stop isn't the connection's fault; the source stays on and tries again tomorrow.
   const status = opts.quiet ? {} : { status: reason === "reconnect" || reason === "permission" ? ("ERROR" as const) : ("ACTIVE" as const) };
@@ -420,7 +429,9 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     console.warn("[data] sync failed", source.brandId, source.kind, error instanceof Error ? error.message : error);
     // A replaced source's run isn't retried: a retry would read for the old account.
     if (await replaced(source)) return;
-    await recordSync(source, error instanceof ReconnectNeeded ? "reconnect" : "failed", 0, {}, startedAt);
+    const ours = error instanceof CredentialsUnavailable;
+    await recordSync(source, error instanceof ReconnectNeeded ? "reconnect" : "failed", 0, {}, startedAt, ours ? { cause: "ours" } : {});
+    if (ours) await reportFault(error.fault);
     throw error;
   }
   // Switched off or saved again while this ran: save nothing, queue nothing (the new chain owns the source).
@@ -447,7 +458,7 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   await recordSync(source, outcome.reason ?? null, outcome.count, {
     ...(syncedThrough !== dayOf(source.syncedThrough) ? { syncedThrough: new Date(`${syncedThrough}T00:00:00Z`) } : {}),
     ...(outcome.cursor !== undefined ? { cursor: outcome.cursor } : {}),
-  }, startedAt, { quiet: outcome.stopChain, settings });
+  }, startedAt, { quiet: outcome.stopChain, cause: outcome.cause, settings });
 
   // The provider said "not now" (no retry, no next window, no follow-up): a later run starts the chain again.
   if (outcome.stopChain) return;
@@ -485,7 +496,8 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   }
 
   // Backfill chain: one window at a time. A complete window queues the next; one that stopped partway is tried again
-  // in an hour (a few times), so an hourly quota isn't burned through retries.
+  // in an hour (a few times), so an hourly quota isn't burned through retries. One that failed outright waits for the
+  // sweep, which restarts the chain: an hour later it would only be refused and charged again.
   if (!window || !p.end) return;
   const days = windowDays;
   if (halve) {
@@ -495,7 +507,7 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     // From the day after this window: if syncedThrough couldn't move (a gap before it), this window isn't re-queued.
     const next = nextBackfillWindow(syncedThrough, addDays(window.to, 1), p.end, days);
     if (next) await enqueueSourceSync(source, "backfill", { window: { ...next, end: p.end } });
-  } else if ((p.retry ?? 0) < PARTIAL_RETRIES) {
+  } else if (outcome.reason !== "failed" && (p.retry ?? 0) < PARTIAL_RETRIES) {
     await enqueueSourceSync(source, "backfill", { window: { ...window, end: p.end }, retry: (p.retry ?? 0) + 1, runAt: new Date(Date.now() + PARTIAL_RETRY_MS) });
   }
 }
@@ -545,7 +557,7 @@ export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Pro
 
 /**
  * GET data-sources: the brand's sources a person may see. A row only with its kind's read key; `label` (shop domain,
- * ad account name) only with integrations.manage. `error` is rebuilt from the reason, so only fixed strings leave.
+ * ad account name) only with integrations.manage. `error` is rebuilt from the cause or the reason, so only fixed strings leave.
  */
 export async function listDataSources(scope: { workspaceId: string; brandId: string }, perms: ReadonlySet<string>): Promise<DataSourceDto[]> {
   // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web's Google Ads view then says it isn't available.
@@ -571,7 +583,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       status: r.status,
       ...(revoked.some((c) => c.id === r.connectionId) ? { disconnected: true as const } : {}),
       // No `at` yet (a first run's start stamp alone): no result to show.
-      lastResult: last?.at ? { at: last.at, startedAt: last.startedAt ?? null, okAt: last.okAt ?? null, reason: last.reason ?? null, count: last.count ?? 0, error: last.reason ? (DATA_SYNC_ERRORS[last.reason] ?? null) : null } : null,
+      lastResult: last?.at ? { at: last.at, startedAt: last.startedAt ?? null, okAt: last.okAt ?? null, reason: last.reason ?? null, ...(last.reason && last.cause ? { cause: last.cause } : {}), count: last.count ?? 0, error: syncError(last.reason, last.cause) } : null,
       sync: job ? { state: job.state, since: job.state === "running" ? (last?.runningSince ?? null) : job.runAt.toISOString(), backfill: job.backfill } : null,
       syncedThrough: dayOf(r.syncedThrough),
       reportsInZone: typeof zone === "string" ? zone : null,
