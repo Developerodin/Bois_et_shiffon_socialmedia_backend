@@ -814,8 +814,10 @@ export function mainVersionRefusal(item: { status: string; channel: string; stud
  *
  * Approval: the copy has its own packageHash (the version id is in it), so an approval of `from` is carried over as a
  * decision of its own on the copy, by the same approver, but only where it would hold for `from` today: the newest
- * decision on this content is that approval, the planned date is still the one approved, its media is still stored, and
- * nothing about its products, offer or the channel's limits refuses it. Otherwise it waits for approval (or its check).
+ * decision on this content is that approval and nobody sent the post back or rejected it since, whatever the version;
+ * the planned date is still the one approved (none recorded, as on older decisions or an undated post: not kept); its
+ * media is still stored; and nothing about its products and offer, held to what was recorded for `from`, or the
+ * channel's limits refuses it. Otherwise it waits for approval (or its check).
  * Nothing is scheduled: the person does that.
  *
  * `version`: the latest the person was shown; two people at once: the second gets a 409. Failure modes: a repeated
@@ -845,8 +847,9 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const same = versions.filter((v) => content(v.body) === content(from.body));
     const last = await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, contentVersionId: { in: same.map((v) => v.id) } }, orderBy: { createdAt: "desc" } });
     const approvedOn = last?.verdict === "APPROVED" ? same.find((v) => v.id === last.contentVersionId) : undefined;
+    const turnedDown = approvedOn && (await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, verdict: { not: "APPROVED" }, createdAt: { gte: last!.createdAt } }, select: { id: true } }));
     const holds =
-      !!last && !!approvedOn && last.packageHash === packageHash(item, approvedOn) && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
+      !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
       !textRefusal(item.channel, from.body as Body, item.title) && overCap(item.channel, approvedMedia(item.channel, from.body)) === null &&
       !(await productGate(tx, input, { latest: approvedOn, approval: last, at: new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0)) })).some((i) => i.refuses);
 
@@ -860,11 +863,6 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     });
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
     const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
-    if (holds) {
-      const { id, createdAt: _at, contentVersionId: _v, packageHash: _h, productOverride, ...decision } = last;
-      const override = ProductOverride.parse({ ...((productOverride as object | null) ?? { productIds: [], states: {}, anyway: false }), carried: { decisionId: id, from: from.version } });
-      await tx.approvalDecision.create({ data: { ...decision, contentVersionId: made.id, packageHash: packageHash(item, made), productOverride: override as Prisma.InputJsonValue } });
-    }
     const body = from.body as { productIds?: unknown } | null;
     await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
     await tx.auditEvent.create({
@@ -873,6 +871,12 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
         action: MAIN_VERSION, entityType: "ContentItem", entityId: item.id, metadata: { version, from: from.version, replaced: latest.version, approvalKept: holds } satisfies MainChoice,
       },
     });
+    // Last, once everything it stands on is written. What it overrode and who gave it stay as they were.
+    if (holds) {
+      const { id, createdAt: _at, contentVersionId: _v, packageHash: _h, productOverride, ...decision } = last;
+      const override = ProductOverride.parse({ ...((productOverride as object | null) ?? { productIds: [], states: {}, anyway: false }), carried: { decisionId: id, from: from.version } });
+      await tx.approvalDecision.create({ data: { ...decision, contentVersionId: made.id, packageHash: packageHash(item, made), productOverride: override as Prisma.InputJsonValue } });
+    }
     return { version, from: from.version, status, approvalKept: holds, checked: !!check };
   }, TX);
 }
