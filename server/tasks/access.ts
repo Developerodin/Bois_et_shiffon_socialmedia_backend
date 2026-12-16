@@ -1,7 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { AD_ALERT_KEYS, SEO_ALERT_KEYS, WORKFLOW_NOTICE_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
+import { AD_ALERT_KEYS, PROBLEM_NOTICE_KEYS, SEO_ALERT_KEYS, WORKFLOW_NOTICE_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
 import { CLIENT_KEY, CLIENT_REVIEWER, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { CRM_TASK_KEYS } from "@/shared";
 import { lockRow } from "@/server/services/publishing";
@@ -195,7 +195,9 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
   // Posts on a channel that isn't connected (CHANNEL_DISCONNECTED): while they can still reconnect it.
   const disconnected = Prisma.sql`(n.kind = 'CHANNEL_DISCONNECTED' AND ${alertBrandsSql(own, access, ["integrations.manage"])} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem} OR ${disconnected})`;
+  // A connection or a sync that fails (ACCOUNT_PROBLEM): while they can still fix it.
+  const problem = Prisma.sql`(n.kind = 'ACCOUNT_PROBLEM' AND ${alertBrandsSql(own, access, PROBLEM_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem} OR ${disconnected} OR ${problem})`;
 }
 
 /**

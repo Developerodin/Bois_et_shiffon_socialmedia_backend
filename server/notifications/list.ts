@@ -9,6 +9,7 @@ import { prisma } from "@/server/db/prisma";
 import { clientMemberSql, visibleNotificationsSql } from "@/server/tasks/access";
 import { adAlertText } from "@/server/ads/alerts";
 import { shownAdPlatforms } from "@/server/data/sources";
+import { problemOfNotice } from "@/server/notifications/problems";
 import { AD_BUDGET_PLATFORMS } from "@/shared";
 import { seoAlertGroupText, seoAlertUrl } from "@/server/seo/declines";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
@@ -31,12 +32,14 @@ const FROM = Prisma.sql`FROM "Notification" n LEFT JOIN "Task" t ON t.id = n."ta
  * (tasksAcrossSql's multi-brand rule, through visibleNotificationsSql), ads alerts on brands where they still hold brand.read and ads.read. List
  * and count use it, so they always agree, also after someone loses access. An ads alert of a platform switched off
  * (Google Ads while GOOGLE_ADS_ENABLED is off) is left out; the clause is only added then.
+ * `problems`: the caller can show ACCOUNT_PROBLEM notices. A web from before them words a kind it doesn't know as "A
+ * task changed", so they are left out of its list and its count unless it asks. Drop this once every web asks.
  */
-export async function notificationWhereSql(userId: string, workspaceId: string): Promise<Prisma.Sql> {
+export async function notificationWhereSql(userId: string, workspaceId: string, problems = false): Promise<Prisma.Sql> {
   const shown = shownAdPlatforms();
   const hidden = AD_BUDGET_PLATFORMS.length === shown.length ? Prisma.empty : Prisma.sql` AND NOT (n.kind = 'AD_ALERT' AND EXISTS (
     SELECT 1 FROM "AdAlert" x WHERE x.id = n."adAlertId" AND x.platform::text NOT IN (${Prisma.join(shown)})))`;
-  return Prisma.sql`n."userId" = ${userId} AND n."workspaceId" = ${workspaceId} AND ${await visibleNotificationsSql(userId, workspaceId)}${hidden}`;
+  return Prisma.sql`n."userId" = ${userId} AND n."workspaceId" = ${workspaceId} AND ${await visibleNotificationsSql(userId, workspaceId)}${hidden}${problems ? Prisma.empty : Prisma.sql` AND n.kind <> 'ACCOUNT_PROBLEM'`}`;
 }
 
 const Cursor = z.object({ createdAt: z.iso.datetime(), id: z.string().min(1).max(100) });
@@ -88,6 +91,12 @@ const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
 const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) ELSE n.id END)`;
 
 /**
+ * An ACCOUNT_PROBLEM notice is a bell row of its own: each has its own way to fix it. NULL for every other kind, so
+ * their groups are as they were. The badge already counts these one each (GROUP_KEY).
+ */
+const ALONE = Prisma.sql`(CASE n.kind WHEN 'ACCOUNT_PROBLEM' THEN n.id END)`;
+
+/**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
  * or a burst of assignments is one line (WORKFLOW notices one per workflow: its newest says where it stands; workflowId
  * is NULL for every other kind, so their groups are as before); then read ones newest first, 20 a page (`nextCursor` pages the read ones).
@@ -95,9 +104,9 @@ const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coale
  * task, actor and alert for those ids only.
  * ponytail: groups are recounted on every open; at most kinds × businesses rows, so no paging for them.
  */
-export async function listNotifications(userId: string, workspaceId: string, cursor?: string): Promise<NotificationPageDto> {
+export async function listNotifications(userId: string, workspaceId: string, cursor?: string, problems = false): Promise<NotificationPageDto> {
   const after = cursor ? fromCursor(Cursor, cursor) : null;
-  const base = await notificationWhereSql(userId, workspaceId);
+  const base = await notificationWhereSql(userId, workspaceId, problems);
   const actorClient = clientMemberSql(Prisma.sql`n."actorId"`, Prisma.sql`n."brandId"`, Prisma.sql`n."workspaceId"`);
   const where = [base, Prisma.sql`n."readAt" IS NOT NULL`];
   if (after) where.push(Prisma.sql`(n."createdAt", n.id) < (${after.createdAt}::timestamp, ${after.id})`);
@@ -107,12 +116,12 @@ export async function listNotifications(userId: string, workspaceId: string, cur
       : prisma.$queryRaw<Row[]>(Prisma.sql`
     SELECT ${COLUMNS(actorClient)}, g.count
     FROM (
-      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId") n.id,
-        (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY})
-          + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId" ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
+      SELECT DISTINCT ON (n.kind, n."brandId", n."workflowId", ${ALONE}) n.id,
+        (dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId", ${ALONE} ORDER BY ${GROUP_KEY})
+          + dense_rank() OVER (PARTITION BY n.kind, n."brandId", n."workflowId", ${ALONE} ORDER BY ${GROUP_KEY} DESC) - 1)::int AS count
       FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
       WHERE ${base}
-      ORDER BY n.kind, n."brandId", n."workflowId", n."createdAt" DESC, n.id DESC
+      ORDER BY n.kind, n."brandId", n."workflowId", ${ALONE}, n."createdAt" DESC, n.id DESC
     ) g JOIN "Notification" n ON n.id = g.id LEFT JOIN "Task" t ON t.id = n."taskId" LEFT JOIN "User" a ON a.id = n."actorId" ${ALERT}
     ORDER BY n."createdAt" DESC, n.id DESC`),
     prisma.$queryRaw<Row[]>(Prisma.sql`
@@ -147,8 +156,9 @@ function toDto(r: Row): NotificationDto {
   const postDate = postDateOf(r);
   const publishProblem = publishProblemOf(r);
   const disconnected = disconnectedOf(r);
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const problem = r.kind === "ACCOUNT_PROBLEM" ? problemOfNotice(r.workflowData) : null;
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -207,11 +217,11 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
  * web components/shell/notification-bell.tsx, which the DB check's bellUnread mirrors): change the three together. The
  * badge equals the sum of noticesIn over the unread rows.
  */
-export async function countUnread(userId: string, workspaceId: string): Promise<number> {
+export async function countUnread(userId: string, workspaceId: string, problems = false): Promise<number> {
   const keys = Prisma.sql`
       SELECT n.kind::text || ':' || coalesce(n."brandId", '') || ':' || coalesce(n."workflowId", '') || ':' || ${GROUP_KEY} AS k
       FROM ${unreadRows(userId, workspaceId)} LEFT JOIN "Task" t ON t.id = n."taskId"
-      WHERE ${await notificationWhereSql(userId, workspaceId)}
+      WHERE ${await notificationWhereSql(userId, workspaceId, problems)}
         AND NOT (n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND EXISTS (
           SELECT 1 FROM "Notification" m
           WHERE m."userId" = n."userId" AND m."workspaceId" = n."workspaceId" AND m."workflowId" = n."workflowId"
