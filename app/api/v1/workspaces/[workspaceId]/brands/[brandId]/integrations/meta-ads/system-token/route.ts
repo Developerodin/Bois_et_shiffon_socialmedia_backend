@@ -6,6 +6,7 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { checkSystemToken, SystemTokenRefused } from "@/server/integrations/meta-ads-token";
 import { metaAccountsToConnections } from "@/server/integrations/providers";
+import { connectFailed } from "@/server/notifications/problems";
 import { saveConnections, toConnectionDto } from "@/server/services/connections";
 import type { ConnectFailureId } from "@/shared";
 
@@ -37,6 +38,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     try {
       checked = await checkSystemToken(token);
     } catch (e) {
+      await connectFailed({ ...scope, provider: "META_ADS", problem: e instanceof SystemTokenRefused ? e.problem : "connect-no-answer" });
       if (e instanceof SystemTokenRefused) return refused(e.status, e.message, e.problem);
       console.warn("[meta-ads] system token check failed", e instanceof Error ? e.name : "error");
       return refused(502, "Meta didn't answer. Try again in a few minutes.", "connect-no-answer");

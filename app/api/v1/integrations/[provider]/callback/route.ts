@@ -5,6 +5,7 @@ import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { kickRunner } from "@/server/jobs/runner";
 import { completeConnect, ConnectionError, connectProblemOf, sentBackProblem } from "@/server/services/connections";
+import { connectFailed } from "@/server/notifications/problems";
 import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
 import { readSite } from "@/server/services/site-analytics";
 import type { ConnectFailureId } from "@/shared";
@@ -40,7 +41,9 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   if (url.searchParams.get("error") || !code || !state) {
     // The provider's reason (access_denied, invalid_scope, …) is only in the URL; keep it for whoever debugs a failed connect.
     console.warn(`[integrations] ${slug} connect refused:`, url.searchParams.get("error"), url.searchParams.get("error_description") ?? "");
-    return failed("Connection was cancelled or denied", sentBackProblem(url.searchParams.get("error")));
+    const problem = sentBackProblem(url.searchParams.get("error"));
+    await connectFailed({ state, userId: (await auth())?.user?.id, provider, problem });
+    return failed("Connection was cancelled or denied", problem);
   }
 
   const session = await auth();
@@ -73,6 +76,7 @@ export async function GET(request: Request, context: { params: Promise<{ provide
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     const problem = connectProblemOf(error, provider);
+    await connectFailed({ state, userId: session.user.id, provider, problem });
     if (error instanceof ConnectionError) return failed(error.message, problem);
     if (error instanceof ProviderError) {
       // "<status> <provider text>" (e.g. "400 Error validating verification code") is for logs, not people.

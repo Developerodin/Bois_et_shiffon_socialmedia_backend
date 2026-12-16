@@ -2,6 +2,7 @@ import { auth } from "@/auth";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { appUrl } from "@/server/auth/tokens";
 import { kickRunner } from "@/server/jobs/runner";
+import { connectFailed } from "@/server/notifications/problems";
 import { ConnectionError, connectProblemOf, sentBackProblem } from "@/server/services/connections";
 import { completeAskCartConnect } from "@/server/shopify/askcart-connect";
 import type { ConnectFailureId } from "@/shared";
@@ -24,7 +25,9 @@ export async function GET(request: Request) {
   const code = url.searchParams.get("code");
   if (url.searchParams.get("error") || !code || !state) {
     console.warn("[askcart] connect refused:", url.searchParams.get("error"));
-    return failed("Connection was cancelled or denied", sentBackProblem(url.searchParams.get("error")));
+    const problem = sentBackProblem(url.searchParams.get("error"));
+    await connectFailed({ state, userId: (await auth())?.user?.id, provider: "SHOPIFY", problem });
+    return failed("Connection was cancelled or denied", problem);
   }
 
   const session = await auth();
@@ -41,6 +44,7 @@ export async function GET(request: Request) {
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
     const problem = connectProblemOf(error);
+    await connectFailed({ state, userId: session.user.id, provider: "SHOPIFY", problem });
     if (error instanceof ConnectionError) return failed(error.message, problem);
     if (error instanceof AccessDeniedError) return failed("You don't have permission to connect accounts for this brand", problem);
     console.error("[askcart] callback failed", error instanceof Error ? error.message : error);

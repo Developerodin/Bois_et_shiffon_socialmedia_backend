@@ -6,6 +6,7 @@ import { enqueueCatalogSync } from "@/server/catalog/sync";
 import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { CrawlError } from "@/server/research/crawl";
+import { connectFailed } from "@/server/notifications/problems";
 import { saveConnections, toConnectionDto } from "@/server/services/connections";
 import { CatalogMcpError, catalogMcpProfileUrl, checkCatalogMcp, isShopifyMcp, MCP_SCOPE, mcpStoreHost, storeHostMismatch } from "@/server/shopify/catalog-mcp";
 
@@ -51,8 +52,11 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       if (e instanceof CatalogMcpError && e.code === "redirected") {
         return problem(422, "Use your myshopify address", `${host} redirects somewhere else. Enter your store's your-store.myshopify.com address instead (Shopify admin → Settings → Domains).`);
       }
+      // The answers above are our profile or another address, and below the address again (typed wrong): the page says it, the bell doesn't.
+      const address = e instanceof CrawlError || (e instanceof CatalogMcpError && (e.code === "not_mcp" || e.code === "no_search_catalog"));
+      if (!address) await connectFailed({ ...scope, provider: "SHOPIFY", problem: "connect-no-answer" });
       if (e instanceof CatalogMcpError && e.busy) return problem(502, "The store is busy", "Your store is busy or down right now. Try again in a few minutes.");
-      if (e instanceof CrawlError || (e instanceof CatalogMcpError && (e.code === "not_mcp" || e.code === "no_search_catalog"))) {
+      if (address) {
         return problem(422, "No Shopify catalogue there", `${host} doesn't answer as a Shopify store's catalogue. Check the address (your .myshopify.com address works too).`);
       }
       return problem(502, "Couldn't reach the store", "Couldn't read the store's catalogue. Try again in a minute.");
