@@ -113,6 +113,12 @@ describe("who is notified", () => {
       expect(await countUnread(user.manager, ws)).toBe(1);
       const [n] = (await listNotifications(user.manager, ws)).notifications;
       expect(n).toMatchObject({ kind: "AD_ALERT", count: 1 });
+      // Marking read while it is hidden leaves it unread for when Google Ads is switched on.
+      expect(await markRead(user.manager, ws, { kind: "AD_ALERT", brandId: brand, upTo: new Date().toISOString() })).toBe(1);
+      expect(await markRead(user.manager, ws, "all")).toBe(0);
+      vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+      expect(await countUnread(user.manager, ws)).toBe(1);
+      expect(await markRead(user.manager, ws, "all")).toBe(1);
     } finally {
       vi.unstubAllEnvs();
     }

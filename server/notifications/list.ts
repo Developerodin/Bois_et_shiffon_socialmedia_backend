@@ -238,15 +238,18 @@ export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: st
 
 /**
  * Mark the person's own unread notices read: by id, all, or a bell group (one kind on one business, up to its newest;
- * a WORKFLOW group also names its workflow, so another workflow's stay unread).
+ * a WORKFLOW group also names its workflow, so another workflow's stay unread). Read all and a group leave the alerts of
+ * a platform switched off (hidden by notificationWhereSql) unread: the person never saw them.
  */
 export async function markRead(userId: string, workspaceId: string, which: ReadWhich, problems = false) {
   const filter: Prisma.NotificationWhereInput =
     which === "all" ? (problems ? {} : { kind: { not: "ACCOUNT_PROBLEM" } }) // a web that can't show them hasn't read them
     : Array.isArray(which) ? { id: { in: which } }
     : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) }, ...(which.workflowId ? { workflowId: which.workflowId } : {}) };
+  const shown = shownAdPlatforms();
+  const unseen: Prisma.NotificationWhereInput = Array.isArray(which) || AD_BUDGET_PLATFORMS.length === shown.length ? {} : { NOT: { adAlert: { is: { platform: { notIn: [...shown] } } } } };
   const { count } = await prisma.notification.updateMany({
-    where: { userId, workspaceId, readAt: null, ...filter },
+    where: { userId, workspaceId, readAt: null, ...filter, ...unseen },
     data: { readAt: new Date() },
   });
   return count;
