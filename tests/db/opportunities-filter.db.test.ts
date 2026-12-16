@@ -7,6 +7,7 @@ import type { OpportunityStatus } from "@prisma/client";
 import { limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/route";
+import { GET as GET_ONE } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/route";
 import { matchesPlatforms, type PlatformSelection } from "@/server/content/platform-filter";
 import { IDEAS_PAGE_SIZE, PLATFORM_KEYS, type PlatformKey } from "@/shared";
 
@@ -32,7 +33,8 @@ beforeAll(async () => {
   empty = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b3", displayName: "B3" } })).id;
   const reader = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read"] } });
   const none = await prisma.role.create({ data: { workspaceId: ws, slug: "nobody", name: "nobody", permissions: [] } });
-  for (const [k, roleId] of [["reader", reader.id], ["noRead", none.id]] as const) {
+  const writer = await prisma.role.create({ data: { workspaceId: ws, slug: "writer", name: "writer", permissions: ["brand.read", "content.create"] } });
+  for (const [k, roleId] of [["reader", reader.id], ["writer", writer.id], ["noRead", none.id]] as const) {
     const u = await prisma.user.create({ data: { email: `${k}@ideas-filter.test`, name: k } });
     await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: u.id, roleId } });
     users[k] = u.id;
@@ -61,7 +63,7 @@ beforeAll(async () => {
   await prisma.opportunity.createMany({ data: Array.from({ length: 105 }, (_, i) => ({ ...base, dedupeKey: `c${i}`, title: `Done ${i}`, score: 90, status: (i % 2 ? "PLANNED" : "DISMISSED") as OpportunityStatus })) });
   const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: crowded, requestId: "held", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } });
   await prisma.opportunity.createMany({ data: [1, 2, 3].map((i) => ({ ...base, dedupeKey: `s${i}`, title: `Short ${i}`, score: 10 + i, status: "SHORTLISTED" as const, workflowId: i === 3 ? wf.id : null })) });
-  who.userId = users.reader;
+  who.userId = users.writer;
 });
 // The paged GET allows 300 reads a minute per person: each test starts with a fresh budget.
 beforeEach(() => resetRateLimit(limitKey("ideas-read", who.userId)));
@@ -202,7 +204,7 @@ describe("GET opportunities, filtered and paged", () => {
     expect((await get()).status).toBe(403);
     who.userId = users.outsider;
     expect((await get("?status=open")).status).toBe(403);
-    who.userId = users.reader;
+    who.userId = users.writer;
     expect((await get("?status=open")).status).toBe(200);
   });
 
@@ -222,5 +224,53 @@ describe("GET opportunities, filtered and paged", () => {
     }
     await prisma.opportunity.deleteMany({ where: { brandId: empty } });
     await prisma.product.deleteMany({ where: { id: { in: [mine.id, gone.id, theirs.id] } } });
+  });
+});
+
+describe("someone who can't decide on ideas (a client reviewer)", () => {
+  const as = async <T>(userId: string, run: () => Promise<T>): Promise<T> => {
+    const before = who.userId;
+    who.userId = userId;
+    await resetRateLimit(limitKey("ideas-read", userId));
+    try {
+      return await run();
+    } finally {
+      who.userId = before;
+    }
+  };
+  const count = (...statuses: OpportunityStatus[]) => seeded.filter((o) => statuses.includes(o.status)).length;
+
+  it("never meets a dismissed idea in a list, and the counts leave it out", async () => {
+    await as(users.reader, async () => {
+      const everything = await all("?status=all", 40);
+      expect(everything.ids.sort()).toEqual(expected(["NEW", "SHORTLISTED", "PLANNED"], sel()));
+      expect(everything.first.total).toBe(130 - count("DISMISSED"));
+      expect(everything.first.facets).toMatchObject({ ideas: 130 - count("DISMISSED"), unassigned: expected(["NEW", "SHORTLISTED", "PLANNED"], sel([], true)).length });
+      for (const { key, count: n } of everything.first.facets!.platforms) expect(n).toBe(expected(["NEW", "SHORTLISTED", "PLANNED"], sel([key])).length);
+      const history = await get("?status=history");
+      expect(history.body).toMatchObject({ opportunities: [], total: 0, nextCursor: null });
+      expect(history.body.facets!.tabs.history).toBe(0);
+      expect((await get()).body.opportunities.some((o) => o.status === "DISMISSED")).toBe(false);
+    });
+    // The same list for someone who decides.
+    const history = await get("?status=history");
+    expect(history.body.total).toBe(count("DISMISSED"));
+    expect(history.body.facets!.tabs.history).toBe(count("DISMISSED"));
+    expect((await get()).body.opportunities.some((o) => o.status === "DISMISSED")).toBe(true);
+  });
+
+  it("can't open one, and one that became a post reads as planned", async () => {
+    const [plain, posted] = await Promise.all(["plain", "posted"].map((k) => prisma.opportunity.create({ data: { workspaceId: ws, brandId: empty, dedupeKey: `hide-${k}`, title: k, summary: "s", angle: "a", reason: "r", decision: "RECOMMEND", channels: ["INSTAGRAM_POST"], score: 50, status: "DISMISSED" } })));
+    await prisma.contentItem.create({ data: { workspaceId: ws, brandId: empty, title: "Its post", channel: "INSTAGRAM_POST", status: "PLANNED", opportunityId: posted.id } });
+    const one = async (id: string) => {
+      const res = await GET_ONE(new Request(`http://x/api/v1/workspaces/${ws}/brands/${empty}/opportunities/${id}`), { params: Promise.resolve({ workspaceId: ws, brandId: empty, opportunityId: id }) });
+      return { status: res.status, idea: ((await res.json()) as { opportunity?: { status: string } }).opportunity?.status };
+    };
+    await as(users.reader, async () => {
+      expect(await one(plain.id)).toEqual({ status: 404, idea: undefined });
+      expect(await one(posted.id)).toEqual({ status: 200, idea: "PLANNED" });
+    });
+    expect(await one(plain.id)).toEqual({ status: 200, idea: "DISMISSED" });
+    expect(await one(posted.id)).toEqual({ status: 200, idea: "DISMISSED" });
   });
 });

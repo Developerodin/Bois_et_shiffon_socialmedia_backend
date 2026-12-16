@@ -250,9 +250,9 @@ export const ideasWhere = (s: Scope, status: IdeaStatusFilter, platforms: Platfo
 /**
  * The facet counts for a status set, ignoring the platform selection and the narrowing filters. One grouped query for
  * the platforms (channels unnested, joined to the platform map, counted DISTINCT per idea so Instagram post + carousel
- * counts once).
+ * counts once). Only the ideas the caller may know of (visibleTo).
  */
-export async function ideaFacets(s: Scope, status: IdeaStatusFilter, at: IdeasAt): Promise<IdeaFacets> {
+export async function ideaFacets(s: Scope, status: IdeaStatusFilter, at: IdeasAt, decider: boolean): Promise<IdeaFacets> {
   const { now, holding } = at;
   const [rows, unassigned, counts] = await Promise.all([
     prisma.$queryRaw<{ key: PlatformKey; count: number }[]>`
@@ -260,9 +260,9 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter, at: IdeasAt
       FROM "Opportunity" o
       CROSS JOIN LATERAL unnest(o.channels) AS c(ch)
       JOIN unnest(${PLATFORM_MAP_ROWS.channels}::text[], ${PLATFORM_MAP_ROWS.platforms}::text[]) AS m(ch, platform) ON m.ch = c.ch
-      WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId} AND ${FILTERS[status].sql(at)}
+      WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId} AND ${FILTERS[status].sql(at)} AND ${visibleToSql(decider)}
       GROUP BY m.platform`,
-    prisma.opportunity.count({ where: ideasWhere(s, status, { platforms: [], unassigned: true }, at) }),
+    prisma.opportunity.count({ where: { AND: [ideasWhere(s, status, { platforms: [], unassigned: true }, at), visibleTo(decider)] } }),
     // In one scan of the brand's ideas: each tab's count with the tab's own predicate; stale with the list's own
     // status=review&fresh=stale predicate; shortlisted as the shortlisted tab (in its window), and of those the ones
     // no workflow holds (notHeldIdeas' filter, from the holding workflows this request already read); every idea.
@@ -271,7 +271,7 @@ export async function ideaFacets(s: Scope, status: IdeaStatusFilter, at: IdeasAt
         count(*) FILTER (WHERE ${FILTERS.review.sql(at)} AND o."evidenceAt" < ${daysAgo(now, IDEA_STALE_DAYS)})::int AS stale,
         count(*) FILTER (WHERE ${FILTERS.shortlisted.sql(at)} AND (o."workflowId" IS NULL OR NOT (o."workflowId" = ANY(${holding}::text[]))))::int AS "shortlistedFree",
         count(*)::int AS ideas
-      FROM "Opportunity" o WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId}`,
+      FROM "Opportunity" o WHERE o."workspaceId" = ${s.workspaceId} AND o."brandId" = ${s.brandId} AND ${visibleToSql(decider)}`,
   ]);
   const { stale, shortlistedFree, ideas, ...tabs } = counts[0]!;
   const order = PLATFORM_MAP_ROWS.platforms.filter((p, i, a) => a.indexOf(p) === i);
@@ -299,6 +299,12 @@ export const IDEA_READER_SELECT = {
 /** Fields only a caller with content.create gets: who decided on an idea and why it was dismissed. */
 export const IDEA_DECIDER_SELECT = { dismissReason: true, statusByUserId: true } as const satisfies Prisma.OpportunitySelect;
 type DeciderOnly = keyof typeof IDEA_DECIDER_SELECT;
+/**
+ * The ideas a caller may know of: anyone without content.create is never told an idea was dismissed (owner, 2026-12-16),
+ * so the lists and counts leave those out, as Track does (server/content/idea-track.ts).
+ */
+const visibleTo = (decider: boolean): Where => (decider ? {} : { status: { not: "DISMISSED" } });
+const visibleToSql = (decider: boolean) => (decider ? Prisma.sql`true` : Prisma.sql`o.status <> 'DISMISSED'`);
 /** The list's read: the reader fields, workflowId for the hold (never returned), the decider fields for deciders. */
 const listSelect = (decider: boolean) => ({ ...IDEA_READER_SELECT, workflowId: true, ...(decider ? IDEA_DECIDER_SELECT : {}) }) as const;
 type ListRow = Prisma.OpportunityGetPayload<{ select: typeof IDEA_READER_SELECT & { workflowId: true } }> & Partial<Pick<Opportunity, DeciderOnly>>;
@@ -407,12 +413,13 @@ async function readTiers(where: Where, tiers: Where[], sort: (typeof SORTS)[Idea
  * brand's rows: add a pg_trgm index on title only if a page passes 20 ms (plan, Phase 4).
  */
 export async function listIdeas(s: Scope, q: IdeasQuery, decider: boolean, now = new Date()): Promise<IdeasPage> {
-  const { where, at, tiers } = await resolveIdeasWhere(s, q, now);
+  const { where: matching, at, tiers } = await resolveIdeasWhere(s, q, now);
+  const where: Where = { AND: [matching, visibleTo(decider)] };
   const sort = SORTS[q.sort];
   const [read, total, facets] = await Promise.all([
     readTiers(where, tiers, sort, q.cursor, q.limit + 1, decider),
     q.cursor ? undefined : prisma.opportunity.count({ where }),
-    q.cursor || !q.facets ? undefined : ideaFacets(s, q.status, at),
+    q.cursor || !q.facets ? undefined : ideaFacets(s, q.status, at, decider),
   ]);
   const page = read.slice(0, q.limit);
   const last = page.at(-1);
@@ -429,6 +436,6 @@ export async function listIdeas(s: Scope, q: IdeasQuery, decider: boolean, now =
  * strip) know, so they never meet a lifecycle status; no total or facets.
  */
 export async function legacyIdeas(s: Scope, decider: boolean): Promise<{ opportunities: IdeaRow[] }> {
-  const rows = (await prisma.opportunity.findMany({ where: { ...brandOnly(s), status: { in: [...IDEA_LEGACY_STATUSES] } }, select: listSelect(decider), orderBy: [{ score: "desc" }, { createdAt: "desc" }], take: LEGACY_TAKE })) as ListRow[];
+  const rows = (await prisma.opportunity.findMany({ where: { ...brandOnly(s), status: { in: [...IDEA_LEGACY_STATUSES] }, AND: [visibleTo(decider)] }, select: listSelect(decider), orderBy: [{ score: "desc" }, { createdAt: "desc" }], take: LEGACY_TAKE })) as ListRow[];
   return { opportunities: await toRows(s, rows, decider) };
 }

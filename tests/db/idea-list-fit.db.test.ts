@@ -32,7 +32,7 @@ beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-idea-fit" } })).id;
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "B" } })).id;
   other = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "B2" } })).id;
-  const reader = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read"] } });
+  const reader = await prisma.role.create({ data: { workspaceId: ws, slug: "viewer", name: "viewer", permissions: ["brand.read", "content.create"] } });
   const u = await prisma.user.create({ data: { email: "reader@idea-fit.test", name: "reader" } });
   await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: u.id, roleId: reader.id } });
   who.userId = u.id;

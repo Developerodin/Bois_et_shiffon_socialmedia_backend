@@ -17,7 +17,8 @@ export async function GET(request: Request, context: Params) {
     if (scope instanceof Response) return scope;
     const { opportunityId } = await context.params;
     // The list's fields (IDEA_READER_SELECT): brand.read includes client reviewers, who don't see why or by whom an idea
-    // was dismissed.
+    // was dismissed, nor that it was: one that became a post reads as planned, as in Track; any other isn't found, as it
+    // isn't in their list.
     const decider = scope.perms.has("content.create");
     const idea = await prisma.opportunity.findFirst({
       where: { id: opportunityId, workspaceId: scope.workspaceId, brandId: scope.brandId },
@@ -27,9 +28,10 @@ export async function GET(request: Request, context: Params) {
         items: { where: { brandId: scope.brandId, status: { not: "CANCELLED" } }, select: { id: true, title: true, channel: true, status: true, scheduledFor: true }, orderBy: { createdAt: "asc" } },
       },
     });
-    if (!idea) return problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });
+    const hidden = !decider && idea?.status === "DISMISSED";
+    if (!idea || (hidden && !idea.items.length)) return problemResponse({ type: "https://api.brandpilot/errors/not-found", title: "Not found", status: 404 });
     const { items, ...rest } = idea;
-    return Response.json({ opportunity: rest, posts: items });
+    return Response.json({ opportunity: hidden ? { ...rest, status: "PLANNED" } : rest, posts: items });
   } catch (error) {
     return fromAccessError(error);
   }

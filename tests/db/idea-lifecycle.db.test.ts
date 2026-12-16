@@ -273,13 +273,17 @@ describe("idea lifecycle", () => {
     expect(await statusOf(mine)).toBe("NEW");
   });
 
-  it("hides the dismissal reason and decider from a reviewer without content.create (score stays), and refuses their actions", async () => {
+  it("hides a dismissed idea and who decided from a reviewer without content.create (score stays), and refuses their actions", async () => {
     const id = await idea("NEW");
+    const kept = await idea("NEW");
     await patch(id, { action: "dismiss", reason: "why" });
+    await patch(kept, { action: "shortlist" });
     who.userId = users.reviewer!;
     try {
-      const row = (await list("status=history")).opportunities.find((o) => o.id === id)!;
-      expect(row.dismissReason).toBeUndefined();
+      expect((await list("status=history&limit=100")).opportunities.some((o) => o.id === id)).toBe(false);
+      const row = (await list("status=shortlisted&limit=100")).opportunities.find((o) => o.id === kept)!;
+      expect(row).not.toHaveProperty("statusByUserId");
+      expect(row).not.toHaveProperty("dismissReason");
       expect(row.score).toBe(50);
       expect((await patch(id, { action: "restore" })).status).toBe(403);
     } finally {
