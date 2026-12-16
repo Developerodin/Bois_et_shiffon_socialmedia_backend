@@ -62,7 +62,7 @@ beforeEach(() => {
   data.adsDays.mockResolvedValue([]);
   data.adsCampaigns.mockResolvedValue([]);
   data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" } });
-  data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [], pacing: [], defaultCurrency: "EUR" });
+  data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [], pacing: [], defaultCurrency: "EUR", platforms: ["META"] });
   data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null });
   data.listAlerts.mockResolvedValue({ alerts: [], more: 0 });
 });
@@ -260,6 +260,7 @@ describe("adBudgets", () => {
         { platform: "GOOGLE", state: "no_data" },
       ],
       defaultCurrency: "EUR",
+      platforms: ["META", "GOOGLE"],
     });
     const out = await run(chatTools(scope).adBudgets, {});
     vi.useRealTimers();
@@ -267,6 +268,19 @@ describe("adBudgets", () => {
     expect(data.liveAds).toHaveBeenCalledTimes(1);
     expect(out.notes).toEqual(["Spend converted at ECB rates; uses a rate from 2026-11-10.", "No spend synced for this platform and month yet."]);
     expect(out.budgets).toEqual([{ platform: "META", amount: "1000.00", currency: "EUR" }, { platform: "GOOGLE", amount: "1.00", currency: "EUR" }]);
+  });
+
+  it("leaves Google out while Google Ads isn't shown, also when only Google has a budget", async () => {
+    data.listBudgets.mockResolvedValue({
+      month: "2026-11",
+      budgets: [{ platform: "GOOGLE", month: "2026-11", amount: "1.00", currency: "EUR", updatedAt: "x" }],
+      pacing: [{ platform: "META", state: "no_budget" }, { platform: "GOOGLE", state: "no_data" }],
+      defaultCurrency: "EUR",
+      platforms: ["META"],
+    });
+    const out = await run(chatTools(scope).adBudgets, { month: "2026-11" });
+    expect(out).toMatchObject({ budgets: [], pacing: [{ platform: "META" }], note: "No ad budget set for this month." });
+    expect(JSON.stringify(out)).not.toMatch(/google/i);
   });
 });
 
@@ -347,7 +361,7 @@ describe("Meta and Google Ads together", () => {
   it("adBudgets passes every platform's live sources and returns Google pacing as computed", async () => {
     data.liveAds.mockResolvedValue(ads(META1, G));
     const google = { platform: "GOOGLE", state: "ok", through: "2026-11-20", spent: "300.00", expected: "400.00", ratio: 0.75, status: "under", currency: "EUR", staleRateFrom: null };
-    data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [{ platform: "GOOGLE", month: "2026-11", amount: "600.00", currency: "EUR", updatedAt: "x" }], pacing: [google], defaultCurrency: "EUR" });
+    data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [{ platform: "GOOGLE", month: "2026-11", amount: "600.00", currency: "EUR", updatedAt: "x" }], pacing: [google], defaultCurrency: "EUR", platforms: ["META", "GOOGLE"] });
     const out = await run(chatTools(scope).adBudgets, { month: "2026-11" });
     expect(data.listBudgets).toHaveBeenCalledWith(scope, "2026-11", ads(META1, G));
     expect(out.pacing).toEqual([google]);

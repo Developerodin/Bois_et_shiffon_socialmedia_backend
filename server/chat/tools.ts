@@ -702,7 +702,9 @@ export function chatTools(scope: ChatScope) {
         const refused = await gate("adBudgets");
         if (refused) return refused;
         if (!MonthSchema.safeParse(month).success) return { error: "month must be YYYY-MM, from 24 months back to 12 ahead." };
-        const { budgets, pacing } = await listBudgets(scope, month, await adSources());
+        const all = await listBudgets(scope, month, await adSources());
+        // The platforms the Ads page shows: a Google budget kept from before stays out while Google Ads is off.
+        const [budgets, pacing] = [all.budgets.filter((b) => all.platforms.includes(b.platform)), all.pacing.filter((p) => all.platforms.includes(p.platform))];
         const notes = pacing.map((p) =>
           p.state === "ok"
             ? p.staleRateFrom ? `Spend converted at ECB rates; uses a rate from ${p.staleRateFrom}.` : null

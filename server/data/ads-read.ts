@@ -811,7 +811,7 @@ export async function adsDaysExportRows(scope: Scope, range: DateRange, live: Pa
   const daysWithRows = new Set(read.rows.map((r) => `${r.currency}|${r.day}`));
   const note = (d: AdsGridDay, euro: boolean) => !euro ? "No euro rate"
     : [
-        ...(d.missing.length ? [`${d.missing.map((p) => AD_PLATFORMS[p].label).join(" and ")} not synced`] : []),
+        ...(d.missing.length ? [`${d.missing.map((p) => AD_PLATFORMS[p].label).join(" and ")} not all synced`] : []),
         ...(d.reason === "no_rate" ? ["some amounts have no euro rate (in their own currency)"] : []),
       ].map((t, i) => (i ? t : `Partial: ${t}`)).join("; ");
   const rows = view.currencies.flatMap((c) => {
