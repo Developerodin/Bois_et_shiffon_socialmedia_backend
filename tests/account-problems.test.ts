@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { problemOf } from "@/server/services/reconnect-needed";
 import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, DATA_SOURCE_KINDS, isConnectFailure, PROBLEM_LINKS, problemText, SYNC_PROVIDER, type AccountProblemId } from "@/shared";
 
 const all = Object.entries(ACCOUNT_PROBLEMS);
@@ -40,5 +41,16 @@ describe("the causes", () => {
     expect(["connect-cancelled", "ours", "shopify-token-refused"].every(isConnectFailure)).toBe(true);
     expect(["", "constructor", "toString", "from-a-newer-server", null, 3].some(isConnectFailure)).toBe(false);
     expect(problemText("connect-no-answer", "Meta")).toBe(CONNECT_PROBLEMS["connect-no-answer"].text);
+  });
+});
+
+describe("problemOf", () => {
+  it("no answer is the provider's, but not a redirect we refuse nor our own deadline", () => {
+    const failed = (message: string) => new TypeError("fetch failed", { cause: new Error(message) });
+    const late = new DOMException("x", "TimeoutError");
+    expect(problemOf(failed("getaddrinfo ENOTFOUND"))).toBe("provider-down");
+    expect(problemOf(failed("unexpected redirect"))).toBeUndefined();
+    expect(problemOf(late, new AbortController().signal)).toBe("provider-down");
+    expect(problemOf(late, AbortSignal.abort())).toBeUndefined();
   });
 });

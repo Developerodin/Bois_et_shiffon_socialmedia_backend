@@ -428,13 +428,14 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     UPDATE "DataSource" SET "lastResult" = COALESCE("lastResult", '{}'::jsonb) || jsonb_build_object('runningSince', ${startedAt}::text)
     WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`;
   let outcome: SyncOutcome;
+  const signal = AbortSignal.timeout(DEADLINE_MS);
   try {
-    outcome = await runSync(source.kind, { source, connection, mode: p.mode, window, lease, signal: AbortSignal.timeout(DEADLINE_MS) });
+    outcome = await runSync(source.kind, { source, connection, mode: p.mode, window, lease, signal });
   } catch (error) {
     console.warn("[data] sync failed", source.brandId, source.kind, error instanceof Error ? error.message : error);
     // A replaced source's run isn't retried: a retry would read for the old account.
     if (await replaced(source)) return;
-    await recordSync(source, error instanceof ReconnectNeeded ? "reconnect" : "failed", 0, {}, startedAt, { cause: problemOf(error) });
+    await recordSync(source, error instanceof ReconnectNeeded ? "reconnect" : "failed", 0, {}, startedAt, { cause: problemOf(error, signal) });
     if (error instanceof CredentialsUnavailable) await reportFault(error.fault);
     throw error;
   }

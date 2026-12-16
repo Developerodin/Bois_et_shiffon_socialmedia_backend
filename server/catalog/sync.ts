@@ -648,7 +648,7 @@ export async function runCatalogSync(payload: unknown) {
     if (error instanceof CatalogBusy) throw error;
     const refused = error instanceof ReconnectNeeded;
     // Why, when we know it. With one, a refusal isn't the token's (a missing permission, a blocked store): not marked.
-    const cause = found.source === "SHOPIFY" ? problemOf(error) : undefined;
+    const cause = found.source === "SHOPIFY" ? problemOf(error, signal) : undefined;
     const refusal = refused && found.source === "SHOPIFY" && isAskCart(found.shop) ? askCartProblem(error) : "shopify-token-refused";
     if (refused && !cause && found.source === "SHOPIFY") await markReconnect(found.shop.id, refusal, undefined, token);
     // Messages here carry statuses and Shopify error codes only, never a token.

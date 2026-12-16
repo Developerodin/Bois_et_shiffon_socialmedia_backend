@@ -33,12 +33,14 @@ export class CredentialsUnavailable extends Error {
 
 /**
  * The known cause behind an error a sync met: its own `problem`, ours, or no answer at all (fetch's network failure and
- * our timeouts). Undefined: the general sentence of the result's reason.
+ * our timeouts). Undefined: the general sentence of the result's reason. `deadline`: the job's own; once it has passed, a
+ * timeout is ours and says nothing about the provider. A redirect we refuse fails like the network, but is an answer.
  */
-export function problemOf(e: unknown): AccountProblemId | undefined {
+export function problemOf(e: unknown, deadline?: AbortSignal): AccountProblemId | undefined {
   if (e instanceof CredentialsUnavailable) return "ours";
   if (!(e instanceof Error)) return undefined;
-  if ((e instanceof TypeError && e.message === "fetch failed") || e.name === "TimeoutError") return "provider-down";
+  if (e.name === "TimeoutError") return deadline?.aborted ? undefined : "provider-down";
+  if (e instanceof TypeError && e.message === "fetch failed") return (e.cause as Error | undefined)?.message === "unexpected redirect" ? undefined : "provider-down";
   return (e as { problem?: AccountProblemId }).problem;
 }
 

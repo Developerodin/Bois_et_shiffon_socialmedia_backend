@@ -81,6 +81,22 @@ describe("a data source's cause", () => {
     expect(sent.lastResult!.cause).toBe(cause);
   });
 
+  it("our own deadline passing isn't the provider's silence", async () => {
+    const late = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(late));
+    as(async () => { throw late; });
+    const s = await source("SHOPIFY_QUOTES");
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "failed", error: DATA_SYNC_ERRORS.failed });
+    expect(await stored(s.id)).not.toHaveProperty("cause");
+    await prisma.integrationConnection.update({ where: { id: (await add("SHOPIFY")).id }, data: { externalAccountId: "shop.myshopify.com" } });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw late; }));
+    await runCatalogSync(scope()).catch(() => null);
+    const catalogue = (await prisma.brandProfile.findFirstOrThrow({ where: scope() })).catalogSync;
+    expect(catalogue).toMatchObject({ reason: "failed" });
+    expect(catalogue).not.toHaveProperty("cause");
+  });
+
   it("gone after a good run, kept by a quiet one, and an unknown stored id is worded by its reason", async () => {
     as(async () => ({ count: 0, reason: "permission", cause: "shopify-permission" }));
     const s = await source("SHOPIFY_QUOTES");
