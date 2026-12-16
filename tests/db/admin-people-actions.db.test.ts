@@ -100,7 +100,7 @@ describe("suspend", () => {
     expect((await act("reactivate", ids.member!)).status).toBe(200);
     expect((await user(ids.member!)).status).toBe("ACTIVE");
     expect(await asPhone()).toBeNull();
-    expect(await prisma.emailOutbox.count()).toBe(0); // neither sends mail
+    expect(await prisma.emailOutbox.findMany()).toMatchObject([{ ref: `reactivated:${ids.member}` }]); // suspending sends nothing
   });
 
   it("the phone's sign-in with a code sent before says who can help", async () => {

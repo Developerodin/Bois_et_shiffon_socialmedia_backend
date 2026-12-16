@@ -16,14 +16,15 @@ export async function adminAction(request: Request): Promise<string | Response> 
   return problemResponse({ type: "https://api.brandpilot/errors/rate-limited", title: "Too many requests", status: 429, detail: `You've made ${ACTIONS_PER_HOUR} changes in the last hour. Try again later.` });
 }
 
-/** `{ ok: true }` once the action is done, or the problem it was refused with (AccountFlowError). */
-export async function actionResult(run: () => Promise<unknown>): Promise<Response> {
+/** `{ ok: true }`, with what `run` adds to it, once the action is done, or the problem it was refused with (AccountFlowError). */
+export async function actionResult(run: () => Promise<Omit<AdminPersonActionResult, "ok"> | void>): Promise<Response> {
+  let more: Omit<AdminPersonActionResult, "ok"> | void;
   try {
-    await run();
+    more = await run();
   } catch (error) {
     const refused = accountErrorResponse(error);
     if (refused) return refused;
     throw error;
   }
-  return Response.json({ ok: true } satisfies AdminPersonActionResult);
+  return Response.json({ ok: true, ...(more ?? {}) } satisfies AdminPersonActionResult);
 }

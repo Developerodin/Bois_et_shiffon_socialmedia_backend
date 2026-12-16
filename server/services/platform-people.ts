@@ -1,10 +1,12 @@
 import { Prisma, type UserStatus } from "@prisma/client";
 import { PERSON_ACTIONS, type AdminPersonAction } from "@/shared";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { appUrl } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
-import { emailConfigured } from "@/server/email/outbox";
+import { emailConfigured, queueEmail, REACTIVATED_REF } from "@/server/email/outbox";
 import { AccountFlowError, issueResetLink, RESET_LIMIT } from "@/server/services/accounts";
 import { OWNER_MEMBER } from "@/server/services/workspace-admin";
+import { errorLabel } from "@/server/text";
 
 /**
  * What a platform admin can do to an account: suspend, reactivate, send a password reset link. Never to themselves,
@@ -40,8 +42,22 @@ export const suspendPerson = (adminId: string, userId: string) =>
   act(adminId, userId, "suspend", { status: "DISABLED", sessionVersion: { increment: 1 } }, "platform.person_suspended", (tx) =>
     tx.passwordResetToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } }));
 
-/** They sign in again themselves: the sessions suspending ended stay ended. */
-export const reactivatePerson = (adminId: string, userId: string) => act(adminId, userId, "reactivate", { status: "ACTIVE" }, "platform.person_reactivated");
+/**
+ * They sign in again themselves: the sessions suspending ended stay ended. They are told by e-mail, queued after the
+ * change is saved: inside its transaction, a mail that can't be queued would undo it. So if the server stops between the
+ * two, the account works and no mail goes. Returns what became of the mail, for the admin.
+ */
+export async function reactivatePerson(adminId: string, userId: string): Promise<"queued" | "not_configured" | "failed"> {
+  await act(adminId, userId, "reactivate", { status: "ACTIVE" }, "platform.person_reactivated");
+  try {
+    const text = `Your account works again. You can sign in the way you did before: ${appUrl("/login")}`;
+    const { email } = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    return await prisma.$transaction((tx) => queueEmail(tx, { to: email, subject: "Your account works again", text, ref: `${REACTIVATED_REF}${userId}` }));
+  } catch (error) {
+    console.error("[people] reactivation e-mail not queued:", errorLabel(error));
+    return "failed";
+  }
+}
 
 /**
  * The same link the public form sends, to the account's own address, under the same three an hour. Its UPDATE changes

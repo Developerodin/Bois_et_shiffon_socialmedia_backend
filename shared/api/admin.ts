@@ -223,10 +223,11 @@ export type AdminPeople = Paged & {
  * AdminPersonActionResult. Refused: 409 (the account can't take it, now or ever: yourself, a platform admin, a deleted or
  * invited account, the wrong status, or mail isn't set up) or 429 (too many). `detail` is the sentence to show, and
  * `code` is "person.notPossible", "person.suspended" (a reset link for a suspended account) or "email.notConfigured".
+ * `email` (reactivate only): what became of the e-mail that tells the person. The account works again in every case.
  */
 export const PERSON_ACTIONS = ["suspend", "reactivate", "password-reset"] as const;
 export type AdminPersonAction = (typeof PERSON_ACTIONS)[number];
-export type AdminPersonActionResult = { ok: true };
+export type AdminPersonActionResult = { ok: true; email?: "queued" | "not_configured" | "failed" };
 
 /** GET /admin/people/:userId */
 export type AdminPerson = {
@@ -234,6 +235,8 @@ export type AdminPerson = {
   actions: AdminPersonAction[];
   /** Workspaces that would have no active owner left if this person were suspended (their scheduled work keeps running). 0 unless they are active. */
   soleOwnerOf: number;
+  /** The account works again, but the newest e-mail to say so failed or mail isn't set up. */
+  reactivationEmailUnsent?: boolean;
   user: { id: string; email: string; name: string | null; status: string; isPlatformAdmin: boolean; createdAt: string; signIn: string[] };
   lastSignIn: string | null;
   runsStarted: number;

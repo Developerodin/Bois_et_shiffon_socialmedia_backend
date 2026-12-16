@@ -3,6 +3,7 @@ import { ADMIN_PAGE_SIZE, LOG_COUNT_MAX, type DateRange, type EmailAbout, type L
 import { LEGACY_ROLE_SLUG, PERMISSIONS, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { addDays, dayDate, dayOf, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
+import { REACTIVATED_REF } from "@/server/email/outbox";
 import { hasUnlimitedCredits, unlimitedWorkspaceIds } from "@/server/services/credits";
 import { planOptions, planUse } from "@/server/services/subscriptions";
 
@@ -250,8 +251,10 @@ export async function personDetail(userId: string) {
     },
   });
   if (!user) return null;
-  const [lastSignIn, runs] = await Promise.all([
+  const [lastSignIn, reactivationEmail, runs] = await Promise.all([
     prisma.auditEvent.findFirst({ where: { actorUserId: userId, action: "auth.login" }, orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
+    // `to` is there for its index.
+    user.status === "ACTIVE" ? prisma.emailOutbox.findFirst({ where: { to: user.email, ref: `${REACTIVATED_REF}${userId}` }, orderBy: { createdAt: "desc" }, select: { status: true } }) : null,
     prisma.agentRun.count({ where: { triggeredByUserId: userId } }),
   ]);
   const workspaces = user.memberships.map((m) => {
@@ -268,6 +271,7 @@ export async function personDetail(userId: string) {
   return {
     user: { id: user.id, email: user.email, name: user.name, status: user.status, isPlatformAdmin: user.isPlatformAdmin, createdAt: user.createdAt, signIn: [...new Set(["password", ...user.accounts.map((a) => a.provider)])] },
     lastSignIn: lastSignIn?.createdAt ?? null,
+    reactivationEmailUnsent: reactivationEmail?.status === "FAILED" || reactivationEmail?.status === "NOT_CONFIGURED",
     runsStarted: runs,
     workspaces,
   };

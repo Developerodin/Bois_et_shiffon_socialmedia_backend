@@ -14,11 +14,14 @@ import { LOGO_ATTACHMENT } from "./sign-in-code";
  */
 export const EMAIL_SEND_JOB = "email.send";
 
+/** A `ref` that starts with this, then the person's id: the e-mail that says their account works again. */
+export const REACTIVATED_REF = "reactivated:";
+
 type Db = Prisma.TransactionClient | typeof prisma;
 
 export async function queueEmail(
   db: Db,
-  /** `ref`: what the email is about ("digest:<id>": built from that Digest at send time). */
+  /** `ref`: what the email is about ("digest:<id>": built from that Digest at send time; "reactivated:<userId>": sent only while that account is active). */
   email: { to: string; subject: string; text: string; html?: string; ref?: string },
 ) {
   const row = await db.emailOutbox.create({ data: email });
@@ -80,6 +83,14 @@ export async function sendOutboxEmail(rawPayload: unknown) {
       return;
     }
     mail = digest;
+  }
+  if (row.ref?.startsWith(REACTIVATED_REF)) {
+    // Suspended again (or deleted) before it went: it would no longer be true.
+    const active = await prisma.user.count({ where: { id: row.ref.slice(REACTIVATED_REF.length), status: "ACTIVE", deletedAt: null } });
+    if (!active) {
+      await prisma.emailOutbox.deleteMany({ where: { id: row.id } });
+      return;
+    }
   }
   // ponytail: SMTP has no idempotency key — if the send succeeds but the SENT update
   // below fails, the retry sends a duplicate. Rare; acceptable for invites/resets.
