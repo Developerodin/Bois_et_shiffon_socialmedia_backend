@@ -9,6 +9,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { ANALYTICS_SCOPE } from "@/server/data/google-analytics";
 import { RETRY_WAITS_MS } from "@/server/data/google-ads";
 import { prisma } from "@/server/db/prisma";
+import { hitRateLimit } from "@/server/auth/rate-limit";
 import { putTransient } from "@/server/db/transient";
 import { GET as breakdown } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/breakdown/route";
 import { GET as creatives } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/ads/creatives/route";
@@ -108,6 +109,18 @@ it.each(META)("%s: a login refused just now, a missing permission, a fault of ou
   expect(await of(metaError(400, 17))).toEqual({ status: 503, cause: "provider-busy", detail: "Meta is busy. Try again in a few minutes." });
   expect(await of(metaError(503, 2))).toEqual({ status: 502, cause: "provider-down", detail: "Meta didn't answer. Try again in a minute." });
   expect(await of(metaError(400, 100))).toEqual({ status: 502, cause: undefined, detail: "Meta didn't answer. Try again in a minute." });
+});
+
+it("creatives: a second try the account's allowance can't hold answers with the allowance, not as Meta's silence", async () => {
+  await hitRateLimit("ads-live:META:act_111", 120, 3_600_000, 117);
+  answer = metaError(400, 100);
+  expect(await body(await PANELS.creatives())).toMatchObject({ status: 429, detail: "Meta has been asked about this ad account too often. Try again in an hour." });
+  expect(calls).toBe(1);
+});
+
+it("AI results: a request Google doesn't accept says so, without 'try again in a minute'", async () => {
+  answer = googleError(400);
+  expect(await body(await PANELS.ai())).toEqual({ status: 502, cause: undefined, detail: "Google didn't accept this request for your site." });
 });
 
 it("an account marked before says why, as Connections does, and the provider isn't asked", async () => {

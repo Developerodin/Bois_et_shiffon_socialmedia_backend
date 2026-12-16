@@ -64,7 +64,8 @@ export type StopReason = Exclude<SyncStop, "missing_scope">;
 
 /** Message is the stop itself: the routes word it (search-sync liveSites). */
 export class SearchConsoleError extends Error {
-  constructor(readonly reason: StopReason, readonly problem?: AccountProblemId) {
+  /** `refused`: a 400, Google doesn't accept the request itself, so asking again won't help. */
+  constructor(readonly reason: StopReason, readonly problem?: AccountProblemId, readonly refused = false) {
     super(`Search Console ${reason}`);
   }
 }
@@ -131,7 +132,7 @@ async function google<T>(token: string, url: string, body?: unknown, opts: { ref
     const reason = reasonOf(e);
     console.error("[search-console]", reason, e.message.split(token).join("[token]"));
     if (e.status === 400 && opts.refusedIs !== undefined) return opts.refusedIs;
-    throw new SearchConsoleError(reason, problemIn(e, reason));
+    throw new SearchConsoleError(reason, problemIn(e, reason), e.status === 400);
   }
 }
 

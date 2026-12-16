@@ -40,16 +40,20 @@ export async function adsCreatives(scope: { workspaceId: string; brandId: string
     await adsPickerLimit(`ads-creatives:${scope.brandId}:${scope.userId}`, READS_PER_MIN, "Meta");
     await brandReadLimit(`ads-creatives:${scope.brandId}`, "Meta", "Ads have been asked for too often. Try again in an hour.");
     await adsLiveLimit(source.externalId, 3);
-    // The calls past those three, when Meta refuses a read or an ad is a catalogue's: over the allowance, they are left out.
+    // The calls past those three, when Meta refuses a read or an ad is a catalogue's: over the allowance, they are left
+    // out, and when the read can't do without them the allowance is the answer.
+    let over: AdsPickerError | undefined;
     const more = (calls: number) => adsLiveLimit(source.externalId, calls).then(() => true, (e: unknown) => {
-      if (e instanceof AdsPickerError) return false;
-      throw e;
+      if (!(e instanceof AdsPickerError)) throw e;
+      over = e;
+      return false;
     });
     const token = await accessToken(conn);
     try {
       return { ...(await fetchAdCreatives(token, source.externalId, ref.campaignId, held, Date.now() + DEADLINE_MS, more)), readAt: new Date().toISOString() };
     } catch (e) {
       if (!(e instanceof MetaReadError)) throw e;
+      if (over) throw over;
       metaReadError(e, source.lastResult);
     }
   }).catch(refusedLogin(conn));

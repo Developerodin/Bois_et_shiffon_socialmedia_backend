@@ -37,6 +37,7 @@ async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (
       if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired", loginProblem(conn.provider));
       if (e.reason === "permission") throw new AdsPickerError("This Google login can't read that site in Search Console any more. Choose another, or reconnect Google.", 409, e.problem);
       if (e.reason === "rate_limited") throw new AdsPickerError("Search Console is busy. Try again later.", 503, "provider-busy");
+      if (e.refused) throw new AdsPickerError("Google didn't accept this request for your site.", 502, e.problem);
       throw new AdsPickerError("Search Console didn't answer. Try again in a minute.", 502, e.problem);
     }
   }).catch(refusedLogin(conn));
