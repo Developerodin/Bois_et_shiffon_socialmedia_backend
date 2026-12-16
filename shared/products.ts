@@ -46,11 +46,13 @@ export type SyncReason =
 /**
  * A brand's last catalogue sync (BrandProfile.catalogSync). `error` is the message the web shows; `reason` lets the app say it in the person's language.
  * `cause`: the known cause behind `reason` (account-problems.ts); `error` is then its sentence.
+ * `okAt`: when a sync last read the whole catalogue (null: not known yet).
  * `pages` (SITE): product pages read so far of those the sitemap lists; `capped`: it lists more than the 5,000 read.
  */
 export type CatalogSync = {
   at: string; source: "WEBSITE" | "SHOPIFY" | "SITE" | null; count: number; error: string | null; reason?: SyncReason | null;
   cause?: AccountProblemId;
+  okAt?: string | null;
   pages?: { read: number; total: number; capped: boolean };
 };
 

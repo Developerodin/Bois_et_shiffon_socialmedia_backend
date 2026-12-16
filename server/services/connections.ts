@@ -368,7 +368,7 @@ async function clearStops(tx: Prisma.TransactionClient, scope: { workspaceId: st
   // One source per brand that reads every account of these networks, so it names no connection.
   const brandWide: DataSourceKind[] = scope.provider === "SHOPIFY" ? ["SHOPIFY_QUOTES"] : ["INSTAGRAM", "META", "THREADS"].includes(scope.provider) ? ["POST_METRICS"] : [];
   const cleared = await tx.$queryRaw<{ id: string }[]>`
-    UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "updatedAt" = now(), "lastResult" = "lastResult" || '{"reason": null, "error": null}'::jsonb
+    UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "updatedAt" = now(), "lastResult" = ("lastResult" - 'cause') || '{"reason": null, "error": null}'::jsonb
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF'
       AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND "lastResult"->>'reason' IN ('reconnect', 'permission')
     RETURNING "id"`;

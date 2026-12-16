@@ -57,7 +57,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       after: async (tx, saved) => {
         await tx.$executeRaw`
           UPDATE "DataSource" SET "status" = CASE WHEN "status" = 'ERROR' THEN 'ACTIVE'::"DataSourceStatus" ELSE "status" END,
-            "lastResult" = CASE WHEN "lastResult" ? 'reason' THEN "lastResult" || '{"reason": null, "error": null}'::jsonb ELSE "lastResult" END
+            "lastResult" = CASE WHEN "lastResult" ? 'reason' THEN ("lastResult" - 'cause') || '{"reason": null, "error": null}'::jsonb ELSE "lastResult" END
           WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "kind" = 'META_ADS'
             AND "connectionId" = ANY(${saved.map((r) => r.id)}::text[])`;
       },

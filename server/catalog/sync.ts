@@ -566,12 +566,20 @@ const lastSync = async (scope: Scope) =>
 /**
  * `connectionId` (Shopify syncs): the store this run read, so a screen can tell whose result it is. The sync's own
  * bookkeeping, like `walk` and `emptyRuns`: kept out of the shared CatalogSync type and never sent to the apps.
+ *
+ * `okAt` is kept here, in the one statement that replaces the result, so no caller has to carry it: this run's time when
+ * nothing is wrong with it, else the one stored before (for a result written before okAt was kept, its own time if that
+ * run was good).
  */
-export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number; connectionId?: string }, note: Note | null, db: Db = prisma) =>
-  db.brandProfile.updateMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId },
-    data: { catalogSync: { ...sync, error: note?.error ?? null, reason: note?.reason ?? null, ...(note?.cause && { cause: note.cause }) } },
-  });
+export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number; connectionId?: string }, note: Note | null, db: Db = prisma) => {
+  const result = { ...sync, error: note?.error ?? null, reason: note?.reason ?? null, ...(note?.cause && { cause: note.cause }) };
+  const okAt = sync.source && !note ? sync.at : null;
+  return db.$executeRaw`
+    UPDATE "BrandProfile" SET "updatedAt" = ${new Date().toISOString()}::timestamp(3),
+      "catalogSync" = ${JSON.stringify(result)}::jsonb || jsonb_build_object('okAt', COALESCE(${okAt}::text, "catalogSync"->>'okAt',
+        CASE WHEN "catalogSync"->>'source' IS NOT NULL AND "catalogSync"->>'reason' IS NULL AND "catalogSync"->>'error' IS NULL THEN "catalogSync"->>'at' END))
+    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}`;
+};
 
 const Payload = z.object({ workspaceId: z.string(), brandId: z.string() });
 

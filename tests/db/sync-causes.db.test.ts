@@ -1,0 +1,111 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IntegrationProvider } from "@prisma/client";
+import { record, type Note } from "@/server/catalog/sync";
+import { encryptCredentials } from "@/server/crypto/credentials";
+import { listDataSources, registerSync, runDataSync, type SyncRunner } from "@/server/data/sources";
+import { prisma } from "@/server/db/prisma";
+import { saveConnections } from "@/server/services/connections";
+import { KnownFailure, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { DATA_SYNC_ERRORS, type AccountProblemId, type DataSourceKind } from "@/shared";
+
+/** Why a sync failed: carried from the run to the stored result and the answer, beside a `reason` that never changes. */
+let ws: string;
+const scope = () => ({ workspaceId: ws, brandId: "sc-a" });
+const add = (provider: IntegrationProvider, token = "tok") =>
+  prisma.integrationConnection.create({
+    data: { ...scope(), provider, externalAccountId: `${provider}-1`, displayName: "owner@shop.test", scopes: [], credentialKeyVersion: 1, connectedByUserId: "u1", encryptedCredentials: encryptCredentials({ accessToken: token }, 1) },
+  });
+const source = (kind: DataSourceKind, extra: object = {}) => prisma.dataSource.create({ data: { ...scope(), kind, externalId: "x", ...extra } });
+const run = (s: { id: string; kind: DataSourceKind }) =>
+  runDataSync({ dataSourceId: s.id, ...scope(), kind: s.kind, mode: "manual" }, { jobId: "j1", token: "t", signal: new AbortController().signal } as never).then(() => null, (e: Error) => e);
+const stored = async (id: string) => (await prisma.dataSource.findUniqueOrThrow({ where: { id } })).lastResult as Record<string, unknown>;
+
+beforeAll(async () => {
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-sync-causes" } })).id;
+  await prisma.brand.create({ data: { id: "sc-a", workspaceId: ws, slug: "sc-a", displayName: "A" } });
+  await prisma.brandProfile.create({ data: scope() });
+});
+beforeEach(async () => {
+  await prisma.dataSource.deleteMany();
+  await prisma.job.deleteMany();
+  await prisma.integrationConnection.deleteMany();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => void vi.restoreAllMocks());
+
+describe("a data source's cause", () => {
+  /** A kind's runner replaced for the case. */
+  const as = (runner: SyncRunner) => registerSync("SHOPIFY_QUOTES", runner);
+
+  it.each<[string, SyncRunner, string, AccountProblemId | undefined, string]>([
+    ["a known failure", async () => { throw new KnownFailure("x", "shopify-frozen"); }, "failed", "shopify-frozen", "This Shopify store is frozen because of an unpaid bill."],
+    ["an unknown failure", async () => { throw new Error("secret provider text"); }, "failed", undefined, DATA_SYNC_ERRORS.failed],
+    ["no answer", async () => { throw new TypeError("fetch failed"); }, "failed", "provider-down", "Your store didn't answer. We try again by ourselves."],
+    ["a refusal that isn't the token's", async () => { throw new ReconnectNeeded("x", "shopify-locked"); }, "reconnect", "shopify-locked", "Shopify has blocked or locked this store."],
+    ["a refused token", async () => { throw new ReconnectNeeded("x"); }, "reconnect", undefined, DATA_SYNC_ERRORS.reconnect],
+    ["a returned cause", async () => ({ count: 0, reason: "permission", cause: "shopify-permission" }), "permission", "shopify-permission", "The Shopify app isn't allowed to read this."],
+    ["busy", async () => ({ count: 1, reason: "rate_limited" }), "rate_limited", "provider-busy", "Your store asked us to slow down. The next sync carries on from here."],
+    ["still loading", async () => ({ count: 1, reason: "partial" }), "partial", undefined, DATA_SYNC_ERRORS.partial],
+  ])("%s", async (_name, runner, reason, cause, error) => {
+    as(runner);
+    const s = await source("SHOPIFY_QUOTES");
+    await run(s);
+    const last = await stored(s.id);
+    expect(last).toMatchObject({ reason, error });
+    expect(last.cause).toBe(cause);
+    const [sent] = await listDataSources(scope(), new Set(["crm.manage"]));
+    expect(sent.lastResult).toMatchObject({ reason, error });
+    expect(sent.lastResult!.cause).toBe(cause);
+  });
+
+  it("gone after a good run, kept by a quiet one, and an unknown stored id is worded by its reason", async () => {
+    as(async () => ({ count: 0, reason: "permission", cause: "shopify-permission" }));
+    const s = await source("SHOPIFY_QUOTES");
+    await run(s);
+    as(async () => ({ count: 0, reason: null, stopChain: true }));
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "permission", cause: "shopify-permission" });
+    as(async () => ({ count: 3 }));
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: null, error: null });
+    expect(await stored(s.id)).not.toHaveProperty("cause");
+    await prisma.dataSource.update({ where: { id: s.id }, data: { lastResult: { at: new Date().toISOString(), reason: "failed", cause: "from-a-newer-server", error: "x", count: 0, okAt: null } } });
+    expect((await listDataSources(scope(), new Set(["crm.manage"])))[0].lastResult!.error).toBe(DATA_SYNC_ERRORS.failed);
+  });
+
+  it("a reconnect clears the cause with the stop", async () => {
+    const c = await add("META_ADS");
+    const s = await source("META_ADS", { connectionId: c.id, status: "ERROR", lastResult: { at: new Date().toISOString(), okAt: null, reason: "permission", cause: "meta-permission", error: "x", count: 0 } });
+    await saveConnections({ ...scope(), provider: "META_ADS", userId: "u1", accounts: [{ externalAccountId: "META_ADS-1", displayName: "A", scopes: [], credentials: { accessToken: "new" }, tokenExpiresAt: null }] });
+    const last = await stored(s.id);
+    expect(last).toMatchObject({ reason: null, error: null });
+    expect(last).not.toHaveProperty("cause");
+  });
+});
+
+describe("the catalogue's result", () => {
+  const FAILED: Note = { error: "E", reason: "failed" };
+  const rec = (at: string, note: Note | null, source: "SHOPIFY" | null = "SHOPIFY") => record(scope(), { at, source, count: 1 }, note);
+  const saved = async () => (await prisma.brandProfile.findFirstOrThrow({ where: scope() })).catalogSync as Record<string, unknown>;
+
+  it("okAt: a good run's time, kept by the runs that aren't", async () => {
+    await prisma.brandProfile.updateMany({ where: scope(), data: { catalogSync: undefined } });
+    await rec("2026-12-01T00:00:00.000Z", FAILED);
+    expect(await saved()).toEqual({ at: "2026-12-01T00:00:00.000Z", source: "SHOPIFY", count: 1, error: "E", reason: "failed", okAt: null });
+    await rec("2026-12-02T00:00:00.000Z", null);
+    expect(await saved()).toMatchObject({ reason: null, okAt: "2026-12-02T00:00:00.000Z" });
+    await rec("2026-12-03T00:00:00.000Z", { ...FAILED, cause: "provider-down" });
+    expect(await saved()).toMatchObject({ cause: "provider-down", okAt: "2026-12-02T00:00:00.000Z" });
+    await rec("2026-12-04T00:00:00.000Z", null, null); // no source: nothing was read
+    expect(await saved()).toMatchObject({ okAt: "2026-12-02T00:00:00.000Z" });
+    expect(await saved()).not.toHaveProperty("cause");
+  });
+
+  it("a good result written before okAt was kept counts by its own time", async () => {
+    const at = "2026-11-20T00:00:00.000Z";
+    await prisma.brandProfile.updateMany({ where: scope(), data: { catalogSync: { at, source: "SHOPIFY", count: 4, error: null, reason: null } } });
+    await rec("2026-12-01T00:00:00.000Z", FAILED);
+    expect(await saved()).toMatchObject({ reason: "failed", okAt: at });
+  });
+});

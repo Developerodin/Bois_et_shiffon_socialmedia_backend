@@ -150,11 +150,18 @@ describe("POST integrations/meta-ads/system-token", () => {
       data: { workspaceId: ws, brandId: B, kind: "META_ADS", externalId: "act_1", connectionId: id, status: "ERROR", settings: { currency: "EUR" },
         lastResult: { at: new Date().toISOString(), okAt, reason: "reconnect", count: 0, error: "e" } },
     });
+    // Another stop than the login's, and its cause.
+    const failed = await prisma.dataSource.create({
+      data: { workspaceId: ws, brandId: B, kind: "META_ADS", externalId: "act_old", connectionId: id, lastResult: { at: okAt, okAt, reason: "failed", cause: "meta-account-access", count: 0, error: "e" } },
+    });
     meta.check.mockResolvedValue({ scopes: ["ads_read"], accounts: [account("act_1")] });
     expect((await post(SYSTEM)).status).toBe(201);
     const after = await prisma.dataSource.findUniqueOrThrow({ where: { id: src.id } });
     expect(after.status).toBe("ACTIVE");
     expect(after.lastResult).toMatchObject({ reason: null, error: null, okAt });
+    const cleared = (await prisma.dataSource.findUniqueOrThrow({ where: { id: failed.id } })).lastResult;
+    expect(cleared).toMatchObject({ reason: null, error: null });
+    expect(cleared).not.toHaveProperty("cause");
     // A personal login right after keeps the fresh system token.
     expect((await save(PERSONAL, ["act_1"], { keep: true })).kept).toEqual(["act_1"]);
   });

@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ safeFetchBytes: vi.fn(), enqueueJob: vi.fn(async () => ({})), updateMany: vi.fn(async () => ({ count: 0 })) }));
+const m = vi.hoisted(() => ({ safeFetchBytes: vi.fn(), enqueueJob: vi.fn(async () => ({})), raw: vi.fn(async () => 0) }));
 vi.mock("@/server/jobs/queue", () => ({ enqueueJob: m.enqueueJob }));
 vi.mock("@/server/research/crawl", async (orig) => ({ ...(await orig<object>()), safeFetch: vi.fn(async () => ({ status: 404, body: "" })), safeFetchBytes: m.safeFetchBytes }));
 vi.mock("@/server/db/prisma", () => {
-  const tx = { $executeRaw: vi.fn(async () => 0), product: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 0 })) }, brandProfile: { updateMany: m.updateMany } };
+  const tx = { $executeRaw: m.raw, product: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 0 })) } };
   return {
     prisma: {
       integrationConnection: { findFirst: vi.fn(async () => null) },
-      brandProfile: { findFirst: vi.fn(async () => ({ websiteUrl: "https://shop.test", catalogSync: null })), updateMany: m.updateMany },
+      brandProfile: { findFirst: vi.fn(async () => ({ websiteUrl: "https://shop.test", catalogSync: null })) },
       product: { updateMany: vi.fn(async () => ({ count: 0 })), count: vi.fn(async () => 0) },
       catalogPage: { count: vi.fn(async () => 0) },
       job: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null), count: vi.fn(async () => 0) },
+      $executeRaw: m.raw,
       $transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
     },
   };
@@ -23,7 +24,8 @@ import { stockState } from "@/server/content/product-checks";
 
 const res = (status: number) => ({ status, bytes: new TextEncoder().encode("<html></html>"), truncated: false, url: new URL("https://shop.test/products.json"), headers: new Headers() });
 const scope = { workspaceId: "w1", brandId: "b1" };
-const recorded = () => (m.updateMany.mock.calls.at(-1) as unknown as [{ data: { catalogSync: Record<string, unknown> } }])[0].data.catalogSync;
+/** The last result saved: record() sends it as one JSON value (the catalogue lock's statements carry none). */
+const recorded = () => JSON.parse(m.raw.mock.calls.flat().findLast((v: unknown) => typeof v === "string" && v.startsWith("{")) as unknown as string) as Record<string, unknown>;
 
 beforeEach(() => vi.clearAllMocks());
 
