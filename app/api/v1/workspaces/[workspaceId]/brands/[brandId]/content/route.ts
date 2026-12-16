@@ -13,6 +13,7 @@ import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { mainChoices, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { withoutSaid } from "@/server/content/product-checks";
 import { personName } from "@/server/content/person-name";
 import { blockedRewriteCounts, MAX_AUTO_REWRITES, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -147,7 +148,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
               // The approval's fingerprint of this draft, from the stored body (not the one shown here): the app sends it
               // back with decide, so a draft that changed while someone reviewed it is refused (approval.stale).
               packageHash: packageHash(i, versions[0]),
-              body: reveal ? revealRightsNames(versions[0].body) : hideRightsNames(versions[0].body),
+              body: withoutSaid(reveal ? revealRightsNames(versions[0].body) : hideRightsNames(versions[0].body)),
               createdAt: versions[0].createdAt,
               byPerson: versions[0].createdBy !== "agent",
               photoUrls: photoUrls[n],

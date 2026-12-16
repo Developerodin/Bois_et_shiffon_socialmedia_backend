@@ -40,8 +40,8 @@ export type Snapshot = PriceEntry[];
 /**
  * `ApprovalDecision.productOverride`: the products approved anyway and the state each was in then, and `offers`, the
  * campaign ids whose offer had ended (server/content/offer-checks.ts `offerIssues`). `quality`: the quality check's
- * blockers approved anyway, by name. `said`: for a draft approved without a quality check, the rows a check would have
- * kept (the prices its text says and its offer's terms, as they were at the approval), which the gate compares later;
+ * blockers approved anyway, by name. `said`: for a person's draft saved before its version kept them (`saidOf`) and
+ * approved without a check, the prices its text says, as they were at the approval, which the gate compares later;
  * `carried`: an approval given on another version with the same content, which a chosen main version kept
  * (publishing.ts makeMainVersion). `anyway` false marks a row kept only for those two, which overrode nothing.
  */
@@ -78,6 +78,9 @@ export type ProductCheckResult = {
 /** A product gate issue. `refuses`: approval, scheduling and publishing stop on it; `overridable`: "Approve anyway" can cover it. */
 export type GateIssue = { productId: string; kind: "availability" | "price"; message: string; refuses: boolean; overridable: boolean };
 
+/** A gate issue read in a draft's text: a discount no offer backs (refuses, for everyone), or a price no linked product has. */
+export type TextIssue = { kind: "text"; message: string; refuses: boolean; overridable: false };
+
 const STALE_MS = 50 * 3_600_000; // two missed daily syncs
 // A page the site reader read stays true for a week (it re-reads after 7 days) and a day of slack.
 const SITE_STALE_MS = 8 * 86_400_000;
@@ -86,6 +89,21 @@ export const draftText = (body: unknown) => {
   const b = (body ?? {}) as { hook?: string; caption?: string; slides?: string[]; script?: string[]; pinTitle?: string };
   return [b.hook ?? "", b.caption ?? "", ...(b.slides ?? []), ...(b.script ?? []), b.pinTitle ?? ""].join("\n");
 };
+/**
+ * `body.said` on a version a person wrote: the rows a check would have kept (the prices its text says about its
+ * products, its offer's terms), as they were when it was saved (publishing.ts saidOn). What the gate compares with
+ * later, since no check has to run on such a draft. Null: none kept (an agent's version, or one saved before this).
+ * Not part of the post: leave it out (`withoutSaid`) of anything shown, compared or given to a writer.
+ */
+export const saidOf = (body: unknown): unknown[] | null => {
+  const said = (body as { said?: unknown } | null | undefined)?.said;
+  return Array.isArray(said) ? said : null;
+};
+export function withoutSaid<T>(body: T): T {
+  if (!body || typeof body !== "object" || !("said" in body)) return body;
+  const { said: _, ...rest } = body as T & { said: unknown };
+  return rest as T;
+}
 /** The product ids a version body links (`body.productIds`). */
 export const linkedIds = (body: unknown) => (body as { productIds?: string[] } | null | undefined)?.productIds ?? [];
 

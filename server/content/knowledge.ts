@@ -3,12 +3,13 @@ import { z } from "zod";
 import { campaignsForPlanning } from "@/server/catalog/campaigns";
 import { linkedProducts } from "@/server/catalog/linked";
 import { prisma } from "@/server/db/prisma";
-import { covers, offerState } from "@/server/content/offer-checks";
+import { covers, discountsIn, offerState } from "@/server/content/offer-checks";
 import { linkKey, type LinkAllowance } from "@/server/content/post-links";
 import { byExternalId, handleOf, type LinkedProduct } from "@/server/content/product-checks";
 import { BrandAssets } from "@/server/research/brand-assets";
 import { BrandSummary, contentLanguageOf, Preferences } from "@/server/research/brand-summary";
 import { listContextDocs } from "@/server/services/context-docs";
+import { offerPercents } from "@/shared";
 
 /**
  * Brand knowledge for content agents: the owner's own choices first, then the latest version of each strategy doc,
@@ -104,6 +105,19 @@ export async function liveOfferFor(scope: { workspaceId: string; brandId: string
       .filter((c) => (link ? covers(c, linksOf(c), link) : whole(c)))
       .sort((a, b) => rank(a) - rank(b) || a.endsAt!.getTime() - b.endsAt!.getTime())[0]?.id ?? null
   );
+}
+
+/**
+ * The live offer behind a discount a person wrote in a post that has none linked: liveOfferFor's, when its percent is
+ * one the text states; null otherwise. Linked, the post is held to that offer's terms like any offer post.
+ * ponytail: one candidate (the best covering offer), so with two live offers at different percents the other one isn't
+ * found and its discount is refused; compare every live offer, or let people pick one, if that happens.
+ */
+export async function offerStated(scope: { workspaceId: string; brandId: string }, text: string, productIds: string[], at: Date) {
+  const stated = discountsIn(text);
+  const id = stated.length ? await liveOfferFor(scope, productIds, at) : null;
+  const offer = id ? await prisma.campaign.findFirst({ where: { id, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { offer: true, discountPercent: true } }) : null;
+  return offer && [offer.discountPercent, ...offerPercents(offer.offer ?? "")].some((p) => p !== null && stated.includes(p)) ? id : null;
 }
 
 const MAX_VARIANTS = 20;

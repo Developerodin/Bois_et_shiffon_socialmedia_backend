@@ -13,6 +13,7 @@ const db = vi.hoisted(() => {
     publicationAttempt: { updateMany: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },
     integrationConnection: { findFirst: vi.fn(), findMany: vi.fn(async () => []) },
     user: { findMany: vi.fn(async () => []) },
+    qualityCheck: { findFirst: vi.fn(async () => null) },
   };
   return d;
 });

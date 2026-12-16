@@ -10,7 +10,7 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { approvedExamples, examplesBlock } from "@/server/content/examples";
 import { brandKnowledge, linkSources, productFacts, productPhotos, shortDescriptions } from "@/server/content/knowledge";
 import { campaignFacts, isWithdrawn } from "@/server/content/offer-checks";
-import { handleOf, linkedIds, RANK_SELECT, rankCandidates, type LinkedProduct } from "@/server/content/product-checks";
+import { handleOf, linkedIds, RANK_SELECT, rankCandidates, type LinkedProduct, withoutSaid } from "@/server/content/product-checks";
 import { linkAllowance } from "@/server/content/post-links";
 import { blockedRewriteCounts, capReached, personOnlyBlockers } from "@/server/content/rewrite-cap";
 import { checkDraft, type CheckResult } from "@/server/content/rules";
@@ -251,7 +251,7 @@ export const creatorAgent: AgentDefinition = {
         links: allowedLinks,
         // Brand knowledge first: it's the same for every post in this run, so OpenAI can bill it at the cached rate.
         prompt: `Brand: ${brand.displayName}\n\nBrand knowledge:\n${knowledge.text}\n\n---\nThe post to write\nChannel: ${item.channel}\nPost: ${item.title.replace(/\s+/g, " ")}\nBrief: ${JSON.stringify(item.brief)}\n${
-          last ? `\nPrevious draft:\n${JSON.stringify(last.body)}\n` : ""
+          last ? `\nPrevious draft:\n${JSON.stringify(withoutSaid(last.body))}\n` : ""
         }${changeRequest(reviewer, reviewerIsClient)}${
           report?.length ? `\nQuality report to fix:\n${report.map((r) => `- [${r.status}] ${r.check}: ${r.note}${r.fix ? ` Fix: ${r.fix}` : ""}`).join("\n")}\n` : ""
         }\nBrand photos (key | product):\n${photoList}\nphotoKeys: exact keys of the photos that show this post's product: 1 for single-image posts and Pins, at most 1 for Facebook and Threads posts, 2 to 10 for carousels (one per slide where you can), [] when none fits or for Reels.\nFill unused fields with "" or []: slides only for carousels, script only for Reels, pinTitle only for Pinterest.${products}${campaignLine}${voice}`,

@@ -18,7 +18,7 @@ import { creatorAgent } from "@/server/agents/definitions/creator";
 import { qualityAgent } from "@/server/agents/definitions/quality";
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as preview } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
-import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
+import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { prisma } from "@/server/db/prisma";
 import { draftStandings } from "@/server/content/draft-author";
 import { approvedExamples } from "@/server/content/examples";
@@ -97,6 +97,7 @@ type State = {
   title?: string; code?: string; madeMain?: { status: string }; approvalBlockers: object[] | null; checkOptional: boolean; approvalValid: boolean; canMakeMain: boolean; mainVersions: object[];
   decisions: { verdict: string; version: number; current: boolean; by: string; carriedFrom: number | null; override: string[] | null }[];
   readiness: { blockers: { code: string }[] };
+  productIssues: { kind: string; message: string; refuses: boolean; overridable: boolean }[];
 };
 const params = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, brandId: brand, contentId: id }) });
 const url = (id = "") => `http://x/api/v1/workspaces/${ws}/brands/${brand}/content${id && `/${id}`}`;
@@ -332,6 +333,131 @@ describe("a person's draft", () => {
     const id = await post("AWAITING_APPROVAL", [{ by: users.editor, check: null, body: words("The lamp.", { productIds: [p.id] }) }]);
     expect((await approve("boss", id, 1)).status).toBe(409);
     expect((await anyway("boss", id, 1)).status).toBe(200);
+  });
+});
+
+describe("what a person's text says about prices and offers", () => {
+  const offer = (name: string, discountPercent: number, over: object = {}) =>
+    prisma.campaign.create({ data: { workspaceId: ws, brandId: brand, name, startsAt: new Date(Date.now() - DAY), endsAt: new Date(Date.now() + 30 * DAY), productIds: ["none"], categories: [], offer: `${discountPercent} % off`, discountPercent, ...over } });
+  /** An agent's v1, then v2 with the words of a person, saved as they save it. */
+  async function written(caption: string, over: Over = {}, extra: object = {}) {
+    const id = await post("AWAITING_APPROVAL", [{}], over);
+    const res = await edit("editor", id, 1, words(caption, extra));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return id;
+  }
+  const stored = async (id: string) => (await row(id)).versions[0]!.body as Record<string, unknown>;
+
+  it("a price that changed between writing and approval refuses it, also after a new alt text and an optional check", async () => {
+    const p = await product("Elm shelf", 10);
+    const id = await written("Elm shelf, 10 €.", {}, { productIds: [p.id] });
+    await prisma.product.update({ where: { id: p.id }, data: { price: 12 } });
+    const dead = /no longer a price of Elm shelf/;
+    expect((await approve("approver", id, 2)).body.title).toMatch(dead);
+    expect((await see("boss", id)).productIssues).toEqual([expect.objectContaining({ kind: "price", refuses: true, message: expect.stringMatching(dead) })]);
+    expect((await edit("editor", id, 2, words("Elm shelf, 10 €.", { productIds: [p.id], altText: "A shelf" }))).status).toBe(200);
+    expect((await approve("approver", id, 3)).body.title).toMatch(dead);
+    await qualityAgent.run(ctx(), { itemId: id, version: 3 });
+    expect((await approve("approver", id, 3)).body.title).toMatch(dead);
+    // Sent back, the agent's next draft is still held to it.
+    expect((await turnDown("approver", id, 3, "CHANGES_REQUESTED", "Shorter")).status).toBe(200);
+    const v4 = await prisma.contentVersion.create({ data: { contentItemId: id, version: 4, createdBy: "agent", body: words("Elm shelf for 10 €.", { productIds: [p.id] }) } });
+    await qualityAgent.run(ctx(), { itemId: id, version: 4 });
+    expect(await prisma.qualityCheck.findFirst({ where: { contentVersionId: v4.id } })).toMatchObject({ overall: "BLOCKER" });
+    // The right price is a plain approval.
+    expect((await edit("editor", id, 4, words("Elm shelf, 12 €.", { productIds: [p.id] }))).status).toBe(200);
+    expect((await approve("approver", id, 5)).status).toBe(200);
+  });
+
+  it("an offer withdrawn or changed between writing and approval refuses it", async () => {
+    for (const [data, why] of [[{ archivedAt: new Date() }, /withdrawn/], [{ discountPercent: 10, offer: "10 % off" }, /changed/]] as const) {
+      const c = await offer("Oak days", 20);
+      const id = await written("-20 % on oak.", { campaignId: c.id });
+      await prisma.campaign.update({ where: { id: c.id }, data });
+      expect((await approve("approver", id, 2)).body.title).toMatch(why);
+    }
+    const c = await offer("Oak days", 20);
+    expect((await approve("approver", await written("-20 % on oak.", { campaignId: c.id }), 2)).status).toBe(200);
+  });
+
+  it("a changed offer isn't forgotten by a second approval, nor by a version with only another alt text", async () => {
+    const lamp = await product("Brass lamp", 20);
+    const c = await offer("Winter", 20);
+    const id = await written("Our winter offer.", { campaignId: c.id }, { productIds: [lamp.id] });
+    expect((await approve("approver", id, 2)).status).toBe(200);
+    await prisma.product.update({ where: { id: lamp.id }, data: { inStock: false } });
+    await prisma.campaign.update({ where: { id: c.id }, data: { discountPercent: 10, offer: "10 % off" } });
+    expect((await anyway("boss", id, 2)).body.title).toMatch(/changed/);
+    await prisma.product.update({ where: { id: lamp.id }, data: { inStock: true } });
+    expect((await edit("editor", id, 2, words("Our winter offer.", { productIds: [lamp.id], altText: "A lamp" }))).status).toBe(200);
+    expect((await approve("approver", id, 3)).body.title).toMatch(/changed/);
+    // New words are written on the offer as it is now.
+    expect((await edit("editor", id, 3, words("Our winter offer: -10 %.", { productIds: [lamp.id] }))).status).toBe(200);
+    expect((await approve("approver", id, 4)).status).toBe(200);
+  });
+
+  it("a discount with no offer behind it is refused for everyone, also approved anyway", async () => {
+    const mine = await written("-50 % today.");
+    const agents = await blockedPost({}, { body: words("-50 % today.") });
+    for (const [id, version] of [[mine, 2], [agents, 1]] as const) {
+      expect((await anyway("boss", id, version)).status).toBeGreaterThanOrEqual(400);
+      expect((await row(id)).decisions).toHaveLength(0);
+      expect((await see("boss", id)).productIssues).toEqual([{ kind: "text", message: "-50 % isn't in an offer linked to this post: remove it", refuses: true, overridable: false }]);
+    }
+    expect((await approve("approver", mine, 2)).body.title).toMatch(/-50 %/);
+    expect((await anyway("boss", agents, 1)).body.title).toMatch(/-50 %/);
+  });
+
+  it("a price that matches no linked product is shown and doesn't refuse", async () => {
+    const p = await product("Ash stool", 30);
+    const id = await written("Ash stool. Delivery from 99 €.", {}, { productIds: [p.id] });
+    expect((await see("boss", id)).productIssues).toEqual([{ kind: "text", message: expect.stringMatching(/99 € isn't a price of a linked product/), refuses: false, overridable: false }]);
+    expect((await approve("approver", id, 2)).status).toBe(200);
+  });
+
+  it("a draft saved before its prices and offer were kept asks for the check when it has any", async () => {
+    const p = await product("Pine bench", 40);
+    const c = await offer("Pine", 20);
+    const old = (caption: string, over: Over = {}) => post("AWAITING_APPROVAL", [{ by: users.editor, check: null, body: words(caption, { productIds: [p.id] }) }], over);
+    for (const id of [await old("Pine bench, 35 €."), await old("Pine days.", { campaignId: c.id })]) {
+      expect((await approve("approver", id, 1)).body.title).toMatch(/Run the quality check/);
+      await qualityAgent.run(ctx(), { itemId: id, version: 1 });
+      expect((await approve("approver", id, 1)).status).toBe(200);
+    }
+    expect((await approve("approver", await old("Pine bench, 40 €."), 1)).status).toBe(200);
+  });
+
+  it("what was kept never counts as a change and never leaves as post text", async () => {
+    const p = await product("Teak tray", 15);
+    const id = await written("Teak tray, 15 €.", {}, { productIds: [p.id] });
+    expect((await stored(id)).said).toHaveLength(1);
+    await prisma.product.update({ where: { id: p.id }, data: { price: 16 } });
+    expect((await edit("editor", id, 2, words("Teak tray, 15 €.", { productIds: [p.id] }))).body.title).toBe("Nothing changed");
+    const item = (await listed("boss", id)) as unknown as { latest: { body: object } };
+    expect(item.latest.body).toMatchObject({ caption: "Teak tray, 15 €." });
+    expect(item.latest.body).not.toHaveProperty("said");
+    expect(JSON.stringify(await see("boss", id))).not.toContain('"said"');
+    // An agent's words with another picture are the check's to judge: nothing is kept with them.
+    const agents = await post("AWAITING_APPROVAL", [{}]);
+    await edit("editor", agents, 1, words("Draft 1.", { altText: "New" }));
+    expect(await stored(agents)).not.toHaveProperty("said");
+  });
+
+  it("a written post stating a live offer's discount is linked to that offer", async () => {
+    const c = await offer("Whole shop", 25, { productIds: [] });
+    who.userId = users.editor!;
+    const made = async (text: string) => {
+      const res = await create(new Request(url(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel: "FACEBOOK_POST", text, photoKeys: [] }) }), { params: Promise.resolve({ workspaceId: ws, brandId: brand }) });
+      expect(res.status).toBe(201);
+      return row(((await res.json()) as { id: string }).id);
+    };
+    const linked = await made("-25 % on everything.");
+    expect(linked.campaignId).toBe(c.id);
+    expect((await made("-60 % on everything.")).campaignId).toBeNull();
+    expect((await made("Hello.")).campaignId).toBeNull();
+    expect((await approve("approver", linked.id, 1)).status).toBe(200);
+    await prisma.campaign.update({ where: { id: c.id }, data: { archivedAt: new Date() } });
+    expect((await publish(linked.id, 1)).body.title).toMatch(/withdrawn/);
   });
 });
 

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => {
   const d = {
     contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    contentVersion: { findMany: vi.fn(async () => [] as unknown[]) },
     qualityCheck: { findMany: vi.fn(async () => [] as unknown[]), create: vi.fn() },
     brandProfile: { findFirst: vi.fn(async () => null) },
     integrationConnection: { findMany: vi.fn(async () => [] as unknown[]) },
