@@ -26,7 +26,7 @@ vi.mock("@/server/data/search-console", async (orig) => ({
 import { prisma } from "@/server/db/prisma";
 import { DATA_SYNC_JOB, runDataSync } from "@/server/data/sources";
 import "@/server/data/search-sync";
-import { ReconnectNeeded } from "@/server/services/connections";
+import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import { GET as getSites } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/sites/route";
 import { PUT as chooseSite } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/search-console/route";
 import { GET as getSummary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/search/summary/route";
@@ -134,7 +134,7 @@ describe("SEARCH_CONSOLE sync", () => {
     expect(retry[0].payload).toMatchObject({ from: "2026-11-01", to: "2026-11-02", retry: 1 });
   });
 
-  it("a permission stop writes nothing; a reconnect stop throws ReconnectNeeded and writes nothing", async () => {
+  it("a permission stop writes nothing; a login Google won't renew throws ReconnectNeeded and writes nothing", async () => {
     const s = await searchSource("sc-a", (await connection("sc-a")).id);
     google.window = () => ({ days: [day("2026-11-01", [["https://a.test/x", 5]])], stoppedReason: "permission" });
     await runDataSync(backfill(s, "2026-11-01", "2026-11-01"), lease);
@@ -143,6 +143,8 @@ describe("SEARCH_CONSOLE sync", () => {
 
     vi.spyOn(console, "warn").mockImplementation(() => {});
     google.window = () => ({ days: [day("2026-11-01", [["https://a.test/x", 5]])], stoppedReason: "reconnect" });
+    // The access for the read and the one stored now are the refused one; the renewal is refused too.
+    vi.mocked(accessToken).mockResolvedValueOnce("tok").mockResolvedValueOnce("tok").mockRejectedValueOnce(new ReconnectNeeded("x"));
     await expect(runDataSync(backfill(s, "2026-11-01", "2026-11-01"), lease)).rejects.toBeInstanceOf(ReconnectNeeded);
     expect(await rows()).toEqual([]);
   });
