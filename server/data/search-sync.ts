@@ -6,7 +6,7 @@ import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult 
 import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
-import { accessToken } from "@/server/services/connections";
+import { accessToken, renewed } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
@@ -75,19 +75,6 @@ export async function replaceDays(tx: Prisma.TransactionClient, source: SourceKe
     count += queryRows.length;
   }
   return count;
-}
-
-/**
- * Access for the second try, after Google refused `refused` (an hour's access, not the login): the one stored meanwhile
- * (a reconnect or renewal during the run), else a renewal. Only Google refusing the renewal marks the connection
- * (accessToken). The refused access counts as ended, so a renewal that fails for now, or for a fault of ours, throws its
- * cause instead of handing the old one back.
- */
-async function renewed(conn: Pick<IntegrationConnection, "id" | "workspaceId" | "brandId">, refused: string) {
-  const row = await prisma.integrationConnection.findFirst({ where: { id: conn.id, workspaceId: conn.workspaceId, brandId: conn.brandId, status: "ACTIVE" } });
-  if (!row) throw new ReconnectNeeded("The Google login was disconnected");
-  const held = await accessToken(row);
-  return held === refused ? accessToken({ ...row, tokenExpiresAt: new Date(Date.now() - 1) }) : held;
 }
 
 /**

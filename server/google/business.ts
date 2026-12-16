@@ -5,8 +5,8 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
 import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
-import { accessToken, markReconnect } from "@/server/services/connections";
-import { loginProblem } from "@/server/services/reconnect-needed";
+import { accessToken, markReconnect, renewed } from "@/server/services/connections";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { ownMediaKey, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import type { AccountProblemId } from "@/shared";
@@ -47,24 +47,30 @@ const REFUSED: Record<string, AccountProblemId> = { ACCESS_TOKEN_SCOPE_INSUFFICI
 
 /** Google's own error text stays in the logs (it can name the cloud project and quotas); people get a fixed message. */
 async function google<T>(conn: IntegrationConnection, url: string, init?: { method: string; body: unknown }): Promise<T> {
-  const token = await accessToken(conn);
-  try {
-    return await call<T>(url, {
+  let token = await accessToken(conn);
+  const ask = () =>
+    call<T>(url, {
       method: init?.method ?? "GET",
       headers: { authorization: `Bearer ${token}`, ...(init ? { "content-type": "application/json" } : {}) },
       body: init ? JSON.stringify(init.body) : undefined,
     });
+  try {
+    // A 401 refuses the hour's access, and nothing was done: renewed, and asked once more. Only Google refusing to renew
+    // marks the account (renewed); refused again, it is "didn't answer".
+    return await ask().catch(async (e: unknown) => {
+      if (!(e instanceof ProviderError) || e.status !== 401) throw e;
+      token = await renewed(conn, token);
+      return ask();
+    });
   } catch (e) {
+    if (e instanceof ReconnectNeeded) throw new PublishingError(`Google access to ${conn.displayName} was removed. Reconnect it in Business → Connections.`, 409);
     if (!(e instanceof ProviderError)) throw e;
     console.error("[google-business]", url.replace(/\?.*/, ""), e.message);
     const status = e.status;
-    if (status === 401) {
-      await markReconnect(conn.id, loginProblem(conn.provider, e), undefined, token);
-      throw new PublishingError(`Google access to ${conn.displayName} was removed. Reconnect it in Business → Connections.`, 409);
-    }
     if (status === 429) throw new PublishingError("Google is busy. Try again in a minute.", 503);
     // Only the location's own details, which anyone managing the profile may read: another call's 403 can be about that call.
-    const gone = status === 403 && url.startsWith(INFO) ? (e.reason ? REFUSED[e.reason] : "google-business-access") : undefined;
+    // And only in Google's own error (it has a code): a proxy's page says nothing about the account.
+    const gone = status === 403 && e.code !== undefined && url.startsWith(INFO) ? (e.reason ? REFUSED[e.reason] : "google-business-access") : undefined;
     if (gone) await markReconnect(conn.id, gone, undefined, token);
     if (status === 403) throw new PublishingError("Google refused: this account can't manage this Business Profile any more.", 502);
     if (status === 404) throw new PublishingError("Google couldn't find this any more. Refresh and try again.", 404);
