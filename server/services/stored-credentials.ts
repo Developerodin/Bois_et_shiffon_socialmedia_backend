@@ -2,7 +2,7 @@ import { CredentialKeyMissing, decryptCredentials, UnreadableCredentials } from 
 import { holdsRightKey, opens } from "@/server/crypto/key-check";
 import { prisma } from "@/server/db/prisma";
 import { reconcileProblems } from "@/server/notifications/problems";
-import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { causeOf, CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { ACCOUNT_PROBLEMS, type AccountProblemId } from "@/shared";
 
 /**
@@ -40,14 +40,6 @@ export async function markReconnect(connectionId: string, cause: AccountProblemI
 
 /** What a mark writes. The sentence goes with the cause: toConnectionDto trusts a cause only beside its own sentence. */
 export const markedWith = (cause: AccountProblemId) => ({ status: "ERROR" as const, problem: cause, lastError: ACCOUNT_PROBLEMS[cause].text });
-
-/**
- * Why an account was marked, or undefined. A cause counts only beside its own sentence (markedWith): a server from before
- * causes were kept writes its own text and leaves the column, so an old cause never explains a new mark. The ceiling: a
- * cause whose sentence is reworded no longer counts for rows marked before; they keep their stored sentence.
- */
-export const causeOf = (c: { problem: string | null; lastError: string | null }) =>
-  c.problem !== null && Object.hasOwn(ACCOUNT_PROBLEMS, c.problem) && ACCOUNT_PROBLEMS[c.problem as AccountProblemId].text === c.lastError ? (c.problem as AccountProblemId) : undefined;
 
 /** The cause a brand's account is marked with now, for the result of a sync it stopped; none once it works again. */
 export async function markedCause(scope: { workspaceId: string; brandId: string }, connectionId: string) {

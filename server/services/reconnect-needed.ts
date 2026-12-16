@@ -1,5 +1,5 @@
 import type { IntegrationProvider } from "@prisma/client";
-import type { AccountProblemId } from "@/shared";
+import { ACCOUNT_PROBLEMS, type AccountProblemId } from "@/shared";
 import type { FaultId } from "./our-faults";
 
 /** A refused or expired token: the connection needs reconnecting. Its own module with no imports at run time, so import cycles
@@ -71,3 +71,11 @@ export function loginProblem(provider: IntegrationProvider, refusal?: unknown): 
     case "PINTEREST": return "access-ended";
   }
 }
+
+/**
+ * Why an account was marked, or undefined. A cause counts only beside its own sentence (markedWith, stored-credentials.ts): a server from before
+ * causes were kept writes its own text and leaves the column, so an old cause never explains a new mark. The ceiling: a
+ * cause whose sentence is reworded no longer counts for rows marked before; they keep their stored sentence.
+ */
+export const causeOf = (c: { problem: string | null; lastError: string | null }) =>
+  c.problem !== null && Object.hasOwn(ACCOUNT_PROBLEMS, c.problem) && ACCOUNT_PROBLEMS[c.problem as AccountProblemId].text === c.lastError ? (c.problem as AccountProblemId) : undefined;

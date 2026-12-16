@@ -3,7 +3,7 @@ import { PROBLEM_NOTICE_KEYS } from "@/server/auth/permissions";
 import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
-import { loginProblem } from "@/server/services/reconnect-needed";
+import { causeOf, loginProblem } from "@/server/services/reconnect-needed";
 import { isAskCart } from "@/server/shopify/askcart";
 import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, problemText, SYNC_PROVIDER, type AccountProblemId, type CatalogSync, type ConnectFailureId, type DataSourceKind, type DataSyncResult, type NotificationDto, type ProblemPlace } from "@/shared";
 
@@ -63,7 +63,7 @@ function connectionAccount(c: IntegrationConnection, noticed: AccountProblemId |
   const ends = c.provider === "META_ADS" ? c.tokenExpiresAt?.getTime() : undefined;
   let cause: AccountProblemId | undefined;
   if (c.status !== "ACTIVE") {
-    cause = known(c.problem) && ACCOUNT_PROBLEMS[c.problem].text === c.lastError ? c.problem : (noticed ?? (isAskCart(c) ? "askcart-access-ended" : loginProblem(c.provider)));
+    cause = causeOf(c) ?? noticed ?? (isAskCart(c) ? "askcart-access-ended" : loginProblem(c.provider));
   } else if (ends && ends > now.getTime() && ends < now.getTime() + ENDING_MS) cause = "meta-access-ending";
   return {
     provider: c.provider,

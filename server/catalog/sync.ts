@@ -8,10 +8,10 @@ import { enqueueJob } from "@/server/jobs/queue";
 import { shopifySized } from "@/server/research/brand-assets";
 import { htmlText, safeFetch, safeFetchBytes } from "@/server/research/crawl";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
-import { causeOf, markedCause } from "@/server/services/stored-credentials";
+import { markedCause } from "@/server/services/stored-credentials";
 import { AskCartError, askCartCatalog, askCartProblem, isAskCart } from "@/server/shopify/askcart";
 import { reportFault } from "@/server/services/our-faults";
-import { CredentialsUnavailable, problemOf } from "@/server/services/reconnect-needed";
+import { causeOf, CredentialsUnavailable, problemOf } from "@/server/services/reconnect-needed";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { CatalogMcpError, catalogMcpProfileUrl, isShopifyMcp, mcpCatalog } from "@/server/shopify/catalog-mcp";
 

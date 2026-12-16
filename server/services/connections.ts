@@ -30,8 +30,8 @@ export class ConnectionError extends Error {
 /** The account's access is gone (expired, revoked on the platform): a person must reconnect it. */
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { reportFault, type FaultId } from "@/server/services/our-faults";
-import { CredentialsUnavailable, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { causeOf, markReconnect, storedCredentials } from "@/server/services/stored-credentials";
+import { causeOf, CredentialsUnavailable, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
 
