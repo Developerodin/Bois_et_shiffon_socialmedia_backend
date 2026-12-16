@@ -4,9 +4,10 @@ import { appUrl, hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { kickRunner } from "@/server/jobs/runner";
-import { completeConnect, ConnectionError } from "@/server/services/connections";
+import { completeConnect, ConnectionError, connectProblemOf, sentBackProblem } from "@/server/services/connections";
 import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
 import { readSite } from "@/server/services/site-analytics";
+import type { ConnectFailureId } from "@/shared";
 
 // The connected ad account's first history window runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -18,13 +19,15 @@ const MOBILE_RETURN = "espanda://connect";
 export async function GET(request: Request, context: { params: Promise<{ provider: string }> }) {
   const back = (params: Record<string, string>) =>
     Response.redirect(appUrl(`/settings?${new URLSearchParams({ tab: "connections", ...params })}`), 303);
+  /** `connectProblem`: the reason's id (account-problems.ts), beside the text an older web shows. */
+  const failed = (connectError: string, problem?: ConnectFailureId) => back({ connectError, ...(problem && { connectProblem: problem }) });
 
   const slug = (await context.params).provider;
   const provider = PROVIDER_SLUGS[slug];
   const url = new URL(request.url);
   const state = url.searchParams.get("state");
   const code = url.searchParams.get("code");
-  if (!provider) return back({ connectError: "Unknown provider" });
+  if (!provider) return failed("Unknown provider");
 
   // Started in the app: the in-app browser has no web session, and connecting by state alone would let someone
   // send their own consent link to a victim and get the victim's account on their brand. So the code goes back
@@ -37,12 +40,12 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   if (url.searchParams.get("error") || !code || !state) {
     // The provider's reason (access_denied, invalid_scope, …) is only in the URL; keep it for whoever debugs a failed connect.
     console.warn(`[integrations] ${slug} connect refused:`, url.searchParams.get("error"), url.searchParams.get("error_description") ?? "");
-    return back({ connectError: "Connection was cancelled or denied" });
+    return failed("Connection was cancelled or denied", sentBackProblem(url.searchParams.get("error")));
   }
 
   const session = await auth();
   // Signed out mid-connect: sign in, then land back on Connections (the OAuth code is single-use, so they connect again).
-  if (!session?.user?.id) return Response.redirect(appUrl(`/login?next=${encodeURIComponent("/settings?tab=connections")}`), 303);
+  if (!session?.user?.id) return Response.redirect(appUrl(`/login?next=${encodeURIComponent("/settings?tab=connections&connectProblem=connect-signed-out")}`), 303);
 
   try {
     const login = { provider, state, code, userId: session.user.id };
@@ -69,15 +72,16 @@ export async function GET(request: Request, context: { params: Promise<{ provide
     if (provider === "GOOGLE") return back({ connected: PROVIDERS.GOOGLE.label, ...((await readSite(brandId)) ? await pick("SEARCH_CONSOLE") : { pick: provider }) });
     return back({ connected: connections.map((c) => c.displayName).join(", ") });
   } catch (error) {
-    if (error instanceof ConnectionError) return back({ connectError: error.message });
+    const problem = connectProblemOf(error, provider);
+    if (error instanceof ConnectionError) return failed(error.message, problem);
     if (error instanceof ProviderError) {
       // "<status> <provider text>" (e.g. "400 Error validating verification code") is for logs, not people.
       console.error(`[integrations] ${provider} connect failed:`, error.message);
       const raw = /^\d{3} /.test(error.message);
-      return back({ connectError: raw ? `Couldn't connect ${PROVIDERS[provider].label}. Try again.` : error.message });
+      return failed(raw ? `Couldn't connect ${PROVIDERS[provider].label}. Try again.` : error.message, problem);
     }
-    if (error instanceof AccessDeniedError) return back({ connectError: "You don't have permission to connect accounts for this brand" });
+    if (error instanceof AccessDeniedError) return failed("You don't have permission to connect accounts for this brand", problem);
     console.error("[integrations] callback failed", error);
-    return back({ connectError: "Something went wrong while connecting. Try again." });
+    return failed("Something went wrong while connecting. Try again.", problem);
   }
 }

@@ -6,17 +6,18 @@ import { enqueueCatalogSync } from "@/server/catalog/sync";
 import { kickRunner } from "@/server/jobs/runner";
 import { ReconnectNeeded, saveConnections, toConnectionDto } from "@/server/services/connections";
 import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
-import { ASKCART_ACCOUNT, ASKCART_SCOPE, askCartConfig, askCartShop, AskCartTaken, guardAskCartBrand, isAskCartStoreLapsed } from "@/server/shopify/askcart";
+import { ASKCART_ACCOUNT, ASKCART_SCOPE, askCartConfig, askCartProblem, askCartShop, AskCartTaken, guardAskCartBrand, isAskCartStoreLapsed } from "@/server/shopify/askcart";
 import { startAskCartConnect } from "@/server/shopify/askcart-connect";
-import { ACCOUNT_PROBLEMS } from "@/shared";
+import { ACCOUNT_PROBLEMS, type ConnectFailureId } from "@/shared";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
 
 const Body = z.object({ shop: z.string().max(200).optional() });
 
-const problem = (status: number, title: string, detail: string) =>
-  problemResponse({ type: `https://api.brandpilot/errors/${status === 409 ? "conflict" : status === 502 ? "upstream" : "validation"}`, title, status, detail });
+/** `connectProblem`: why connecting failed (account-problems.ts); none for a form that was mistyped. */
+const problem = (status: number, title: string, detail: string, connectProblem?: ConnectFailureId) =>
+  problemResponse({ type: `https://api.brandpilot/errors/${status === 409 ? "conflict" : status === 502 ? "upstream" : "validation"}`, title, status, detail, ...(connectProblem && { connectProblem }) });
 
 /**
  * Connect the brand's Shopify store through AskCart (server/shopify/askcart.ts). Needs integrations.manage.
@@ -31,7 +32,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const scope = await authorizeBrandRoute(request, context.params, "integrations.manage");
     if (scope instanceof Response) return scope;
     const cfg = askCartConfig();
-    if (!cfg) return problem(422, "AskCart isn't set up", "This platform isn't linked to AskCart. Connect Shopify with a token instead.");
+    if (!cfg) return problem(422, "AskCart isn't set up", "This platform isn't linked to AskCart. Connect Shopify with a token instead.", "ours");
 
     if (cfg.mode === "per-brand") {
       const body = Body.safeParse(await request.json().catch(() => null));
@@ -46,10 +47,10 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       ({ name } = await askCartShop(cfg.secret));
     } catch (e) {
       console.warn("[askcart] connect check failed", scope.brandId, e instanceof Error ? e.message : e);
-      if (e instanceof CredentialsUnavailable) return problem(502, "A problem on our side", ACCOUNT_PROBLEMS.ours.text);
+      if (e instanceof CredentialsUnavailable) return problem(502, "A problem on our side", ACCOUNT_PROBLEMS.ours.text, "ours");
       return e instanceof ReconnectNeeded || isAskCartStoreLapsed(e)
-        ? problem(422, "AskCart can't reach the store", "AskCart refused the request. Open AskCart in Shopify admin to reconnect the store, then try again.")
-        : problem(502, "Couldn't reach AskCart", "Couldn't reach AskCart. Try again in a minute.");
+        ? problem(422, "AskCart can't reach the store", "AskCart refused the request. Open AskCart in Shopify admin to reconnect the store, then try again.", e instanceof ReconnectNeeded ? askCartProblem(e) : "askcart-store-lapsed")
+        : problem(502, "Couldn't reach AskCart", "Couldn't reach AskCart. Try again in a minute.", "connect-no-answer");
     }
 
     let conn;

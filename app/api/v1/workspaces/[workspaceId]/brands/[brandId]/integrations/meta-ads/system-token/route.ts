@@ -7,12 +7,14 @@ import { kickRunner } from "@/server/jobs/runner";
 import { checkSystemToken, SystemTokenRefused } from "@/server/integrations/meta-ads-token";
 import { metaAccountsToConnections } from "@/server/integrations/providers";
 import { saveConnections, toConnectionDto } from "@/server/services/connections";
+import type { ConnectFailureId } from "@/shared";
 
 // Only the token is read. It is never logged, echoed or stored unencrypted; no request body is logged.
 const Body = z.object({ token: z.string().trim().regex(/^[A-Za-z0-9]{20,512}$/) });
 
-const refused = (status: number, detail: string) =>
-  problemResponse({ type: `https://api.brandpilot/errors/${status === 422 ? "validation" : "upstream"}`, title: "Couldn't use this token", status, detail });
+/** `connectProblem`: the general reason (account-problems.ts) beside `detail`, which says it exactly. */
+const refused = (status: number, detail: string, connectProblem?: ConnectFailureId) =>
+  problemResponse({ type: `https://api.brandpilot/errors/${status === 422 ? "validation" : "upstream"}`, title: "Couldn't use this token", status, detail, ...(connectProblem && { connectProblem }) });
 
 /**
  * Run the brand's Meta ad accounts on a pasted System User token `{ token }` (integrations.manage), which never
@@ -35,9 +37,9 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     try {
       checked = await checkSystemToken(token);
     } catch (e) {
-      if (e instanceof SystemTokenRefused) return refused(e.status, e.message);
+      if (e instanceof SystemTokenRefused) return refused(e.status, e.message, e.problem);
       console.warn("[meta-ads] system token check failed", e instanceof Error ? e.name : "error");
-      return refused(502, "Meta didn't answer. Try again in a few minutes.");
+      return refused(502, "Meta didn't answer. Try again in a few minutes.", "connect-no-answer");
     }
     // Personal logins this token replaces (they had an expiry), for the audit. Read before the save's transaction: a
     // personal login saved in between is still replaced, only missing from this list (an audit detail, accepted).

@@ -1,4 +1,5 @@
 import { call, form, GRAPH, MAX_AD_ACCOUNTS, metaAdAccounts, ProviderError, providerConfig, tooManyAdAccounts, type MetaAdAccount } from "@/server/integrations/providers";
+import type { ConnectFailureId } from "@/shared";
 
 /**
  * A pasted Meta System User token for Meta Ads (plan 2026-11-26-phase-2-followup, Task 4): checked against our app
@@ -19,7 +20,8 @@ export const SYSTEM_TOKEN_MESSAGES = {
 } as const;
 
 export class SystemTokenRefused extends Error {
-  constructor(readonly status: 422 | 502 | 503, message: string) {
+  /** `problem`: the general reason beside the exact message (account-problems.ts). */
+  constructor(readonly status: 422 | 502 | 503, message: string, readonly problem: ConnectFailureId = "connect-refused") {
     super(message);
   }
 }
@@ -29,7 +31,7 @@ type DebugToken = { data?: { app_id?: string; type?: string; is_valid?: boolean;
 /** Logs a failed Graph call by status only (ProviderError's message holds Graph's text). */
 function upstream(step: string, e: unknown): never {
   console.warn(`[meta-ads] system token ${step} failed`, e instanceof ProviderError ? (e.status ?? "no status") : e instanceof Error ? e.name : "error");
-  throw new SystemTokenRefused(502, SYSTEM_TOKEN_MESSAGES.unreachable);
+  throw new SystemTokenRefused(502, SYSTEM_TOKEN_MESSAGES.unreachable, "connect-no-answer");
 }
 
 /**
@@ -58,21 +60,21 @@ async function debugToken(token: string, appToken: string): Promise<DebugToken> 
 /** Checks a system user token; returns its granted scopes and active ad accounts, or throws SystemTokenRefused. */
 export async function checkSystemToken(token: string): Promise<{ scopes: string[]; accounts: MetaAdAccount[] }> {
   const cfg = providerConfig("META_ADS");
-  if (!cfg) throw new SystemTokenRefused(503, SYSTEM_TOKEN_MESSAGES.notConfigured);
+  if (!cfg) throw new SystemTokenRefused(503, SYSTEM_TOKEN_MESSAGES.notConfigured, "ours");
   const info = (await debugToken(token, `${cfg.clientId}|${cfg.secret}`)).data;
   if (!info?.is_valid) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.invalid);
   if (String(info.app_id) !== cfg.clientId) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.otherApp);
   if (info.type !== "SYSTEM_USER") throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.personal);
   if (info.expires_at !== 0) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.expires);
   const scopes = Array.isArray(info.scopes) ? info.scopes.filter((s): s is string => typeof s === "string") : [];
-  if (!scopes.includes("ads_read")) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.noAds);
+  if (!scopes.includes("ads_read")) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.noAds, "connect-permission-missing");
   let accounts: MetaAdAccount[];
   try {
     accounts = await metaAdAccounts(token);
   } catch (e) {
     return upstream("ad accounts", e);
   }
-  if (!accounts.length) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.noAccounts);
-  if (accounts.length > MAX_AD_ACCOUNTS) throw new SystemTokenRefused(422, tooManyAdAccounts(accounts.length));
+  if (!accounts.length) throw new SystemTokenRefused(422, SYSTEM_TOKEN_MESSAGES.noAccounts, "connect-no-account");
+  if (accounts.length > MAX_AD_ACCOUNTS) throw new SystemTokenRefused(422, tooManyAdAccounts(accounts.length), "connect-too-many-accounts");
   return { scopes, accounts };
 }

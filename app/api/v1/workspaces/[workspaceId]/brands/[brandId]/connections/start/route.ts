@@ -21,7 +21,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     return Response.json({ url });
   } catch (error) {
     if (error instanceof ConnectionError) {
-      return problemResponse({ type: "https://api.brandpilot/errors/not-configured", title: "Not set up", status: 409, detail: error.message });
+      return problemResponse({ type: "https://api.brandpilot/errors/not-configured", title: "Not set up", status: 409, detail: error.message, ...(error.problem && { connectProblem: error.problem }) });
     }
     return fromAccessError(error);
   }

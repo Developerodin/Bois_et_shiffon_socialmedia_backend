@@ -23,7 +23,7 @@ const b64url = (b: Buffer) => b.toString("base64url");
 
 export async function startAskCartConnect(input: { workspaceId: string; brandId: string; userId: string; shop: string }) {
   const cfg = askCartConfig();
-  if (cfg?.mode !== "per-brand") throw new ConnectionError("AskCart isn't set up for per-store connects");
+  if (cfg?.mode !== "per-brand") throw new ConnectionError("AskCart isn't set up for per-store connects", "ours");
   const codeVerifier = b64url(randomBytes(32));
   const state = await createConnectState({ workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, provider: "SHOPIFY", codeVerifier, shop: input.shop });
   const q = new URLSearchParams({
@@ -46,22 +46,24 @@ export async function completeAskCartConnect(input: { state: string; code: strin
   const claimed = await claimConnectState({ provider: "SHOPIFY", state: input.state, userId: input.userId });
   if (claimed.replay) return claimed.replay;
   const { st } = claimed;
-  if (!st.codeVerifier) throw new ConnectionError("This connect link expired or was already used. Try again.");
+  if (!st.codeVerifier) throw new ConnectionError("This connect link expired or was already used. Try again.", "connect-expired");
 
   let tok;
   try {
     tok = await askCartTokenRequest({ grant_type: "authorization_code", code: input.code, redirect_uri: askCartRedirectUri(), code_verifier: st.codeVerifier });
   } catch (e) {
     console.error("[askcart] code exchange failed", st.brandId, e instanceof Error ? e.message : e);
-    if (e instanceof AskCartError && e.code === "not_configured") throw new ConnectionError("AskCart isn't set up on this platform any more.");
-    throw new ConnectionError("Couldn't finish connecting through AskCart. Try again.");
+    if (e instanceof AskCartError && e.code === "not_configured") throw new ConnectionError("AskCart isn't set up on this platform any more.", "ours");
+    const refused = e instanceof AskCartError && e.status >= 400 && e.status < 500 && !e.rateLimited;
+    const ours = e instanceof AskCartError && (e.code === "invalid_client" || e.code === "unauthorized_client");
+    throw new ConnectionError("Couldn't finish connecting through AskCart. Try again.", ours ? "ours" : refused ? "connect-refused" : "connect-no-answer");
   }
   const domain = shopDomain(String(tok.shop?.domain ?? ""));
   if (!domain || (st.shop && st.shop !== domain) || (input.shop && shopDomain(input.shop) !== domain)) {
     console.error("[askcart] token answer named another or no shop", st.brandId);
     // Not stored, so revoke it (AskCart's spec requires this); best effort, the person sees the error either way.
     await askCartRevoke(tok.access_token).catch((e) => console.warn("[askcart] revoke after shop mismatch failed", e instanceof Error ? e.message : e));
-    throw new ConnectionError("AskCart answered for a different store. Try again.");
+    throw new ConnectionError("AskCart answered for a different store. Try again.", "connect-other-store");
   }
   const scopes = Array.isArray(tok.scopes) ? tok.scopes.filter((s): s is string => typeof s === "string").slice(0, 50) : [];
   const { credentials, tokenExpiresAt } = tokenFields(tok);

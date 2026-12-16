@@ -4,14 +4,17 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { grantedScopes, SHOPIFY_SCOPES, shopDomain } from "@/server/catalog/shopify";
 import { enqueueCatalogSync } from "@/server/catalog/sync";
 import { kickRunner } from "@/server/jobs/runner";
-import { ReconnectNeeded, saveConnections, toConnectionDto } from "@/server/services/connections";
+import { connectProblemOf, ReconnectNeeded, saveConnections, toConnectionDto } from "@/server/services/connections";
+import type { ConnectFailureId } from "@/shared";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
 
 const Body = z.object({ shop: z.string().max(200), accessToken: z.string().trim().min(10).max(200) });
 
-const invalid = (detail: string) => problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Couldn't connect Shopify", status: 422, detail });
+/** `connectProblem`: why connecting failed (account-problems.ts); none for a form that was mistyped. */
+const invalid = (detail: string, connectProblem?: ConnectFailureId) =>
+  problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Couldn't connect Shopify", status: 422, detail, ...(connectProblem && { connectProblem }) });
 const MISSING_SCOPES = "This token doesn't have the read_products and read_inventory scopes. Add both to the app in Shopify, reinstall it and paste the new token.";
 
 /**
@@ -31,12 +34,13 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     let scopes: string[];
     try {
       ({ name, scopes } = await grantedScopes(shop, accessToken));
-      if (!SHOPIFY_SCOPES.every((s) => scopes.includes(s))) return invalid(MISSING_SCOPES);
+      if (!SHOPIFY_SCOPES.every((s) => scopes.includes(s))) return invalid(MISSING_SCOPES, "shopify-permission");
     } catch (e) {
       console.warn("[shopify] connect check failed", shop, e instanceof Error ? e.message : e);
+      const known = connectProblemOf(e) ?? (e instanceof ReconnectNeeded ? "shopify-token-refused" : undefined);
       return e instanceof ReconnectNeeded
-        ? invalid("Shopify refused this token. Check that the app is installed and has the read_products and read_inventory scopes.")
-        : problemResponse({ type: "https://api.brandpilot/errors/upstream", title: "Couldn't reach Shopify", status: 502, detail: `Couldn't reach ${shop}. Check the address and try again.` });
+        ? invalid("Shopify refused this token. Check that the app is installed and has the read_products and read_inventory scopes.", known)
+        : problemResponse({ type: "https://api.brandpilot/errors/upstream", title: "Couldn't reach Shopify", status: 502, detail: `Couldn't reach ${shop}. Check the address and try again.`, ...(known && { connectProblem: known }) });
     }
 
     const [conn] = await saveConnections({
