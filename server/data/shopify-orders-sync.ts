@@ -3,12 +3,13 @@ import { Prisma, type IntegrationConnection } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { grantedScopes, SHOPIFY_HISTORY_SCOPE, SHOPIFY_ORDER_SCOPES } from "@/server/catalog/shopify";
 import { accessToken, markReconnect } from "@/server/services/connections";
-import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { AskCartError, askCartProblem, askCartShop, isAskCart } from "@/server/shopify/askcart";
 import { isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { askCartToken } from "@/server/shopify/askcart-token";
 import { ASKCART_LINES_PER_ORDER, fetchAskCartOrders, fetchOrders, type FetchOrdersResult, type ShopOrderLineRow, type ShopOrderRow } from "./shopify-orders";
 import { addDays, backfillPlan, enqueueSourceSync, registerSync, stopReason, type BackfillPlan, type SyncContext, type SyncOutcome } from "./sources";
+import type { AccountProblemId } from "@/shared";
 
 /**
  * SHOPIFY_ORDERS runner: reads every order updated since `DataSource.cursor` (Shopify's updated_at high-water mark;
@@ -354,8 +355,8 @@ registerSync("SHOPIFY_ORDERS", (ctx) => syncShopifyOrders(ctx), { halveOnCap: tr
 
 export type TurnOn =
   | { ok: true; sourceId: string }
-  /** askCart: the connection reads through AskCart, so the problem is worded without tokens. */
-  | { ok: false; problem: "not-connected" | "missing-scope" | "refused" | "unreachable" | "ours" | "needs-askcart"; askCart?: true };
+  /** askCart: the connection reads through AskCart, so the problem is worded without tokens. cause: why the store refuses, when it isn't the token. */
+  | { ok: false; problem: "not-connected" | "missing-scope" | "refused" | "unreachable" | "ours" | "needs-askcart"; askCart?: true; cause?: AccountProblemId };
 
 /**
  * Turn the orders sync on for one of the brand's Shopify connections: its stored token only (a token never comes in a
@@ -394,6 +395,8 @@ export async function turnOnShopifyOrders(scope: { workspaceId: string; brandId:
   } catch (e) {
     console.warn("[shopify] orders scope check failed", scope.brandId, e instanceof Error ? e.message : e);
     if (e instanceof CredentialsUnavailable) return { ok: false, problem: "ours" };
+    const cause = problemOf(e);
+    if (cause && cause !== "provider-down" && cause !== "provider-busy") return { ok: false, problem: "refused", cause };
     if (!(e instanceof ReconnectNeeded)) return { ok: false, problem: "unreachable" };
     if (!e.problem) await markReconnect(conn.id, "shopify-token-refused");
     return { ok: false, problem: "refused" };

@@ -5,7 +5,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listDataSources } from "@/server/data/sources";
 import { turnOnShopifyOrders, type TurnOn } from "@/server/data/shopify-orders-sync";
 import { kickRunner } from "@/server/jobs/runner";
-import { ACCOUNT_PROBLEMS } from "@/shared";
+import { ACCOUNT_PROBLEMS, problemText } from "@/shared";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -32,7 +32,7 @@ const ASKCART_PROBLEMS: typeof PROBLEMS = {
 /**
  * Turn on the orders sync (Sales tab) for one of the brand's Shopify connections, `{ connectionId }`. Needs
  * integrations.manage. The token is the stored connection's, never one sent here. A connection of another brand or
- * provider is 404; 422 without read_orders (detail shown as-is); else queues the first run. Each press asks Shopify for
+ * provider is 404; 422 without read_orders or when the store refuses us (detail shown as-is); else queues the first run. Each press asks Shopify for
  * the token's scopes, so 10 a minute per brand and person (429).
  */
 export async function PUT(request: Request, context: { params: Promise<BrandRouteParams> }) {
@@ -46,7 +46,8 @@ export async function PUT(request: Request, context: { params: Promise<BrandRout
     if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Pick a Shopify connection", status: 422, detail: "Pick the Shopify store to read orders from." });
     const result = await turnOnShopifyOrders(scope, body.data.connectionId);
     if (!result.ok) {
-      const p = (result.askCart ? ASKCART_PROBLEMS : PROBLEMS)[result.problem];
+      const why = result.cause && problemText(result.cause, "Shopify");
+      const p = { ...(result.askCart ? ASKCART_PROBLEMS : PROBLEMS)[result.problem], ...(why && { title: "Shopify refuses this store's orders", detail: why }) };
       return problemResponse({ type: `https://api.brandpilot/errors/${p.status === 422 ? "validation" : p.status === 404 ? "not-found" : "upstream"}`, ...p });
     }
     kickRunner();

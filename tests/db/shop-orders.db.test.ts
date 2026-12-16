@@ -18,10 +18,12 @@ vi.mock("@/server/catalog/shopify", async (orig) => ({
 }));
 vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: async () => "stored-token" }));
 
+import { grantedScopes } from "@/server/catalog/shopify";
 import { prisma } from "@/server/db/prisma";
 import { SYSTEM_ROLES } from "@/server/auth/permissions.catalog";
 import { DATA_SYNC_JOB } from "@/server/data/sources";
 import { upsertOrders } from "@/server/data/shopify-orders-sync";
+import { KnownFailure, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import type { ShopOrderLineRow, ShopOrderRow } from "@/server/data/shopify-orders";
 import { PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/shopify-orders/route";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/sales/summary/route";
@@ -227,6 +229,21 @@ describe("PUT data-sources/shopify-orders", () => {
     const res = await put({ connectionId: (await connection("so-a")).id });
     expect(res.status).toBe(422);
     expect((await res.json()).detail).toBe("Add read_orders to the app in Shopify, reinstall it and paste the new token.");
+    expect(await prisma.dataSource.count()).toBe(0);
+  });
+
+  it.each<[string, Error, number, string, string]>([
+    ["blocked", new ReconnectNeeded("Shopify 403", "shopify-locked"), 422, "Shopify has blocked or locked this store.", "ACTIVE"],
+    ["frozen", new KnownFailure("Shopify 402", "shopify-frozen"), 422, "This Shopify store is frozen because of an unpaid bill.", "ACTIVE"],
+    ["not found", new KnownFailure("Shopify 404", "shopify-not-found"), 422, "Shopify can't find this store. It may be closed, or its address changed.", "ACTIVE"],
+    ["token refused", new ReconnectNeeded("Shopify 401"), 422, "Shopify refused the stored token. Reconnect Shopify with a new token.", "ERROR"],
+    ["down", new KnownFailure("Shopify 503", "provider-down"), 502, "Couldn't reach Shopify. Try again in a minute.", "ACTIVE"],
+  ])("a store that can't be read (%s) is told why, and only a refused token marks it", async (_name, error, status, detail, state) => {
+    const c = await connection("so-a");
+    vi.mocked(grantedScopes).mockRejectedValueOnce(error);
+    const res = await put({ connectionId: c.id });
+    expect([res.status, (await res.json()).detail]).toEqual([status, detail]);
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c.id } })).status).toBe(state);
     expect(await prisma.dataSource.count()).toBe(0);
   });
 
