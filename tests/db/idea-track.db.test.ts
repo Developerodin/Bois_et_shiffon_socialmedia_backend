@@ -16,6 +16,7 @@ let ws: string;
 let brand: string;
 let other: string;
 let many: string;
+let posted: string;
 const users: Record<string, string> = {};
 const ids: Record<string, string> = {};
 const DAY = 86_400_000;
@@ -45,6 +46,7 @@ beforeAll(async () => {
     await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: users[k]!, roleId: role.id } });
   }
   const account = (await prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: brand, provider: "INSTAGRAM", externalAccountId: "oak", displayName: "@oak", scopes: [], credentialKeyVersion: 1, connectedByUserId: users.editor! } })).id;
+  posted = (await prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: brand, provider: "INSTAGRAM", externalAccountId: "elm", displayName: "@elm", scopes: [], credentialKeyVersion: 1, connectedByUserId: users.editor! } })).id;
   const wf = (await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: "held", source: "web-wizard", status: "REVIEW_IDEAS", input: {} } })).id;
 
   // One idea on four channels, at four steps.
@@ -58,6 +60,7 @@ beforeAll(async () => {
   await post("Table post", { opportunityId: old, status: "REJECTED", scheduledFor: soon(-9) });
   await idea("Short one", { status: "SHORTLISTED", score: 10 });
   await idea("Held one", { status: "SHORTLISTED", score: 9, workflowId: wf });
+  await idea("Held past its window", { status: "SHORTLISTED", score: 8, workflowId: wf, validUntil: soon(-1) });
   await idea("New one", { score: 99 });
   await idea("Later one", { status: "SNOOZED", snoozedUntil: soon(5) });
   // Left out: closed ideas without a post, and one whose window has passed.
@@ -97,9 +100,9 @@ describe("GET opportunities/track", () => {
 
   it("orders ideas by what goes out next, then past ones, shortlisted, to decide and snoozed, and leaves closed ones out", async () => {
     const { body } = await get();
-    expect(titles(body)).toEqual(["Caring for 100% oiled oak", "Winter table", "Dismissed with a post", "Short one", "Held one", "New one", "Later one"]);
-    expect(body.ideas.filter((o) => o.inWorkflow).map((o) => o.title)).toEqual(["Held one"]);
-    expect(body.total).toBe(7);
+    expect(titles(body)).toEqual(["Caring for 100% oiled oak", "Winter table", "Dismissed with a post", "Short one", "Held one", "Held past its window", "New one", "Later one"]);
+    expect(body.ideas.filter((o) => o.inWorkflow).map((o) => o.title)).toEqual(["Held one", "Held past its window"]);
+    expect(body.total).toBe(8);
   });
 
   it("keeps the posts not from an idea in their own group, the coming ones first", async () => {
@@ -109,13 +112,13 @@ describe("GET opportunities/track", () => {
     expect((await get("?rest=1")).body.rest).toMatchObject({ matched: 2, posts: [{ title: "By itself" }] });
   });
 
-  it("never tells a reviewer an idea was dismissed: its post is listed without it, and no account is named", async () => {
+  it("never tells a reviewer an idea was dismissed: with a post it reads as planned, and no account is named", async () => {
+    const dismissed = `?idea=${ids["Dismissed with a post"]}`;
     const { body } = await get("", brand, "reviewer");
-    expect(titles(body)).not.toContain("Dismissed with a post");
-    expect(body.rest!.posts.map((p) => p.title)).toContain("Post of a dismissed idea");
+    expect(titles(body)).not.toContain("Dismissed bare");
     expect(JSON.stringify(body)).not.toMatch(/DISMISSED|@oak|dismissReason|score/);
-    expect((await get(`?idea=${ids["Dismissed with a post"]}`, brand, "reviewer")).body).toMatchObject({ total: 0, ideas: [] });
-    expect((await get(`?idea=${ids["Dismissed with a post"]}`)).body.total).toBe(1);
+    expect((await get(dismissed, brand, "reviewer")).body).toMatchObject({ total: 1, ideas: [{ status: "PLANNED", posts: [{ title: "Post of a dismissed idea" }] }] });
+    expect((await get(dismissed)).body.ideas[0]!.status).toBe("DISMISSED");
   });
 
   it("never shows another brand's ideas or posts, nor anything without brand.read", async () => {
@@ -166,7 +169,9 @@ describe("GET opportunities/track", () => {
     const step = async (as = "editor") => (await get("", brand, as)).body.ideas[0]!.posts.find((p) => p.title === "Oak IG")!.step;
     const log = (over: object) => prisma.agentEvent.create({ data: { workspaceId: ws, brandId: brand, runId: run.id, agentKey: "creator", message: "m", ...over } });
     expect(await step()).toBe("brief");
-    await prisma.agentRun.update({ where: { id: run.id }, data: { status: "RUNNING" } });
+    await prisma.agentRun.update({ where: { id: run.id },
+      // Queued for 35 minutes, started now.
+      data: { status: "RUNNING", createdAt: new Date(Date.now() - 35 * 60_000), startedAt: new Date() } });
     expect(await step()).toBe("writing");
     expect(await step("reviewer")).toBe("brief");
     // A run over several posts has the one its last event names.
@@ -179,7 +184,7 @@ describe("GET opportunities/track", () => {
     expect(await step()).toBe("brief");
     // A run whose worker died stops counting.
     await log({ data: { writing: ids["Oak IG"]! } });
-    await prisma.agentRun.update({ where: { id: run.id }, data: { createdAt: new Date(Date.now() - 31 * 60_000) } });
+    await prisma.agentRun.update({ where: { id: run.id }, data: { startedAt: new Date(Date.now() - 31 * 60_000) } });
     expect(await step()).toBe("brief");
   });
 
@@ -191,13 +196,31 @@ describe("GET opportunities/track", () => {
     await prisma.contentItem.delete({ where: { id } });
   });
 
-  it("reads the latest draft's check and the last publish, not older ones", async () => {
+  it("says a last publish that failed or may be out, and names the account a post went out on", async () => {
+    const made = async (title: string, status: "APPROVED" | "PUBLISHED" | "SCHEDULED", attempts: ("FAILED" | "PENDING_VERIFY" | "PUBLISHED" | "SCHEDULED")[]) => {
+      const id = await post(title, { status, scheduledFor: soon(40), connectionId: null });
+      const v = await version(id, "PASS");
+      for (const [n, a] of attempts.entries())
+        await prisma.publicationAttempt.create({ data: { workspaceId: ws, brandId: brand, contentItemId: id, contentVersionId: v.id, packageHash: "h", connectionId: posted, provider: "INSTAGRAM", target: {}, status: a, runAt: soon(0), createdByUserId: users.editor!, createdAt: new Date(Date.now() + n * 1000) } });
+      return id;
+    };
+    const made4 = [await made("Failed", "APPROVED", ["FAILED"]), await made("May be out", "SCHEDULED", ["FAILED", "PENDING_VERIFY"]), await made("Sent again", "SCHEDULED", ["FAILED", "SCHEDULED"]), await made("Out", "PUBLISHED", ["PUBLISHED"])];
+    const all = (await get("?rest=500")).body.rest!.posts;
+    const of = (title: string) => { const p = all.find((x) => x.title === title)!; return [p.step, p.publishIssue, p.account]; };
+    expect(of("Failed")).toEqual(["attention", "FAILED", null]);
+    expect(of("May be out")).toEqual(["attention", "CHECK", "@elm"]);
+    expect(of("Sent again")).toEqual(["scheduled", null, "@elm"]);
+    expect(of("Out")).toEqual(["published", null, "@elm"]);
+    await prisma.contentItem.deleteMany({ where: { id: { in: made4 } } });
+  });
+
+  it("reads the latest draft's check, not an older one", async () => {
     await version(ids["Oak FB"]!, "PASS", 2);
     expect((await get("?step=check")).body.ideas[0]!.posts.map((p) => p.title)).toEqual(["Oak FB"]);
     await prisma.contentVersion.deleteMany({ where: { contentItemId: ids["Oak FB"]!, version: 2 } });
   });
 
   it("refuses a filter it doesn't know", async () => {
-    for (const q of ["?step=nope", "?from=10-12-2026", "?from=2026-12-10&to=2026-12-09", "?page=0", "?rest=501"]) expect((await get(q)).status, q).toBe(400);
+    for (const q of ["?step=nope", "?from=10-12-2026", "?from=2026-12-10&to=2026-12-09", "?from=0001-01-01", "?to=9999-12-31", "?page=0", "?rest=501"]) expect((await get(q)).status, q).toBe(400);
   });
 });

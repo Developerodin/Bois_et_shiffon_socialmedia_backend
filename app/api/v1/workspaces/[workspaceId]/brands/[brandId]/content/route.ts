@@ -7,7 +7,7 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
@@ -123,7 +123,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
         needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
-        publishIssue: publications[0]?.status === "PENDING_VERIFY" ? "CHECK" : publications[0]?.status === "FAILED" && i.status === "APPROVED" ? "FAILED" : null,
+        publishIssue: publishIssueOf(publications[0]?.status, i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,
         // The account the post is scheduled to or went out on (the web names it from its connections list, e.g. a

@@ -4,11 +4,13 @@ import { brandZone } from "@/server/brand-zone";
 import { dayStart } from "@/server/content/offer-checks";
 import { heldWorkflowIds } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
-import { IDEA_EXPIRABLE, POST_STEPS, postStep, STAGE_WAITING_STATUSES, STATUS_GROUPS, TRACK_PAGE_SIZE, TRACK_REST, TRACK_REST_MAX, type PostStep, type TrackGroup, type TrackIdea, type TrackPage, type TrackPost } from "@/shared";
+import { LIVE_STATUSES } from "@/server/services/publishing";
+import { IDEA_EXPIRABLE, POST_STEPS, postStep, publishIssueOf, STAGE_WAITING_STATUSES, STATUS_GROUPS, TRACK_PAGE_SIZE, TRACK_REST, TRACK_REST_MAX, type PostStep, type TrackGroup, type TrackIdea, type TrackPage, type TrackPost } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string };
 
-const day = z.string().date();
+// The years the web's filter takes: a day at the far ends has no instant in some zones.
+const day = z.string().date().regex(/^20/);
 const Query = z.object({
   q: z.string().trim().max(200).default(""),
   step: z.enum(POST_STEPS).optional(),
@@ -19,7 +21,7 @@ const Query = z.object({
   rest: z.coerce.number().int().min(1).max(TRACK_REST_MAX).default(TRACK_REST),
 });
 const HELP: Record<keyof z.infer<typeof Query>, string> = {
-  q: "at most 200 characters", step: POST_STEPS.join(", "), from: "a day, YYYY-MM-DD", to: "a day, YYYY-MM-DD", idea: "an idea id", page: "1 or more", rest: `1 to ${TRACK_REST_MAX}`,
+  q: "at most 200 characters", step: POST_STEPS.join(", "), from: "a day, 20YY-MM-DD", to: "a day, 20YY-MM-DD", idea: "an idea id", page: "1 or more", rest: `1 to ${TRACK_REST_MAX}`,
 };
 export type TrackQuery = z.infer<typeof Query>;
 
@@ -41,7 +43,7 @@ type Row = {
 };
 type Post = Row & { step: PostStep; publishIssue: "FAILED" | "CHECK" | null };
 
-/** A run still marked RUNNING after this long has lost its worker (the same half hour as startAgentRun's). */
+/** A run still RUNNING this long after it started has lost its worker (the same half hour as the web's agentsAtWork). */
 const RUN_MAX_MS = 30 * 60_000;
 
 /**
@@ -50,7 +52,7 @@ const RUN_MAX_MS = 30 * 60_000;
  */
 async function writingNow(s: Scope, now: Date): Promise<Set<string>> {
   const runs = await prisma.agentRun.findMany({
-    where: { workspaceId: s.workspaceId, brandId: s.brandId, agentKey: "creator", status: "RUNNING", createdAt: { gte: new Date(now.getTime() - RUN_MAX_MS) } },
+    where: { workspaceId: s.workspaceId, brandId: s.brandId, agentKey: "creator", status: "RUNNING", startedAt: { gte: new Date(now.getTime() - RUN_MAX_MS) } },
     select: { input: true, events: { orderBy: { id: "desc" }, take: 1, select: { data: true, entityId: true } } },
   });
   return new Set(runs.flatMap(({ input, events: [last] }) => {
@@ -76,8 +78,7 @@ async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]>
   ]);
   const writable: readonly string[] = STAGE_WAITING_STATUSES.creator;
   return rows.map((r) => {
-    // As the content list says it (content/route.ts publishIssue).
-    const publishIssue = r.attempt === "PENDING_VERIFY" ? "CHECK" : r.attempt === "FAILED" && r.status === "APPROVED" ? "FAILED" : null;
+    const publishIssue = publishIssueOf(r.attempt, r.status);
     return { ...r, publishIssue, step: postStep({ ...stageFields(r), publishIssue }, busy.has(r.id) && writable.includes(r.status)) };
   });
 }
@@ -88,6 +89,7 @@ const stageFields = (r: Row) => ({
   latest: r.written ? { check: r.overall ? { overall: r.overall } : null } : null,
 });
 
+const LIVE: readonly string[] = LIVE_STATUSES;
 const DONE: readonly string[] = [...STATUS_GROUPS.published, "REJECTED"];
 const at = (p: Row) => p.scheduledFor?.getTime() ?? Infinity;
 const byDate = (a: Row, b: Row) => (at(a) === at(b) ? 0 : at(a) - at(b)) || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1);
@@ -103,8 +105,8 @@ const group = (posts: readonly Post[], now: number): Omit<TrackGroup, "posts"> =
 };
 
 /**
- * Ideas with their posts. `can.decide` (content.create): a dismissed idea shows only to them; for anyone else its posts are
- * among the ones not from an idea, with nothing said. `can.accounts`, `can.runs`: may see account names, and what a run is doing.
+ * Ideas with their posts. `can.decide` (content.create): only they are told an idea was dismissed; for anyone else one that
+ * still has a post (a reel made before it was dismissed) reads as planned, as leaving it out would say it too. `can.accounts`, `can.runs`: may see account names, and what a run is doing.
  *
  * Order: ideas with a post still to go out, the soonest first; those whose dates are all past, the latest first; then
  * ideas without posts: shortlisted, to decide, snoozed, each by Scout's score. Every filter and the order run over all of
@@ -123,9 +125,9 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
     where: {
       workspaceId: s.workspaceId,
       brandId: s.brandId,
-      // Without a post: what is still to decide or plan. With one: whatever became of the idea.
-      OR: [{ status: "PLANNED" }, { status: { in: [...IDEA_EXPIRABLE] }, OR: [{ validUntil: null }, { validUntil: { gt: now } }] }, { id: { in: withPosts } }],
-      ...(can.decide ? {} : { status: { not: "DISMISSED" as const } }),
+      // Without a post: what is still to decide or plan, a workflow's own ideas also past their window (the daily sweep
+      // leaves them alone). With one: whatever became of the idea.
+      OR: [{ status: "PLANNED" }, { status: { in: [...IDEA_EXPIRABLE] }, OR: [{ validUntil: null }, { validUntil: { gt: now } }] }, { status: { in: ["NEW", "SHORTLISTED"] }, workflowId: { in: holding } }, { id: { in: withPosts } }],
     },
     select: { id: true, title: true, status: true, score: true, workflowId: true, snoozedUntil: true, validUntil: true, createdAt: true },
   });
@@ -170,7 +172,7 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
   const loose = q.idea ? [] : others.filter((p) => fits(p) && named(p.title)).sort((a, b) => past(a) - past(b) || (past(a) === 2 ? byDate(b, a) : byDate(a, b)));
   const looseShown = loose.slice(0, q.rest);
 
-  const accountOf = (p: Post) => (p.attempt && !["CANCELLED", "FAILED"].includes(p.attempt) ? p.attemptConnectionId : null) ?? p.connectionId;
+  const accountOf = (p: Post) => (p.attempt && LIVE.includes(p.attempt) ? p.attemptConnectionId : null) ?? p.connectionId;
   const accountIds = can.accounts ? [...new Set([...shown.flatMap((r) => r.posts), ...looseShown].flatMap((p) => accountOf(p) ?? []))] : [];
   const names = new Map(accountIds.length ? (await prisma.integrationConnection.findMany({ where: { ...s, id: { in: accountIds } }, select: { id: true, displayName: true } })).map((c) => [c.id, c.displayName]) : []);
   const view = (p: Post): TrackPost => ({
@@ -180,7 +182,7 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
   const held = new Set(holding);
   return {
     ideas: shown.map(({ o, sum, posts: mine }): TrackIdea => ({
-      id: o.id, title: o.title, status: o.status,
+      id: o.id, title: o.title, status: o.status === "DISMISSED" && !can.decide ? "PLANNED" : o.status,
       inWorkflow: (o.status === "NEW" || o.status === "SHORTLISTED") && !!o.workflowId && held.has(o.workflowId),
       snoozedUntil: o.snoozedUntil?.toISOString() ?? null, validUntil: o.validUntil?.toISOString() ?? null,
       ...sum, posts: mine.map(view),

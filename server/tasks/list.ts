@@ -10,7 +10,7 @@ import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { TaskError } from "@/server/tasks/errors";
 import { TASK_DTO_INCLUDE, toTaskDtos, type TaskScope } from "@/server/tasks/service";
 import { dueSql, openTaskSql } from "@/server/tasks/sql";
-import { DONE_DAYS, isBlocked, isOverdue, OPEN_STATUSES, TASK_AREAS, TASK_VIEWS, type PostRow, type TaskDto, type TaskView, type TodayDto } from "@/shared";
+import { DONE_DAYS, isBlocked, isOverdue, OPEN_STATUSES, publishIssueOf, TASK_AREAS, TASK_VIEWS, type PostRow, type TaskDto, type TaskView, type TodayDto } from "@/shared";
 
 /**
  * GET tasks query (every view but today). `area` may come lower-case from a link (`?area=website`); `source` keeps the
@@ -134,9 +134,7 @@ async function postsNeedingAction(scope: TaskScope, now: Date): Promise<PostRow[
   return items
     .filter((i) => {
       const scheduledFor = i.scheduledFor?.toISOString() ?? null;
-      // The same publishIssue the content list sends.
-      const pub = i.publications[0]?.status;
-      const publishIssue = pub === "PENDING_VERIFY" ? "CHECK" : pub === "FAILED" && i.status === "APPROVED" ? "FAILED" : null;
+      const publishIssue = publishIssueOf(i.publications[0]?.status, i.status);
       const latest = i.versions[0] ? { check: i.versions[0].checks[0] ?? null } : null;
       return isOverdue({ status: i.status, scheduledFor, byHand: i.byHand }, now) || isBlocked({ status: i.status, publishIssue, latest });
     })

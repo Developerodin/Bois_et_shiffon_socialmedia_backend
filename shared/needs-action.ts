@@ -37,6 +37,13 @@ export function isOverdue(i: Pick<NeedsActionItem, "status" | "scheduledFor" | "
   return i.byHand ? OPEN.includes(i.status) : PIPELINE.includes(i.status);
 }
 
+/**
+ * What went wrong with a post's last publish, from its latest attempt: CHECK (it may be out), FAILED (back to Approved);
+ * null: nothing. One rule for the posts list, Today and Track.
+ */
+export const publishIssueOf = (attempt: string | null | undefined, postStatus: string): NeedsActionItem["publishIssue"] =>
+  attempt === "PENDING_VERIFY" ? "CHECK" : attempt === "FAILED" && postStatus === "APPROVED" ? "FAILED" : null;
+
 export function isBlocked(i: Pick<NeedsActionItem, "status" | "publishIssue" | "latest">): boolean {
   if (PUBLISHED.includes(i.status)) return false;
   return i.status === "BLOCKED" || i.latest?.check?.overall === "BLOCKER" || !!i.publishIssue;

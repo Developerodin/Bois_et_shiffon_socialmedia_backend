@@ -4,8 +4,9 @@ import type { PostStep, StagedPost } from "./post-stage";
 /**
  * "Track": each idea with its posts, where each post is and when it goes out.
  *
- * GET opportunities/track (brand.read) → TrackPage, newest plans first. All filters are ANDed and applied before paging:
- *   q=<part of the idea's title> · step=<PostStep> · from=, to= (YYYY-MM-DD, days in the brand's zone, both included) ·
+ * GET opportunities/track (brand.read) → TrackPage: ideas with a post still to go out first,
+ * the soonest at the top, then those whose dates are past, then ideas without posts. All filters are ANDed and applied before paging:
+ *   q=<part of the idea's title> · step=<PostStep> · from=, to= (20YY-MM-DD, days in the brand's zone, both included) ·
  *   idea=<id> (that idea alone) · page=1.. · rest=1..TRACK_REST_MAX (how many posts of `rest` to send)
  * A refused value is a 400; a page past the end answers the last one (`page` says which).
  */
@@ -36,7 +37,8 @@ export type TrackGroup = {
   steps: Partial<Record<PostStep, number>>;
   /** The next date a post of it goes out; null: none is coming. */
   nextAt: string | null;
-  /** The posts the step and day filters match (every one without them), by date, those without a date last. */
+  /** The posts the step and day filters match (every one without them), by date, those without a date last; in `rest` the
+   * coming ones, then those without a date, then the past ones, the latest first. */
   posts: TrackPost[];
 };
 export type TrackIdea = TrackGroup & { id: string; title: string; status: IdeaStatus; inWorkflow: boolean; snoozedUntil: string | null; validUntil: string | null };
