@@ -244,7 +244,7 @@ describe("who may put the key on a role, and take it off", () => {
     const approver = w.roles.approver!;
     const keys = (await prisma.role.findUniqueOrThrow({ where: { id: approver } })).permissions as PermissionKey[];
     for (const actor of [admin, rolesEditor]) {
-      await expect(updateRole(w.ws, actor, approver, { permissions: [...keys, CLIENT_KEY] })).rejects.toMatchObject({ status: 409, message: "Only owners can change a built-in role" });
+      await expect(updateRole(w.ws, actor, approver, { permissions: [...keys, CLIENT_KEY] })).rejects.toMatchObject({ status: 409, message: "Only someone who manages the workspace can change a built-in role" });
     }
     expect((await updateRole(w.ws, w.owner.id, approver, { permissions: [...keys, CLIENT_KEY] })).permissions).toContain(CLIENT_KEY);
     await updateRole(w.ws, w.owner.id, approver, { permissions: keys });

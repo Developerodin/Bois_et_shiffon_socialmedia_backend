@@ -119,7 +119,7 @@ async function heldRoleIds(workspaceId: string, userId: string) {
 async function assertCanGrant(workspaceId: string, actorUserId: string, permissions: string[] | undefined) {
   if (!permissions?.includes("workspace.manage")) return;
   if (!managesWorkspace((await memberRole(workspaceId, actorUserId))?.role)) {
-    throw new AccountFlowError("Only owners can give a role workspace ownership powers", 409);
+    throw new AccountFlowError("Only someone who manages the workspace can give a role that permission", 409);
   }
 }
 
@@ -175,7 +175,7 @@ export async function updateRole(
     if (role.slug === "owner") throw new AccountFlowError("The Owner role always has every permission", 409);
     if (role.slug === "admin") throw new AccountFlowError("The Admin role always has every permission but ownership", 409);
     if (!managesWorkspace((await memberRole(workspaceId, actorUserId))?.role)) {
-      throw new AccountFlowError("Only owners can change a built-in role", 409);
+      throw new AccountFlowError("Only someone who manages the workspace can change a built-in role", 409);
     }
   }
   // Only the keys being added need giving: keeping or removing a key gives nothing to anyone. The exception:
@@ -358,12 +358,12 @@ export async function changeMemberRole(workspaceId: string, actorUserId: string,
     // Your own role (owner's answers): the one change allowed is an Owner stepping down to a lower role; the last-owner
     // guard below still applies. Every other change is made by someone else who manages members.
     if (member.userId === actorUserId && !(current?.role?.slug === "owner" && role.slug !== "owner")) {
-      throw new AccountFlowError("You can't change your own role. Ask another owner or admin.", 403, { code: "member.selfRole" });
+      throw new AccountFlowError("You can't change your own role. Ask someone else who manages members.", 403, { code: "member.selfRole" });
     }
     const actor = await actingManager(workspaceId, actorUserId, tx);
     // Only someone who manages the workspace gives or takes away a role that does (Owner, or one holding the key).
     if ((managesWorkspace(role) || managesWorkspace(current?.role)) && !managesWorkspace(actor)) {
-      throw new AccountFlowError("Only owners can change ownership", 409);
+      throw new AccountFlowError("Only someone who manages the workspace can give or change this role", 409);
     }
     await assertCanGive(workspaceId, actorUserId, role, undefined, tx);
     // Built-in Owners only: a custom role can lose the key, which would leave a workspace nobody manages.
@@ -392,7 +392,7 @@ export async function removeMember(workspaceId: string, actorUserId: string, mem
     await assertNotPrimaryOwner(workspaceId, member.userId, tx);
     const current = await memberRole(workspaceId, member.userId, tx);
     const actor = await actingManager(workspaceId, actorUserId, tx);
-    if (managesWorkspace(current?.role) && !managesWorkspace(actor)) throw new AccountFlowError("Only owners can remove an owner", 409);
+    if (managesWorkspace(current?.role) && !managesWorkspace(actor)) throw new AccountFlowError("Only someone who manages the workspace can remove this person", 409);
     if (current?.role?.slug === "owner" && (await ownerCount(workspaceId, tx)) <= 1) throw new AccountFlowError("A workspace needs at least one owner", 409);
     await tx.brandMember.deleteMany({ where: { workspaceId, userId: member.userId } });
     await tx.workspaceMember.delete({ where: { id: member.id } });

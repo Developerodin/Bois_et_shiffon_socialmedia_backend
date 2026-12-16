@@ -88,7 +88,7 @@ export async function createInvitation(input: {
   // address as owner and take over the workspace). assertCanGive refuses that too, here and when the invitation is
   // accepted; this check comes first for its clearer sentence.
   if (managesWorkspace(role) && !managesWorkspace((await memberRole(input.workspaceId, input.invitedByUserId))?.role)) {
-    throw new AccountFlowError("Only someone who manages the workspace can invite another owner", 409);
+    throw new AccountFlowError("Only someone who manages the workspace can invite people into this role", 409);
   }
   await assertCanGive(input.workspaceId, input.invitedByUserId, role, input.brandId);
   // Found whatever case the account's email is stored in.
