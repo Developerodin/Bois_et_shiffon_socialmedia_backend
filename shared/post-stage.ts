@@ -40,6 +40,6 @@ export function postStep(p: StagedPost, writing = false): PostStep {
   return postStage(p) ?? BY_STATUS[p.status] ?? "planned";
 }
 
-/** The stages a post goes through in order, and how far along them its status is (a stopped post: where it stopped). */
+/** The stages a post goes through in order, and how far along them its status is (a stopped post: where it stopped; BLOCKED is a story whose writing never started). */
 export const POST_PATH = ["planned", "brief", "check", "awaiting", "approved", "scheduled", "published"] as const satisfies readonly PostStage[];
-export const postPlace = (status: string): number => Math.max(0, (POST_PATH as readonly string[]).indexOf(BY_STATUS[status] ?? (status === "REJECTED" ? "awaiting" : status === "BLOCKED" ? "check" : "planned")));
+export const postPlace = (status: string): number => Math.max(0, (POST_PATH as readonly string[]).indexOf(BY_STATUS[status] ?? (status === "REJECTED" ? "awaiting" : status === "BLOCKED" ? "brief" : "planned")));

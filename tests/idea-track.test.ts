@@ -22,7 +22,7 @@ describe("the step a post is at", () => {
 
   it("places every status on the path, a stopped post where it stopped", () => {
     expect(POST_PATH[postPlace("REJECTED")]).toBe("awaiting");
-    expect(POST_PATH[postPlace("BLOCKED")]).toBe("check");
+    expect(POST_PATH[postPlace("BLOCKED")]).toBe("brief");
     expect(POST_PATH[postPlace("REVIEWED")]).toBe("published");
     expect(postPlace("SOMETHING_NEW")).toBe(0);
   });
