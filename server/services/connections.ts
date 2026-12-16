@@ -23,7 +23,7 @@ export class ConnectionError extends Error {}
 /** The account's access is gone (expired, revoked on the platform): a person must reconnect it. */
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { reportFault, type FaultId } from "@/server/services/our-faults";
-import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { CredentialsUnavailable, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
@@ -101,7 +101,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
       if (fault) opts.onFault?.(fault);
       return creds.accessToken;
     }
-    throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now");
+    throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now", undefined, undefined, { problem: !(e instanceof ProviderError) ? problemOf(e) : temporary(e) && e.status !== 408 ? "provider-busy" : "provider-down" });
   }
 }
 

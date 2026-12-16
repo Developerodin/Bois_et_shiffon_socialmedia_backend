@@ -1,3 +1,4 @@
+import type { AccountProblemId } from "@/shared";
 import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
@@ -42,10 +43,15 @@ type Adapter = {
 export class ProviderError extends Error {
   /**
    * The HTTP status when the provider answered (set by `call`); undefined for errors raised before a request. `code`:
-   * OAuth's error name ("invalid_client") or Meta's and Google's numeric `error.code`, when the answer had one.
+   * OAuth's error name ("invalid_client") or Meta's and Google's numeric `error.code`, when the answer had one. `reason`:
+   * Google's name for the refusal ("accessNotConfigured"). `problem`: the known cause, for the syncs (problemOf).
    */
-  constructor(message: string, readonly status?: number, readonly code?: string | number) {
+  readonly reason?: string;
+  readonly problem?: AccountProblemId;
+  constructor(message: string, readonly status?: number, readonly code?: string | number, more: { reason?: string; problem?: AccountProblemId } = {}) {
     super(message);
+    this.reason = more.reason;
+    this.problem = more.problem;
   }
 }
 
@@ -63,7 +69,7 @@ const expiry = (seconds?: number) => (seconds ? new Date(Date.now() + seconds * 
 export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
   const body = (await res.json().catch(() => ({}))) as T & {
-    error?: { message?: string; code?: unknown } | string;
+    error?: { message?: string; code?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
     error_message?: string;
     error_description?: string;
   };
@@ -71,8 +77,12 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     const e = body.error;
     const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e;
     const raw = typeof e === "object" ? e?.code : e;
-    const code = (typeof raw === "string" && /^[A-Za-z_]{1,60}$/.test(raw)) || (typeof raw === "number" && Number.isInteger(raw)) ? raw : undefined;
-    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status, code);
+    const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_]{1,60}$/.test(v);
+    // Google's ErrorInfo says more than the older list, which calls a missing scope and a missing role the same.
+    const listed = e && typeof e === "object" ? [...(Array.isArray(e.details) ? e.details : []), ...(Array.isArray(e.errors) ? e.errors : [])] : [];
+    const reason = listed.map((x) => x?.reason).find(name);
+    const code = name(raw) || (typeof raw === "number" && Number.isInteger(raw)) ? raw : undefined;
+    throw new ProviderError(`${res.status} ${msg ?? "provider error"}`.slice(0, 300), res.status, code, { reason });
   }
   return body;
 }

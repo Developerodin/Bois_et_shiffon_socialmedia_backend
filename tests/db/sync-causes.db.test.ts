@@ -350,4 +350,15 @@ describe("Google", () => {
     expect(await stored(s.id)).toMatchObject({ reason: "rate_limited", cause: "google-ads-allowance", error: "We've read as much from Google Ads as we may today. The rest comes tomorrow." });
     expect(await status(c.id)).toBe("ACTIVE");
   });
+
+  it.each<[string, number, string]>([["429", 429, "provider-busy"], ["5xx", 503, "provider-down"]])("a login that can't be renewed just now (%s) says why the sync failed", async (_name, code, cause) => {
+    vi.stubEnv("GOOGLE_CLIENT_ID", "id");
+    vi.stubEnv("GOOGLE_CLIENT_SECRET", "s");
+    const c = await login("GOOGLE", -1000);
+    const s = await source("SEARCH_CONSOLE", { connectionId: c.id });
+    answer(code, {});
+    await run(s);
+    expect(await stored(s.id)).toMatchObject({ reason: "failed", cause });
+    expect(await status(c.id)).toBe("ACTIVE");
+  });
 });
