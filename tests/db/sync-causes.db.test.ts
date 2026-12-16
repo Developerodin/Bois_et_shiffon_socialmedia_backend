@@ -120,8 +120,28 @@ describe("the catalogue's result", () => {
     await rec("2026-12-03T00:00:00.000Z", { ...FAILED, cause: "provider-down" });
     expect(await saved()).toMatchObject({ cause: "provider-down", okAt: "2026-12-02T00:00:00.000Z" });
     await rec("2026-12-04T00:00:00.000Z", null, null); // no source: nothing was read
-    expect(await saved()).toMatchObject({ okAt: "2026-12-02T00:00:00.000Z" });
+    expect(await saved()).toMatchObject({ okAt: null });
     expect(await saved()).not.toHaveProperty("cause");
+  });
+
+  it("okAt goes with the store or the source it was about", async () => {
+    const ok = "2026-12-01T00:00:00.000Z";
+    const store = (connectionId: string | undefined, note: Note | null, source: "SHOPIFY" | "WEBSITE" = "SHOPIFY") =>
+      record(scope(), { at: note ? "2026-12-02T00:00:00.000Z" : ok, source, count: 1, ...(connectionId && { connectionId }) }, note);
+    await store("store-a", null);
+    await store("store-a", FAILED);
+    expect(await saved()).toMatchObject({ okAt: ok });
+    await store("store-b", FAILED);
+    expect(await saved()).toMatchObject({ okAt: null });
+    await store(undefined, null); // written before the store was kept beside it
+    await store("store-a", FAILED);
+    expect(await saved()).toMatchObject({ okAt: ok });
+    await store(undefined, FAILED, "WEBSITE");
+    expect(await saved()).toMatchObject({ okAt: null });
+    // A good result of another store, from before okAt was kept.
+    await prisma.brandProfile.updateMany({ where: scope(), data: { catalogSync: { at: ok, source: "SHOPIFY", count: 4, error: null, reason: null, connectionId: "store-a" } } });
+    await store("store-b", FAILED);
+    expect(await saved()).toMatchObject({ okAt: null });
   });
 
   it("a good result written before okAt was kept counts by its own time", async () => {

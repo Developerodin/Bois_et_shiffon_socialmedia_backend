@@ -575,15 +575,19 @@ const lastSync = async (scope: Scope) =>
  *
  * `okAt` is kept here, in the one statement that replaces the result, so no caller has to carry it: this run's time when
  * nothing is wrong with it, else the one stored before (for a result written before okAt was kept, its own time if that
- * run was good).
+ * run was good). Another source or store starts without one: it was never read well. ponytail: a changed website address
+ * isn't noticed, since the result doesn't hold the address it read; keep it there if the bell needs it.
  */
 export const record = (scope: Scope, sync: Pick<CatalogSync, "at" | "source" | "count" | "pages"> & { walk?: Walk; emptyRuns?: number; connectionId?: string }, note: Note | null, db: Db = prisma) => {
   const result = { ...sync, error: note?.error ?? null, reason: note?.reason ?? null, ...(note?.cause && { cause: note.cause }) };
   const okAt = sync.source && !note ? sync.at : null;
   return db.$executeRaw`
     UPDATE "BrandProfile" SET "updatedAt" = ${new Date().toISOString()}::timestamp(3),
-      "catalogSync" = ${JSON.stringify(result)}::jsonb || jsonb_build_object('okAt', COALESCE(${okAt}::text, "catalogSync"->>'okAt',
-        CASE WHEN "catalogSync"->>'source' IS NOT NULL AND "catalogSync"->>'reason' IS NULL AND "catalogSync"->>'error' IS NULL THEN "catalogSync"->>'at' END))
+      "catalogSync" = ${JSON.stringify(result)}::jsonb || jsonb_build_object('okAt', COALESCE(${okAt}::text,
+        CASE WHEN "catalogSync"->>'source' IS DISTINCT FROM ${sync.source}::text
+            OR "catalogSync"->>'connectionId' <> COALESCE(${sync.connectionId ?? null}::text, '') THEN NULL
+          WHEN "catalogSync"->>'okAt' IS NOT NULL THEN "catalogSync"->>'okAt'
+          WHEN "catalogSync"->>'source' IS NOT NULL AND "catalogSync"->>'reason' IS NULL AND "catalogSync"->>'error' IS NULL THEN "catalogSync"->>'at' END))
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId}`;
 };
 
