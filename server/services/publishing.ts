@@ -349,8 +349,9 @@ const blockersOf = (results: unknown) =>
  * What the channel itself would refuse in a draft's text (CHANNEL_SPEC), as its quality check words it: nobody can
  * approve past it, whoever wrote the draft, and scheduling refuses it again. Pictures are checked apart: too many at the
  * approval, too few or a wrong type when scheduling, where they can still be added. Facebook has no limit of ours.
+ * `approved`: its approval holds (scheduling), see hashtagsOver.
  */
-function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSettings }, itemTitle: string): PublishingError | null {
+function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSettings }, itemTitle: string, approved = false): PublishingError | null {
   if (channel === "YOUTUBE_VIDEO") {
     const problem = body.youtube ? youtubeProblem({ ...body.youtube, description: postText(body) }) : REFUSE.youtubeNoSettings;
     return problem ? new PublishingError(problem, 400, "post.invalid") : null;
@@ -358,17 +359,21 @@ function textRefusal(channel: ContentChannel, body: Body & { youtube?: YouTubeSe
   if (!(body.caption ?? "").trim()) return new PublishingError(REFUSE.captionEmpty, 400, "post.invalid");
   const limit = TEXT_LIMIT[channel];
   if (limit && postedLength(channel, postText(body)) > limit) return new PublishingError(REFUSE.textOver(limit), 400, "text.tooLong");
-  const tags = hashtagsOver(channel, body);
+  const tags = hashtagsOver(channel, body, approved);
   if (tags) return new PublishingError(REFUSE.hashtagsOver(tags), 400, "text.tooLong");
   const { fields } = CHANNEL_SPEC[channel];
   if (fields.pinTitle && pinTitleOf(body, itemTitle).length > fields.pinTitle) return new PublishingError(REFUSE.pinTitleOver(fields.pinTitle), 400, "text.tooLong");
   if (fields.altText && (body.altText ?? "").length > fields.altText) return new PublishingError(REFUSE.altTextOver(fields.altText), 400, "text.tooLong");
   return null;
 }
-/** The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null. */
-export const hashtagsOver = (channel: ContentChannel, body: { caption?: string; hashtags?: unknown }) => {
+/**
+ * The platform's own hashtag limit when the draft is over it (Instagram's; elsewhere the limit is advice), else null.
+ * The hashtags typed into the caption count too (countedHashtags), but only until it is approved: a draft approved
+ * before they did is still scheduled and goes out, held to its list alone.
+ */
+export const hashtagsOver = (channel: ContentChannel, body: { caption?: string; hashtags?: unknown }, approved = false) => {
   const { max, over } = CHANNEL_SPEC[channel].hashtags;
-  return over === "blocker" && countedHashtags(channel, { caption: body.caption, hashtags: Array.isArray(body.hashtags) ? body.hashtags.map(String) : [] }) > max ? max : null;
+  return over === "blocker" && countedHashtags(channel, { caption: approved ? "" : body.caption, hashtags: Array.isArray(body.hashtags) ? body.hashtags.map(String) : [] }) > max ? max : null;
 };
 
 // Callers queue on the per-post lock; allow for a slow database link before giving up.
@@ -1195,7 +1200,7 @@ export async function schedulePublication(input: {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A YouTube post uploads its own video", 400, "youtube.ownVideo");
       const b = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
       if (!b.videoKey || !ownVideoKey(input, b.videoKey)) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
-      const refusal = textRefusal(item.channel, b, item.title);
+      const refusal = textRefusal(item.channel, b, item.title, true);
       if (refusal) throw refusal;
       target = { boardId: null, media: [], links: [], videoUrl: null, videoKey: b.videoKey } satisfies Target;
     } else {
@@ -1233,7 +1238,7 @@ export async function schedulePublication(input: {
       if (req.needsBoard && !input.boardId) throw new PublishingError(REFUSE.chooseBoard, 400);
       // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
       // publisher (nothing is ever trimmed silently). publishReadiness says the same.
-      const refusal = textRefusal(item.channel, latest.body as Body, item.title);
+      const refusal = textRefusal(item.channel, latest.body as Body, item.title, true);
       if (refusal) throw refusal;
       target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey } satisfies Target;
     }
@@ -1971,7 +1976,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],
-    hashtagsOver: hashtagsOver(item.channel, body),
+    hashtagsOver: hashtagsOver(item.channel, body, Boolean(approval)),
     fields: CHANNEL_SPEC[item.channel].fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
     altTextLength: (body.altText ?? "").length,

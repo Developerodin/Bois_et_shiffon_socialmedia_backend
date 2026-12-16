@@ -186,25 +186,28 @@ describe("a non-Studio reel's video is recorded on its draft", () => {
     expect(await prisma.contentVersion.count({ where: { contentItemId: id } })).toBe(2);
   });
 
-  it("hashtags in the caption count when scheduling; a reel booked before they did still goes out", async () => {
-    const over = await approvedReel({ videoKey: await clip(), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] });
-    expect((await problem(await publish(over, 1))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
-    expect(await attempts(over)).toHaveLength(0);
-
-    const booked = await approvedReel({ videoKey: await clip() });
-    expect((await publish(booked, 1)).status).toBe(200);
-    // As one booked under the old count: the same approved draft, now read as over.
-    const v = await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: booked } });
-    const more = { ...(v.body as object), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] };
-    const now = await prisma.contentVersion.update({ where: { id: v.id }, data: { body: more } });
-    const item = await prisma.contentItem.findUniqueOrThrow({ where: { id: booked } });
-    const sealed = packageHash(item, now);
-    await prisma.approvalDecision.updateMany({ where: { contentItemId: booked }, data: { packageHash: sealed } });
-    await prisma.publicationAttempt.updateMany({ where: { contentItemId: booked }, data: { packageHash: sealed } });
-    const [a] = await attempts(booked);
+  it("hashtags typed in the caption count at a new approval; a reel approved before they did is booked and goes out", async () => {
+    const typed = { videoKey: await clip(), caption: "Oak. #a #b #c", hashtags: ["#d", "#e", "#f"] };
+    const id = await approvedReel(typed);
+    const codes = async () => (await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["publish.execute"]), approver.id)).readiness.blockers.map((b) => b.code);
+    expect(await codes()).not.toContain("hashtagsOver");
+    expect((await publish(id, 1)).status).toBe(200);
+    const [a] = await attempts(id);
     await executePublication({ attemptId: a.id });
-    expect((await attempts(booked))[0]).toMatchObject({ status: "PUBLISHED", error: null });
+    expect((await attempts(id))[0]).toMatchObject({ status: "PUBLISHED", error: null });
     expect(published()).toBe(1);
+
+    // The same text waiting for a new approval: refused, and said beforehand.
+    const again = await approvedReel(typed);
+    await prisma.approvalDecision.deleteMany({ where: { contentItemId: again } });
+    await prisma.contentItem.update({ where: { id: again }, data: { status: "AWAITING_APPROVAL" } });
+    await prisma.qualityCheck.create({ data: { contentVersionId: (await prisma.contentVersion.findFirstOrThrow({ where: { contentItemId: again } })).id, overall: "PASS", results: [] } });
+    who.userId = approver.id;
+    expect((await problem(await post(again, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null }))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
+
+    // Over in its own list alone: never booked, as before.
+    const list = await approvedReel({ videoKey: await clip(), hashtags: ["#a", "#b", "#c", "#d", "#e", "#f"] });
+    expect((await problem(await publish(list, 1))).title).toBe("Instagram takes 5 hashtags at most. Edit the post first.");
   });
 
   it("a video changed after approval is a new version that needs its own approval; the booked one stops at posting", async () => {
