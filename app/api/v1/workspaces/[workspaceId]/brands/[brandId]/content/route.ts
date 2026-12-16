@@ -9,6 +9,7 @@ import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash,
 import { signedMediaUrl } from "@/server/storage/media";
 import { CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
+import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { personName } from "@/server/content/person-name";
@@ -81,7 +82,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // The two reads are independent: run them together.
     // Blocked drafts the Creator rewrote twice for their blockers: they need a person (server/content/rewrite-cap.ts).
     const blockedIds = rows.filter((r) => r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
-    const [openAttempts, renders, names, rewrites] = await Promise.all([
+    const [openAttempts, renders, names, rewrites, busy] = await Promise.all([
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
         : [],
@@ -91,6 +92,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       // The cards' product names: the brand's own products only (one read, none when no post names a product).
       productNames(prisma, scope, rows.flatMap((r) => r.productIds)),
       blockedRewriteCounts(prisma, blockedIds),
+      // Which posts a Creator run is writing this moment, as Track says it: only with agents.read.
+      scope.perms.has("agents.read") && rows.some((r) => canBeWriting(r.status)) ? writingNow(scope, new Date()) : new Set<string>(),
     ]);
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
     const story = async (r: (typeof rows)[number]) => {
@@ -124,6 +127,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         needsAttention: needsAttention({ ...i, versions, decisions }, rewrites.get(i.id) ?? 0),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
+        writing: busy.has(i.id) && canBeWriting(i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,
         // The account the post is scheduled to or went out on (the web names it from its connections list, e.g. a

@@ -6,6 +6,7 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 
 import type { Prisma } from "@prisma/client";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/track/route";
+import { GET as contentGet } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { creatorAgent } from "@/server/agents/definitions/creator";
 import { limitKey, resetRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
@@ -166,7 +167,17 @@ describe("GET opportunities/track", () => {
 
   it("says the Creator is writing a post only while a run has that post, to people who read the agents", async () => {
     const run = await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: "creator", trigger: "manual", status: "QUEUED", input: { itemId: ids["Oak IG"]! } } });
-    const step = async (as = "editor") => (await get("", brand, as)).body.ideas[0]!.posts.find((p) => p.title === "Oak IG")!.step;
+    // The posts list, which the opened post reads, says the same at every point.
+    const listed = async (as: string) => {
+      who.userId = users[as]!;
+      const { items } = await (await contentGet(new Request("http://x/content"), { params: Promise.resolve({ workspaceId: ws, brandId: brand }) })).json();
+      return (items as { id: string; writing?: boolean }[]).find((p) => p.id === ids["Oak IG"])!.writing;
+    };
+    const step = async (as = "editor") => {
+      const now = (await get("", brand, as)).body.ideas[0]!.posts.find((p) => p.title === "Oak IG")!.step;
+      expect(await listed(as)).toBe(now === "writing");
+      return now;
+    };
     const log = (over: object) => prisma.agentEvent.create({ data: { workspaceId: ws, brandId: brand, runId: run.id, agentKey: "creator", message: "m", ...over } });
     expect(await step()).toBe("brief");
     await prisma.agentRun.update({ where: { id: run.id },
