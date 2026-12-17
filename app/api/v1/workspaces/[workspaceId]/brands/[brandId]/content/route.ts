@@ -211,12 +211,12 @@ const WrittenPostInput = z.object({
 });
 const isWritten = (channel: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel);
 
-// A reel from a video the person uploaded (reels/uploads): checked by createWrittenPost (reelPostProblem, the web's own
-// check, and the video's upload); these bounds only keep the request small.
+// A reel the person writes, with the video they uploaded (reels/uploads) or none yet: checked by createWrittenPost
+// (reelPostProblem, the web's own check, and the video's upload); these bounds only keep the request small.
 const ReelPostInput = z.object({
   channel: z.literal(REEL_POST_CHANNEL),
   text: z.string({ error: "Write the reel's caption." }).max(5000, { error: `The caption takes ${captionMaxFor(REEL_POST_CHANNEL)} characters at most.` }),
-  videoKey: z.string({ error: "Choose the reel's video." }).max(300, { error: "Choose the reel's video." }),
+  videoKey: z.string({ error: "Choose the reel's video." }).max(300, { error: "Choose the reel's video." }).optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });

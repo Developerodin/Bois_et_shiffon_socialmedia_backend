@@ -113,7 +113,7 @@ export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number];
 /** New post takes these with a video from the brand's storage (a Studio reel or an uploaded clip): YouTube. */
 export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
-/** New post takes this with a video the person uploads and its caption (the server's ReelPostInput). */
+/** New post takes this with its caption and a video the person uploads, then or later (the server's ReelPostInput). */
 export const REEL_POST_CHANNEL = "INSTAGRAM_REEL";
 /** Every channel New post makes (one request-id space: a retry finds its post whatever the channel). */
 export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
@@ -137,12 +137,14 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   return null;
 }
 
-/** Why a reel made from an uploaded video can't be made as it stands, or null: shared and counted as writtenPostProblem. */
-export function reelPostProblem(post: { text: string; hasVideo: boolean }): string | null {
+/**
+ * Why a reel the person writes can't be made as it stands, or null: shared and counted as writtenPostProblem. Its video may
+ * come later: approving, scheduling and posting each refuse a reel without one.
+ */
+export function reelPostProblem(post: { text: string }): string | null {
   const text = post.text.trim();
   const max = captionMaxFor(REEL_POST_CHANNEL);
   const tags = hashtagLimitFor(REEL_POST_CHANNEL).max;
-  if (!post.hasVideo) return "Choose the reel's video.";
   if (!text) return "Write the reel's caption.";
   if (text.length > max) return `The caption takes ${max} characters at most.`;
   if (hashtagCount(text) > tags) return `Instagram takes ${tags} hashtags at most.`;

@@ -488,9 +488,9 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
 }
 
 /**
- * A post the person writes in New post (Facebook, Pinterest, Threads, LinkedIn, X, or a reel from a video they
- * uploaded); `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (verifiedClip); ignored
- * on any other channel.
+ * A post the person writes in New post (Facebook, Pinterest, Threads, LinkedIn, X, or a reel);
+ * `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (verifiedClip), absent when the person
+ * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel.
  */
 export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
 
@@ -503,7 +503,7 @@ export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANN
 export async function createWrittenPost(input: { workspaceId: string; brandId: string; userId: string } & WrittenPost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
   const pin = input.channel === "PINTEREST_PIN";
   const reel = input.channel === REEL_POST_CHANNEL;
-  const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text, hasVideo: !!input.videoKey?.trim() }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
+  const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const body = cleanDraft(input, {
@@ -526,7 +526,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
       const existing = await itemForRequest(input, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
       if (existing) return { item: existing, version: 0, repeated: true };
     }
-    if (reel && !(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
+    if (reel && body.videoKey !== undefined && !(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
     const item = await tx.contentItem.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,

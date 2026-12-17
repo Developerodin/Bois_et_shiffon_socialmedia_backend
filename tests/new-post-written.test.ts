@@ -94,10 +94,9 @@ describe("writtenPostProblem (shared by the route and New post)", () => {
 });
 
 describe("reelPostProblem and hashtagCount (shared by the route and New post)", () => {
-  const ok = { text: "Oak table", hasVideo: true };
-  it("says the first thing missing, video before caption", () => {
+  const ok = { text: "Oak table" };
+  it("says what is wrong with the caption", () => {
     expect(reelPostProblem(ok)).toBeNull();
-    expect(reelPostProblem({ text: "", hasVideo: false })).toBe("Choose the reel's video.");
     expect(reelPostProblem({ ...ok, text: " \n " })).toBe("Write the reel's caption.");
     expect(reelPostProblem({ ...ok, text: ` ${"a".repeat(2200)} ` })).toBeNull();
     expect(reelPostProblem({ ...ok, text: "a".repeat(2201) })).toBe("The caption takes 2200 characters at most.");
@@ -188,6 +187,12 @@ describe("POST content with a written post", () => {
     expect(m.run).not.toHaveBeenCalled();
   });
 
+  it("a reel saved without its video: the same post, naming none", async () => {
+    expect((await post({ ...REEL, videoKey: undefined })).status).toBe(201);
+    expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_REEL", status: "AWAITING_APPROVAL", brief: { written: true, handReel: true } });
+    expect(db.contentVersion.create.mock.calls[0]![0].data.body).not.toHaveProperty("videoKey");
+  });
+
   it("a reel's retry gets the same reel, even when its upload is no longer on record", async () => {
     const first = await post({ ...REEL, requestId: RID });
     db.mediaUpload.findFirst.mockResolvedValue(null);
@@ -197,8 +202,8 @@ describe("POST content with a written post", () => {
   });
 
   it.each([
-    [{ videoKey: undefined }, "Choose the reel's video."],
-    [{ videoKey: "" }, "Choose the reel's video."],
+    [{ videoKey: "" }, "Choose a video uploaded and checked for this brand"],
+    [{ videoKey: null }, "Choose the reel's video."],
     [{ text: "   " }, "Write the reel's caption."],
     [{ text: "a".repeat(2201) }, "The caption takes 2200 characters at most."],
     [{ text: "a".repeat(6000) }, "The caption takes 2200 characters at most."],
