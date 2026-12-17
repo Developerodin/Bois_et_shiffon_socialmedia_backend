@@ -13,7 +13,7 @@ const m = vi.hoisted(() => ({ spend: vi.fn(), refund: vi.fn(), start: vi.fn(), o
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: m.start }));
 vi.mock("@/server/services/credits", async (orig) => ({ ...(await orig<object>()), spendCredits: m.spend, refundCharge: m.refund }));
-vi.mock("@/server/content/knowledge", () => ({ liveOfferFor: m.offer, productIdsForPhoto: vi.fn() }));
+vi.mock("@/server/content/knowledge", () => ({ liveOfferFor: m.offer, productIdsForPhotos: vi.fn() }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: vi.fn(async () => ({ workspaceId: "w1", brandId: "b1", userId: "u1" })) }));
 vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object>()), postAiAllowed: m.allowed, releaseState: vi.fn(async () => ({ requirements: {} })) }));

@@ -16,7 +16,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: vi.fn(async () => ({ workspaceId: "w1", brandId: "b1", userId: "u1" })) }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: m.run, NothingToDoError: class extends Error {} }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
-vi.mock("@/server/content/knowledge", () => ({ productIdsForPhoto: vi.fn(async () => []), liveOfferFor: vi.fn(async () => null) }));
+vi.mock("@/server/content/knowledge", () => ({ productIdsForPhotos: vi.fn(async () => []), liveOfferFor: vi.fn(async () => null) }));
 vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object>()), postAiAllowed: m.allowed }));
 
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";

@@ -21,7 +21,7 @@ import { bodyForType, briefForType, changeTypes, savedTypeChanges, typeChanges, 
 import { draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
-import { liveOfferFor, offerStated, productIdsForPhoto } from "@/server/content/knowledge";
+import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
@@ -462,7 +462,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
   if (!ownMediaKey(input, input.product.photoKey)) throw new PublishingError("Unknown image", 400);
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const direction = input.direction?.trim() || null;
-  const productIds = await productIdsForPhoto(input.workspaceId, input.brandId, input.product.photoKey);
+  const productIds = await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]);
   // A special offer links the live offer covering the photo's product, so the Creator gets its facts.
   const campaignId = input.goal === "specialOffer" ? await liveOfferFor(input, productIds) : null;
   return prisma.$transaction(async (tx) => {
@@ -512,7 +512,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   });
   // Every picture's product, so each one is checked before it goes out. A picture has one at most, so ten pictures stay
   // within MAX_EDIT_PRODUCTS.
-  const productIds = [...new Set((await Promise.all((body.photoKeys ?? []).map((k) => productIdsForPhoto(input.workspaceId, input.brandId, k)))).flat())];
+  const productIds = await productIdsForPhotos(input.workspaceId, input.brandId, body.photoKeys ?? []);
   // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
   const at = new Date(Math.max(Date.now(), input.scheduledFor?.getTime() ?? 0));
   const campaignId = await offerStated(input, draftText(body), productIds, at);

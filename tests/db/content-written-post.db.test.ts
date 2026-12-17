@@ -10,6 +10,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`) }));
 
 import { prisma } from "@/server/db/prisma";
+import { productIdsForPhotos } from "@/server/content/knowledge";
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 
 /** New post's written channels against a real database: the item, its first version and its place in the calendar. */
@@ -57,5 +58,21 @@ describe("POST content, written post", () => {
     const res = await post({ channel: "X_POST", text: "a".repeat(281) });
     expect(res.status).toBe(400);
     expect(await prisma.contentItem.count({ where: { brandId: brand } })).toBe(before);
+  });
+});
+
+describe("productIdsForPhotos", () => {
+  it("links each photo's product once, in the photos' order, the store's own row first", async () => {
+    const photo = (key: string, handle: string) => ({ title: key, kind: null, url: `https://shop.example/products/${handle}`, imageKey: key });
+    await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: brand, assets: { products: [photo("a", "oak"), photo("a2", "oak"), photo("b", "elm"), photo("c", "oak-round")] } } });
+    const product = async (source: "SHOPIFY" | "WEBSITE", handle: string, o: { archivedAt?: Date } = {}) =>
+      (await prisma.product.create({ data: { workspaceId: ws, brandId: brand, source, externalId: `${source}-${handle}`, title: handle, url: `https://shop.example/products/${handle}`, ...o } })).id;
+    await product("WEBSITE", "oak");
+    const oak = await product("SHOPIFY", "oak");
+    const elm = await product("SHOPIFY", "elm");
+    await product("SHOPIFY", "oak-round", { archivedAt: new Date() });
+    expect(await productIdsForPhotos(ws, brand, ["b", "upload", "a", "a2", "c"])).toEqual([elm, oak]);
+    expect(await productIdsForPhotos(ws, brand, ["upload"])).toEqual([]);
+    expect(await productIdsForPhotos(ws, brand, [])).toEqual([]);
   });
 });

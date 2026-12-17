@@ -70,19 +70,22 @@ export async function productPhotos(workspaceId: string, brandId: string) {
 const PHOTO_SOURCE_ORDER: string[] = ["SHOPIFY", "WEBSITE", "SITE", "IMPORT", "MANUAL"];
 
 /**
- * The catalogue product a library photo shows (app posts, P06): its store link's path matched to this brand's active
- * rows; the group's representative (first by externalId). [] for an upload or no match.
+ * The catalogue products library photos show (app posts, P06), each once, in the photos' order: a photo's store link's
+ * path matched to this brand's active rows; the group's representative (first by externalId). None for an upload or no
+ * match. Two reads whatever the number of photos.
  */
-export async function productIdsForPhoto(workspaceId: string, brandId: string, photoKey: string) {
-  const handle = handleOf((await productPhotos(workspaceId, brandId)).find((p) => p.key === photoKey)?.url ?? null);
-  if (!handle) return [];
+export async function productIdsForPhotos(workspaceId: string, brandId: string, photoKeys: readonly string[]) {
+  if (!photoKeys.length) return [];
+  const photos = await productPhotos(workspaceId, brandId);
+  const handles = [...new Set(photoKeys.flatMap((k) => handleOf(photos.find((p) => p.key === k)?.url ?? null) ?? []))];
+  if (!handles.length) return [];
   const rows = await prisma.product.findMany({
-    where: { workspaceId, brandId, archivedAt: null, source: { not: "MANUAL" }, url: { contains: `/products/${handle}`, mode: "insensitive" } },
+    where: { workspaceId, brandId, archivedAt: null, source: { not: "MANUAL" }, OR: handles.map((handle) => ({ url: { contains: `/products/${handle}`, mode: "insensitive" as const } })) },
     select: { id: true, source: true, externalId: true, url: true },
   });
   const rank = (r: { source: string }) => PHOTO_SOURCE_ORDER.indexOf(r.source);
-  const hit = rows.filter((r) => handleOf(r.url) === handle).sort((a, b) => rank(a) - rank(b) || byExternalId(a, b))[0];
-  return hit ? [hit.id] : [];
+  const sorted = rows.sort((a, b) => rank(a) - rank(b) || byExternalId(a, b));
+  return [...new Set(handles.flatMap((handle) => sorted.find((r) => handleOf(r.url) === handle)?.id ?? []))];
 }
 
 /**

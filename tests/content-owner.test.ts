@@ -23,7 +23,7 @@ const m = vi.hoisted(() => ({ people: vi.fn(), write: vi.fn(), direct: vi.fn(), 
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/services/project-members", () => ({ listProjectPeople: m.people }));
 vi.mock("@/server/content/knowledge", () => ({
-  productIdsForPhoto: vi.fn(async () => []),
+  productIdsForPhotos: vi.fn(async () => []),
   liveOfferFor: vi.fn(async () => null),
   brandKnowledge: vi.fn(async () => ({ text: "" })),
   learningBlock: vi.fn(async () => ""),

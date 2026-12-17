@@ -19,7 +19,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: vi.fn(async () => ({ workspaceId: "w1", brandId: "b1", userId: "u1" })) }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: m.run, NothingToDoError: class extends Error {} }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
-vi.mock("@/server/content/knowledge", () => ({ productIdsForPhoto: m.products, liveOfferFor: vi.fn(async () => null), offerStated: vi.fn(async () => null) }));
+vi.mock("@/server/content/knowledge", () => ({ productIdsForPhotos: m.products, liveOfferFor: vi.fn(async () => null), offerStated: vi.fn(async () => null) }));
 vi.mock("@/server/catalog/linked", () => ({ linkedProducts: vi.fn(async () => []) }));
 vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object>()), postAiAllowed: m.allowed }));
 
@@ -35,7 +35,7 @@ beforeEach(() => {
   rows.length = 0;
   m.allowed.mockResolvedValue(true);
   m.run.mockResolvedValue(null);
-  m.products.mockResolvedValue(["p1"]);
+  m.products.mockImplementation((async (_w: string, _b: string, keys: string[]) => (keys.length ? ["p1"] : [])) as never);
   db.mediaUpload.findFirst.mockResolvedValue({ id: "up1" });
   db.contentItem.create.mockImplementation(async ({ data }: { data: (typeof rows)[number] }) => {
     const row = { ...data, id: `i${rows.length + 1}` };
@@ -133,14 +133,12 @@ describe("POST content with a written post", () => {
     expect(m.run).not.toHaveBeenCalled();
   });
 
-  it("links every picture's product once, in the pictures' order; ten pictures of ten products are fine", async () => {
-    m.products.mockImplementation((async (_w: string, _b: string, key: string) => ({ "w1/b1/a.jpg": ["pA"], "w1/b1/a2.jpg": ["pA"], "w1/b1/b.jpg": ["pB"] })[key] ?? []) as never);
-    expect((await post({ channel: "FACEBOOK_POST", text: "Hi", photoKeys: ["w1/b1/b.jpg", "w1/b1/upload.jpg", "w1/b1/a.jpg", "w1/b1/a2.jpg"] })).status).toBe(201);
-    expect(rows[0]!.productIds).toEqual(["pB", "pA"]);
-    expect(db.contentVersion.create.mock.calls[0]![0].data.body.productIds).toEqual(["pB", "pA"]);
-    m.products.mockImplementation((async (_w: string, _b: string, key: string) => [`p-${key}`]) as never);
+  it("links the products of all its pictures, asked for once; ten pictures of ten products are fine", async () => {
+    m.products.mockImplementation((async (_w: string, _b: string, keys: string[]) => keys.map((k) => `p-${k}`)) as never);
     expect((await post({ channel: "FACEBOOK_POST", text: "Hi", photoKeys: Array.from({ length: 10 }, (_, n) => `w1/b1/${n}.jpg`) })).status).toBe(201);
-    expect(rows[1]!.productIds).toHaveLength(10);
+    expect(rows[0]!.productIds).toHaveLength(10);
+    expect(db.contentVersion.create.mock.calls[0]![0].data.body.productIds).toEqual(rows[0]!.productIds);
+    expect(m.products).toHaveBeenCalledTimes(1);
     m.products.mockReset().mockResolvedValue([]);
   });
 

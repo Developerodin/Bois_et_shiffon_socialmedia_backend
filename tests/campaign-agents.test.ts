@@ -26,7 +26,7 @@ vi.mock("@/server/services/publishing", async (orig) => ({ ...(await orig<object
 vi.mock("@/server/services/context-docs", () => ({ listContextDocs: vi.fn(async () => []) }));
 vi.mock("@/server/catalog/linked", () => ({ linkedProducts: linked }));
 vi.mock("@/server/research/brand-assets", async (orig) => ({ ...(await orig<object>()), storeImage: vi.fn(async () => null) }));
-vi.mock("@/server/content/knowledge", async (orig) => ({ ...(await orig<object>()), productIdsForPhoto: photoIds }));
+vi.mock("@/server/content/knowledge", async (orig) => ({ ...(await orig<object>()), productIdsForPhotos: photoIds }));
 vi.mock("@/server/jobs/queue", () => ({ enqueueJob: vi.fn() }));
 vi.mock("@/server/services/connections", () => ({ accessToken: vi.fn(), markReconnect: vi.fn(), ReconnectNeeded: class extends Error {} }));
 
