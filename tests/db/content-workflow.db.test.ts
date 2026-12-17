@@ -15,7 +15,7 @@ import { plannerAgent } from "@/server/agents/definitions/planner";
 import { NothingToDoError } from "@/server/agents/engine";
 import { creditBalance } from "@/server/services/credits";
 import { linkedIds } from "@/server/content/product-checks";
-import { workflowStatus } from "@/server/content/workflow";
+import { listWorkflows, workflowStatus } from "@/server/content/workflow";
 import { ideasInWorkflow } from "@/server/content/workflow-ideas";
 import { applyIdeaAction } from "@/server/content/idea-lifecycle";
 
@@ -228,6 +228,32 @@ describe("a workflow's posts through the chain", () => {
     const runs = await prisma.agentRun.findMany({ where: { workflowId: workflow.id }, orderBy: { createdAt: "asc" } });
     expect(runs.map((r) => r.agentKey)).toEqual(["planner", "brief", "brief"]);
     expect(runs[2]).toMatchObject({ id: runId, trigger: "event", input: { chain: true, workflowId: workflow.id } });
+  });
+
+  it("counts the drafts Quality has yet to check, not those it blocked nor a person's sent back, and two Quality retries at once start one run", async () => {
+    const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId: `unchecked-${Date.now()}`, source: "web-wizard", status: "RUNNING", input: request() } });
+    await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: "creator", trigger: "event", status: "FAILED", workflowId: wf.id } });
+    const draft = (title: string, createdBy = "agent") =>
+      prisma.contentItem.create({
+        data: { workspaceId: ws, brandId: brand, title, channel: "INSTAGRAM_POST", workflowId: wf.id, status: "DRAFT_REVIEW", versions: { create: { version: 1, body: { caption: title }, createdBy } } },
+        include: { versions: true },
+      });
+    const block = (versionId: string) => prisma.qualityCheck.create({ data: { contentVersionId: versionId, overall: "BLOCKER", results: [] } });
+    const count = async () => [(await workflowStatus({ workspaceId: ws, brandId: brand }, wf.id)).unchecked, (await listWorkflows({ workspaceId: ws, brandId: brand })).find((w) => w.id === wf.id)].map((v) => (typeof v === "object" ? (v as { unchecked?: number }).unchecked : v));
+    const blocked = await draft("blocked");
+    await block(blocked.versions[0].id);
+    const returned = await draft("theirs", owner.id);
+    await prisma.approvalDecision.create({ data: { workspaceId: ws, brandId: brand, contentItemId: returned.id, contentVersionId: returned.versions[0].id, verdict: "CHANGES_REQUESTED", userId: owner.id, packageHash: "h" } });
+    expect(await count()).toEqual([0, 0]);
+    // Rewritten since its check: to check again.
+    await prisma.contentVersion.create({ data: { contentItemId: blocked.id, version: 2, body: { caption: "v2" }, createdBy: "agent" } });
+    await draft("fresh");
+    expect(await count()).toEqual([2, 2]);
+
+    await Promise.all([1, 2].map(() => act(wf.id, { action: "retry", stage: "quality" })));
+    expect(await prisma.agentRun.count({ where: { workflowId: wf.id, agentKey: "quality" } })).toBe(1);
+    expect((await workflowStatus({ workspaceId: ws, brandId: brand }, wf.id)).unchecked).toBeUndefined(); // running
+    await prisma.agentRun.updateMany({ where: { workflowId: wf.id }, data: { status: "FAILED" } });
   });
 
   it("a failed Planner is retried with a new charge, the earlier one given back", async () => {

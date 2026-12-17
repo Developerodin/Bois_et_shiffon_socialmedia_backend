@@ -141,6 +141,9 @@ export type WorkflowView = {
   stages: WorkflowStageView[];
   /** The workflow's posts, counted per ContentStatus. */
   posts: Record<string, number>;
+  /** At NEEDS_ATTENTION: its drafts Quality has yet to check (DRAFT_REVIEW also counts those it blocked), so whether a
+   * Quality retry has work. Absent otherwise, and from older servers. */
+  unchecked?: number;
   /** At a gate (REVIEW_IDEAS, REVIEW_PLAN, REVIEW_BRIEFS), from GET .../content-workflows/[id] only. */
   review?: WorkflowReview;
 };

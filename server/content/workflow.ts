@@ -8,6 +8,7 @@ import { destinationOf, planStart, severalAccounts, type WorkflowInput } from "@
 import { ideasInWorkflow, liveIdea, releaseIdeas, lockPlannedIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
+import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { zoneToday } from "@/server/data/sources";
 import { notifyWorkflowCancelled, notifyWorkflowSettled, notifyWorkflowStarted } from "@/server/notifications/workflow";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
@@ -378,6 +379,28 @@ const latestRuns = (runs: RunRow[]) => {
   return latest;
 };
 
+/**
+ * Each workflow's drafts a Quality run would take (definitions/quality.ts), by workflow id: at review, the latest version
+ * never checked. Not a person's draft an approver sent back: Quality leaves that one.
+ */
+async function uncheckedDrafts(scope: Scope, workflowIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!workflowIds.length) return out;
+  const items = (
+    await prisma.contentItem.findMany({
+      where: { workflowId: { in: workflowIds }, brandId: scope.brandId, status: { in: [...STAGE_WAITING_STATUSES.quality] }, studio: false },
+      select: {
+        id: true, channel: true, studio: true, workflowId: true,
+        versions: { orderBy: { version: "desc" }, take: 1, select: { id: true, createdBy: true, body: true, checks: { select: { id: true }, take: 1 } } },
+        decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } },
+      },
+    })
+  ).filter((i) => i.versions[0]?.checks.length === 0);
+  const byPerson = await personDrafts(prisma, items);
+  for (const i of items) if (!byPerson.has(i.id) || !sentBack(i.decisions[0], i.versions[0]!.id)) out.set(i.workflowId!, (out.get(i.workflowId!) ?? 0) + 1);
+  return out;
+}
+
 /** A workflow's stages and status from its runs (newest first) and post counts, as workflowStatus documents. */
 function derive(stored: WorkflowStatus, runs: RunRow[], posts: Record<string, number>, facts: { quiet: Set<string>; refunded: Set<string> }) {
   const latest = latestRuns(runs);
@@ -428,6 +451,7 @@ export async function workflowStatus(scope: Scope, workflowId: string): Promise<
   return {
     id: wf.id, status, source: wf.source as WorkflowView["source"], createdAt: wf.createdAt.toISOString(),
     input: wf.input as WorkflowView["input"], stages, posts,
+    ...(status === "NEEDS_ATTENTION" ? { unchecked: (await uncheckedDrafts(scope, [wf.id])).get(wf.id) ?? 0 } : {}),
   };
 }
 
@@ -482,7 +506,7 @@ export async function workflowReview(scope: Scope, view: WorkflowView): Promise<
 /**
  * The brand's latest workflows, each with its live status and stages (derived as workflowStatus does) and its posts
  * counted by status. A fixed number of queries whatever the count: the rows, their runs and post counts, the latest failed runs'
- * facts. Ceiling: every run of the listed workflows is read (a workflow has a handful; 20 rows at most).
+ * facts, the stopped ones' unchecked drafts. Ceiling: every run of the listed workflows is read (a workflow has a handful; 20 rows at most).
  */
 export async function listWorkflows(scope: Scope, take = 20) {
   const rows = await prisma.contentWorkflow.findMany({
@@ -500,11 +524,13 @@ export async function listWorkflows(scope: Scope, take = 20) {
   for (const r of runs) if (r.workflowId) runsOf.set(r.workflowId, [...(runsOf.get(r.workflowId) ?? []), r]);
   const failed = ids.flatMap((id) => [...latestRuns(runsOf.get(id) ?? []).values()].filter((r) => r.status === "FAILED"));
   const facts = await failedRunFacts(scope, failed);
-  return rows.map((r) => {
+  const list = rows.map((r) => {
     const posts = Object.fromEntries(counts.filter((c) => c.workflowId === r.id).map((c) => [c.status, c._count._all]));
     const { status, stages } = derive(r.status, runsOf.get(r.id) ?? [], posts, facts);
     return { id: r.id, status, source: r.source, createdAt: r.createdAt.toISOString(), input: r.input, posts, stages };
   });
+  const unchecked = await uncheckedDrafts(scope, list.filter((w) => w.status === "NEEDS_ATTENTION").map((w) => w.id));
+  return list.map((w) => (w.status === "NEEDS_ATTENTION" ? { ...w, unchecked: unchecked.get(w.id) ?? 0 } : w));
 }
 
 /**
