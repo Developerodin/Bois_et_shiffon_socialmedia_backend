@@ -90,6 +90,25 @@ describe("examplesBlock", () => {
   });
 });
 
+describe("Creator pictures on a Facebook post", () => {
+  /** What the Creator saves when the person's draft names `own` and the writer picks `picked`. */
+  async function keys(own: string[], picked: string[]) {
+    const decisions = [{ id: "d1", verdict: "CHANGES_REQUESTED", contentVersionId: "v1", note: "Shorter" }];
+    db.contentItem.findMany.mockResolvedValue([{ ...item("i1", "FACEBOOK_POST"), status: "CHANGES_REQUESTED", versions: [{ id: "v1", version: 1, createdBy: "u1", body: { ...body, photoKeys: own }, checks: [] }], decisions }]);
+    db.contentItem.findUnique.mockResolvedValue({ status: "CHANGES_REQUESTED", versions: [{ version: 1 }], decisions });
+    ai.mockImplementationOnce(async (input: { mock: unknown }) => ({ ...(input.mock as object), photoKeys: picked }));
+    await creatorAgent.run(ctx, {});
+    return (db.contentVersion.create.mock.calls.at(-1)![0] as { data: { body: { photoKeys: string[] } } }).data.body.photoKeys;
+  }
+  it("keeps every picture the person chose, in order, and adds none to them", async () => {
+    expect(await keys(["c", "a", "b"], ["d"])).toEqual(["c", "a", "b"]);
+    expect(await keys(["c"], ["d"])).toEqual(["c"]);
+  });
+  it("adds one at most when there are none", async () => {
+    expect(await keys([], ["d", "a"])).toEqual(["d"]);
+  });
+});
+
 describe("Creator examples", () => {
   it("loads once per channel for a 3-post run and keeps the cached prefix unchanged", async () => {
     approvals([{ item: "x", version: "vx", caption: "Voice sample" }]);

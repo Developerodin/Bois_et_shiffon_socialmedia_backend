@@ -76,7 +76,8 @@ function youtubeOf(raw: unknown): PublishContent["youtube"] {
  * What the platform receives, field by field, as each publisher sends it (cut where it cuts). The preview renders these.
  * - Instagram: `caption` (none for a story), `altText` with each picture (one value for every carousel picture; none
  *   for reels and stories), pictures in order, or the reel's video.
- * - Facebook: the text as the photo's `caption` or the feed `message`, at most one picture, never a link.
+ * - Facebook: the text as one photo's `caption`, else (no photo, or several) the feed `message`; `pictures` in order
+ *   (`picture` is the first, kept for apps that read only that), never a link.
  * - Pinterest: `title`, `description` and `altText` cut to CHANNEL_SPEC's caps, the `link` when there is one, one picture.
  * - Threads: the `text` whole (the publisher doesn't cut it; scheduling refuses it over 500), at most one picture with
  *   its `altText`.
@@ -86,7 +87,7 @@ function youtubeOf(raw: unknown): PublishContent["youtube"] {
  */
 export type PlatformFields =
   | { platform: "instagram"; format: "feed" | "carousel" | "reel" | "story"; caption: string | null; altText: string | null; pictures: string[]; videoKey: string | null }
-  | { platform: "facebook"; field: "caption" | "message"; text: string; picture: string | null }
+  | { platform: "facebook"; field: "caption" | "message"; text: string; picture: string | null; pictures: string[] }
   | { platform: "pinterest"; title: string; description: string; altText: string; link: string | null; picture: string | null }
   | { platform: "threads"; text: string; picture: string | null; altText: string | null }
   | { platform: "linkedin" | "x"; text: string; picture: string | null }
@@ -110,8 +111,7 @@ export function platformFields(c: PublishContent): PlatformFields {
     };
   }
   if (c.channel === "FACEBOOK_POST") {
-    const picture = c.mediaKeys[0] ?? null;
-    return { platform: "facebook", field: picture ? "caption" : "message", text: c.text, picture };
+    return { platform: "facebook", field: c.mediaKeys.length === 1 ? "caption" : "message", text: c.text, picture: c.mediaKeys[0] ?? null, pictures: c.mediaKeys };
   }
   if (c.channel === "PINTEREST_PIN") {
     return {

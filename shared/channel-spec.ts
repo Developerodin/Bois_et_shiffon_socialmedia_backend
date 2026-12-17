@@ -44,9 +44,9 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   INSTAGRAM_REEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: NOTES },
   // A story posts its frames only: no caption, no alt text.
   INSTAGRAM_STORY: { provider: "INSTAGRAM", text: { max: null }, fields: {}, media: { kind: "frames", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: [...NOTES, "caption"] },
-  // publishers.ts META: a photo's caption or the feed message; no alt text, no link field. Facebook takes far more
-  // than 2,200, so its levels are advice only.
-  FACEBOOK_POST: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // publishers.ts META: a photo's caption or the feed message (text alone, or several photos: 10 is our own limit, as
+  // Instagram's); no alt text, no link field. Facebook takes far more than 2,200, so its levels are advice only.
+  FACEBOOK_POST: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
   // publishers.ts PINTEREST: title (the pin title), description (the posted text), alt_text, link.
   PINTEREST_PIN: { provider: "PINTEREST", text: { max: 500 }, fields: { pinTitle: 100, altText: 500 }, media: { kind: "pictures", min: 1, max: 1, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
   // publishers.ts THREADS: text, and image_url with alt_text when it has a picture.

@@ -34,7 +34,8 @@ let fb: string;
 let pinterest: string;
 const editor = { id: "" };
 const approver = { id: "" };
-const graph = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => new Response(JSON.stringify({ id: String(url).includes("media_publish") ? "media-1" : "container-1", post_id: "p_1", status_code: "FINISHED", permalink: "https://instagram.example/p/1" }), { status: 200 }));
+const answered = async (url: string) => new Response(JSON.stringify({ id: String(url).includes("media_publish") ? "media-1" : "container-1", post_id: "p_1", status_code: "FINISHED", permalink: "https://instagram.example/p/1" }), { status: 200 });
+const graph = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(answered);
 const sent = () => graph.mock.calls.map(([u, init]) => ({ url: String(u), body: String(init?.body ?? "") }));
 const perms = new Set(["brand.read", "content.read", "content.create", "content.approve", "publish.execute"]);
 
@@ -64,7 +65,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   who.userId = editor.id;
-  graph.mockClear();
+  graph.mockReset().mockImplementation(answered);
   vi.stubGlobal("fetch", graph);
 });
 
@@ -117,6 +118,57 @@ describe("scheduling posts exactly the approved pictures", () => {
     const id = await approved("FACEBOOK_POST", [pic()]);
     expect(await problem(await publish(id, { mediaKeys: [] }, fb))).toMatchObject({ status: 400, code: "media.notApproved" });
     expect(await attempts(id)).toHaveLength(0);
+  });
+
+  it("a Facebook post with several pictures (JPEG and PNG) goes out as one feed post, in the approved order", async () => {
+    const keys = [pic(), pic(brand, "png"), pic()];
+    const id = await approved("FACEBOOK_POST", keys);
+    expect((await publish(id, {}, fb)).status).toBe(200);
+    const [att] = await attempts(id);
+    graph.mockImplementation(async (url, init) => new Response(JSON.stringify({ id: String(url).endsWith("/feed") ? "page_post" : (init!.body as URLSearchParams).get("url")!.split("/").pop() })));
+    await executePublication({ attemptId: att.id });
+    expect(await prisma.publicationAttempt.findUniqueOrThrow({ where: { id: att.id } })).toMatchObject({ status: "PUBLISHED", externalId: "page_post" });
+    const feed = sent().filter((c) => c.url.endsWith("/feed"));
+    expect(feed).toHaveLength(1);
+    const params = new URLSearchParams(feed[0]!.body);
+    expect(keys.map((_, n) => params.get(`attached_media[${n}]`))).toEqual(keys.map((k) => JSON.stringify({ media_fbid: k.split("/").pop() })));
+  });
+
+  it("a Facebook picture that times out is a plain failure; a lost answer to the post itself asks to check the account and isn't sent again", async () => {
+    const timeout = () => { throw new DOMException("The operation timed out", "TimeoutError"); };
+    const book = async () => {
+      const id = await approved("FACEBOOK_POST", [pic(), pic(), pic()]);
+      await publish(id, {}, fb);
+      return { id, att: (await attempts(id))[0]! };
+    };
+    const a = await book();
+    let n = 0;
+    graph.mockImplementation(async () => (++n === 3 ? timeout() : new Response(JSON.stringify({ id: `up${n}` }))));
+    await executePublication({ attemptId: a.att.id });
+    expect((await attempts(a.id))[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
+    expect((await prisma.contentItem.findUniqueOrThrow({ where: { id: a.id } })).status).toBe("APPROVED");
+    expect(sent().some((c) => c.url.endsWith("/feed"))).toBe(false);
+
+    const b = await book();
+    graph.mockClear();
+    graph.mockImplementation(async (url) => (String(url).endsWith("/feed") ? timeout() : new Response(JSON.stringify({ id: "up" }))));
+    await executePublication({ attemptId: b.att.id });
+    await executePublication({ attemptId: b.att.id });
+    expect((await attempts(b.id))[0]).toMatchObject({ status: "PENDING_VERIFY", error: expect.stringContaining("Check the account") });
+    expect(sent().filter((c) => c.url.endsWith("/feed"))).toHaveLength(1);
+  });
+
+  it("a one-picture Facebook post booked before still goes out as one photo", async () => {
+    const key = pic();
+    const id = await approved("FACEBOOK_POST", [key]);
+    await publish(id, {}, fb);
+    const [att] = await attempts(id);
+    graph.mockClear();
+    await executePublication({ attemptId: att!.id });
+    expect((await attempts(id))[0]).toMatchObject({ status: "PUBLISHED", externalId: "p_1" });
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]!.url).toMatch(/\/photos$/);
+    expect(new URLSearchParams(sent()[0]!.body).has("published")).toBe(false);
   });
 
   it("with no list sent, books and posts the approved list in its order; the phone's full list passes too", async () => {
@@ -197,11 +249,15 @@ describe("a booked target is checked against the approved list", () => {
 describe("no more pictures than the channel posts", () => {
   const edit = (id: string, extra: object) => post(id, { action: "edit", version: 1, body: { ...body, ...extra } });
 
-  it("refuses a second picture on an Instagram post or a Facebook post", async () => {
-    for (const channel of ["INSTAGRAM_POST", "FACEBOOK_POST"] as const) {
-      const one = pic();
-      const id = await approved(channel, [one]);
-      expect(await problem(await edit(id, { photoKeys: [one, pic()] }))).toMatchObject({ status: 400, code: "media.tooMany" });
+  it("refuses a second picture on an Instagram post and an eleventh on a Facebook post", async () => {
+    for (const [channel, max] of [["INSTAGRAM_POST", 1], ["FACEBOOK_POST", 10]] as const) {
+      const full = Array.from({ length: max }, () => pic());
+      const id = await approved(channel, full);
+      expect(await problem(await edit(id, { photoKeys: [...full, pic()] }))).toMatchObject({ status: 400 });
+      who.userId = approver.id;
+      const over = await awaiting(channel, [...full, pic()]);
+      expect(await problem(await post(over, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true }))).toMatchObject({ status: 409, code: "media.tooMany" });
+      who.userId = editor.id;
     }
   });
 

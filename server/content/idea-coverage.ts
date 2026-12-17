@@ -14,7 +14,7 @@ export const FORMAT: Record<string, string> = {
   INSTAGRAM_CAROUSEL: "carousel",
   INSTAGRAM_REEL: "video",
   INSTAGRAM_STORY: "story",
-  FACEBOOK_POST: "single image",
+  FACEBOOK_POST: "photo post",
   PINTEREST_PIN: "pin",
   THREADS_POST: "text",
   LINKEDIN_POST: "text",

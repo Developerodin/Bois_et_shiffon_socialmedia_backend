@@ -118,9 +118,20 @@ describe("the preview's platform fields are what the real publishers send", () =
     const calls = capture();
     await PUBLISHERS.META!(payload("FACEBOOK_POST", { ...BODIES.plain, photoKeys: ["w/b/1.jpg"] }), acct);
     const f = fields("FACEBOOK_POST", { ...BODIES.plain, photoKeys: ["w/b/1.jpg"] });
-    expect(f).toMatchObject({ platform: "facebook", field: "caption", picture: "w/b/1.jpg" });
+    expect(f).toMatchObject({ platform: "facebook", field: "caption", picture: "w/b/1.jpg", pictures: ["w/b/1.jpg"] });
     expect(calls[0].url).toMatch(/\/acct\/photos$/);
     expect(calls[0].params).toEqual({ url: "https://signed/w/b/1.jpg", caption: (f as { text: string }).text, access_token: "tok" });
+  });
+
+  it("Facebook with several pictures: the feed message, every picture in order", async () => {
+    const body = { ...BODIES.plain, photoKeys: ["w/b/1.jpg", "w/b/2.png"] };
+    const calls = capture();
+    await PUBLISHERS.META!(payload("FACEBOOK_POST", body), acct);
+    const f = fields("FACEBOOK_POST", body);
+    expect(f).toMatchObject({ platform: "facebook", field: "message", picture: "w/b/1.jpg", pictures: ["w/b/1.jpg", "w/b/2.png"] });
+    expect(calls.slice(0, 2).map((c) => c.params.url)).toEqual((f as { pictures: string[] }).pictures.map((k) => `https://signed/${k}`));
+    expect(calls[2]!.url).toMatch(/\/acct\/feed$/);
+    expect(calls[2]!.params.message).toBe((f as { text: string }).text);
   });
 
   it("Facebook text only: the feed message, no link field", async () => {
@@ -128,7 +139,7 @@ describe("the preview's platform fields are what the real publishers send", () =
     const calls = capture();
     await PUBLISHERS.META!(payload("FACEBOOK_POST", body), acct);
     const f = fields("FACEBOOK_POST", body);
-    expect(f).toMatchObject({ platform: "facebook", field: "message", picture: null });
+    expect(f).toMatchObject({ platform: "facebook", field: "message", picture: null, pictures: [] });
     expect(calls[0].url).toMatch(/\/acct\/feed$/);
     expect(calls[0].params).toEqual({ message: (f as { text: string }).text, access_token: "tok" });
   });

@@ -274,8 +274,10 @@ export const creatorAgent: AgentDefinition = {
       // Photos the person already has on the draft (an edit) or picked in the app (P06) stay first; the writer may add more to a carousel.
       const own = switchNow ? [] : ((last?.body as { photoKeys?: string[] } | undefined)?.photoKeys ?? (item.brief as { photoKeys?: string[] } | null)?.photoKeys ?? []);
       // (an upload on an earlier draft isn't among the product photos, but it stays the person's choice)
-      const chosen = own.filter((k) => itemKeys.has(k) || !!last);
-      const max = CHANNEL_IMAGES[item.channel][1]; // what the channel publishes (Threads one image, Reels none)
+      const chosen = [...new Set(own.filter((k) => itemKeys.has(k) || !!last))];
+      // What the channel publishes (Threads one image, Reels none). Only people put several on a Facebook post: the
+      // writer keeps theirs, and adds one when there are none.
+      const max = item.channel === "FACEBOOK_POST" ? Math.min(Math.max(1, chosen.length), CHANNEL_IMAGES.FACEBOOK_POST[1]) : CHANNEL_IMAGES[item.channel][1];
       const photoKeys = [...new Set([...switchedIn.map((p) => p.key), ...chosen, ...draft.photoKeys.filter((k) => !switchNow || !fromOld(k))])].slice(0, max);
       // The pin's destination is the person's, not the writer's: a rewrite keeps it.
       const pinLink = item.channel === "PINTEREST_PIN" ? (last?.body as { pinLink?: string } | undefined)?.pinLink : undefined;

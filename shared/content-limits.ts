@@ -133,7 +133,7 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   if (pin && post.pinLink?.trim() && !cleanPinLink(post.pinLink)) return "The pin's link must be a full https:// address (no password in it, 2000 characters at most).";
   const [min, most] = CHANNEL_IMAGES[channel];
   if (post.photos < min) return "Choose the pin's image.";
-  if (post.photos > most) return `This channel takes ${most} image at most.`;
+  if (post.photos > most) return `This channel takes ${most} image${most === 1 ? "" : "s"} at most.`;
   return null;
 }
 
