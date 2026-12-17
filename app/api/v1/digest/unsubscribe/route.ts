@@ -32,5 +32,5 @@ export async function POST(request: Request) {
   const c = await check(request);
   if (c.error) return c.error;
   await stopDigestEmail(c.reader.userId);
-  return page(`<h1 style="font-size:1.25rem">You won't get the weekly digest by email any more.</h1><p>You can turn it back on from your account menu.</p>`);
+  return page(`<h1 style="font-size:1.25rem">You won't get the weekly digest by email any more.</h1><p>You can turn it back on in Settings, under My account.</p>`);
 }
