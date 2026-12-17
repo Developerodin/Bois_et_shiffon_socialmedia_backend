@@ -22,11 +22,11 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       // Each agent's newest run, one round trip: for each key a single index lookup (the [brandId, agentKey, createdAt]
       // index, read backwards, stops at the first row), so the cost is the number of agents, not the brand's run history.
       // "id" breaks a tie between runs made in the same instant.
-      prisma.$queryRaw<{ id: string; agentKey: string; status: string; startedAt: Date | null; finishedAt: Date | null; error: string | null }[]>`
-        SELECT r."id", r."agentKey", r."status", r."startedAt", r."finishedAt", r."error"
+      prisma.$queryRaw<{ id: string; agentKey: string; status: string; startedAt: Date | null; finishedAt: Date | null; error: string | null; workflowId: string | null }[]>`
+        SELECT r."id", r."agentKey", r."status", r."startedAt", r."finishedAt", r."error", r."workflowId"
         FROM unnest(${shown.map((a) => a.key)}::text[]) AS k("key")
         CROSS JOIN LATERAL (
-          SELECT "id", "agentKey", "status", "startedAt", "finishedAt", "error" FROM "AgentRun"
+          SELECT "id", "agentKey", "status", "startedAt", "finishedAt", "error", "workflowId" FROM "AgentRun"
           WHERE "workspaceId" = ${workspaceId} AND "brandId" = ${brandId} AND "agentKey" = k."key"
           ORDER BY "createdAt" DESC, "id" DESC LIMIT 1
         ) r`,
@@ -56,6 +56,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
               finishedAt: run.finishedAt?.toISOString() ?? null,
               error: run.status === "FAILED" ? (run.error?.slice(0, 300) ?? null) : null,
               ...(idle.has(run.id) ? { nothingToDo: true } : {}),
+              // The content workflow it is a stage of: the web shows no toast for it over that workflow's open window.
+              ...(run.workflowId ? { workflowId: run.workflowId } : {}),
             }
           : null,
       };

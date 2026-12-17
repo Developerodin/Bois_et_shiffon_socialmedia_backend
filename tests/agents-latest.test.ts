@@ -18,7 +18,7 @@ describe("GET /agents latest runs", () => {
     const t = new Date("2026-11-20T10:00:00Z");
     db.$queryRaw.mockResolvedValue([
       { id: "r1", agentKey: "creator", status: "FAILED", startedAt: t, finishedAt: t, error: "x".repeat(400) },
-      { id: "r2", agentKey: "quality", status: "RUNNING", startedAt: t, finishedAt: null, error: null },
+      { id: "r2", agentKey: "quality", status: "RUNNING", startedAt: t, finishedAt: null, error: null, workflowId: "wf1" },
     ]);
     const { agents } = (await (await call()).json()) as { agents: Agent[] };
     expect(db.$queryRaw).toHaveBeenCalledTimes(1);
@@ -32,7 +32,7 @@ describe("GET /agents latest runs", () => {
     expect(values).toEqual([AGENTS.filter((a) => !a.internal).map((a) => a.key), "w1", "b1"]);
     const creator = agents.find((a) => a.key === "creator")!;
     expect(creator.lastRun).toEqual({ id: "r1", status: "FAILED", startedAt: t.toISOString(), finishedAt: t.toISOString(), error: "x".repeat(300) });
-    expect(agents.find((a) => a.key === "quality")!.lastRun).toEqual({ id: "r2", status: "RUNNING", startedAt: t.toISOString(), finishedAt: null, error: null });
+    expect(agents.find((a) => a.key === "quality")!.lastRun).toEqual({ id: "r2", status: "RUNNING", startedAt: t.toISOString(), finishedAt: null, error: null, workflowId: "wf1" });
     expect(agents.every((a) => a.key === "creator" || a.key === "quality" ? true : a.lastRun === null)).toBe(true);
   });
 
