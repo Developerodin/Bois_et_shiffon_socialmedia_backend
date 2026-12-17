@@ -15,8 +15,7 @@ import { clientMemberSql, isClientOn } from "@/server/tasks/access";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 /**
- * content.approveAsClient (plan F8): the key, not the role's name, makes a project grant a client grant; the built-in
- * Client reviewer still counts by its slug while a row may lack the key. Nobody holds the key themselves, so the
+ * content.approveAsClient (plan F8): the key, not the role's name, makes a project grant a client grant. Nobody holds the key themselves, so the
  * "do you hold what you give" rules leave it out.
  */
 let w: Awaited<ReturnType<typeof settingsWorkspace>>;
@@ -263,8 +262,14 @@ describe("who may put the key on a role, and take it off", () => {
     expect((await updateRole(w.ws, rolesEditor, role.id, { permissions: ["brand.read", "tasks.read"] })).permissions).toEqual(["brand.read", "tasks.read"]);
   });
 
-  it("the key may sit on a workspace role, where it makes nobody a client", async () => {
-    const role = await customRole(["brand.read", "content.approve", CLIENT_KEY], "WORKSPACE");
+  it("a workspace role can't be given the key: it would make nobody a client", async () => {
+    const refused = { status: 409, message: "Only a project role can approve as the client" };
+    await expect(customRole(["brand.read", "content.approve", CLIENT_KEY], "WORKSPACE")).rejects.toMatchObject(refused);
+    const role = await customRole(["brand.read", "content.approve"], "WORKSPACE");
+    await expect(updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", "content.approve", CLIENT_KEY] })).rejects.toMatchObject(refused);
+    // One that holds it already (saved before this rule) can still be edited; it makes nobody a client.
+    await prisma.role.update({ where: { id: role.id }, data: { permissions: ["brand.read", "content.approve", CLIENT_KEY] } });
+    await updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", "content.approve", "tasks.read", CLIENT_KEY] });
     const user = (await prisma.user.create({ data: { email: "wsclient@ck.test", status: "ACTIVE" } })).id;
     await prisma.workspaceMember.create({ data: { workspaceId: w.ws, userId: user, roleId: role.id } });
     expect((await brandAccess(w.ws, w.brandId, user)).clientReviewer).toBe(false);

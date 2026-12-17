@@ -39,11 +39,13 @@ const ownsOpenTasks = (workspaceId: string, roleId: string) =>
 
 /**
  * A save that ADDS the client key (`added`: the keys the role doesn't hold yet). Anyone who may shape the role may add
- * it (assertCanGive leaves it out: nobody holds it); this only holds it back while the role (`roleId`, none for a new
- * one) owns open tasks, which its people would stop seeing as clients.
+ * it (assertCanGive leaves it out: nobody holds it). Held back on a workspace role, where it makes nobody a client
+ * (only a project grant does), so that person's approval would count as the team's; and while the role (`roleId`, none
+ * for a new one) owns open tasks, which its people would stop seeing as clients.
  */
-async function assertCanAddClientKey(workspaceId: string, roleId: string | null, added: string[] | undefined) {
+async function assertCanAddClientKey(workspaceId: string, roleId: string | null, scope: "WORKSPACE" | "PROJECT", added: string[] | undefined) {
   if (!added?.includes(CLIENT_KEY)) return;
+  if (scope === "WORKSPACE") throw new AccountFlowError("Only a project role can approve as the client", 409);
   if (roleId && (await ownsOpenTasks(workspaceId, roleId))) {
     throw new AccountFlowError("This role owns open tasks. Give them to someone else before making it a client role.", 409, { code: "role.ownsOpenTasks" });
   }
@@ -126,7 +128,7 @@ export async function createRole(workspaceId: string, actorUserId: string, input
   await assertCanShapeRole(workspaceId, actorUserId, input.permissions);
   assertFitsScope(input.scope, input.permissions);
   assertClientSeesNotAll({ isSystem: false, slug: "" }, input.permissions);
-  await assertCanAddClientKey(workspaceId, null, input.permissions);
+  await assertCanAddClientKey(workspaceId, null, input.scope, input.permissions);
   const base = slugify(input.name);
   const taken = await prisma.role.count({ where: { workspaceId, slug: { startsWith: base } } });
   const role = await prisma.role.create({
@@ -175,7 +177,7 @@ export async function updateRole(
   // What the save writes: what was sent, plus the fixed keys the row holds (a row that lacks one isn't given it here).
   const permissions = input.permissions && [...input.permissions, ...fixedPermissions(role).filter((k) => current.includes(k) && !input.permissions!.includes(k))];
   if (permissions) assertClientSeesNotAll(role, permissions);
-  await assertCanAddClientKey(workspaceId, role.id, added);
+  await assertCanAddClientKey(workspaceId, role.id, role.scope, added);
   // Stale check after every existing check, so their refusals still win. Always tied to the row read above, whatever the
   // editor sent: `added` and the checks were worked out from it, so a key removed meanwhile is never put back.
   // Prisma sets @updatedAt here too. The written row comes back, not a second read that could hold someone else's save.
