@@ -29,7 +29,7 @@ import { createWrittenPost, publishRequirements } from "@/server/services/publis
 const RID = "0b9c3a4e-1f2d-4c5b-8a7e-6d5c4b3a2f10";
 const post = (b: object) => POST(new Request("http://x", { method: "POST", body: JSON.stringify(b) }), { params: Promise.resolve({ workspaceId: "w1", brandId: "b1" }) });
 
-const rows: { id: string; channel: string; status: string; title: string; brief: { requestId?: string } }[] = [];
+const rows: { id: string; channel: string; status: string; title: string; productIds?: string[]; brief: { requestId?: string } }[] = [];
 beforeEach(() => {
   vi.clearAllMocks();
   rows.length = 0;
