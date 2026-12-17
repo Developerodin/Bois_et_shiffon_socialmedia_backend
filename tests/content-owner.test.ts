@@ -55,7 +55,7 @@ import { createStory, duplicateStory } from "@/server/stories/service";
 
 const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
 const RID = "6f1c2c1e-6a43-4c1b-9a3e-2f1d5b7c8a90";
-const clientGrants = { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] };
+const clientGrants = { permissions: { has: "content.approveAsClient" } };
 const created = (n = 0) => db.contentItem.create.mock.calls[n]![0].data as Record<string, unknown>;
 const people = () => ({
   viaWorkspace: [{ userId: "u1", name: "Ana", email: "ana@x.com", role: "Owner", active: true }, { userId: "u2", name: null, email: "bob.smith@x.com", role: "Admin", active: true }],
@@ -171,11 +171,10 @@ describe("setOwner", () => {
   it("setOwner leaves out client grants with the shared filter, the same rule as isClientGrant", async () => {
     await setOwner(scope, "i1", "u3");
     expect((db.brandMember.findFirst.mock.calls[0]![0]!.where as { role: { NOT: unknown } }).role.NOT).toBe(CLIENT_GRANT_WHERE);
-    // The filter's two branches are isClientGrant's: the key on any role, or the built-in role by its slug.
+    // Both say the same: the key, whatever the role is called.
     expect(CLIENT_GRANT_WHERE).toEqual(clientGrants);
-    expect(isClientGrant({ isSystem: false, slug: "any", permissions: ["content.approveAsClient"] })).toBe(true);
-    expect(isClientGrant({ isSystem: true, slug: "client-reviewer", permissions: [] })).toBe(true);
-    expect(isClientGrant({ isSystem: false, slug: "client-reviewer", permissions: [] })).toBe(false);
+    expect(isClientGrant({ permissions: ["content.approveAsClient"] })).toBe(true);
+    expect(isClientGrant({ permissions: ["brand.read", "content.approve"] })).toBe(false);
   });
 
   it("setOwner null unassigns", async () => {

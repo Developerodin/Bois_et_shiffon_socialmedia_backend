@@ -56,7 +56,7 @@ describe("authorizeBrandRoute", () => {
 });
 
 describe("authorizeBrandRoute: what it hands back", () => {
-  const client = { role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "content.approve"] } };
+  const client = { role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "content.approve", "content.approveAsClient"] } };
 
   it("returns the caller's permissions", async () => {
     const scope = await authorizeBrandRoute(request(), params, "content.create");
@@ -80,7 +80,7 @@ describe("authorizeBrandRoute: what it hands back", () => {
   });
 
   it("does not flag a custom (non-system) role that only has the client-reviewer slug", async () => {
-    m.db.brandMember.findFirst.mockResolvedValue({ role: { ...client.role, isSystem: false } });
+    m.db.brandMember.findFirst.mockResolvedValue({ role: { ...client.role, isSystem: false, permissions: ["brand.read", "content.approve"] } });
     const scope = await authorizeBrandRoute(request(), params, "content.approve");
     if (scope instanceof Response) throw new Error("expected a scope");
     expect(scope.clientReviewer).toBe(false);

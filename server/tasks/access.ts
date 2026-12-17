@@ -2,7 +2,7 @@ import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { AD_ALERT_KEYS, PROBLEM_NOTICE_KEYS, problemNoticeKeys, SEO_ALERT_KEYS, WORKFLOW_NOTICE_KEYS, brandMemberPerms, CLIENT_GRANT_WHERE, type Db, hasOtherHolder, holdsAll, isClientGrant, isClientMember, memberRole } from "@/server/auth/permissions";
-import { CLIENT_KEY, CLIENT_REVIEWER, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
+import { CLIENT_KEY, rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { CRM_TASK_KEYS, DATA_SOURCE_KINDS } from "@/shared";
 import { lockRow } from "@/server/services/publishing";
 import { TaskError } from "@/server/tasks/errors";
@@ -85,8 +85,8 @@ export async function isClientOn(db: Db, scope: BrandScope, userId: string): Pro
   return !!(await clientGrantOn(db, scope, userId));
 }
 
-/** isClientGrant in SQL, for a Role alias: the key, or the built-in role by its slug (the same fallback; they change together). */
-export const clientRoleSql = (role: string) => Prisma.sql`(${CLIENT_KEY} = ANY(${ref(role)}.permissions) OR (${ref(role)}."isSystem" AND ${ref(role)}.slug = ${CLIENT_REVIEWER}))`;
+/** isClientGrant in SQL, for a Role alias (they change together). */
+export const clientRoleSql = (role: string) => Prisma.sql`(${CLIENT_KEY} = ANY(${ref(role)}.permissions))`;
 
 /** isClientMember in SQL, for user/brand/workspace id expressions (the notification actor). */
 export const clientMemberSql = (user: Prisma.Sql, brand: Prisma.Sql, workspace: Prisma.Sql) => Prisma.sql`(EXISTS (

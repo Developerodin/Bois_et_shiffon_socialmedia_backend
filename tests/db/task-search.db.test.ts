@@ -22,7 +22,7 @@ beforeAll(async () => {
   const [ownerRole, memberRole, clientRole] = await Promise.all([
     prisma.role.create({ data: { workspaceId: ws, slug: "owner", name: "Owner", isSystem: true, permissions: ["brand.read", "content.approve", "tasks.read", "tasks.manage"] } }),
     prisma.role.create({ data: { workspaceId: ws, slug: "member", name: "Member", isSystem: true, permissions: [] } }),
-    prisma.role.create({ data: { workspaceId: ws, slug: "client-reviewer", name: "Client", isSystem: true, scope: "PROJECT", permissions: ["brand.read", "content.approve", "tasks.read"] } }),
+    prisma.role.create({ data: { workspaceId: ws, slug: "client-reviewer", name: "Client", isSystem: true, scope: "PROJECT", permissions: ["brand.read", "content.approve", "tasks.read", "content.approveAsClient"] } }),
   ]);
   staff = (await prisma.user.create({ data: { email: "staff@task-search.test" } })).id;
   client = (await prisma.user.create({ data: { email: "client@task-search.test" } })).id;

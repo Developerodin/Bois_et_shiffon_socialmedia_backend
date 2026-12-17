@@ -108,7 +108,7 @@ describe("follow-up tasks", () => {
   it("a client role is never the inbox role, the built-in one or a custom role holding the client key", async () => {
     const s2 = await brandWith("client-roles");
     const keys = ["brand.read", "inbox.read", "tasks.read"];
-    const builtIn = await prisma.role.create({ data: { workspaceId: ws, slug: "client-reviewer", name: "Client reviewer", scope: "PROJECT", isSystem: true, permissions: keys } });
+    const builtIn = await prisma.role.create({ data: { workspaceId: ws, slug: "client-reviewer", name: "Client reviewer", scope: "PROJECT", isSystem: true, permissions: [...keys, "content.approveAsClient"] } });
     const custom = await prisma.role.create({ data: { workspaceId: ws, slug: "their-client", name: "Their client", scope: "PROJECT", permissions: [...keys, "content.approveAsClient"] } });
     for (const [i, roleId] of [builtIn.id, custom.id].entries()) {
       const user = (await prisma.user.create({ data: { email: `c${i}@crm-fu.test` } })).id;

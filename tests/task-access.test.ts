@@ -124,7 +124,7 @@ describe("isClientOn", () => {
   it("a client grant without content.approve from the workspace role is a client", async () => {
     people({ clients: ["u5"] });
     expect(await isClientOn(tx, scope, "u5")).toBe(true);
-    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ workspaceId: "w1", brandId: "b1", userId: "u5", role: { OR: [{ permissions: { has: "content.approveAsClient" } }, { isSystem: true, slug: "client-reviewer" }] } });
+    expect(db.brandMember.findFirst.mock.calls[0]![0].where).toMatchObject({ workspaceId: "w1", brandId: "b1", userId: "u5", role: { permissions: { has: "content.approveAsClient" } } });
   });
 
   it("a client grant held by someone whose workspace role approves is staff; no client grant is no client", async () => {
@@ -217,7 +217,7 @@ describe("visibleTasksAcrossSql", () => {
 
   it("a client grant without content.approve from the workspace role reads that brand as a client", async () => {
     db.workspaceMember.findUnique.mockResolvedValue({ roleRef: { permissions: ["brand.read", "tasks.read"] } });
-    db.brandMember.findMany.mockResolvedValue([{ brandId: "b2", role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "tasks.read"] } }]);
+    db.brandMember.findMany.mockResolvedValue([{ brandId: "b2", role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "tasks.read", "content.approveAsClient"] } }]);
     const s = await visibleTasksAcrossSql("u1", "w1");
     expect(s.sql).toContain('t."brandId" NOT IN (?)');
     expect(s.sql).toContain('p."brandId" = t."brandId"');
@@ -272,7 +272,7 @@ describe("visibleTasksAcrossSql per brand", () => {
   });
 
   it("a client grant's tasks.all is ignored (client clause)", async () => {
-    const s = await sqlFor(["brand.read"], [grant("b2", ["brand.read", "tasks.read", "tasks.all"], "client-reviewer")]);
+    const s = await sqlFor(["brand.read"], [grant("b2", ["brand.read", "tasks.read", "tasks.all", "content.approveAsClient"], "client-reviewer")]);
     expect(s.sql).toContain("(FALSE OR (FALSE AND");
     expect(s.sql).toContain('p."clientVisible"');
   });
@@ -295,7 +295,7 @@ describe("isSoleStaff", () => {
 
   it("a client reviewer alongside doesn't count as other staff", async () => {
     db.workspaceMember.findMany.mockResolvedValue([{ userId: "u2", role: "EDITOR", roleRef: roleRef([]) }]);
-    db.brandMember.findMany.mockResolvedValue([{ userId: "u2", role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "tasks.read"] } }]);
+    db.brandMember.findMany.mockResolvedValue([{ userId: "u2", role: { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "tasks.read", "content.approveAsClient"] } }]);
     expect(await isSoleStaff("w1", "b1", "u1")).toBe(true);
   });
 });

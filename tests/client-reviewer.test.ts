@@ -75,7 +75,7 @@ const scope = { workspaceId: "w1", brandId: "b1", userId: "u1" };
 const params = Promise.resolve({ workspaceId: "w1", brandId: "b1", contentId: "i1", connectionId: "c1", conversationId: "t1" });
 const req = (method = "GET", body?: unknown, url = "http://x/api") => new Request(url, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
 const role = (slug: string) => SYSTEM_ROLES.find((r) => r.slug === slug)!;
-const clientRole = { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "analytics.read", "content.approve", "content.download"] };
+const clientRole = { isSystem: true, slug: "client-reviewer", permissions: ["brand.read", "analytics.read", "content.approve", "content.download", "content.approveAsClient"] };
 const memberRef = { permissions: [] as string[] }; // workspace "Member": reaches projects only through grants
 
 /** The caller: a workspace role's permissions plus, optionally, a project grant. */
@@ -217,7 +217,7 @@ describe("hasOtherApprover", () => {
 
   it("is true for a custom role that uses the slug client-reviewer but isn't a system role", async () => {
     db.workspaceMember.findMany.mockResolvedValue([{ userId: "u2", role: "EDITOR", roleRef: memberRef }]);
-    db.brandMember.findMany.mockResolvedValue([{ userId: "u2", role: { ...clientRole, isSystem: false } }]);
+    db.brandMember.findMany.mockResolvedValue([{ userId: "u2", role: { ...clientRole, isSystem: false, permissions: ["brand.read", "content.approve"] } }]);
     expect(await hasOtherApprover("w1", "b1", "u1")).toBe(true);
   });
 

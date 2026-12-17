@@ -4,9 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => null), issueMobileToken: vi.fn(async () => "token") }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ set: vi.fn(), delete: vi.fn() }) }));
 
-import { GET as permissionsRoute } from "@/app/api/v1/permissions/route";
 import { brandAccess } from "@/server/auth/access";
-import { requestUserId } from "@/server/auth/request-user";
 import { CLIENT_KEY, SYSTEM_ROLES, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { hasOtherApprover } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
@@ -31,8 +29,6 @@ const clientPerms = SYSTEM_ROLES.find((r) => r.slug === "client-reviewer")!.perm
 const projectAdminPerms = SYSTEM_ROLES.find((r) => r.slug === "project-admin")!.permissions;
 
 beforeAll(async () => {
-  // The rollout switch is on for this file; "the rollout switch" below turns it off.
-  process.env.CLIENT_ROLES_ENABLED = "true";
   w = await settingsWorkspace("w-clientkey");
   scope = { workspaceId: w.ws, brandId: w.brandId };
   admin = (await addMember(w.ws, w.roles, "admin@ck.test", "admin")).user.id;
@@ -82,17 +78,16 @@ describe("who is a client", () => {
     expect(await clientEverywhere(user.id)).toEqual([false, false, false, false]);
   });
 
-  it("the built-in Client reviewer is a client with the key, and still without it (the slug fallback)", async () => {
+  it("the built-in Client reviewer is a client with the key, and not without it: the key alone decides", async () => {
     const withKey = await member();
     await grant(withKey.id, w.roles["client-reviewer"]!);
     expect(await clientEverywhere(withKey.id)).toEqual([true, true, true, true]);
-    // A row the migration hasn't reached yet.
     const old = await settingsWorkspace("w-clientkey-old");
     await prisma.role.update({ where: { id: old.roles["client-reviewer"]! }, data: { permissions: clientPerms.filter((k) => k !== CLIENT_KEY) } });
     const user = (await addMember(old.ws, old.roles, "c@old.test", "member")).user.id;
     await prisma.brandMember.create({ data: { workspaceId: old.ws, brandId: old.brandId, userId: user, roleId: old.roles["client-reviewer"]! } });
-    expect((await brandAccess(old.ws, old.brandId, user)).clientReviewer).toBe(true);
-    expect(await isClientOn(prisma, { workspaceId: old.ws, brandId: old.brandId }, user)).toBe(true);
+    expect((await brandAccess(old.ws, old.brandId, user)).clientReviewer).toBe(false);
+    expect(await isClientOn(prisma, { workspaceId: old.ws, brandId: old.brandId }, user)).toBe(false);
   });
 
   it("a custom role that only uses the built-in's slug is not a client role", async () => {
@@ -216,13 +211,10 @@ describe("tasks.all beside the key is refused on any role", () => {
     expect(saved.permissions).toEqual(["brand.read", "tasks.read", "tasks.all"]);
   });
 
-  it("the built-in Client reviewer: with the key (which a save can't drop), and on a row that lacks it", async () => {
+  it("the built-in Client reviewer: with the key (which a save can't drop) refuses tasks.all", async () => {
     const id = w.roles["client-reviewer"]!;
     // The key isn't sent (its checkbox is hidden), the row keeps it, so tasks.all is refused.
     await expect(updateRole(w.ws, w.owner.id, id, { permissions: ["brand.read", "tasks.read", "tasks.all"] })).rejects.toMatchObject(refused);
-    const old = await settingsWorkspace("w-clientkey-old2");
-    await prisma.role.update({ where: { id: old.roles["client-reviewer"]! }, data: { permissions: ["brand.read", "tasks.read"] } });
-    await expect(updateRole(old.ws, old.owner.id, old.roles["client-reviewer"]!, { permissions: ["brand.read", "tasks.read", "tasks.all"] })).rejects.toMatchObject(refused);
   });
 });
 
@@ -286,82 +278,13 @@ describe("who may put the key on a role, and take it off", () => {
     const roles = await listRoles(w.ws);
     expect(roles.find((r) => r.id === id)!.fixedPermissions).toEqual([CLIENT_KEY]);
     expect(roles.filter((r) => r.id !== id).every((r) => r.fixedPermissions.length === 0)).toBe(true);
-    // A row that lacks the key isn't given it by a save (the migration does that, after the deploy).
-    const old = await settingsWorkspace("w-clientkey-old3");
-    await prisma.role.update({ where: { id: old.roles["client-reviewer"]! }, data: { permissions: ["brand.read"] } });
-    expect((await updateRole(old.ws, old.owner.id, old.roles["client-reviewer"]!, { permissions: ["brand.read", "tasks.read"] })).permissions).toEqual(["brand.read", "tasks.read"]);
   });
 });
 
-describe("the rollout switch (CLIENT_ROLES_ENABLED)", () => {
-  const refused = { status: 409, message: "Client roles can't be set up yet.", extra: { code: "role.clientRolesOff" } };
-  const off = async <T>(run: () => Promise<T>) => {
-    const was = process.env.CLIENT_ROLES_ENABLED;
-    delete process.env.CLIENT_ROLES_ENABLED;
-    try {
-      return await run();
-    } finally {
-      process.env.CLIENT_ROLES_ENABLED = was;
-    }
-  };
-
-  it("off (the default): adding the key is refused for everyone, on create and on update", async () => {
-    const role = await customRole(["brand.read"]);
-    await off(async () => {
-      for (const actor of [w.owner.id, admin, rolesEditor]) {
-        await expect(createRole(w.ws, actor, { name: "Client", scope: "PROJECT", permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
-        await expect(updateRole(w.ws, actor, role.id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
-      }
-      // Any other value than "true" is off too.
-      process.env.CLIENT_ROLES_ENABLED = "1";
-      await expect(updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
-    });
-    expect((await prisma.role.findUniqueOrThrow({ where: { id: role.id } })).permissions).toEqual(["brand.read"]);
-  });
-
-  it("off: refused on a workspace role and on another built-in role too; the list of permissions says why", async () => {
-    const role = await customRole(["brand.read"], "WORKSPACE");
-    const list = async () => {
-      vi.mocked(requestUserId).mockResolvedValueOnce(w.owner.id);
-      const { permissions } = (await (await permissionsRoute(new Request("http://localhost/x"))).json()) as { permissions: { key: string; off?: string }[] };
-      return permissions.filter((p) => p.off).map((p) => [p.key, p.off]);
-    };
-    await off(async () => {
-      await expect(createRole(w.ws, w.owner.id, { name: "Client ws", scope: "WORKSPACE", permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
-      await expect(updateRole(w.ws, w.owner.id, role.id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused);
-      const approver = SYSTEM_ROLES.find((r) => r.slug === "approver")!;
-      await expect(updateRole(w.ws, w.owner.id, w.roles.approver!, { permissions: [...approver.permissions, CLIENT_KEY] })).rejects.toMatchObject(refused);
-      expect(await list()).toEqual([[CLIENT_KEY, refused.message]]);
-    });
-    expect(await list()).toEqual([]);
-  });
-
+describe("a role editor's own role", () => {
   it("a role editor can't add the key to a role they hold themselves", async () => {
     const { roleId } = await prisma.workspaceMember.findFirstOrThrow({ where: { workspaceId: w.ws, userId: rolesEditor } });
     const held = await prisma.role.findUniqueOrThrow({ where: { id: roleId! } });
     await expect(updateRole(w.ws, rolesEditor, held.id, { permissions: [...(held.permissions as PermissionKey[]), CLIENT_KEY] })).rejects.toMatchObject({ status: 403, message: "You can't change a role you hold" });
-  });
-
-  it("off: a built-in Client reviewer row that lacks the key isn't given it by a request that sends it", async () => {
-    const old = await settingsWorkspace("w-clientkey-old4");
-    const id = old.roles["client-reviewer"]!;
-    await prisma.role.update({ where: { id }, data: { permissions: ["brand.read"] } });
-    await off(() => expect(updateRole(old.ws, old.owner.id, id, { permissions: ["brand.read", CLIENT_KEY] })).rejects.toMatchObject(refused));
-  });
-
-  it("off: a role that holds the key keeps it through other changes, and anyone editing roles still removes it", async () => {
-    const role = await customRole(["brand.read", CLIENT_KEY]);
-    await off(async () => {
-      expect((await updateRole(w.ws, admin, role.id, { permissions: ["brand.read", "tasks.read", CLIENT_KEY] })).permissions).toContain(CLIENT_KEY);
-      expect((await updateRole(w.ws, rolesEditor, role.id, { permissions: ["brand.read"] })).permissions).toEqual(["brand.read"]);
-      // The built-in Client reviewer keeps its key, and other roles are edited as ever.
-      const saved = await updateRole(w.ws, w.owner.id, w.roles["client-reviewer"]!, { permissions: ["brand.read", "content.approve"] });
-      expect(saved.permissions).toContain(CLIENT_KEY);
-      await createRole(w.ws, admin, { name: "Plain", scope: "PROJECT", permissions: ["brand.read"] });
-    });
-  });
-
-  it("on: adding works", async () => {
-    expect((await customRole(["brand.read", CLIENT_KEY])).permissions).toContain(CLIENT_KEY);
   });
 });

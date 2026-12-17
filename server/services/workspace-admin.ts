@@ -33,41 +33,25 @@ function assertClientSeesNotAll(role: { isSystem: boolean; slug: string }, permi
   }
 }
 
-/**
- * Rollout switch for client roles: "true" lets a save ADD the client key to a role. Off (the default), adding is
- * refused and everything else works: keeping the key, removing it, the built-in Client reviewer (a client by its slug).
- * Keep it off on every stack whose database a server on older code also uses: there, Admins and Project admins can't
- * give a role that holds the key, and people on a custom role holding it are plain staff. Turn it on when production
- * is deployed with this code.
- * ponytail: remove the switch together with the slug fallback of isClientGrant (server/auth/permissions.ts).
- */
-export const clientRolesEnabled = () => process.env.CLIENT_ROLES_ENABLED === "true";
-export const CLIENT_ROLES_OFF = "Client roles can't be set up yet.";
-
 /** The role's open tasks: it can't be deleted, or made a client role (clients own no tasks), while it owns one. */
 const ownsOpenTasks = (workspaceId: string, roleId: string) =>
   prisma.task.findFirst({ where: { workspaceId, ownerRoleId: roleId, status: { in: [...OPEN_TASK_STATUSES] } }, select: { id: true } });
 
 /**
  * A save that ADDS the client key (`added`: the keys the role doesn't hold yet). Anyone who may shape the role may add
- * it (assertCanGive leaves it out: nobody holds it); this only holds it back while the rollout switch is off, and
- * while the role (`roleId`, none for a new one) owns open tasks, which its people would stop seeing as clients.
+ * it (assertCanGive leaves it out: nobody holds it); this only holds it back while the role (`roleId`, none for a new
+ * one) owns open tasks, which its people would stop seeing as clients.
  */
 async function assertCanAddClientKey(workspaceId: string, roleId: string | null, added: string[] | undefined) {
   if (!added?.includes(CLIENT_KEY)) return;
-  if (!clientRolesEnabled()) {
-    throw new AccountFlowError(CLIENT_ROLES_OFF, 409, { code: "role.clientRolesOff" });
-  }
   if (roleId && (await ownsOpenTasks(workspaceId, roleId))) {
     throw new AccountFlowError("This role owns open tasks. Give them to someone else before making it a client role.", 409, { code: "role.ownsOpenTasks" });
   }
 }
 
 /**
- * Keys a save never takes off a role, and the editor shows no checkbox for: the built-in Client reviewer's client key
- * (owner's answer, 12-08: until the slug fallback of isClientGrant goes, unticking it would change nothing). Named for
- * that role also while its row doesn't hold the key yet (before its migration): then the checkbox stays hidden and a
- * save adds nothing.
+ * Keys a save never takes off a role, and the editor shows no checkbox for: the built-in Client reviewer's client key,
+ * which is what makes it a client role.
  */
 const fixedPermissions = (role: { isSystem: boolean; slug: string }) => (isBuiltInClientRole(role) ? [CLIENT_KEY] : []);
 
