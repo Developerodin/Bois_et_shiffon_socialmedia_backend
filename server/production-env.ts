@@ -1,3 +1,5 @@
+import { storageSettings } from "@/server/storage/settings";
+
 /**
  * Refuses to start a production api or worker with settings that would only fail later, or quietly: a non-https
  * AUTH_URL mints http links (email tokens in cleartext) and insecure cookies, and missing storage keys show up only as
@@ -7,8 +9,12 @@
 export function assertProductionEnv() {
   if (process.env.NODE_ENV !== "production") return;
   if (!process.env.AUTH_URL?.startsWith("https://")) throw new Error("AUTH_URL must be an https:// URL in production");
-  if (!process.env.STORAGE_ACCESS_KEY_ID || !process.env.STORAGE_SECRET_ACCESS_KEY) {
-    throw new Error("STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY must be set in production");
+  const storage = storageSettings();
+  if (!storage.accessKeyId || !storage.secretAccessKey) {
+    throw new Error("STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY (or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY) must be set in production");
+  }
+  if (!storage.endpoint || !storage.bucket) {
+    throw new Error("Storage needs its address too: STORAGE_ENDPOINT, or AWS_REGION and AWS_S3_BUCKET_NAME");
   }
   // Web push: off with none of the three; a half or mistyped set would show the switch and never deliver.
   const publicKey = process.env.VAPID_PUBLIC_KEY ?? "";

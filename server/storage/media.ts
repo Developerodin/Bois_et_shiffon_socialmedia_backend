@@ -7,25 +7,26 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { storageSettings } from "@/server/storage/settings";
 import type { TenantScope } from "@/server/tenant/scope";
 
 /**
  * S3-compatible object storage (Neon locally, any S3 endpoint on EC2). Credentials, endpoint, region and bucket come
- * from the STORAGE_* env vars, passed to the client explicitly so the host's AWS_* defaults (e.g. an EC2 instance
+ * from the STORAGE_* env vars, else AWS_* (settings.ts), passed to the client explicitly so the host's AWS_* defaults (e.g. an EC2 instance
  * role) never leak in. Bucket is private (neon.ts):
  * store the key in Postgres, hand out presigned URLs on read (DEC-013).
  */
-export const MEDIA_BUCKET = process.env.STORAGE_BUCKET || "media";
+const { endpoint, region, bucket } = storageSettings();
+export const MEDIA_BUCKET = bucket;
 
 const storage = {
-  endpoint: process.env.STORAGE_ENDPOINT,
-  region: process.env.STORAGE_REGION,
+  endpoint,
+  region,
   // Read on first use, so a missing key fails with this message instead of a signature error. Production checks them
   // at startup too (server/production-env.ts).
   credentials: async () => {
-    const accessKeyId = process.env.STORAGE_ACCESS_KEY_ID;
-    const secretAccessKey = process.env.STORAGE_SECRET_ACCESS_KEY;
-    if (!accessKeyId || !secretAccessKey) throw new Error("Object storage isn't set up: STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY are missing");
+    const { accessKeyId, secretAccessKey } = storageSettings();
+    if (!accessKeyId || !secretAccessKey) throw new Error("Object storage isn't set up: STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY (or the AWS_ ones) are missing");
     return { accessKeyId, secretAccessKey };
   },
 };
