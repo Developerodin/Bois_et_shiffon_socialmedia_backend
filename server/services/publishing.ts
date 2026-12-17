@@ -510,7 +510,9 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     hook: "", caption: input.text, hashtags: [], slides: [], script: [], pinTitle: pin ? (input.pinTitle ?? "") : "", altText: "",
     photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}), ...(reel ? { videoKey: input.videoKey } : {}),
   });
-  const productIds = body.photoKeys?.[0] ? await productIdsForPhoto(input.workspaceId, input.brandId, body.photoKeys[0]) : [];
+  // Every picture's product, so each one is checked before it goes out. A picture has one at most, so ten pictures stay
+  // within MAX_EDIT_PRODUCTS.
+  const productIds = [...new Set((await Promise.all((body.photoKeys ?? []).map((k) => productIdsForPhoto(input.workspaceId, input.brandId, k)))).flat())];
   // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
   const at = new Date(Math.max(Date.now(), input.scheduledFor?.getTime() ?? 0));
   const campaignId = await offerStated(input, draftText(body), productIds, at);

@@ -134,6 +134,17 @@ describe("POST content with a written post", () => {
     expect(m.run).not.toHaveBeenCalled();
   });
 
+  it("links every picture's product once, in the pictures' order; ten pictures of ten products are fine", async () => {
+    m.products.mockImplementation((async (_w: string, _b: string, key: string) => ({ "w1/b1/a.jpg": ["pA"], "w1/b1/a2.jpg": ["pA"], "w1/b1/b.jpg": ["pB"] })[key] ?? []) as never);
+    expect((await post({ channel: "FACEBOOK_POST", text: "Hi", photoKeys: ["w1/b1/b.jpg", "w1/b1/upload.jpg", "w1/b1/a.jpg", "w1/b1/a2.jpg"] })).status).toBe(201);
+    expect(rows[0]!.productIds).toEqual(["pB", "pA"]);
+    expect(db.contentVersion.create.mock.calls[0]![0].data.body.productIds).toEqual(["pB", "pA"]);
+    m.products.mockImplementation((async (_w: string, _b: string, key: string) => [`p-${key}`]) as never);
+    expect((await post({ channel: "FACEBOOK_POST", text: "Hi", photoKeys: Array.from({ length: 10 }, (_, n) => `w1/b1/${n}.jpg`) })).status).toBe(201);
+    expect(rows[1]!.productIds).toHaveLength(10);
+    m.products.mockReset().mockResolvedValue([]);
+  });
+
   it("a retry with the same requestId gets the same post", async () => {
     const first = await post({ channel: "X_POST", text: "Hi", requestId: RID });
     const again = await post({ channel: "X_POST", text: "Hi", requestId: RID });
