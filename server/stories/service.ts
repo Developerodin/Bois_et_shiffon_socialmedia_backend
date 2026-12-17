@@ -9,7 +9,7 @@ import { enqueueJob } from "@/server/jobs/queue";
 import { liveOfferFor } from "@/server/content/knowledge";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import type { ContentGoal } from "@/shared";
-import { APP_GOALS, EDITABLE, itemForRequest, lock, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
+import { APP_GOALS, EDITABLE, itemForRequest, lock, postAiAllowed, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
 import { getMediaBytes, signedMediaUrl } from "@/server/storage/media";
 import { isStoryBody, LOGO_MAX_BYTES, MIN_CLIP_SECONDS, REEL_SIZE, type StoryBody, type StoryFrame, type StoryFrameInput, type StoryInput } from "@/server/stories/body";
 import { posterKeyFor, renderClipFrame, renderPhotoFrame, type RenderOpts, textFits } from "@/server/stories/render";
@@ -249,6 +249,12 @@ class StoryRenderRefused extends PublishingError {
   }
 }
 
+/** Quality checks a rendered version now. A person's edit counts against the daily AI limit; once it is spent, the check waits for the daily run. An agent's story was counted when it was asked for. */
+async function checkRendered(p: RenderPayload, version: number) {
+  if (p.actor.kind === "person" && !(await postAiAllowed(p.workspaceId))) return;
+  await startAgentRun({ workspaceId: p.workspaceId, brandId: p.brandId, agentKey: "quality", trigger: "event", input: { itemId: p.itemId, version } }).catch(() => null);
+}
+
 async function renderStep(p: RenderPayload) {
   const scope = { workspaceId: p.workspaceId, brandId: p.brandId };
   const { item, latest } = await loadStory(prisma, scope, p.itemId);
@@ -256,7 +262,7 @@ async function renderStep(p: RenderPayload) {
   // start. Not when the version is already checked; a run still going for it is joined by startAgentRun.
   if (latest?.version === p.baseVersion + 1 && (latest.body as { renderId?: unknown } | null)?.renderId === p.renderId) {
     const checked = await prisma.qualityCheck.findFirst({ where: { contentVersionId: latest.id }, select: { id: true } });
-    if (!checked) await startAgentRun({ workspaceId: p.workspaceId, brandId: p.brandId, agentKey: "quality", trigger: "event", input: { itemId: p.itemId, version: latest.version } }).catch(() => null);
+    if (!checked) await checkRendered(p, latest.version);
     return;
   }
   assertEditable(item, latest?.version ?? 0, p.baseVersion, p.statusAtSave);
@@ -272,7 +278,7 @@ async function renderStep(p: RenderPayload) {
   const rendered = await renderPhotos(scope, frames, p, p);
   const body = { frames: rendered, cta: p.cta, link: p.link, brandMark: p.brandMark, hook: "", productIds: [] };
   const version = await prisma.$transaction((tx) => createStoryVersion(tx, scope, p.itemId, p.baseVersion, body, p.actor, { statusAtSave: p.statusAtSave, renderId: p.renderId }), TX);
-  await startAgentRun({ workspaceId: p.workspaceId, brandId: p.brandId, agentKey: "quality", trigger: "event", input: { itemId: p.itemId, version: version.version } }).catch(() => null);
+  await checkRendered(p, version.version);
 }
 
 /** Job onFailure: an agent's paid story is refunded when its render finally fails (refundCharge is idempotent). */

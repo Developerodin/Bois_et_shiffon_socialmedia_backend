@@ -214,6 +214,14 @@ describe("saveStoryVersion with a clip, and the render job", () => {
     }
   }
 
+  it("saves a rendered edit once the daily AI limit is spent; only its check waits", async () => {
+    m.allowed.mockResolvedValue(false);
+    await runAll();
+    m.allowed.mockResolvedValue(true);
+    expect(db.versions).toHaveLength(1);
+    expect(m.start).not.toHaveBeenCalled();
+  });
+
   it("renders one clip per run, then the photos, then saves the version and starts Quality", async () => {
     await runAll();
     expect(m.clip).toHaveBeenCalledTimes(1);
