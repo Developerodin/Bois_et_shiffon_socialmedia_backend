@@ -38,7 +38,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const reveal = scope.perms.has("project.members.manage");
     const { timeZone } = await brandZone(scope);
     const items = await prisma.contentItem.findMany({
-      where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" }, scheduledFor: { gte: from, lte: to }, ...(channel ? { channel: { in: channelsOf(channel) as ContentChannel[] } } : {}) },
+      where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" }, scheduledFor: { gte: from, lte: to }, // As the calendar's filter: a reel meant for Facebook too is under Facebook.
+        ...(channel ? { OR: [{ channel: { in: channelsOf(channel) as ContentChannel[] } }, ...(channelsOf(channel).includes("FACEBOOK_POST") ? [{ brief: { path: ["alsoFacebook"], equals: true } }] : [])] } : {}) },
       select: { id: true, title: true, channel: true, status: true, scheduledFor: true, postUrl: true, owner: { select: { name: true, email: true } }, campaign: { select: { name: true } } },
       orderBy: { scheduledFor: "asc" },
       take: MAX_ROWS,

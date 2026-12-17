@@ -65,10 +65,11 @@ describe("writtenPostProblem (shared by the route and New post)", () => {
     expect(writtenPostProblem("THREADS_POST", { ...ok, text: "a".repeat(501) })).toMatch(/500/);
   });
   it("needs text", () => expect(writtenPostProblem("FACEBOOK_POST", { ...ok, text: "  " })).toMatch(/Write/));
-  it("one image at most where the channel takes one", () => {
-    for (const c of ["THREADS_POST", "LINKEDIN_POST", "X_POST"] as const) {
-      expect(writtenPostProblem(c, { ...ok, photos: 1 })).toBeNull();
-      expect(writtenPostProblem(c, { ...ok, photos: 2 })).toMatch(/1 image/);
+  it("as many images as the channel takes: Threads and LinkedIn 10, X 4, a pin 5", () => {
+    for (const [c, most] of [["THREADS_POST", 10], ["LINKEDIN_POST", 10], ["X_POST", 4], ["PINTEREST_PIN", 5]] as const) {
+      const post = { ...ok, pinTitle: "Oak" };
+      expect(writtenPostProblem(c, { ...post, photos: most })).toBeNull();
+      expect(writtenPostProblem(c, { ...post, photos: most + 1 })).toBe(`This channel takes ${most} images at most.`);
     }
   });
   it("Facebook takes up to 10", () => {
@@ -160,7 +161,7 @@ describe("POST content with a written post", () => {
   it.each([
     [{ channel: "X_POST", text: "a".repeat(281) }, /280/],
     [{ channel: "PINTEREST_PIN", text: "Desc", pinTitle: "T" }, /image/],
-    [{ channel: "THREADS_POST", text: "Hi", photoKeys: ["w1/b1/a.jpg", "w1/b1/b.jpg"] }, /1 image/],
+    [{ channel: "X_POST", text: "Hi", photoKeys: ["a", "b", "c", "d", "e"].map((k) => `w1/b1/${k}.jpg`) }, /4 images/],
     [{ channel: "FACEBOOK_POST", text: "Hi", photoKeys: Array.from({ length: 11 }, (_, n) => `w1/b1/${n}.jpg`) }, /Invalid request/],
     [{ channel: "THREADS_POST", text: "Hi", photoKeys: ["w2/b9/a.jpg"] }, /Unknown image/],
     [{ channel: "PINTEREST_PIN", text: "Desc", pinTitle: "T", pinLink: "javascript:alert(1)", photoKeys: ["w1/b1/a.jpg"] }, /https/],

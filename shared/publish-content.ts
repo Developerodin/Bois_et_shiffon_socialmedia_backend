@@ -78,19 +78,19 @@ function youtubeOf(raw: unknown): PublishContent["youtube"] {
  *   for reels and stories), pictures in order, or the reel's video.
  * - Facebook: the text as one photo's `caption`, else (no photo, or several) the feed `message`; `pictures` in order
  *   (`picture` is the first, kept for apps that read only that), never a link.
- * - Pinterest: `title`, `description` and `altText` cut to CHANNEL_SPEC's caps, the `link` when there is one, one picture.
- * - Threads: the `text` whole (the publisher doesn't cut it; scheduling refuses it over 500), at most one picture with
- *   its `altText`.
- * - LinkedIn and X: posted by hand (no provider), so nothing is cut: the `text` whole and at most one picture.
+ * - Pinterest: `title`, `description` and `altText` cut to CHANNEL_SPEC's caps, the `link` when there is one, `pictures` in order.
+ * - Threads: the `text` whole (the publisher doesn't cut it; scheduling refuses it over 500), `pictures` in order, each
+ *   with the `altText`.
+ * - LinkedIn and X: posted by hand (no provider), so nothing is cut: the `text` whole and `pictures` in order.
  * - YouTube: the `title` and the `description` (the posted text) whole, as uploadVideo sends them (youtubeProblem
  *   refuses them over YouTube's limits), the `videoKey`, and whether it is a `short` (vertical, from the video).
  */
 export type PlatformFields =
   | { platform: "instagram"; format: "feed" | "carousel" | "reel" | "story"; caption: string | null; altText: string | null; pictures: string[]; videoKey: string | null }
   | { platform: "facebook"; field: "caption" | "message"; text: string; picture: string | null; pictures: string[] }
-  | { platform: "pinterest"; title: string; description: string; altText: string; link: string | null; picture: string | null }
-  | { platform: "threads"; text: string; picture: string | null; altText: string | null }
-  | { platform: "linkedin" | "x"; text: string; picture: string | null }
+  | { platform: "pinterest"; title: string; description: string; altText: string; link: string | null; picture: string | null; pictures: string[] }
+  | { platform: "threads"; text: string; picture: string | null; pictures: string[]; altText: string | null }
+  | { platform: "linkedin" | "x"; text: string; picture: string | null; pictures: string[] }
   | { platform: "youtube"; title: string; description: string; videoKey: string | null; short: boolean }
   | { platform: "other"; text: string };
 
@@ -121,18 +121,19 @@ export function platformFields(c: PublishContent): PlatformFields {
       altText: c.altText.slice(0, spec.fields.altText),
       link: c.link,
       picture: c.mediaKeys[0] ?? null,
+      pictures: c.mediaKeys,
     };
   }
   if (c.channel === "THREADS_POST") {
     const picture = c.mediaKeys[0] ?? null;
-    return { platform: "threads", text: c.text, picture, altText: picture ? c.altText : null };
+    return { platform: "threads", text: c.text, picture, pictures: c.mediaKeys, altText: picture ? c.altText : null };
   }
   if (c.channel === "YOUTUBE_VIDEO") {
     const short = c.youtube?.short ?? false;
     return { platform: "youtube", title: c.youtube?.title ?? "", description: youtubeDescription(c.text, short), videoKey: c.videoKey, short };
   }
-  if (c.channel === "LINKEDIN_POST") return { platform: "linkedin", text: c.text, picture: c.mediaKeys[0] ?? null };
-  if (c.channel === "X_POST") return { platform: "x", text: c.text, picture: c.mediaKeys[0] ?? null };
+  if (c.channel === "LINKEDIN_POST") return { platform: "linkedin", text: c.text, picture: c.mediaKeys[0] ?? null, pictures: c.mediaKeys };
+  if (c.channel === "X_POST") return { platform: "x", text: c.text, picture: c.mediaKeys[0] ?? null, pictures: c.mediaKeys };
   // A channel without its own fields yet (a new one): its posted text only, never another platform's shape.
   return { platform: "other", text: c.text };
 }

@@ -106,7 +106,7 @@ export function cleanPinLink(raw: string): string | null {
   return u && u.protocol === "https:" && !u.username && !u.password ? u.href : null;
 }
 
-/** New post drafts these with the Creator from a product photo (the server's NewPostInput). */
+/** New post drafts these with the Creator from a product photo (the server's NewPostInput), or takes the person's own words when they go to Facebook too (WrittenPostInput). */
 export const AI_POST_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"] as const;
 /** New post takes these as the person writes them (the server's WrittenPostInput). LinkedIn and X are posted by hand. */
 export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"] as const;

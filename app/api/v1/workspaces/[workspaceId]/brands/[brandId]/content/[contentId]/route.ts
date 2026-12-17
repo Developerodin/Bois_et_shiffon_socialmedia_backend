@@ -11,7 +11,7 @@ import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
-import { decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
@@ -88,13 +88,15 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   // "Make this the main version": `from`, an older version, over `version`, the latest the person was shown.
   z.object({ action: z.literal("makeMain"), version: z.number().int().min(1), from: z.number().int().min(1) }),
+  // Instagram's post on Facebook too, or the other way round (addChannel); a reel is only marked, `off` unmarks it.
+  z.object({ action: z.literal("addChannel"), version: z.number().int().min(1).optional(), off: z.boolean().optional() }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
   // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.
   z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { addChannel: "content.create", rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -164,6 +166,10 @@ export async function POST(request: Request, context: Params) {
         kickRunner();
       }
       return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), madeMain });
+    }
+    if (body.action === "addChannel") {
+      const { id, repeated } = await addChannel(scope, itemId, body);
+      return Response.json({ id, repeated }, { status: repeated || id === itemId ? 200 : 201 });
     }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);

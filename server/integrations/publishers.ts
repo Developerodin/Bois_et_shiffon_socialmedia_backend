@@ -20,7 +20,7 @@ export type PostPayload = {
   altText: string;
   link: string | null; // brand website for Pins
   imageUrl: string | null; // the first image
-  imageUrls: string[]; // all images (carousels, a Facebook post with several)
+  imageUrls: string[]; // all images (carousels, a Facebook or Threads post or a Pin with several)
   videoUrl: string | null; // Reels
   boardId: string | null;
   /** An Instagram story: one container per frame (see the INSTAGRAM publisher). */
@@ -223,12 +223,29 @@ export const PUBLISHERS: Partial<
   },
 
   async THREADS(p, { id, token }) {
+    const ready = (cid: string) => waitForContainer(`${THREADS}/${cid}?fields=FIELD&access_token=${encodeURIComponent(token)}`, "status");
+    // Nothing is public before threads_publish, so any error up to there, even a timeout or a 5xx, means nothing was posted.
+    const unposted = (e: unknown): never => {
+      throw e instanceof PublishRefused ? e : new PublishRefused(`Nothing was posted: Threads didn't take it (${e instanceof Error ? e.message : "error"}). Try again.`);
+    };
+    let children: string[] = [];
+    if (p.imageUrls.length > 1) {
+      // Together, as Facebook's. allSettled: no upload is left running after a failure.
+      const made = await Promise.allSettled(p.imageUrls.map(async (url) => {
+        const child = await post(`${THREADS}/${id}/threads`, { media_type: "IMAGE", image_url: url, is_carousel_item: "true", alt_text: p.altText, access_token: token });
+        await ready(child.id);
+        return child.id;
+      }));
+      const failed = made.find((r) => r.status === "rejected");
+      if (failed) unposted(failed.reason);
+      children = made.map((r) => (r as PromiseFulfilledResult<string>).value);
+    }
     const c = await post(`${THREADS}/${id}/threads`, {
-      ...(p.imageUrl ? { media_type: "IMAGE", image_url: p.imageUrl, alt_text: p.altText } : { media_type: "TEXT" }),
+      ...(children.length ? { media_type: "CAROUSEL", children: children.join(",") } : p.imageUrl ? { media_type: "IMAGE", image_url: p.imageUrl, alt_text: p.altText } : { media_type: "TEXT" }),
       text: p.text,
       access_token: token,
-    });
-    await waitForContainer(`${THREADS}/${c.id}?fields=FIELD&access_token=${encodeURIComponent(token)}`, "status");
+    }).catch(unposted);
+    await ready(c.id);
     await p.beforePublish?.();
     const res = await post(`${THREADS}/${id}/threads_publish`, { creation_id: c.id, access_token: token });
     const link = await call<{ permalink?: string }>(`${THREADS}/${res.id}?fields=permalink&access_token=${encodeURIComponent(token)}`).catch(() => ({ permalink: undefined }));
@@ -259,7 +276,7 @@ export const PUBLISHERS: Partial<
         description: p.text.slice(0, PIN.text.max!),
         alt_text: p.altText.slice(0, PIN.fields.altText),
         ...(p.link ? { link: p.link } : {}),
-        media_source: { source_type: "image_url", url: p.imageUrl },
+        media_source: p.imageUrls.length > 1 ? { source_type: "multiple_image_urls", items: p.imageUrls.map((url) => ({ url })) } : { source_type: "image_url", url: p.imageUrl },
       }),
     });
     return { externalId: res.id, externalUrl: `https://www.pinterest.com/pin/${res.id}/` };

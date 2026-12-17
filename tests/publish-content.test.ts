@@ -159,6 +159,17 @@ describe("the preview's platform fields are what the real publishers send", () =
     expect(f.description).toHaveLength(500);
   });
 
+  it("Threads: an upload that times out or breaks posted nothing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+    for (const photoKeys of [["w/b/1.jpg", "w/b/2.jpg"], ["w/b/1.jpg"]]) await expect(PUBLISHERS.THREADS!(payload("THREADS_POST", { ...BODIES.plain, photoKeys }), acct)).rejects.toThrow(/^Nothing was posted/);
+  });
+
+  it("Pinterest with several pictures: a carousel Pin, in order", async () => {
+    const calls = capture();
+    await PUBLISHERS.PINTEREST!(payload("PINTEREST_PIN", { ...BODIES.pin, photoKeys: ["w/b/2.jpg", "w/b/1.jpg"] }), acct);
+    expect((calls[0].params as unknown as { media_source: object }).media_source).toEqual({ source_type: "multiple_image_urls", items: [{ url: "https://signed/w/b/2.jpg" }, { url: "https://signed/w/b/1.jpg" }] });
+  });
+
   it("Pinterest without a link of its own or a website sends no link", async () => {
     const calls = capture();
     await PUBLISHERS.PINTEREST!(payload("PINTEREST_PIN", BODIES.badLink, null), acct);
@@ -173,15 +184,18 @@ describe("the preview's platform fields are what the real publishers send", () =
     expect(calls[0].params).toMatchObject({ media_type: "IMAGE", image_url: "https://signed/w/b/1.jpg", alt_text: "An oak table", text: (fields("THREADS_POST", body) as { text: string }).text });
   });
 
-  it("Threads fields: the text whole, the one picture and its alt text", async () => {
+  it("Threads with several pictures: a carousel of them in order, each with the alt text, the text whole", async () => {
     const body = { ...BODIES.plain, caption: LONG, photoKeys: ["w/b/1.jpg", "w/b/2.jpg"] };
     const calls = capture();
     await PUBLISHERS.THREADS!(payload("THREADS_POST", body), acct);
     const f = fields("THREADS_POST", body);
     if (f.platform !== "threads") throw new Error();
     expect(f.text.length).toBeGreaterThan(CHANNEL_SPEC.THREADS_POST.text.max!);
-    expect(calls[0].params).toMatchObject({ image_url: `https://signed/${f.picture}`, alt_text: f.altText, text: f.text });
-    expect(f.picture).toBe("w/b/1.jpg");
+    const sent = calls.filter((c) => "media_type" in c.params).map((c) => c.params);
+    expect(sent.slice(0, 2).map((c) => [c.media_type, c.image_url, c.is_carousel_item, c.alt_text])).toEqual(f.pictures.map((k) => ["IMAGE", `https://signed/${k}`, "true", f.altText]));
+    expect(sent[2]).toMatchObject({ media_type: "CAROUSEL", text: f.text });
+    expect(String(sent[2]!.children).split(",")).toHaveLength(2);
+    expect("text" in sent[0]!).toBe(false);
   });
 
   it("Threads without a picture: a text post, no alt text", async () => {
@@ -197,7 +211,7 @@ describe("the preview's platform fields are what the real publishers send", () =
     for (const [channel, platform] of [["LINKEDIN_POST", "linkedin"], ["X_POST", "x"]] as const) {
       expect(CHANNEL_SPEC[channel].provider).toBeNull();
       const body = { ...BODIES.plain, caption: LONG.repeat(10) };
-      expect(fields(channel, body)).toEqual({ platform, text: postText(body), picture: "w/b/1.jpg" });
+      expect(fields(channel, body)).toMatchObject({ platform, text: postText(body), picture: "w/b/1.jpg", pictures: body.photoKeys });
       expect(fields(channel, { ...body, photoKeys: [] })).toMatchObject({ picture: null });
     }
   });

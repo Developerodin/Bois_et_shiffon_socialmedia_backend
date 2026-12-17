@@ -47,13 +47,16 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // publishers.ts META: a photo's caption or the feed message (text alone, or several photos: 10 is our own limit, as
   // Instagram's); no alt text, no link field. Facebook takes far more than 2,200, so its levels are advice only.
   FACEBOOK_POST: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
-  // publishers.ts PINTEREST: title (the pin title), description (the posted text), alt_text, link.
-  PINTEREST_PIN: { provider: "PINTEREST", text: { max: 500 }, fields: { pinTitle: 100, altText: 500 }, media: { kind: "pictures", min: 1, max: 1, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
-  // publishers.ts THREADS: text, and image_url with alt_text when it has a picture.
-  THREADS_POST: { provider: "THREADS", text: { max: 500 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
-  // Posted by hand: the approved text is copied and the pictures downloaded (content package).
-  LINKEDIN_POST: { provider: null, text: { max: 3000 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
-  X_POST: { provider: null, text: { max: 280 }, fields: {}, media: { kind: "pictures", min: 0, max: 1, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // publishers.ts PINTEREST: title (the pin title), description (the posted text), alt_text, link; several pictures (5 at
+  // most, Pinterest's own limit) make a carousel Pin.
+  PINTEREST_PIN: { provider: "PINTEREST", text: { max: 500 }, fields: { pinTitle: 100, altText: 500 }, media: { kind: "pictures", min: 1, max: 5, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
+  // publishers.ts THREADS: text, and image_url with alt_text for a picture; several make a carousel, the one alt_text on
+  // each (10 is our own limit, as Facebook's: Threads takes 20).
+  THREADS_POST: { provider: "THREADS", text: { max: 500 }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
+  // Posted by hand: the approved text is copied and the pictures downloaded (content package). LinkedIn takes 20
+  // pictures (10 is our own limit), X 4.
+  LINKEDIN_POST: { provider: null, text: { max: 3000 }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  X_POST: { provider: null, text: { max: 280 }, fields: {}, media: { kind: "pictures", min: 0, max: 4, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
   // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
   YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
 };

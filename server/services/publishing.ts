@@ -18,7 +18,7 @@ import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypes, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content/knowledge";
@@ -493,7 +493,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the reel for Facebook too, which the app can't publish yet.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -509,19 +509,19 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   if (input.channel.startsWith("INSTAGRAM") && input.photoKeys.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
   const body = cleanDraft(input, {
-    hook: "", caption: input.text, hashtags: [], slides: [], script: [], pinTitle: pin ? (input.pinTitle ?? "") : "", altText: "",
+    hook: "", caption: input.text, hashtags: [], slides: [], script: [], pinTitle: pin ? (input.pinTitle ?? "") : "", altText: input.altText ?? "",
     photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}), ...(reel ? { videoKey: input.videoKey } : {}),
   });
   // Every picture's product, so each one is checked before it goes out. A picture has one at most, so ten pictures stay
   // within MAX_EDIT_PRODUCTS.
-  const productIds = await productIdsForPhotos(input.workspaceId, input.brandId, body.photoKeys ?? []);
+  const productIds = input.productIds ?? (await productIdsForPhotos(input.workspaceId, input.brandId, body.photoKeys ?? []));
   // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
   const at = new Date(Math.max(Date.now(), input.scheduledFor?.getTime() ?? 0));
-  const campaignId = await offerStated(input, draftText(body), productIds, at);
+  const campaignId = input.campaignId ?? (await offerStated(input, draftText(body), productIds, at));
   const said = await saidOn(prisma, input, { channel: input.channel, campaignId, scheduledFor: input.scheduledFor ?? null, body: { ...body, productIds } });
   // The calendar's name for it: the pin's title, else the text's first line.
   const firstLine = body.caption.split("\n")[0]!.trim();
-  const title = pin ? body.pinTitle : firstLine.length > 80 ? `${firstLine.slice(0, 79).trimEnd()}…` : firstLine;
+  const title = input.title ?? (pin ? body.pinTitle : firstLine.length > 80 ? `${firstLine.slice(0, 79).trimEnd()}…` : firstLine);
   return prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(input, input.requestId)}))`;
@@ -544,6 +544,44 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
+}
+
+const ALSO = "also:";
+/**
+ * Puts a post on the other of Instagram and Facebook too. A post: a new one there from its saved draft (text, pictures,
+ * products, a date still to come), approved and edited apart; asked again, either of the two gives back the one already
+ * made. Not before its check and not once turned down, or the copy, a person's post, would skip both. A reel is only
+ * marked (`off` unmarks it): the app can't publish a Facebook Reel yet. `version`: the draft the person was shown.
+ */
+export async function addChannel(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, { version, off }: { version?: number; off?: boolean } = {}): Promise<{ id: string; repeated: boolean }> {
+  const { item, latest } = await loadItem(scope, itemId);
+  if (item.channel === REEL_POST_CHANNEL) {
+    await prisma.$executeRaw`UPDATE "ContentItem" SET "updatedAt" = now(), brief = (CASE WHEN jsonb_typeof(brief) = 'object' THEN brief ELSE '{}'::jsonb END - 'alsoFacebook') || ${off ? "{}" : '{"alsoFacebook":true}'}::jsonb WHERE id = ${item.id}`;
+    return { id: item.id, repeated: false };
+  }
+  const instagram = item.channel === "INSTAGRAM_POST" || item.channel === "INSTAGRAM_CAROUSEL";
+  if (!instagram && item.channel !== "FACEBOOK_POST") throw new PublishingError("Only Instagram and Facebook posts can be put on the other one.", 400);
+  const from = (item.brief as { requestId?: unknown } | null)?.requestId;
+  if (typeof from === "string" && from.startsWith(ALSO)) {
+    const first = await prisma.contentItem.findFirst({ where: { id: from.slice(ALSO.length), workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true } });
+    if (first) return { id: first.id, repeated: true };
+  }
+  const made = await itemForRequest(scope, ALSO + item.id, { channel: [...NEW_POST_CHANNELS] });
+  if (made) return { id: made.id, repeated: true };
+  if (!latest) throw new PublishingError("This post has no draft yet.", 409);
+  if (version !== undefined && latest.version !== version) throw new PublishingError("This post has a newer draft. Reload it.", 409);
+  // As the calendar shows it: some drafts people wrote are stored as in review though they wait for approval.
+  const status = (await draftStandings(prisma, [item.id])).get(item.id)?.status ?? item.status;
+  if (["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"].includes(status)) throw new PublishingError("This post isn't ready to copy: it must be waiting for approval or approved.", 409);
+  const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
+  // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
+  if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
+  const photoKeys = body.photoKeys ?? [];
+  const copy = await createWrittenPost({
+    ...scope, channel: instagram ? "FACEBOOK_POST" : photoKeys.length > 1 ? "INSTAGRAM_CAROUSEL" : "INSTAGRAM_POST", title: item.title, text: postText(body), photoKeys, campaignId: item.campaignId, productIds: item.productIds, altText: body.altText,
+    requestId: ALSO + item.id, ...(item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {}),
+  });
+  return { id: copy.item.id, repeated: copy.repeated };
 }
 
 /**
