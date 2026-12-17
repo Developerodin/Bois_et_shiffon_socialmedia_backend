@@ -4,7 +4,7 @@ import { NothingToDoError } from "@/server/agents/engine";
 import { dayStart } from "@/server/content/offer-checks";
 import { prisma } from "@/server/db/prisma";
 import { CHANNEL_PROVIDER } from "@/server/services/publishing";
-import type { WorkflowProductMode, WorkflowSchedule, WorkflowSource } from "@/shared";
+import { MAX_WORKFLOW_POSTS, type WorkflowProductMode, type WorkflowSchedule, type WorkflowSource } from "@/shared";
 
 /**
  * What the agents read of a content workflow. Its stored input was checked against the workspace and brand when the
@@ -28,6 +28,9 @@ export type WorkflowInput = {
 };
 export type WorkflowContext = { id: string; status: ContentWorkflowStatus; input: WorkflowInput };
 type Scope = { workspaceId: string; brandId: string };
+
+/** How the Planner's event starts when the limit left posts unplanned; workflowStatus reads limitReached from it. */
+export const POST_LIMIT_REACHED = `The workflow's ${MAX_WORKFLOW_POSTS}-post limit is reached`;
 
 /** The optional workflowId on a stage's input schema. */
 export const workflowIdInput = z.string().min(1).max(100).optional();

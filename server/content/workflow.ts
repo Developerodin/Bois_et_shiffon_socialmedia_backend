@@ -4,7 +4,7 @@ import { NOT_HAND_REEL, plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
-import { destinationOf, planStart, severalAccounts, type WorkflowInput } from "@/server/content/workflow-context";
+import { destinationOf, planStart, POST_LIMIT_REACHED, severalAccounts, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, liveIdea, releaseIdeas, lockPlannedIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
@@ -430,6 +430,12 @@ function derive(stored: WorkflowStatus, runs: RunRow[], posts: Record<string, nu
   return { stages, status };
 }
 
+/** Whether the latest Planner run left posts out at the workflow's limit: it says so in its events, nowhere else. */
+async function postLimitReached(runs: RunRow[]) {
+  const runId = latestRuns(runs).get("planner")?.id;
+  return !!runId && !!(await prisma.agentEvent.findFirst({ where: { runId, level: "WARN", message: { startsWith: POST_LIMIT_REACHED } }, select: { id: true } }));
+}
+
 /**
  * A workflow as the apps show it: each stage's latest run, its posts counted by status, and its status. The stored
  * status is written on start (SCOUTING or PLANNING), at the review gates by the agents (REVIEW_IDEAS, REVIEW_PLAN,
@@ -452,6 +458,7 @@ export async function workflowStatus(scope: Scope, workflowId: string): Promise<
     id: wf.id, status, source: wf.source as WorkflowView["source"], createdAt: wf.createdAt.toISOString(),
     input: wf.input as WorkflowView["input"], stages, posts,
     ...(status === "NEEDS_ATTENTION" ? { unchecked: (await uncheckedDrafts(scope, [wf.id])).get(wf.id) ?? 0 } : {}),
+    ...(status === "REVIEW_PLAN" ? { limitReached: await postLimitReached(runs) } : {}),
   };
 }
 

@@ -144,6 +144,9 @@ export type WorkflowView = {
   /** At NEEDS_ATTENTION: its drafts Quality has yet to check (DRAFT_REVIEW also counts those it blocked), so whether a
    * Quality retry has work. Absent otherwise, and from older servers. */
   unchecked?: number;
+  /** At REVIEW_PLAN, from GET .../content-workflows/[id] only: the latest plan left posts out at MAX_WORKFLOW_POSTS.
+   * Absent otherwise, and from older servers. */
+  limitReached?: boolean;
   /** At a gate (REVIEW_IDEAS, REVIEW_PLAN, REVIEW_BRIEFS), from GET .../content-workflows/[id] only. */
   review?: WorkflowReview;
 };

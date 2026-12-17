@@ -14,6 +14,7 @@ import { creatorAgent } from "@/server/agents/definitions/creator";
 import { plannerAgent } from "@/server/agents/definitions/planner";
 import { NothingToDoError } from "@/server/agents/engine";
 import { creditBalance } from "@/server/services/credits";
+import { MAX_WORKFLOW_POSTS } from "@/shared";
 import { linkedIds } from "@/server/content/product-checks";
 import { listWorkflows, workflowStatus } from "@/server/content/workflow";
 import { ideasInWorkflow } from "@/server/content/workflow-ideas";
@@ -392,6 +393,34 @@ describe("review findings", () => {
     await prisma.agentRun.update({ where: { id: run.id }, data: { status: "FAILED" } });
     await prisma.agentEvent.create({ data: { workspaceId: ws, brandId: brand, runId: run.id, agentKey: "planner", level: "INFO", message: "No ideas to plan" } });
     expect((await workflowStatus({ workspaceId: ws, brandId: brand }, workflow.id)).status).toBe("NEEDS_ATTENTION");
+  });
+});
+
+describe("a plan at the post limit", () => {
+  it("says limitReached only when posts were left out, for the latest plan only, and the idea left out goes back to the list", async () => {
+    const scope = { workspaceId: ws, brandId: brand };
+    // `made`: the workflow's posts from an earlier attempt; the Planner then wants one post for each of two ideas.
+    const plan = async (made: number) => {
+      const input = request({ productMode: "none", productIds: [], targets: [{ channel: "INSTAGRAM_POST", connectionId: ig }] });
+      const wf = await prisma.contentWorkflow.create({ data: { ...scope, requestId: input.requestId, source: "web-wizard", status: "PLANNING", input } });
+      const two = [];
+      for (const k of ["a", "b"]) two.push((await prisma.opportunity.create({ data: { ...scope, dedupeKey: `${wf.id}-${k}`, title: k, summary: "s", angle: "a", channels: [], decision: "RECOMMEND", reason: "r", score: 50, status: "SHORTLISTED", workflowId: wf.id } })).id);
+      await prisma.contentWorkflow.update({ where: { id: wf.id }, data: { input: { ...input, ideaIds: two } } });
+      await prisma.contentItem.createMany({ data: Array.from({ length: made }, (_, i) => ({ ...scope, title: `made ${i}`, channel: "INSTAGRAM_POST" as const, connectionId: ig, workflowId: wf.id })) });
+      const run = await prisma.agentRun.create({ data: { ...scope, agentKey: "planner", trigger: "event", status: "SUCCEEDED", workflowId: wf.id } });
+      const log = (level: "INFO", message: string) => prisma.agentEvent.create({ data: { ...scope, runId: run.id, agentKey: "planner", level, message } });
+      const posts = two.map((opportunityId) => ({ opportunityId, campaignId: "", title: "t", channel: "INSTAGRAM_POST", pillar: "p", angle: "a" }));
+      await plannerAgent.run({ ...(ctx(async () => ({ posts })) as object), log } as never, { workflowId: wf.id });
+      return { id: wf.id, ideas: two };
+    };
+    const full = await plan(MAX_WORKFLOW_POSTS - 2); // exactly the limit: nothing left out
+    expect(await workflowStatus(scope, full.id)).toMatchObject({ status: "REVIEW_PLAN", posts: { PLANNED: MAX_WORKFLOW_POSTS }, limitReached: false });
+    const cut = await plan(MAX_WORKFLOW_POSTS - 1);
+    expect(await workflowStatus(scope, cut.id)).toMatchObject({ status: "REVIEW_PLAN", posts: { PLANNED: MAX_WORKFLOW_POSTS }, limitReached: true });
+    expect(await prisma.opportunity.findUniqueOrThrow({ where: { id: cut.ideas[1] } })).toMatchObject({ status: "SHORTLISTED", workflowId: null });
+    // Planned again, with room: the earlier cut no longer counts.
+    await prisma.agentRun.create({ data: { ...scope, agentKey: "planner", trigger: "event", status: "SUCCEEDED", workflowId: cut.id } });
+    expect((await workflowStatus(scope, cut.id)).limitReached).toBe(false);
   });
 });
 

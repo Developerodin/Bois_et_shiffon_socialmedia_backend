@@ -10,7 +10,7 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { notifyDisconnected } from "@/server/content/disconnected";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
-import { activeWorkflow, destinationOf, planStart, severalAccounts, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { activeWorkflow, destinationOf, planStart, POST_LIMIT_REACHED, severalAccounts, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
 import { liveIdea, notHeldIdeas, plannerLockKey, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
@@ -377,7 +377,7 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
         if (p.opportunityId) ideasPlanned.add(p.opportunityId);
       }
       if (full) {
-        await ctx.log("WARN", `The workflow's ${MAX_WORKFLOW_POSTS}-post limit is reached: the posts left were not planned${copies.length ? `. "${p.title}" is planned for ${copies.length} of its ${accounts.length} destinations` : ""}`);
+        await ctx.log("WARN", `${POST_LIMIT_REACHED}: the posts left were not planned${copies.length ? `. "${p.title}" is planned for ${copies.length} of its ${accounts.length} destinations` : ""}`);
         break;
       }
     }
