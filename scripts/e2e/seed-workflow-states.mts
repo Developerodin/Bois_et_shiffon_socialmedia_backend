@@ -3,6 +3,8 @@
 //   DATABASE_URL=postgresql://postgres:test@localhost:55432/sma_local SEED_ALLOW_DB_HOSTS=localhost npx tsx --conditions=react-server scripts/e2e/seed-workflow-states.mts <out.json>
 // A local database only: not --env-file=.env, whose DATABASE_URL is the shared one.
 // Writes <out.json> (E2E_WF_SEED for the spec) with every id it made; scripts/e2e/unseed-workflow-states.mts removes them.
+// Another database: E2E_WF_BRAND=<workspaceId>/<brandId> (as the spec reads it), with E2E_WF_OWNER, E2E_WF_THREADS and
+// E2E_WF_IG for a user of it and its two accounts (unseed takes the same E2E_WF_BRAND).
 // No Job rows: nothing here ever runs. All titles start with TEST. The "live" workflow is for moving by hand.
 import { writeFileSync } from "node:fs";
 import { notifyWorkflowCancelled, notifyWorkflowSettled } from "@/server/notifications/workflow";
@@ -17,11 +19,10 @@ if (!(process.env.SEED_ALLOW_DB_HOSTS ?? "").split(",").map((h) => h.trim()).fil
 }
 
 const p = new PrismaClient();
-const WS = "cmwkc3xvj000vv6xouq8i7kss";
-const B = "cmwn8u9an0001v6a07mdlu6w8";
-const OWNER = "cmvtcyxoc0000v614b069t9nj";
-const THREADS = "cmx2uy526001lqli9dcqmak09";
-const IG = "cmx2uxpfs001gqli9y879qi70";
+const [WS, B] = (process.env.E2E_WF_BRAND ?? "cmwkc3xvj000vv6xouq8i7kss/cmwn8u9an0001v6a07mdlu6w8").split("/") as [string, string];
+const OWNER = process.env.E2E_WF_OWNER ?? "cmvtcyxoc0000v614b069t9nj";
+const THREADS = process.env.E2E_WF_THREADS ?? "cmx2uy526001lqli9dcqmak09";
+const IG = process.env.E2E_WF_IG ?? "cmx2uxpfs001gqli9y879qi70";
 const NAME: Record<string, string> = { scout: "Opportunities", planner: "Planner", brief: "Brief writer", creator: "Creator", quality: "Quality check" };
 
 const out = { workflows: {} as Record<string, string>, runs: [] as string[], items: [] as string[], opps: [] as string[] };
@@ -94,6 +95,7 @@ async function workflow(key: string, stored: ContentWorkflowStatus, runs: Run[],
 }
 
 const ok = (agent: string): Run => ({ agent, status: "SUCCEEDED" });
+const failed = (agent: string): Run => ({ agent, status: "FAILED", error: "TEST failure", events: [{ message: `${NAME[agent]} started` }, { level: "ERROR", message: "Failed: TEST seeded failure" }] });
 const running = (agent: string, lines: string[]): Run => ({ agent, status: "RUNNING", events: [{ message: `${NAME[agent]} started` }, ...lines.map((message) => ({ message }))] });
 
 await workflow("scouting", "SCOUTING", [running("scout", ["Analysing business context", "Looking for seasonal moments, trends and customer questions", "Evaluating content opportunities"])]);
@@ -104,7 +106,10 @@ await workflow("checking", "RUNNING", [ok("scout"), ok("planner"), ok("brief"), 
 await workflow("review-ideas", "REVIEW_IDEAS", [ok("scout")], [], 4);
 await workflow("review-plan", "REVIEW_PLAN", [ok("scout"), ok("planner")], [{ status: "PLANNED", n: 3 }], 3);
 await workflow("review-briefs", "REVIEW_BRIEFS", [ok("scout"), ok("planner"), ok("brief")], [{ status: "BRIEF_READY", n: 3, brief: true }], 3);
-await workflow("failed", "PLANNING", [ok("scout"), { agent: "planner", status: "FAILED", error: "TEST failure", events: [{ message: "Planner started" }, { level: "ERROR", message: "Failed: TEST seeded failure" }] }], [], 3);
+await workflow("failed", "PLANNING", [ok("scout"), failed("planner")], [], 3);
+// A free step that failed: the Brief writer of a Planner start, and the Creator with only drafts in review left to it.
+await workflow("failed-brief", "RUNNING", [ok("planner"), failed("brief")], [{ status: "PLANNED", n: 2 }], 3, { start: "planner" });
+await workflow("failed-creator-review", "RUNNING", [ok("scout"), ok("planner"), ok("brief"), failed("creator")], [{ status: "DRAFT_REVIEW", n: 2, brief: true }], 3);
 await workflow("cancelled", "CANCELLED", [ok("scout"), ok("planner")], [{ status: "CANCELLED", n: 2 }], 3);
 await workflow("done", "RUNNING", [ok("scout"), ok("planner"), ok("brief"), ok("creator"), ok("quality")], [{ status: "AWAITING_APPROVAL", n: 3, brief: true }, { status: "BLOCKED", n: 1, brief: true }, { status: "APPROVED", n: 1, brief: true }], 3);
 await workflow("done-empty", "RUNNING", [ok("scout"), ok("planner"), ok("brief"), ok("creator"), ok("quality")], [], 3);
@@ -114,7 +119,7 @@ await workflow("live", "RUNNING", [ok("scout"), ok("planner"), running("brief", 
 
 // The notices the engine writes when a run settles; a cancel by someone else (the first other member) for "cancelled".
 const scope = { workspaceId: WS, brandId: B };
-for (const k of ["review-ideas", "review-plan", "review-briefs", "failed", "done", "done-empty", "attention"]) await notifyWorkflowSettled(scope, out.workflows[k]!);
+for (const k of ["review-ideas", "review-plan", "review-briefs", "failed", "failed-brief", "failed-creator-review", "done", "done-empty", "attention"]) await notifyWorkflowSettled(scope, out.workflows[k]!);
 const other = await p.workspaceMember.findFirst({ where: { workspaceId: WS, userId: { not: OWNER } }, select: { userId: true } });
 if (other) await notifyWorkflowCancelled(scope, out.workflows.cancelled!, other.userId);
 

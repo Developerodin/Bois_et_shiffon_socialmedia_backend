@@ -15,7 +15,7 @@ if (!(process.env.SEED_ALLOW_DB_HOSTS ?? "").split(",").map((h) => h.trim()).fil
 const p = new PrismaClient();
 const dry = process.argv.includes("--dry");
 const s = JSON.parse(readFileSync(process.argv[2]!, "utf8")) as { workflows: Record<string, string>; runs: string[]; items: string[]; opps: string[] };
-const B = "cmwn8u9an0001v6a07mdlu6w8";
+const B = process.env.E2E_WF_BRAND?.split("/")[1] ?? "cmwn8u9an0001v6a07mdlu6w8"; // the seed's brand
 const wfs = Object.values(s.workflows);
 const extra: string[] = (s as { extraRunIds?: string[] }).extraRunIds ?? [];
 const runs = [...extra, ...(await p.agentRun.findMany({ where: { OR: [{ workflowId: { in: wfs } }, { id: { in: s.runs } }] }, select: { id: true } })).map((r) => r.id)];
