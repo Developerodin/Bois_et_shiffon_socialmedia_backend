@@ -12,6 +12,78 @@ describe("META publisher", () => {
     );
     expect(res).toEqual({ externalId: "page1_post1", externalUrl: "https://www.facebook.com/photo1" });
   });
+
+  describe("several photos", () => {
+    const urls = ["https://x/a.jpg", "https://x/b.png", "https://x/c.jpg"];
+    /** Every call in order; `answer` may throw (a timeout) or wait. Photo n is uploaded as id "up-<file>". */
+    let calls: { path: string; params: Record<string, string> }[];
+    const stub = (answer: (path: string, params: Record<string, string>) => Promise<Response | undefined> | Response | undefined = () => undefined) => {
+      calls = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        const params = Object.fromEntries(init!.body as URLSearchParams);
+        const path = new URL(url).pathname.split("/").pop()!;
+        calls.push({ path, params });
+        return (await answer(path, params)) ?? new Response(JSON.stringify({ id: path === "feed" ? "page1_post9" : `up-${params.url!.split("/").pop()}` }));
+      }));
+    };
+    const beforePublish = vi.fn(async () => {});
+    const publish = () => PUBLISHERS.META!({ text: "hi", title: "", altText: "", link: null, imageUrl: urls[0]!, imageUrls: urls, videoUrl: null, boardId: null, beforePublish }, { id: "page1", token: "t" });
+    const feeds = () => calls.filter((c) => c.path === "feed");
+    beforeEach(() => { beforePublish.mockReset().mockResolvedValue(undefined); });
+
+    it("uploads each unpublished, then one feed post names them in order, whichever upload ends first", async () => {
+      stub(async (path, params) => {
+        if (path === "photos" && params.url === urls[0]) await new Promise((r) => setTimeout(r, 20));
+        return undefined;
+      });
+      beforePublish.mockImplementation(async () => expect(calls.map((c) => c.path)).toEqual(["photos", "photos", "photos"]));
+      expect(await publish()).toEqual({ externalId: "page1_post9", externalUrl: "https://www.facebook.com/page1_post9" });
+      expect(calls.slice(0, 3).map((c) => c.params)).toEqual(urls.map((url) => ({ url, published: "false", access_token: "t" })));
+      expect(feeds().map((c) => c.params)).toEqual([{
+        message: "hi", access_token: "t",
+        "attached_media[0]": '{"media_fbid":"up-a.jpg"}', "attached_media[1]": '{"media_fbid":"up-b.png"}', "attached_media[2]": '{"media_fbid":"up-c.jpg"}',
+      }]);
+      expect(beforePublish).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["a timeout", () => { throw new DOMException("The operation timed out", "TimeoutError"); }],
+      ["a 500", () => new Response("{}", { status: 500 })],
+      ["a refusal", () => new Response(JSON.stringify({ error: { message: "Invalid image ".repeat(40), code: 324 } }), { status: 400 })],
+      ["an answer without an id", () => new Response("{}")],
+    ])("%s on photo 3 posts nothing and says so", async (_name, fail) => {
+      stub((path, params) => (params.url === urls[2] ? fail() : undefined));
+      const e = await publish().catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(PublishRefused);
+      expect((e as Error).message).toMatch(/^Nothing was posted: Facebook didn't take picture 3 /);
+      expect(feeds()).toHaveLength(0);
+      expect(beforePublish).not.toHaveBeenCalled();
+    });
+
+    it("a token refused midway still reads as the account's fault, even beside a timeout", async () => {
+      stub((path, params) => {
+        if (params.url === urls[0]) throw new DOMException("The operation timed out", "TimeoutError");
+        return params.url === urls[1] ? new Response(JSON.stringify({ error: { message: "Session expired", type: "OAuthException", code: 190 } }), { status: 400 }) : undefined;
+      });
+      const e = await publish().catch((x: unknown) => x);
+      expect(refusalKind("META", e)).toBe("expired");
+      expect(feeds()).toHaveLength(0);
+    });
+
+    it("stopped before posting: no feed call", async () => {
+      stub();
+      beforePublish.mockRejectedValue(new Error("stopped"));
+      await expect(publish()).rejects.toThrow("stopped");
+      expect(feeds()).toHaveLength(0);
+    });
+
+    it("a lost answer to the feed post is unclear, never a refusal, and is sent once", async () => {
+      stub((path) => { if (path === "feed") throw new DOMException("The operation timed out", "TimeoutError"); return undefined; });
+      const e = await publish().catch((x: unknown) => x);
+      expect(e).not.toBeInstanceOf(PublishRefused);
+      expect(feeds()).toHaveLength(1);
+    });
+  });
 });
 
 describe("Pinterest calls", () => {

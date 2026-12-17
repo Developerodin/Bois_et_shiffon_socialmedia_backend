@@ -20,7 +20,7 @@ export type PostPayload = {
   altText: string;
   link: string | null; // brand website for Pins
   imageUrl: string | null; // the first image
-  imageUrls: string[]; // all images (carousels)
+  imageUrls: string[]; // all images (carousels, a Facebook post with several)
   videoUrl: string | null; // Reels
   boardId: string | null;
   /** An Instagram story: one container per frame (see the INSTAGRAM publisher). */
@@ -130,6 +130,27 @@ export const PUBLISHERS: Partial<
   Record<IntegrationProvider, (p: PostPayload, account: { id: string; token: string }) => Promise<Published>>
 > = {
   async META(p, { id, token }) {
+    if (p.imageUrls.length > 1) {
+      // Every photo is uploaded unpublished, together (each call waits 30 s at most, so all of them do), then one feed
+      // post names them in order. Nothing is public before that post, so any error here, even a timeout or a 5xx, means
+      // nothing was posted. allSettled: no upload is left running after a failure. Photos left over from a failure stay
+      // unpublished and Facebook deletes them after about a day.
+      const made = await Promise.allSettled(p.imageUrls.map(async (url, i) => {
+        // "Nothing was posted" first: the stored message is cut at 300 characters, and Meta's own can be that long.
+        const why = (e: string) => `Nothing was posted: Facebook didn't take picture ${i + 1} (${e}).`;
+        const photo = await post(`${GRAPH}/${id}/photos`, { url, published: "false", access_token: token })
+          .catch((e) => { throw new PublishRefused(why(e instanceof Error ? e.message : "error"), e instanceof PublishRefused ? e.answer : undefined); });
+        if (!photo.id) throw new PublishRefused(why("no photo id"));
+        return photo.id;
+      }));
+      const failed = made.flatMap((r) => (r.status === "rejected" ? [r.reason as PublishRefused] : []));
+      // Facebook's own answer first: it says what to fix (an expired account), a timeout beside it doesn't.
+      if (failed.length) throw failed.find((e) => e.answer) ?? failed[0]!;
+      const attached = made.map((r, i) => [`attached_media[${i}]`, JSON.stringify({ media_fbid: (r as PromiseFulfilledResult<string>).value })]);
+      await p.beforePublish?.();
+      const res = await post(`${GRAPH}/${id}/feed`, { message: p.text, ...Object.fromEntries(attached), access_token: token });
+      return { externalId: res.post_id ?? res.id, externalUrl: `https://www.facebook.com/${res.id}` };
+    }
     await p.beforePublish?.();
     // A photo post answers with the photo id and the post id; keep the post id, which insights need (the link
     // still opens the photo). Posts published before this kept the photo id and get no insights: post-metrics'
