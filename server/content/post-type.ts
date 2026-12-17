@@ -48,7 +48,7 @@ export function bodyForType<T extends object>(body: T, channel: string): T {
 
 /** The brief of a post that becomes `channel`: a person's reel is theirs to rewrite (HAND_REEL); another type isn't marked. */
 export function briefForType(brief: unknown, channel: string): Prisma.InputJsonValue {
-  const { handReel: _was, ...rest } = (brief ?? {}) as { handReel?: boolean };
+  const { handReel: _was, alsoFacebook: _reelOnly, ...rest } = (brief ?? {}) as { handReel?: boolean; alsoFacebook?: boolean };
   return { ...rest, ...(channel === "INSTAGRAM_REEL" ? HAND_REEL : {}) };
 }
 

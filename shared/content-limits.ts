@@ -110,7 +110,8 @@ export function cleanPinLink(raw: string): string | null {
 export const AI_POST_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"] as const;
 /** New post takes these as the person writes them (the server's WrittenPostInput). LinkedIn and X are posted by hand. */
 export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"] as const;
-export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number];
+/** An Instagram post or carousel can be the person's own words too: New post sends one with the same Facebook post. */
+export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number] | (typeof AI_POST_CHANNELS)[number];
 /** New post takes these with a video from the brand's storage (a Studio reel or an uploaded clip): YouTube. */
 export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
 /** New post takes this with its caption and a video the person uploads, then or later (the server's ReelPostInput). */
@@ -131,8 +132,11 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
   if (!text) return pin ? "Write the pin's description." : "Write the post first.";
   if (postedLength(channel, text) > max) return `${pin ? "The description" : "The text"} takes ${max} characters at most.`;
   if (pin && post.pinLink?.trim() && !cleanPinLink(post.pinLink)) return "The pin's link must be a full https:// address (no password in it, 2000 characters at most).";
+  const instagram = channel === "INSTAGRAM_POST" || channel === "INSTAGRAM_CAROUSEL";
+  const tags = hashtagLimitFor(channel).max;
+  if (instagram && hashtagCount(text) > tags) return `Instagram takes ${tags} hashtags at most.`;
   const [min, most] = CHANNEL_IMAGES[channel];
-  if (post.photos < min) return "Choose the pin's image.";
+  if (post.photos < min) return !instagram ? "Choose the pin's image." : min > 1 ? `An Instagram carousel needs at least ${min} pictures.` : "Instagram needs a picture.";
   if (post.photos > most) return `This channel takes ${most} image${most === 1 ? "" : "s"} at most.`;
   return null;
 }

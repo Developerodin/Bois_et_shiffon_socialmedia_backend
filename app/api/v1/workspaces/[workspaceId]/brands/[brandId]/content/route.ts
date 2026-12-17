@@ -7,7 +7,7 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { captionMaxFor, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { AI_POST_CHANNELS, captionMaxFor, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
@@ -198,10 +198,10 @@ const NewPostInput = z.object({
   scheduledFor: scheduledFor.optional(),
 }, { error: "Send the post's details." });
 
-// A post the person writes (Facebook, Pinterest, Threads, LinkedIn, X): its limits are checked by createWrittenPost
+// A post the person writes (Facebook, Pinterest, Threads, LinkedIn, X, or Instagram with `text` in place of a goal): its limits are checked by createWrittenPost
 // (writtenPostProblem, the web's own check); these bounds only keep the request small.
 const WrittenPostInput = z.object({
-  channel: z.enum(WRITTEN_POST_CHANNELS, { error: ASK.channel }),
+  channel: z.enum([...WRITTEN_POST_CHANNELS, ...AI_POST_CHANNELS], { error: ASK.channel }),
   text: z.string({ error: "Write the post first." }).max(5000, { error: "The text takes 5000 characters at most." }),
   pinTitle: z.string({ error: "Give the pin a title." }).max(200, { error: "The pin title takes 200 characters at most." }).optional(),
   pinLink: z.string({ error: "The pin's link must be a full https:// address." }).max(2000, { error: "The pin's link takes 2000 characters at most." }).optional(),
@@ -209,7 +209,7 @@ const WrittenPostInput = z.object({
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
-const isWritten = (channel: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel);
+const isWritten = (channel: unknown, json: unknown) => (WRITTEN_POST_CHANNELS as readonly unknown[]).includes(channel) || ((AI_POST_CHANNELS as readonly unknown[]).includes(channel) && (json as { text?: unknown }).text !== undefined);
 
 // A reel the person writes, with the video they uploaded (reels/uploads) or none yet: checked by createWrittenPost
 // (reelPostProblem, the web's own check, and the video's upload); these bounds only keep the request small.
@@ -217,6 +217,8 @@ const ReelPostInput = z.object({
   channel: z.literal(REEL_POST_CHANNEL),
   text: z.string({ error: "Write the reel's caption." }).max(5000, { error: `The caption takes ${captionMaxFor(REEL_POST_CHANNEL)} characters at most.` }),
   videoKey: z.string({ error: "Choose the reel's video." }).max(300, { error: "Choose the reel's video." }).optional(),
+  // Meant for Facebook too: kept in the brief only, as the app can't publish a Facebook Reel yet.
+  alsoFacebook: z.literal(true).optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
@@ -262,7 +264,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const json = await request.json().catch(() => null);
     const channel = (json as { channel?: unknown } | null)?.channel;
     const isStory = channel === "INSTAGRAM_STORY";
-    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : isWritten(channel) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
+    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : isWritten(channel, json) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: parsed.error.issues[0]?.message });
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;

@@ -185,6 +185,29 @@ describe("POST content with a written post", () => {
     expect(m.run).not.toHaveBeenCalled();
   });
 
+  it("an Instagram post in the person's own words: no writer; its pictures, hashtags and files as Instagram takes them", async () => {
+    const own = { text: "Oak table", photoKeys: ["w1/b1/a.jpg"] };
+    expect((await post({ channel: "INSTAGRAM_POST", ...own, requestId: RID })).status).toBe(201);
+    expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_POST", status: "AWAITING_APPROVAL", brief: { written: true, requestId: RID } });
+    expect((await post({ channel: "INSTAGRAM_CAROUSEL", text: "Oak", photoKeys: ["w1/b1/a.jpg", "w1/b1/b.jpg"] })).status).toBe(201);
+    expect(m.run).not.toHaveBeenCalled();
+    for (const [channel, o, why] of [
+      ["INSTAGRAM_POST", { photoKeys: [] }, "Instagram needs a picture."],
+      ["INSTAGRAM_CAROUSEL", {}, "An Instagram carousel needs at least 2 pictures."],
+      ["INSTAGRAM_POST", { text: "#a #b #c #d #e #f" }, "Instagram takes 5 hashtags at most."],
+      ["INSTAGRAM_POST", { photoKeys: ["w1/b1/a.png"] }, "Instagram only accepts JPEG photos. Upload a .jpg instead."],
+    ] as const) {
+      const res = await post({ channel, ...own, ...o });
+      expect([res.status, (await res.json()).title]).toEqual([400, why]);
+    }
+    expect(rows).toHaveLength(2);
+  });
+
+  it("a reel meant for Facebook too says so in its brief", async () => {
+    expect((await post({ ...REEL, alsoFacebook: true })).status).toBe(201);
+    expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_REEL", brief: { handReel: true, alsoFacebook: true } });
+  });
+
   it("a reel saved without its video: the same post, naming none", async () => {
     expect((await post({ ...REEL, videoKey: undefined })).status).toBe(201);
     expect(rows[0]).toMatchObject({ channel: "INSTAGRAM_REEL", status: "AWAITING_APPROVAL", brief: { written: true, handReel: true } });

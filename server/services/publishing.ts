@@ -488,11 +488,12 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
 }
 
 /**
- * A post the person writes in New post (Facebook, Pinterest, Threads, LinkedIn, X, or a reel);
+ * A post the person writes in New post (Facebook, Instagram, Pinterest, Threads, LinkedIn, X, or a reel);
  * `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (verifiedClip), absent when the person
- * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel.
+ * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
+ * the person means the reel for Facebook too, which the app can't publish yet.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -506,6 +507,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
+  if (input.channel.startsWith("INSTAGRAM") && input.photoKeys.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
   const body = cleanDraft(input, {
     hook: "", caption: input.text, hashtags: [], slides: [], script: [], pinTitle: pin ? (input.pinTitle ?? "") : "", altText: "",
     photoKeys: input.photoKeys, ...(pin && input.pinLink?.trim() ? { pinLink: input.pinLink } : {}), ...(reel ? { videoKey: input.videoKey } : {}),
@@ -531,7 +533,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { written: true, ...(reel ? HAND_REEL : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...(reel ? HAND_REEL : {}), ...(reel && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
