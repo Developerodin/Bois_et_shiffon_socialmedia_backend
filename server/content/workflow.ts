@@ -4,7 +4,7 @@ import { NOT_HAND_REEL, plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
-import { destinationOf, type WorkflowInput } from "@/server/content/workflow-context";
+import { destinationOf, planStart, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, liveIdea, releaseIdeas, lockPlannedIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
@@ -151,8 +151,13 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     }
   }
 
-  if (body.campaignId && !(await prisma.campaign.findFirst({ where: { id: body.campaignId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true } }))) {
-    throw new WorkflowError("The campaign isn't in this brand", 422);
+  if (body.campaignId) {
+    const campaign = await prisma.campaign.findFirst({ where: { id: body.campaignId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { archivedAt: true, endsAt: true } });
+    if (!campaign) throw new WorkflowError("The campaign isn't in this brand", 422);
+    // Over before the plan's first slot counts as ended: every post would be paid for and left undated.
+    if (campaign.archivedAt || (campaign.endsAt && campaign.endsAt <= planStart(body.schedule, (await brandZone(scope)).timeZone, now))) {
+      throw new WorkflowError("This campaign has ended", 422);
+    }
   }
   const ideaIds = body.ideaIds ? [...new Set(body.ideaIds)] : undefined;
   if (ideaIds) {

@@ -1,6 +1,7 @@
 import type { ContentChannel, ContentWorkflowStatus } from "@prisma/client";
 import { z } from "zod";
 import { NothingToDoError } from "@/server/agents/engine";
+import { dayStart } from "@/server/content/offer-checks";
 import { prisma } from "@/server/db/prisma";
 import { CHANNEL_PROVIDER } from "@/server/services/publishing";
 import type { WorkflowProductMode, WorkflowSchedule, WorkflowSource } from "@/shared";
@@ -76,3 +77,10 @@ export async function workflowCancelled(scope: Scope, id: string) {
  * schedule's posts-per-destination counts by it, so Instagram's formats on one account count together.
  */
 export const destinationOf = (t: { channel: ContentChannel; connectionId: string | null }): string => t.connectionId ?? CHANNEL_PROVIDER[t.channel] ?? t.channel;
+
+/**
+ * The first moment a plan may date a post: a day from now, or the start of its schedule's day in the brand zone when
+ * later. The start check refuses a campaign over by then, so both read it here.
+ */
+export const planStart = (schedule: WorkflowSchedule | undefined, timeZone: string, now: Date) =>
+  new Date(Math.max(now.getTime() + 86_400_000, schedule ? dayStart(schedule.from, timeZone).getTime() : 0));

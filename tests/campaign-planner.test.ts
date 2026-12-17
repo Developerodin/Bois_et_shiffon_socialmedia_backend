@@ -16,7 +16,10 @@ const planning = vi.hoisted(() => vi.fn());
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/agents/engine", () => ({ startAgentRun: vi.fn(async () => null), NothingToDoError: class extends Error {} }));
 vi.mock("@/server/services/context-docs", () => ({ listContextDocs: vi.fn(async () => []) }));
-vi.mock("@/server/catalog/campaigns", () => ({ campaignsForPlanning: planning }));
+vi.mock("@/server/catalog/campaigns", () => ({
+  campaignsForPlanning: planning,
+  campaignsById: vi.fn(async (_db: unknown, _s: unknown, ids: string[]) => ({ campaigns: new Map(((await planning()).campaigns as { id: string }[]).filter((c) => ids.includes(c.id)).map((c) => [c.id, c])) })),
+}));
 vi.mock("@/server/catalog/linked", () => ({
   linkedProducts: vi.fn(async (_db: unknown, _s: unknown, ids: string[]) => ids.map((id) => ({ id, row: null, group: [], name: `Product ${id}`, state: "in" }))),
 }));
@@ -37,7 +40,9 @@ const ctx = () => ({ runId: "r1", brand: { workspaceId: "w1", brandId: "b1", dis
 /** contentItem.findMany answers by query: campaign counts, the calendar's taken days, the ideas already planned. */
 let counted: { campaignId: string }[] = [];
 let existing: { channel: string; scheduledFor: Date }[] = [];
-let done: { opportunityId: string }[] = [];
+let done: { opportunityId: string; workflowId?: string; channel?: string; connectionId?: string | null }[] = [];
+/** A workflow's own posts from an earlier attempt. */
+let earlier: { channel: string; connectionId: string | null; opportunityId: string | null }[] = [];
 const created = () => db.contentItem.create.mock.calls.map((c) => c[0].data as { campaignId: string | null; opportunityId: string | null; scheduledFor: Date | null; channel: string });
 
 beforeEach(() => {
@@ -46,11 +51,12 @@ beforeEach(() => {
   counted = [];
   existing = [];
   done = [];
+  earlier = [];
   ai = vi.fn(async (input: { mock: unknown; prompt?: string }) => input.mock);
   db.opportunity.findMany.mockResolvedValue([]);
   db.contentItem.create.mockImplementation(async ({ data }) => ({ id: `i${db.contentItem.create.mock.calls.length}`, ...data }));
   db.contentItem.findMany.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
-    where.campaignId ? counted : where.opportunityId ? done : existing,
+    where.workflowId ? earlier : where.campaignId ? counted : where.opportunityId ? done : existing,
   );
   planning.mockResolvedValue({ campaigns: [campaign()], timeZone: "Europe/Paris" });
   db.brandProfile.findFirst.mockResolvedValue({ timeZone: "Europe/Paris" } as never);
@@ -162,19 +168,6 @@ describe("Planner and campaigns", () => {
       ["c1", null],
     ]);
     expect((c as unknown as { log: { mock: { calls: unknown[][] } } }).log.mock.calls).toContainEqual(["WARN", "No free slot for Black Friday on instagram post: kept undated"]);
-  });
-
-  it("counts a campaign's undated tied posts toward the need, so a retried workflow adds nothing extra", async () => {
-    const day = campaign({ startsAt: new Date("2026-11-29T13:00:00Z"), endsAt: new Date("2026-11-29T19:00:00Z") });
-    planning.mockResolvedValue({ campaigns: [day], timeZone: "Europe/Paris" });
-    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [{ channel: "INSTAGRAM_POST", connectionId: null }], productMode: "manual", productIds: [], campaignId: "c1" } });
-    // The first attempt kept one post dated and one undated (no free slot): both count, so the need is met.
-    counted = [{ campaignId: "c1" }, { campaignId: "c1" }];
-    ai = vi.fn(async () => ({ posts: [post(), post()] }));
-    await expect(plannerAgent.run(ctx(), { workflowId: "wf1" })).rejects.toThrow(); // nothing left to plan
-    expect(db.contentItem.create).not.toHaveBeenCalled();
-    const needQuery = db.contentItem.findMany.mock.calls.map((c) => c[0] as { where: Record<string, unknown> }).find((q) => q.where.campaignId)!;
-    expect(needQuery.where.OR).toEqual([{ scheduledFor: { gte: expect.any(Date), lt: expect.any(Date) } }, { scheduledFor: null }]);
   });
 
   it("never dates a standing priority's post past the plan's 30 days: the second one stays undated and tied", async () => {
@@ -458,5 +451,130 @@ describe("Planner and the Analyst's notes (Phase 8)", () => {
     expect(call.prompt.indexOf("Carousels win")).toBeLessThan(call.prompt.indexOf("Older note"));
     expect(call.promptVersion).toMatch(/\+learning$/);
     for (const [args] of vi.mocked(startAgentRun).mock.calls) expect((args as { agentKey: string }).agentKey).not.toBe("analyst");
+  });
+});
+
+describe("a campaign workflow", () => {
+  const IG = { channel: "INSTAGRAM_POST", connectionId: "ig" };
+  const FB = { channel: "FACEBOOK_POST", connectionId: "fb" };
+  const idea = (id: string) => ({ id, title: id, angle: "a", channels: [], timing: null, productIds: [] });
+  const workflow = (input: object = {}) =>
+    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets: [IG, FB], productMode: "catalogue", productIds: [], campaignId: "c1", ...input } });
+  const schedule = (postsPerDestination: number) => ({ schedule: { from: "2026-11-06", postsPerDestination } });
+  const returns = (posts: Post[]) => (ai = vi.fn(async () => ({ posts })));
+  const logged = (c: unknown) => (c as { log: { mock: { calls: string[][] } } }).log.mock.calls.filter((x) => x[0] === "WARN").map((x) => x[1]);
+  const call = () => ai.mock.calls[0]![0] as unknown as { prompt: string; promptVersion: string };
+  const run = async () => {
+    const c = ctx();
+    await plannerAgent.run(c, { workflowId: "wf1" });
+    return c;
+  };
+
+  it("ties every post whatever campaignId came back, inside the dates, at most 2 per account and format", async () => {
+    workflow({ ideaIds: ["o1"] });
+    db.opportunity.findMany.mockResolvedValue([idea("o1")]);
+    returns([post({ opportunityId: "o1", campaignId: "" }), post({ campaignId: "nope" }), post(), post({ channel: "FACEBOOK_POST", campaignId: "" }), post({ channel: "FACEBOOK_POST" }), post({ channel: "FACEBOOK_POST" })]);
+    await run();
+    expect(created().map((p) => [p.channel, p.campaignId, p.opportunityId])).toEqual([
+      ["INSTAGRAM_POST", "c1", "o1"], ["INSTAGRAM_POST", "c1", null], ["FACEBOOK_POST", "c1", null], ["FACEBOOK_POST", "c1", null],
+    ]);
+    for (const p of created()) {
+      expect(p.scheduledFor!.getTime()).toBeGreaterThanOrEqual(campaign().startsAt.getTime());
+      expect(p.scheduledFor!.getTime()).toBeLessThan(campaign().endsAt.getTime());
+    }
+  });
+
+  it("counts one account's formats apart without a schedule, together with one", async () => {
+    const targets = [IG, { channel: "INSTAGRAM_CAROUSEL", connectionId: "ig" }];
+    const five = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"].flatMap((channel) => [1, 2, 3].map(() => post({ channel })));
+    workflow({ targets });
+    returns(five);
+    await run();
+    expect(created().map((p) => p.channel)).toEqual(["INSTAGRAM_POST", "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_CAROUSEL"]);
+    db.contentItem.create.mockClear();
+    workflow({ targets, ...schedule(2) });
+    await run();
+    expect(created()).toHaveLength(2);
+  });
+
+  it("asks for, and the mock returns, the schedule's number; the prompt version says so", async () => {
+    workflow({ ideaIds: ["o1"], ...schedule(3) });
+    db.opportunity.findMany.mockResolvedValue([idea("o1")]);
+    await run();
+    expect(created()).toHaveLength(6);
+    expect(created().every((p) => p.campaignId === "c1")).toBe(true);
+    expect(call().prompt).toContain("Every post supports this campaign");
+    expect(call().prompt).toContain("Plan 6 posts in all");
+    expect(call().prompt).toContain("3 on [INSTAGRAM_POST], 3 on [FACEBOOK_POST]");
+    expect(call().promptVersion).toMatch(/\+campaign$/);
+  });
+
+  it("ignores the campaign's posts from plain runs", async () => {
+    workflow();
+    counted = [{ campaignId: "c1" }, { campaignId: "c1" }];
+    await run();
+    expect(created().map((p) => p.campaignId)).toEqual(["c1", "c1", "c1", "c1"]);
+  });
+
+  it("a retry adds only the missing posts; with none missing it goes to review without an AI call", async () => {
+    workflow();
+    earlier = [{ ...IG, opportunityId: null }, { ...IG, opportunityId: null }, { ...FB, opportunityId: null }];
+    await run();
+    expect(call().prompt).toContain("Plan 1 posts in all");
+    expect(call().prompt).not.toContain("on [INSTAGRAM_POST]");
+    expect(created().map((p) => p.channel)).toEqual(["FACEBOOK_POST"]);
+
+    vi.clearAllMocks();
+    earlier.push({ ...FB, opportunityId: null });
+    await run();
+    expect(ai).not.toHaveBeenCalled();
+    expect(created()).toEqual([]);
+    expect(db.contentWorkflow.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "REVIEW_PLAN" } }));
+  });
+
+  it("dates a campaign with no end on its channel's cadence days, inside the plan's 30 days", async () => {
+    workflow({ targets: [IG] });
+    planning.mockResolvedValue({ campaigns: [campaign({ endsAt: null, offer: null, discountPercent: null, startsAt: new Date("2026-01-01T00:00:00Z") })] });
+    await run();
+    expect(created().map((p) => p.scheduledFor!.toISOString())).toEqual(["2026-11-06T08:00:00.000Z", "2026-11-10T08:00:00.000Z"]);
+  });
+
+  it.each([["with an end", new Date("2027-01-14T20:00:00Z")], ["without one", null]])("dates a campaign starting after the 30 days inside its own dates, %s", async (_n, endsAt) => {
+    workflow({ targets: [IG] });
+    planning.mockResolvedValue({ campaigns: [campaign({ startsAt: new Date("2027-01-10T23:00:00Z"), endsAt, offer: null })] });
+    await run();
+    expect(created()).toHaveLength(2);
+    for (const p of created()) {
+      expect(p.scheduledFor!.getTime()).toBeGreaterThanOrEqual(new Date("2027-01-10T23:00:00Z").getTime());
+      expect(p.scheduledFor!.getTime()).toBeLessThan((endsAt ?? new Date("2027-02-10T00:00:00Z")).getTime());
+    }
+  });
+
+  it("finishes when the campaign ended and was archived after the start: posts tied, undated", async () => {
+    workflow();
+    planning.mockResolvedValue({ campaigns: [campaign({ startsAt: new Date("2026-11-01T00:00:00Z"), endsAt: new Date("2026-11-04T00:00:00Z"), archivedAt: new Date("2026-11-04T00:00:00Z") })] });
+    await run();
+    expect(created().map((p) => [p.campaignId, p.scheduledFor])).toEqual(Array(4).fill(["c1", null]));
+  });
+
+  it("stops any workflow at 30 posts, its earlier ones included, says so, and leaves the ideas cut unplanned", async () => {
+    workflow({ campaignId: undefined, ideaIds: ["o1", "o2"] });
+    db.opportunity.findMany.mockResolvedValue([idea("o1"), idea("o2")]);
+    earlier = Array.from({ length: 29 }, () => ({ ...IG, opportunityId: null }));
+    returns([post({ opportunityId: "o1", campaignId: "" }), post({ opportunityId: "o2", campaignId: "" })]);
+    const c = await run();
+    expect(created().map((p) => p.opportunityId)).toEqual(["o1"]);
+    expect(logged(c)).toContainEqual("The workflow's 30-post limit is reached: the posts left were not planned");
+    expect(vi.mocked(db.opportunity.updateMany).mock.calls.filter((x) => x[0].data.status === "PLANNED").map((x) => x[0].where.id.in)).toEqual([["o1"]]);
+  });
+
+  it("an idea workflow without a schedule has no limit per destination, and its prompt is as before", async () => {
+    workflow({ campaignId: undefined, ideaIds: ["o1", "o2", "o3"] });
+    db.opportunity.findMany.mockResolvedValue(["o1", "o2", "o3"].map(idea));
+    returns(["o1", "o2", "o3"].map((opportunityId) => post({ opportunityId, campaignId: "c1" })));
+    await run();
+    expect(created().map((p) => p.campaignId)).toEqual([null, null, null]);
+    expect(call().prompt).not.toMatch(/Plan at most|campaign/i);
+    expect(call().promptVersion).not.toContain("+campaign");
   });
 });
