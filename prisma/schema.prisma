@@ -53,6 +53,7 @@ model User {
   brandMembers    BrandMember[]
   ownedWorkspaces Workspace[]          @relation("WorkspacePrimaryOwner")
   pushDevices     PushDevice[]
+  pushSubscriptions PushSubscription[]
   ownedContent    ContentItem[]        @relation("ContentOwner")
   ownedTasks      Task[]               @relation("TaskOwner")
   reviewingTasks  Task[]               @relation("TaskReviewer")
@@ -76,6 +77,25 @@ model PushDevice {
   messages  Json
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+/// A browser that gets workflow notices as web push (server/notifications/push-subscriptions.ts). endpoint is a secret
+/// address: never logged, returned only to its owner. A browser that signs in as someone else moves to them.
+model PushSubscription {
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint       String   @unique
+  p256dh         String
+  auth           String
+  /// The VAPID key it was made with (keyIdOf); only a server holding that key can send to it
+  keyId          String
+  /// User.sessionVersion when it was made: a raised one (password reset, suspension) ends it like the sessions
+  sessionVersion Int
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   @@index([userId])
 }

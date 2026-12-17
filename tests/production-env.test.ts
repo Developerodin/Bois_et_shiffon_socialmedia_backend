@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertProductionEnv } from "@/server/production-env";
 
-const ok = { NODE_ENV: "production", AUTH_URL: "https://app.example", STORAGE_ACCESS_KEY_ID: "k", STORAGE_SECRET_ACCESS_KEY: "s" };
+const ok = { NODE_ENV: "production", AUTH_URL: "https://app.example", STORAGE_ACCESS_KEY_ID: "k", STORAGE_SECRET_ACCESS_KEY: "s", VAPID_PUBLIC_KEY: "", VAPID_PRIVATE_KEY: "", VAPID_SUBJECT: "" };
 const withEnv = (env: Record<string, string | undefined>) => {
   for (const [k, v] of Object.entries({ ...ok, ...env })) vi.stubEnv(k, v as string);
 };
@@ -24,6 +24,16 @@ describe("assertProductionEnv (api and worker startup)", () => {
   it("refuses missing storage keys", () => {
     withEnv({ STORAGE_SECRET_ACCESS_KEY: "" });
     expect(() => assertProductionEnv()).toThrow(/STORAGE_ACCESS_KEY_ID and STORAGE_SECRET_ACCESS_KEY/);
+  });
+
+  it("takes all three web push values or none, and refuses a half or mistyped set", () => {
+    const push = { VAPID_PUBLIC_KEY: "B".repeat(87), VAPID_PRIVATE_KEY: "k".repeat(43), VAPID_SUBJECT: "https://app.example" };
+    withEnv(push);
+    expect(() => assertProductionEnv()).not.toThrow();
+    for (const bad of [{ VAPID_PUBLIC_KEY: "" }, { VAPID_PRIVATE_KEY: "" }, { VAPID_SUBJECT: "" }, { VAPID_SUBJECT: "app.example" }, { VAPID_PUBLIC_KEY: "B".repeat(86) }, { VAPID_PRIVATE_KEY: "k".repeat(44) }]) {
+      withEnv({ ...push, ...bad });
+      expect(() => assertProductionEnv()).toThrow(/VAPID/);
+    }
   });
 
   it("checks nothing outside production", () => {

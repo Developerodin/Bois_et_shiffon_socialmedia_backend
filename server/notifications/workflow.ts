@@ -4,6 +4,7 @@ import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { enqueuePush } from "@/server/notifications/push-subscriptions";
 import type { WorkflowNoticeEvent, WorkflowStage, WorkflowView } from "@/shared";
 
 /**
@@ -86,13 +87,16 @@ async function recipients(scope: Scope, event: WorkflowNoticeEvent, creatorId: s
 
 async function write(scope: Scope, workflowId: string, to: string[], data: WorkflowNoticeData, key: string, actorId?: string) {
   if (!to.length) return;
-  await prisma.notification.createMany({
+  const written = await prisma.notification.createManyAndReturn({
     data: to.map((userId) => ({
       kind: "WORKFLOW" as const, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId, userId, actorId: actorId ?? null,
       data: data as Prisma.InputJsonValue, dedupeKey: `WORKFLOW:${userId}:${workflowId}:${key}`,
     })),
     skipDuplicates: true,
+    select: { id: true, userId: true },
   });
+  // Only the rows just written: a repeat of the same episode writes none, so it pushes nothing.
+  await enqueuePush(scope, data.event, written);
 }
 
 /**

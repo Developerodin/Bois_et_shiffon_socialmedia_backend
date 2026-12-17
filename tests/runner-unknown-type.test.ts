@@ -32,6 +32,16 @@ describe("a job whose type this runner doesn't know", () => {
   });
 });
 
+describe("a push for another server's key", () => {
+  it("goes back to the queue the same way", async () => {
+    const push = { ...job, type: "notify.push:other", maxAttempts: 1 };
+    m.claim.mockReset().mockResolvedValueOnce(push).mockResolvedValue(null);
+    await runDueJobs({ budgetMs: 5_000 });
+    expect(m.release).toHaveBeenCalledWith(push);
+    expect(m.fail).not.toHaveBeenCalled();
+  });
+});
+
 describe("runDueJobs with an abort signal", () => {
   it("claims nothing after the abort, but finishes the job in flight", async () => {
     const ac = new AbortController();

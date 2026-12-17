@@ -27,6 +27,8 @@ import { prisma } from "@/server/db/prisma";
 import { EMAIL_SEND_JOB, sendOutboxEmail } from "@/server/email/outbox";
 import { notifyOverdueTasks, notifyRechecks, pruneNotifications } from "@/server/notifications/daily-tasks";
 import { catalogueSynced, sweepProblems } from "@/server/notifications/problems";
+import { keyIdOf, pushJob, PUSH_JOB_PREFIX, pushKeys } from "@/server/notifications/push-subscriptions";
+import { runPush } from "@/server/notifications/web-push";
 import { notifyDisconnected } from "@/server/content/disconnected";
 import { settleIdeas } from "@/server/content/idea-lifecycle";
 import { settlePersonDrafts } from "@/server/content/person-drafts";
@@ -64,6 +66,8 @@ type Handler = {
 
 export const DAILY_SWEEP_JOB = "system.daily-sweep";
 
+const push = pushKeys();
+
 const HANDLERS: Record<string, Handler> = {
   [ADS_ALERTS_JOB]: { run: runAdAlerts },
   [AGENT_RUN_JOB]: { run: executeAgentRun, onFailure: onAgentRunFailure },
@@ -79,6 +83,8 @@ const HANDLERS: Record<string, Handler> = {
   [FINDING_TASKS_JOB]: { run: tasksFromReport },
   [FX_SYNC_JOB]: { run: runFxSync },
   [PHOTOSHOOT_JOB]: { run: runShoot, onFailure: onShootFailure },
+  // Only for this server's own key; a push for another key goes back to the queue, for the worker that holds it.
+  ...(push ? { [pushJob(keyIdOf(push.publicKey))]: { run: runPush } } : {}),
   [PUBLISH_JOB]: { run: executePublication, onFailure: onPublishJobLost },
   [REEL_ASSET_JOB]: { run: runAsset, onFailure: onAssetFailure },
   [REEL_RENDER_JOB]: { run: advanceRender, onFailure: failRender },
@@ -280,6 +286,8 @@ export async function pruneOldRows() {
   await prisma.transientEntry.deleteMany({ where: { expiresAt: { lt: new Date() } } });
   await prisma.oAuthStateTransaction.deleteMany({ where: { expiresAt: { lt: ago(2) } } });
   await prisma.job.deleteMany({ where: { status: "COMPLETED", updatedAt: { lt: ago(LOG_KEPT_DAYS.jobs) } } });
+  // Pushes for a key no worker holds any more; a notice is too old to push after an hour anyway.
+  await prisma.job.deleteMany({ where: { status: "PENDING", type: { startsWith: PUSH_JOB_PREFIX }, createdAt: { lt: ago(1) } } });
   // FAILED too: a send that failed for 30 days won't go, and its text may still hold a link.
   await prisma.emailOutbox.deleteMany({ where: { status: { in: ["SENT", "NOT_CONFIGURED", "FAILED"] }, createdAt: { lt: ago(LOG_KEPT_DAYS.email) } } });
   await prisma.digest.deleteMany({ where: { createdAt: { lt: ago(12 * 7) } } });

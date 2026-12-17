@@ -27,6 +27,13 @@ describe("the worker's beat", () => {
     expect((await rows()).map((r) => r.instance)).toEqual(["recent"]);
   });
 
+  it("the daily cleanup drops pushes nobody took for a day, and no other waiting job", async () => {
+    const job = (type: string, ageDays: number) => ({ type, payload: {}, createdAt: new Date(Date.now() - ageDays * DAY) });
+    await prisma.job.createMany({ data: [job("notify.push:gone", 2), job("notify.push:new", 0), job("agent.run", 2)] });
+    await pruneOldRows();
+    expect((await prisma.job.findMany({ orderBy: { type: "asc" } })).map((j) => j.type)).toEqual(["agent.run", "notify.push:new"]);
+  });
+
   it("before its table exists, beating and the cleanup log and carry on", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await prisma.$executeRaw`ALTER TABLE "WorkerBeat" RENAME TO "WorkerBeat_gone"`;

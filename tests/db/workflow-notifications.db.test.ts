@@ -2,6 +2,8 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 const who = vi.hoisted(() => ({ userId: "" }));
+const send = vi.hoisted(() => vi.fn());
+vi.mock("web-push", () => ({ sendNotification: send }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 // The engine's agent: a stand-in that does nothing, so a run through executeAgentRun costs no AI.
@@ -14,7 +16,10 @@ import { ensureSystemRoles } from "@/server/auth/permissions";
 import { executeAgentRun, NothingToDoError, onAgentRunFailure } from "@/server/agents/engine";
 import { cancelWorkflow } from "@/server/content/workflow";
 import { countUnread, listNotifications, markRead } from "@/server/notifications/list";
+import { keyIdOf, pushJob, subscribe } from "@/server/notifications/push-subscriptions";
+import { runPush } from "@/server/notifications/web-push";
 import { notifyWorkflowSettled, notifyWorkflowStarted } from "@/server/notifications/workflow";
+import { DELETE as forgetRoute, GET as browsersRoute, POST as subscribeRoute } from "@/app/api/v1/me/push-subscriptions/route";
 import { POST as readRoute } from "@/app/api/v1/me/notifications/read/route";
 import { PATCH as patch } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/[workflowId]/route";
 
@@ -364,5 +369,161 @@ describe("the bell", () => {
     await prisma.contentItem.deleteMany({ where: { workflowId: wf.id } });
     await prisma.contentWorkflow.delete({ where: { id: wf.id } });
     expect(await notices()).toEqual([]);
+  });
+});
+
+describe("browser push", () => {
+  const PUBLIC = `BA${"k".repeat(85)}`; // decodes to a point's 0x04 first byte
+  const KEY = keyIdOf(PUBLIC);
+  const address = (n: string) => `https://fcm.googleapis.com/fcm/send/${n}`;
+  const keysOf = { p256dh: PUBLIC, auth: "a".repeat(22) };
+  const on = (n: string, name: string, keyId = KEY) => subscribe(user[n]!, { endpoint: address(name), ...keysOf }, keyId);
+  const pushJobs = () => prisma.job.findMany({ where: { type: { startsWith: "notify.push:" } }, orderBy: { type: "asc" } });
+  const told = async (job: { payload: unknown }) => {
+    const rows = await prisma.notification.findMany({ where: { id: { in: (job.payload as { noticeIds: string[] }).noticeIds } } });
+    return rows.map((r) => Object.keys(user).find((k) => user[k] === r.userId)).sort();
+  };
+  const call = (method: string, body?: object) => new Request("http://x/api/v1/me/push-subscriptions", { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const plan = async () => {
+    const wf = await workflow("REVIEW_PLAN");
+    await run(wf.id, "planner");
+    await post(wf.id, "PLANNED");
+    await notifyWorkflowSettled(scope(), wf.id);
+    return wf;
+  };
+
+  beforeEach(async () => {
+    await prisma.pushSubscription.deleteMany({});
+    send.mockReset().mockResolvedValue({ statusCode: 201 });
+    vi.stubEnv("VAPID_PUBLIC_KEY", PUBLIC);
+    vi.stubEnv("VAPID_PRIVATE_KEY", "k".repeat(43));
+    vi.stubEnv("VAPID_SUBJECT", "https://app.example");
+    return () => vi.unstubAllEnvs();
+  });
+
+  it("a browser belongs to whoever subscribed it last, a sixth replaces the oldest, and only its owner can list or forget it", async () => {
+    for (let i = 1; i <= 6; i++) await on("starter", `s${i}`);
+    await on("owner", "s6");
+    await on("starter", "old-key", "another");
+    who.userId = user.starter!;
+    const listed = async () => ((await (await browsersRoute(call("GET"))).json()) as { endpoints: string[] }).endpoints.sort();
+    expect(await listed()).toEqual(["s2", "s3", "s4", "s5"].map(address)); // s1 made room; s6 is the owner's; old-key has another key
+    expect((await forgetRoute(call("DELETE", { endpoint: address("s6") }))).status).toBe(200);
+    expect(await prisma.pushSubscription.count({ where: { userId: user.owner } })).toBe(1);
+    expect((await forgetRoute(call("DELETE", { endpoint: address("s3") }))).status).toBe(200);
+    expect(await listed()).toEqual(["s2", "s4", "s5"].map(address));
+  });
+
+  it("the route: the person comes from the session, a bad address is refused, and without keys push is off and reads no table", async () => {
+    who.userId = user.starter!;
+    expect((await subscribeRoute(call("POST", { endpoint: "https://evil.example/x", ...keysOf }))).status).toBe(422);
+    expect((await subscribeRoute(call("POST", { endpoint: address("r"), ...keysOf, userId: user.owner }))).status).toBe(200);
+    expect(await prisma.pushSubscription.findMany({ select: { userId: true, keyId: true } })).toEqual([{ userId: user.starter, keyId: KEY }]);
+    vi.stubEnv("VAPID_SUBJECT", "");
+    expect((await subscribeRoute(call("POST", { endpoint: address("r"), ...keysOf }))).status).toBe(409);
+    await prisma.$executeRaw`ALTER TABLE "PushSubscription" RENAME TO "PushSubscription_away"`;
+    try {
+      const res = await browsersRoute(call("GET"));
+      expect(await res.json()).toEqual({ publicKey: null, endpoints: [] });
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+    } finally {
+      await prisma.$executeRaw`ALTER TABLE "PushSubscription_away" RENAME TO "PushSubscription"`;
+    }
+    who.userId = "";
+    for (const res of [await browsersRoute(call("GET")), await subscribeRoute(call("POST", {})), await forgetRoute(call("DELETE", {}))]) expect(res.status).toBe(401);
+  });
+
+  it("one job per key, naming only the new notices of people with a browser; a repeat queues nothing", async () => {
+    await on("starter", "a");
+    await on("starter", "b");
+    await on("owner", "c", "other");
+    await on("viewer", "d"); // not told about a plan
+    const wf = await plan();
+    const jobs = await pushJobs();
+    expect(jobs.map((j) => j.type).sort()).toEqual([pushJob(KEY), "notify.push:other"].sort());
+    expect(await told(jobs.find((j) => j.type === pushJob(KEY))!)).toEqual(["starter"]);
+    expect(await told(jobs.find((j) => j.type === "notify.push:other")!)).toEqual(["owner"]);
+    expect(jobs.every((j) => j.maxAttempts === 1)).toBe(true);
+    await notifyWorkflowSettled(scope(), wf.id);
+    expect(await pushJobs()).toHaveLength(2);
+  });
+
+  it("queues nothing with nobody subscribed, for a start or for a cancel; finishing with drafts waiting is one notice and one job", async () => {
+    await plan();
+    expect(await pushJobs()).toEqual([]);
+    for (const n of ["starter", "manager2", "owner"]) await on(n, n);
+    const wf = await workflow("RUNNING");
+    await notifyWorkflowStarted(scope(), wf.id, user.starter);
+    await cancelWorkflow(scope(), wf.id, user.owner);
+    expect((await notices(wf.id)).length).toBeGreaterThan(1);
+    expect(await pushJobs()).toEqual([]);
+    const done = await workflow("RUNNING");
+    await run(done.id, "creator");
+    await run(done.id, "quality");
+    await post(done.id, "AWAITING_APPROVAL");
+    await notifyWorkflowSettled(scope(), done.id);
+    expect((await notices(done.id)).filter((n) => n.to === "starter")).toHaveLength(1);
+    expect(await pushJobs()).toHaveLength(1);
+  });
+
+  it("a subscriptions table that can't be read (not migrated yet) still leaves the notice written, with one line logged", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await prisma.$executeRaw`ALTER TABLE "PushSubscription" RENAME TO "PushSubscription_away"`;
+    try {
+      const wf = await plan();
+      expect(await toWhom(wf.id)).toEqual(["manager2", "owner", "starter"]);
+      expect(await pushJobs()).toEqual([]);
+      expect(warn.mock.calls).toEqual([["[push] couldn't queue workflow notifications:", "P2021"]]);
+    } finally {
+      await prisma.$executeRaw`ALTER TABLE "PushSubscription_away" RENAME TO "PushSubscription"`;
+      warn.mockRestore();
+    }
+  });
+
+  it("sends once per browser, with the business's name and the workflow's ids", async () => {
+    await on("starter", "a");
+    await on("starter", "b");
+    const wf = await plan();
+    await runPush((await pushJobs())[0]!.payload);
+    expect(send.mock.calls.map((c) => c[0].endpoint).sort()).toEqual([address("a"), address("b")]);
+    expect(JSON.parse(send.mock.calls[0]![1])).toEqual({ title: "Oak: a plan is waiting for your approval", workspace: ws, brand, workflow: wf.id });
+  });
+
+  it("a browser not heard from for longer than a session lasts gets nothing, until the website registers it again", async () => {
+    await on("starter", "a");
+    await plan();
+    const { payload } = (await pushJobs())[0]!;
+    const heard = (daysAgo: number) => prisma.pushSubscription.updateMany({ data: { updatedAt: new Date(Date.now() - daysAgo * 86_400_000) } });
+    await heard(8);
+    await runPush(payload);
+    expect(send).not.toHaveBeenCalled();
+    await on("starter", "a");
+    await runPush(payload);
+    expect(send).toHaveBeenCalledTimes(1);
+    await heard(6);
+    await runPush(payload);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  const starter = () => user.starter!;
+  it.each<[string, () => Promise<unknown>, (() => Promise<unknown>)?]>([
+    ["read", () => prisma.notification.updateMany({ data: { readAt: new Date() } })],
+    ["over an hour old", () => prisma.notification.updateMany({ data: { createdAt: new Date(Date.now() - 61 * 60_000) } })],
+    ["access lost", () => prisma.brandMember.updateMany({ where: { userId: starter() }, data: { roleId: roles["client-reviewer"] } })], // beforeEach puts it back
+    ["business archived", () => prisma.brand.update({ where: { id: brand }, data: { status: "ARCHIVED" } }), () => prisma.brand.update({ where: { id: brand }, data: { status: "ACTIVE" } })],
+    ["account suspended", () => prisma.user.update({ where: { id: starter() }, data: { status: "DISABLED" } }), () => prisma.user.update({ where: { id: starter() }, data: { status: "ACTIVE" } })],
+    ["sessions ended", () => prisma.user.update({ where: { id: starter() }, data: { sessionVersion: { increment: 1 } } })],
+    ["another key", () => prisma.pushSubscription.updateMany({ data: { keyId: "another" } })],
+  ])("sends nothing when, by then: %s", async (_why, change, undo) => {
+    await on("starter", "a");
+    await plan();
+    const job = (await pushJobs())[0]!;
+    await change();
+    try {
+      await runPush(job.payload);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      await undo?.();
+    }
   });
 });
