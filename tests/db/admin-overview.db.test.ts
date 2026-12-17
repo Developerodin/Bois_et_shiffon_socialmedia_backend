@@ -117,20 +117,6 @@ describe("GET /admin/overview", () => {
     await prisma.auditEvent.delete({ where: { id } });
   });
 
-  it("keeps what the page before the date range reads", async () => {
-    const o = await overview();
-    expect(o).toMatchObject({ users: 3, workspaceCount: 2, unpriced: 0, usdInr: null });
-    expect(o.customers).toMatchObject({ aiUsd30: 8, apiUsd30: 3, calls30: 3, apiCalls30: 1, aiUsd: 20, apiUsd: 10, calls: 5, apiCalls: 2, tokens: 75 });
-    expect(o.tests).toMatchObject({ aiUsd30: 100, apiUsd30: 0, calls30: 1, aiUsd: 150 });
-    expect(o.top[0]).toMatchObject({ id: "old", name: "Old", spend: { aiUsd30: 3, apiUsd30: 3, calls30: 2, aiUsd: 15, apiUsd: 10 }, lastActive: daysAgo(0).toISOString() });
-  });
-
-  it("counts calls with no stored cost only from before costs were stored", async () => {
-    const rows = [await call("old", new Date("2026-10-29T12:00:00Z"), null), await call("old", new Date("2026-10-30T12:00:00Z"), null)];
-    expect((await overview()).unpriced).toBe(1);
-    await prisma.aiWorkflowRun.deleteMany({ where: { id: { in: rows.map((r) => r.id) } } });
-  });
-
   it("brings the newest 8 audit entries as the log shows them, never cached", async () => {
     for (let i = 0; i < 9; i++) await audit(null, `auth.login`, new Date(+daysAgo(0) + 5_000 + i));
     await overview();

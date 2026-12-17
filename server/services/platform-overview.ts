@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { ACTIVE_USERS_DAYS, OVERVIEW_DEFAULT_DAYS, OVERVIEW_MAX_DAYS, period, type AdminFigure, type DateRange, type TrendMetric } from "@/shared";
 import { addDays, dayDate, dayOf, parseDayRange, previousRange, utcToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { callsWithoutCost, lastSeen, TEST_WORKSPACE, UNPRICED } from "@/server/services/platform-admin";
+import { callsWithoutCost, lastSeen, TEST_WORKSPACE } from "@/server/services/platform-admin";
 import { ttlCached } from "@/server/usage/ttl-cache";
 
 /**
@@ -36,18 +36,13 @@ export function figure(value: number, previous: number, unpriced = 0): AdminFigu
   return { value, previous, changePct };
 }
 
-type Ledger = { calls: number; usd: Prisma.Decimal | null; tokens: bigint | null };
-/** What the page before the date range calls a spend total; the `30` fields are the range. */
-type OldTotals = { aiUsd: number; aiUsd30: number; apiUsd: number; apiUsd30: number; calls: number; calls30: number; apiCalls: number; apiCalls30: number; tokens: number; lastCall: Date | null };
-
 export const platformOverview = (range: DateRange) => ttlCached(`overview:${range.from}:${range.to}`, FIGURES_MS, () => readOverview(range));
 
 async function readOverview(range: DateRange) {
   const previous = previousRange(range);
   const [start, end, before] = [dayDate(range.from), dayDate(addDays(range.to, 1)), dayDate(previous.from)];
-  const customer = Prisma.sql`"workspaceId" IN (SELECT id FROM "Workspace")`;
   const inRange = Prisma.sql`"createdAt" >= ${start}`;
-  const [[workspaces], [users], [ai], [api], top, old, unpriced, unpricedBefore] = await Promise.all([
+  const [[workspaces], [users], [ai], top, unpricedBefore] = await Promise.all([
     prisma.$queryRaw<{ now: number; before: number }[]>`
       SELECT COUNT(*)::int AS now, (COUNT(*) FILTER (WHERE "createdAt" < ${start}))::int AS before FROM "Workspace" WHERE "createdAt" < ${end}`,
     // Past counts use today's status: no history of it is kept.
@@ -55,46 +50,28 @@ async function readOverview(range: DateRange) {
       SELECT (COUNT(*) FILTER (WHERE "deletedAt" IS NULL OR "deletedAt" >= ${end}))::int AS now,
         (COUNT(*) FILTER (WHERE "createdAt" < ${start} AND ("deletedAt" IS NULL OR "deletedAt" >= ${start})))::int AS before
       FROM "User" WHERE status = 'ACTIVE' AND NOT "isPlatformAdmin" AND "createdAt" < ${end}`,
-    prisma.$queryRaw<{ calls: number; callsBefore: number; usd: Prisma.Decimal | null; usdBefore: Prisma.Decimal | null; customerCalls: number; customerUsd: Prisma.Decimal | null; customerTokens: bigint | null; testCalls: number; testUsd: Prisma.Decimal | null; testTokens: bigint | null }[]>`
+    prisma.$queryRaw<{ calls: number; callsBefore: number; usd: Prisma.Decimal | null; usdBefore: Prisma.Decimal | null }[]>`
       SELECT (COUNT(*) FILTER (WHERE ${inRange} AND "workspaceId" <> ${TEST_WORKSPACE}))::int AS calls,
         (COUNT(*) FILTER (WHERE "createdAt" < ${start} AND "workspaceId" <> ${TEST_WORKSPACE}))::int AS "callsBefore",
         SUM("costUsd") FILTER (WHERE ${inRange} AND "workspaceId" <> ${TEST_WORKSPACE}) AS usd,
-        SUM("costUsd") FILTER (WHERE "createdAt" < ${start} AND "workspaceId" <> ${TEST_WORKSPACE}) AS "usdBefore",
-        (COUNT(*) FILTER (WHERE ${inRange} AND ${customer}))::int AS "customerCalls",
-        SUM("costUsd") FILTER (WHERE ${inRange} AND ${customer}) AS "customerUsd",
-        SUM(COALESCE("inputTokens", 0) + COALESCE("outputTokens", 0)) FILTER (WHERE ${inRange} AND ${customer}) AS "customerTokens",
-        (COUNT(*) FILTER (WHERE ${inRange} AND "workspaceId" = ${TEST_WORKSPACE}))::int AS "testCalls",
-        SUM("costUsd") FILTER (WHERE ${inRange} AND "workspaceId" = ${TEST_WORKSPACE}) AS "testUsd",
-        SUM(COALESCE("inputTokens", 0) + COALESCE("outputTokens", 0)) FILTER (WHERE ${inRange} AND "workspaceId" = ${TEST_WORKSPACE}) AS "testTokens"
+        SUM("costUsd") FILTER (WHERE "createdAt" < ${start} AND "workspaceId" <> ${TEST_WORKSPACE}) AS "usdBefore"
       FROM "AiWorkflowRun" WHERE "createdAt" >= ${before} AND "createdAt" < ${end}`,
-    prisma.$queryRaw<{ customerCalls: number; customerUsd: Prisma.Decimal | null; testCalls: number; testUsd: Prisma.Decimal | null }[]>`
-      SELECT (COUNT(*) FILTER (WHERE ${customer}))::int AS "customerCalls", SUM("costUsd") FILTER (WHERE ${customer}) AS "customerUsd",
-        (COUNT(*) FILTER (WHERE "workspaceId" = ${TEST_WORKSPACE}))::int AS "testCalls", SUM("costUsd") FILTER (WHERE "workspaceId" = ${TEST_WORKSPACE}) AS "testUsd"
-      FROM "ApiCall" WHERE "createdAt" >= ${start} AND "createdAt" < ${end}`,
     // Costliest first; workspaces that cost nothing fill the five, so a quiet period still lists some.
-    prisma.$queryRaw<{ id: string; name: string; plan: string | null; members: number; calls: number; apiCalls: number; aiUsd: Prisma.Decimal; apiUsd: Prisma.Decimal; tokens: bigint }[]>`
+    prisma.$queryRaw<{ id: string; name: string; plan: string | null; members: number; calls: number; aiUsd: Prisma.Decimal; apiUsd: Prisma.Decimal }[]>`
       SELECT w.id, w.name, s."planId" AS plan, (SELECT COUNT(*) FROM "WorkspaceMember" m WHERE m."workspaceId" = w.id)::int AS members,
-        COALESCE(a.calls, 0) AS calls, COALESCE(c.calls, 0) AS "apiCalls", COALESCE(a.usd, 0) AS "aiUsd", COALESCE(c.usd, 0) AS "apiUsd", COALESCE(a.tokens, 0) AS tokens
+        COALESCE(a.calls, 0) AS calls, COALESCE(a.usd, 0) AS "aiUsd", COALESCE(c.usd, 0) AS "apiUsd"
       FROM "Workspace" w
-      LEFT JOIN (SELECT "workspaceId", COUNT(*)::int AS calls, SUM("costUsd") AS usd, SUM(COALESCE("inputTokens", 0) + COALESCE("outputTokens", 0)) AS tokens
-        FROM "AiWorkflowRun" WHERE "createdAt" >= ${start} AND "createdAt" < ${end} GROUP BY 1) a ON a."workspaceId" = w.id
       LEFT JOIN (SELECT "workspaceId", COUNT(*)::int AS calls, SUM("costUsd") AS usd
+        FROM "AiWorkflowRun" WHERE "createdAt" >= ${start} AND "createdAt" < ${end} GROUP BY 1) a ON a."workspaceId" = w.id
+      LEFT JOIN (SELECT "workspaceId", SUM("costUsd") AS usd
         FROM "ApiCall" WHERE "createdAt" >= ${start} AND "createdAt" < ${end} GROUP BY 1) c ON c."workspaceId" = w.id
       LEFT JOIN "Subscription" s ON s."workspaceId" = w.id AND s.status = 'ACTIVE'
       WHERE w."createdAt" < ${end}
       ORDER BY COALESCE(a.usd, 0) + COALESCE(c.usd, 0) DESC, w."createdAt" DESC, w.id LIMIT 5`,
-    spentBefore(range.from),
-    unpricedCalls(),
     callsWithoutCost({ range: previous }),
   ]);
   const seen = await lastSeen(top.map((w) => w.id));
 
-  const totals = (was: OldSpend | undefined, now: { calls: number; aiUsd: Prisma.Decimal | null; tokens: bigint | null; apiCalls: number; apiUsd: Prisma.Decimal | null }, lastCall: Date | null = null): OldTotals => ({
-    aiUsd: (was?.aiUsd ?? 0) + num(now.aiUsd), aiUsd30: num(now.aiUsd), apiUsd: (was?.apiUsd ?? 0) + num(now.apiUsd), apiUsd30: num(now.apiUsd),
-    calls: (was?.calls ?? 0) + now.calls, calls30: now.calls, apiCalls: (was?.apiCalls ?? 0) + now.apiCalls, apiCalls30: now.apiCalls,
-    tokens: (was?.tokens ?? 0) + num(now.tokens), lastCall,
-  });
-  const customersBefore = [...old].filter(([id]) => id !== TEST_WORKSPACE).reduce((a, [, s]) => addOld(a, s), blankOld());
   return {
     range,
     previous,
@@ -106,46 +83,8 @@ async function readOverview(range: DateRange) {
       revenue: null, // no payments are recorded anywhere
     },
     topWorkspaces: top.map((w) => ({ id: w.id, name: w.name, plan: w.plan, members: w.members, aiCalls: w.calls, usd: num(w.aiUsd) + num(w.apiUsd), lastActive: seen.get(w.id)?.active ?? null })),
-    // AdminOverviewOld, for the page before the date range.
-    users: users!.now,
-    unpriced,
-    workspaceCount: workspaces!.now,
-    customers: totals(customersBefore, { calls: ai!.customerCalls, aiUsd: ai!.customerUsd, tokens: ai!.customerTokens, apiCalls: api!.customerCalls, apiUsd: api!.customerUsd }),
-    tests: totals(old.get(TEST_WORKSPACE), { calls: ai!.testCalls, aiUsd: ai!.testUsd, tokens: ai!.testTokens, apiCalls: api!.testCalls, apiUsd: api!.testUsd }),
-    top: top.map((w) => ({ id: w.id, name: w.name, spend: totals(old.get(w.id), w, seen.get(w.id)?.call ?? null), lastActive: seen.get(w.id)?.active ?? null })),
   };
 }
-
-// ── For the page before the date range (AdminOverviewOld): remove with it ───────────────────────────────────────────
-
-const HOUR_MS = 3_600_000;
-type OldSpend = { aiUsd: number; apiUsd: number; calls: number; apiCalls: number; tokens: number };
-const blankOld = (): OldSpend => ({ aiUsd: 0, apiUsd: 0, calls: 0, apiCalls: 0, tokens: 0 });
-const addOld = (a: OldSpend, b: OldSpend): OldSpend => ({ aiUsd: a.aiUsd + b.aiUsd, apiUsd: a.apiUsd + b.apiUsd, calls: a.calls + b.calls, apiCalls: a.apiCalls + b.apiCalls, tokens: a.tokens + b.tokens });
-
-/**
- * Each existing workspace's (and the test set's) spend before a day, for that page's "all time" line: added to the
- * range's own, so the two always agree. It reads the whole ledger up to that day, whose rows no longer change, so it
- * is kept an hour.
- */
-const spentBefore = (day: string) =>
-  ttlCached(`overview-before:${day}`, HOUR_MS, async () => {
-    const end = dayDate(day);
-    const known = Prisma.sql`"createdAt" < ${end} AND ("workspaceId" = ${TEST_WORKSPACE} OR "workspaceId" IN (SELECT id FROM "Workspace"))`;
-    const [ai, api] = await Promise.all([
-      prisma.$queryRaw<(Ledger & { id: string })[]>`
-        SELECT "workspaceId" AS id, COUNT(*)::int AS calls, SUM("costUsd") AS usd, SUM(COALESCE("inputTokens", 0) + COALESCE("outputTokens", 0)) AS tokens
-        FROM "AiWorkflowRun" WHERE ${known} GROUP BY 1`,
-      prisma.$queryRaw<(Ledger & { id: string })[]>`SELECT "workspaceId" AS id, COUNT(*)::int AS calls, SUM("costUsd") AS usd FROM "ApiCall" WHERE ${known} GROUP BY 1`,
-    ]);
-    const out = new Map<string, OldSpend>();
-    for (const r of ai) out.set(r.id, { ...blankOld(), aiUsd: num(r.usd), calls: r.calls, tokens: num(r.tokens) });
-    for (const r of api) out.set(r.id, { ...(out.get(r.id) ?? blankOld()), apiUsd: num(r.usd), apiCalls: r.calls });
-    return out;
-  });
-
-const unpricedCalls = () =>
-  ttlCached("overview-unpriced", HOUR_MS, () => prisma.aiWorkflowRun.count({ where: UNPRICED }));
 
 // ── Trend ───────────────────────────────────────────────────────────────────
 

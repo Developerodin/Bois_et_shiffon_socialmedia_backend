@@ -58,7 +58,7 @@ export const ACTIVE_USERS_DAYS = 180;
 export type AdminFigure = { value: number; previous: number; changePct: number | "new" | null };
 
 /** GET /admin/overview?from=&to= (both or neither; 422 for a range it can't take). */
-export type AdminOverview = AdminOverviewOld & {
+export type AdminOverview = Fx & {
   range: DateRange;
   /** The same number of days right before `range`. */
   previous: DateRange;
@@ -89,19 +89,6 @@ export type AdminOverview = AdminOverviewOld & {
   }[];
   /** The newest 8 audit entries, whatever the range; the same rows as the audit log. */
   recent: AdminLogRow[];
-};
-
-/**
- * What the Overview page before the date range reads. Remove with the fields once the new page is live.
- * `...30` fields cover the range asked for (the last 30 days by default); the ones without cover all time up to its end.
- */
-export type AdminOverviewOld = Fx & {
-  users: number;
-  unpriced: number;
-  workspaceCount: number;
-  customers: AdminSpendTotals;
-  tests: AdminSpendTotals;
-  top: { id: string; name: string; spend: AdminSpendTotals; lastActive: string | null }[];
 };
 
 /** `?metric=`: AI calls a day, people with a page view a day (admins left out), or workspaces at the end of each day. */
