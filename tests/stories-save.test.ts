@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = Record<string, any>;
 const db = vi.hoisted(() => ({ checked: null as Row | null, item: null as Row | null, versions: [] as Row[], attempts: [] as Row[], profile: null as Row | null, uploads: [] as Row[], limits: new Map<string, number>() }));
-const m = vi.hoisted(() => ({ resolve: vi.fn(), photo: vi.fn(), clip: vi.fn(), enqueue: vi.fn(), refund: vi.fn(), start: vi.fn(), get: vi.fn(), jobFind: vi.fn(), authorize: vi.fn(), kick: vi.fn() }));
+const m = vi.hoisted(() => ({ resolve: vi.fn(), photo: vi.fn(), clip: vi.fn(), enqueue: vi.fn(), refund: vi.fn(), start: vi.fn(), get: vi.fn(), jobFind: vi.fn(), authorize: vi.fn(), kick: vi.fn(), allowed: vi.fn(async () => true) }));
 
 vi.mock("@/server/db/prisma", () => {
   const mine = () => db.versions.filter((v) => v.contentItemId === db.item?.id).sort((a, b) => b.version - a.version);
@@ -57,7 +57,7 @@ vi.mock("@/server/auth/permissions", async (orig) => ({ ...(await orig<object>()
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize }));
 vi.mock("@/server/jobs/runner", () => ({ kickRunner: m.kick }));
 vi.mock("@/server/services/publishing", async (orig) => ({
-  ...(await orig<object>()), postAiAllowed: async () => true, releaseState: async () => ({ latestVersion: db.versions.length, requirements: { frames: [3, 5] } }),
+  ...(await orig<object>()), postAiAllowed: m.allowed, releaseState: async () => ({ latestVersion: db.versions.length, requirements: { frames: [3, 5] } }),
 }));
 
 import { prisma } from "@/server/db/prisma";
@@ -503,6 +503,14 @@ describe("content route", () => {
   const post = (body: object) =>
     POST(new Request("http://x", { method: "POST", body: JSON.stringify(body) }), { params: Promise.resolve({ workspaceId: "w1", brandId: "b1", contentId: "i1" }) });
   beforeEach(() => m.authorize.mockResolvedValue(scope));
+
+  it("saves an edit once the daily AI limit is spent; only its check waits", async () => {
+    m.allowed.mockResolvedValueOnce(false);
+    const res = await post({ action: "editStory", version: 0, story: input() });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ saved: "saved" });
+    expect(m.start).not.toHaveBeenCalled();
+  });
 
   it("editStory saves with content.create, starts Quality and returns the signed frames", async () => {
     const story = { ...input(), frames: input().frames.map((f, i) => (i === 0 ? { ...f, renderedKey: "w9/b9/stories/evil.jpg" } : f)) };

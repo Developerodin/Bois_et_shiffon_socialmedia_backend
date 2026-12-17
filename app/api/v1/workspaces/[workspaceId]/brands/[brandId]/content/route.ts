@@ -252,7 +252,7 @@ const NewStoryInput = z.object({
   channel: z.literal("INSTAGRAM_STORY"),
   goal,
   productId: z.string({ error: "Choose a product for the story." }).min(1, { error: "Choose a product for the story." }).max(100, { error: "Choose a product for the story." }),
-  direction: z.string({ error: "Write the direction as text." }).max(500, { error: "The direction takes 500 characters at most." }).optional(),
+  direction: z.string({ error: "Write the direction as text." }).max(2000, { error: "The direction takes 2000 characters at most." }).optional(),
   requestId,
 });
 
@@ -271,7 +271,9 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       ? await itemForRequest(scope, parsed.data.requestId, { channel: parsed.data.channel === "INSTAGRAM_STORY" ? "INSTAGRAM_STORY" : [...NEW_POST_CHANNELS] })
       : null;
     if (again) return Response.json({ id: again.id });
-    if (!(await postAiAllowed(scope.workspaceId))) return problemResponse({ type: "https://api.brandpilot/errors/limit", title: "Too many posts written today. Try again tomorrow.", status: 429 });
+    // Only what the AI writes counts: words, a reel or a YouTube post of one's own start no AI run.
+    const byAi = parsed.data.channel === "INSTAGRAM_STORY" || "goal" in parsed.data;
+    if (byAi && !(await postAiAllowed(scope.workspaceId))) return problemResponse({ type: "https://api.brandpilot/errors/limit", title: "Too many posts written today. Try again tomorrow.", status: 429 });
     if (parsed.data.channel === "INSTAGRAM_STORY") {
       const story = await createStory(scope, parsed.data);
       // A repeat of a request already taken: the same story, no second run.

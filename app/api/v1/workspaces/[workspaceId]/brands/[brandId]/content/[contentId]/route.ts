@@ -132,12 +132,17 @@ export async function POST(request: Request, context: Params) {
     const scope = await authorizeBrandRoute(request, context.params, PERMISSION[body.action]);
     if (scope instanceof Response) return scope;
     const { contentId: itemId } = await context.params;
-    // An edit or a send-back starts free AI runs (Quality, Creator): capped per workspace per day. A send-back is
-    // counted inside decide, once the post exists and the send-back can happen (decide's beforeWrite).
+    // A rewrite or a send-back starts free AI runs (Creator, Quality): capped per workspace per day. A person's edit is
+    // always saved; only the check it may start counts (checkNow). A send-back is counted inside decide, once the post
+    // exists and the send-back can happen (decide's beforeWrite).
     const aiCap = async () => {
       if (!(await postAiAllowed(scope.workspaceId))) throw new PublishingError("Too many posts written today. Try again tomorrow.", 429);
     };
-    if (body.action === "edit" || body.action === "editStory" || body.action === "rewrite") await aiCap();
+    if (body.action === "rewrite") await aiCap();
+    // Quality checks this draft now, or at the next daily run when today's allowance is spent.
+    const checkNow = async (version: number) => {
+      if (await postAiAllowed(scope.workspaceId)) await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version } }).catch(() => null);
+    };
     if (body.action === "setOwner") {
       await setOwner(scope, itemId, body.userId);
       return new Response(null, { status: 204 });
@@ -153,9 +158,9 @@ export async function POST(request: Request, context: Params) {
     }
     if (body.action === "makeMain") {
       const { checked, ...madeMain } = await makeMainVersion({ ...scope, itemId, version: body.version, from: body.from });
-      // An agent's version that was never checked: its check now, or at the next daily run when today's allowance is spent.
-      if (!checked && madeMain.status === "DRAFT_REVIEW" && (await postAiAllowed(scope.workspaceId))) {
-        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: madeMain.version } }).catch(() => null);
+      // An agent's version that was never checked.
+      if (!checked && madeMain.status === "DRAFT_REVIEW") {
+        await checkNow(madeMain.version);
         kickRunner();
       }
       return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), madeMain });
@@ -175,9 +180,7 @@ export async function POST(request: Request, context: Params) {
     if (body.action === "editStory") {
       const saved = await saveStoryVersion(scope, itemId, body.version, parseStoryInput(body.story), { kind: "person", userId: scope.userId });
       // Saved now: check it now, as for posts. Rendering: the render job starts Quality itself once the version exists.
-      if (saved.status === "saved") {
-        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
-      }
+      if (saved.status === "saved") await checkNow(saved.version);
       kickRunner();
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       return Response.json({ ...state, saved: saved.status, ...(await storyExtras(scope, itemId, state.requirements)) });
@@ -185,7 +188,7 @@ export async function POST(request: Request, context: Params) {
       const saved = await saveDraft({ ...scope, itemId, version: body.version, body: body.body, channel: body.channel });
       // An agent's words still need their check: now rather than at the next daily run, so the person can schedule it
       // today. Words the person wrote wait for approval already (saveDraft).
-      if (saved.status === "DRAFT_REVIEW") await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version: saved.version } }).catch(() => null);
+      if (saved.status === "DRAFT_REVIEW") await checkNow(saved.version);
       kickRunner();
     } else if (body.action === "rewrite") {
       const item = await prisma.contentItem.findFirst({

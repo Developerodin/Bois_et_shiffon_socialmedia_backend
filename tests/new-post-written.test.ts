@@ -223,3 +223,15 @@ describe("POST content with a written post", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("the daily AI limit", () => {
+  it("lets a person's own post through once it is spent, and refuses only what the AI would write", async () => {
+    m.allowed.mockResolvedValue(false);
+    expect((await post({ channel: "LINKEDIN_POST", text: "Hello" })).status).toBe(201);
+    expect(m.allowed).not.toHaveBeenCalled();
+    const photoKey = "w1/b1/uploads/a.jpg";
+    expect((await post({ channel: "INSTAGRAM_POST", goal: "newArrival", product: { title: "Table", photoKey } })).status).toBe(429);
+    expect((await post({ channel: "INSTAGRAM_STORY", goal: "newArrival", productId: "p1", requestId: RID })).status).toBe(429);
+    expect(m.run).not.toHaveBeenCalled();
+  });
+});
