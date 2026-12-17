@@ -8,7 +8,7 @@ import { prisma } from "@/server/db/prisma";
  * The digest email's one-click unsubscribe link (RFC 8058): `base64url(userId|workspaceId|exp).hmac`, signed with an
  * HKDF sub-key of the credentials key, valid 180 days (a link in an old email keeps working for months). It only ever
  * turns the email off, so a leaked link can do no more than that. ponytail: rotating the credentials key voids every
- * link sent before; people then turn the email off from the account menu.
+ * link sent before; people then turn the email off in Settings, My account.
  */
 const VALID_MS = 180 * 86_400_000;
 const mac = (payload: string) => createHmac("sha256", subKey("digest-unsubscribe")).update(payload).digest("base64url");
