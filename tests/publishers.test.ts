@@ -13,6 +13,22 @@ describe("META publisher", () => {
     expect(res).toEqual({ externalId: "page1_post1", externalUrl: "https://www.facebook.com/photo1" });
   });
 
+  it.each([
+    ["one photo", ["https://x/a.jpg"]],
+    ["text only", []],
+    ["several photos", ["https://x/a.jpg", "https://x/b.jpg"]],
+  ])("%s: an OK answer that doesn't name the post is unclear, never published or refused", async (_name, imageUrls) => {
+    for (const body of ["{}", '{"id":"p']) {
+      // The unpublished uploads answer; the call that posts doesn't name what it made.
+      const f = vi.fn(async (_url: string, init?: RequestInit) => new Response((init!.body as URLSearchParams).has("published") ? '{"id":"up"}' : body));
+      vi.stubGlobal("fetch", f);
+      const e = await PUBLISHERS.META!({ text: "hi", title: "", altText: "", link: null, imageUrl: imageUrls[0] ?? null, imageUrls, videoUrl: null, boardId: null }, { id: "page1", token: "t" }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(PublishRefused);
+      expect(f.mock.calls.filter(([, init]) => !(init!.body as URLSearchParams).has("published"))).toHaveLength(1);
+    }
+  });
+
   describe("several photos", () => {
     const urls = ["https://x/a.jpg", "https://x/b.png", "https://x/c.jpg"];
     /** Every call in order; `answer` may throw (a timeout) or wait. Photo n is uploaded as id "up-<file>". */
@@ -68,6 +84,11 @@ describe("META publisher", () => {
       const e = await publish().catch((x: unknown) => x);
       expect(refusalKind("META", e)).toBe("expired");
       expect(feeds()).toHaveLength(0);
+    });
+
+    it("an expired token wins over another picture's refusal", async () => {
+      stub((_path, params) => (params.url === urls[2] ? undefined : new Response(JSON.stringify({ error: params.url === urls[0] ? { message: "Invalid image", code: 324 } : { message: "Session expired", type: "OAuthException", code: 190 } }), { status: 400 })));
+      expect(refusalKind("META", await publish().catch((x: unknown) => x))).toBe("expired");
     });
 
     it("stopped before posting: no feed call", async () => {

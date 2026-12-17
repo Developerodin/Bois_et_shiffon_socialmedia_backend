@@ -126,6 +126,12 @@ async function waitForContainer(url: string, field: "status_code" | "status", { 
   throw new PublishRefused("The platform took too long to process the post. Try again.");
 }
 
+/** What Facebook made. An OK answer without an id (cut short, or empty) is unclear: a person checks the account. */
+function facebookPost(res: { id?: string; post_id?: string }): Published {
+  if (!res.id) throw new ProviderError("Facebook didn't name the post");
+  return { externalId: res.post_id ?? res.id, externalUrl: `https://www.facebook.com/${res.id}` };
+}
+
 export const PUBLISHERS: Partial<
   Record<IntegrationProvider, (p: PostPayload, account: { id: string; token: string }) => Promise<Published>>
 > = {
@@ -144,12 +150,12 @@ export const PUBLISHERS: Partial<
         return photo.id;
       }));
       const failed = made.flatMap((r) => (r.status === "rejected" ? [r.reason as PublishRefused] : []));
-      // Facebook's own answer first: it says what to fix (an expired account), a timeout beside it doesn't.
-      if (failed.length) throw failed.find((e) => e.answer) ?? failed[0]!;
+      // The account's fault first (an expired token stops every post), then Facebook's own answer, then a timeout.
+      if (failed.length) throw failed.find((e) => refusalKind("META", e)) ?? failed.find((e) => e.answer) ?? failed[0]!;
       const attached = made.map((r, i) => [`attached_media[${i}]`, JSON.stringify({ media_fbid: (r as PromiseFulfilledResult<string>).value })]);
       await p.beforePublish?.();
       const res = await post(`${GRAPH}/${id}/feed`, { message: p.text, ...Object.fromEntries(attached), access_token: token });
-      return { externalId: res.post_id ?? res.id, externalUrl: `https://www.facebook.com/${res.id}` };
+      return facebookPost(res);
     }
     await p.beforePublish?.();
     // A photo post answers with the photo id and the post id; keep the post id, which insights need (the link
@@ -158,7 +164,7 @@ export const PUBLISHERS: Partial<
     const res = p.imageUrl
       ? await post(`${GRAPH}/${id}/photos`, { url: p.imageUrl, caption: p.text, access_token: token })
       : await post(`${GRAPH}/${id}/feed`, { message: p.text, access_token: token });
-    return { externalId: res.post_id ?? res.id, externalUrl: `https://www.facebook.com/${res.id}` };
+    return facebookPost(res);
   },
 
   async INSTAGRAM(p, { id, token }) {
