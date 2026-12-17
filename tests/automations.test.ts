@@ -176,6 +176,20 @@ describe("auto-publish", () => {
       expect(schedule).not.toHaveBeenCalled();
     });
 
+    it("with several targets on its channel a post with no account is never booked, whatever the start or the order", async () => {
+      db.contentItem.findFirst.mockResolvedValue(approved({ workflowId: "wf1", connectionId: null }));
+      db.integrationConnection.findFirst.mockResolvedValue({ id: "c1" });
+      const none = { channel: "INSTAGRAM_POST", connectionId: null, draftOnly: false };
+      const account = { channel: "INSTAGRAM_POST", connectionId: "c1" };
+      for (const targets of [[none, account], [account, none], [account, { ...account, connectionId: "c2" }]]) {
+        for (const start of ["planner", "scout", "brief"]) {
+          db.contentWorkflow.findFirst.mockResolvedValue({ input: { start, targets } });
+          await autoPublish(scope, "i1");
+        }
+      }
+      expect(schedule).not.toHaveBeenCalled();
+    });
+
     describe("a post whose type a person changed follows the target of the type it was planned as", () => {
       const planned = (draftOnly: boolean) => ({ input: { start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: null, draftOnly }, { channel: "INSTAGRAM_REEL", connectionId: null, draftOnly: !draftOnly }] } });
       beforeEach(() => {

@@ -4,7 +4,7 @@ import { NOT_HAND_REEL, plannableChannels } from "@/server/agents/chain";
 import { AgentStartError, startAgentRun } from "@/server/agents/engine";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { linkedProducts, storedProductIds as storedIds } from "@/server/catalog/linked";
-import { destinationOf, planStart, type WorkflowInput } from "@/server/content/workflow-context";
+import { destinationOf, planStart, severalAccounts, type WorkflowInput } from "@/server/content/workflow-context";
 import { ideasInWorkflow, liveIdea, releaseIdeas, lockPlannedIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { brandZone } from "@/server/brand-zone";
@@ -52,6 +52,12 @@ export class WorkflowError extends Error {
   }
 }
 
+/**
+ * Whether a workflow may post to several accounts of one channel. A server on older code sharing this database plans
+ * and books such a workflow by channel alone, so it stays off until every one of them reads the accounts.
+ */
+const multiAccountOn = () => process.env.MULTI_ACCOUNT_WORKFLOWS_ENABLED === "true";
+
 const id = z.string().trim().min(1).max(100);
 const DAY = 86_400_000;
 export const StartWorkflowBody = z
@@ -59,8 +65,9 @@ export const StartWorkflowBody = z
     requestId: z.string().trim().min(8).max(100),
     source: z.enum(WORKFLOW_SOURCES),
     start: z.enum(["planner", "scout", "brief"]).default("planner"),
-    // At least one for Scout and the Planner (validate); none for "brief", whose targets come from its posts.
-    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable(), draftOnly: z.boolean().optional() }).strict()).max(MAX_WORKFLOW_TARGETS),
+    // At least one for Scout and the Planner, and at most MAX_WORKFLOW_TARGETS destinations (validate, in plain words);
+    // none for "brief", whose targets come from its posts.
+    targets: z.array(z.object({ channel: z.nativeEnum(ContentChannel), connectionId: id.nullable(), draftOnly: z.boolean().optional() }).strict()),
     productMode: z.enum(WORKFLOW_PRODUCT_MODES),
     productIds: z.array(id).max(MAX_WORKFLOW_PRODUCTS).default([]),
     campaignId: id.optional(),
@@ -112,7 +119,10 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   }
   if (!body.targets.length) throw new WorkflowError("Choose where to post", 422);
   const channels = body.targets.map((t) => t.channel);
-  if (new Set(channels).size !== channels.length) throw new WorkflowError("One destination per channel for now", 422);
+  if (!multiAccountOn() && severalAccounts(body.targets)) throw new WorkflowError("One destination per channel for now", 422);
+  if (new Set(body.targets.map((t) => `${t.channel}|${t.connectionId ?? ""}`)).size !== channels.length) throw new WorkflowError("Choose each account, or draft only, once per channel", 422);
+  const destinations = new Set(body.targets.map(destinationOf)).size;
+  if (destinations > MAX_WORKFLOW_TARGETS) throw new WorkflowError(`Choose at most ${MAX_WORKFLOW_TARGETS} accounts and networks for one workflow`, 422);
   const plannable = plannableChannels();
   const unplannable = channels.filter((c) => !plannable.includes(c));
   if (unplannable.length) throw new WorkflowError(`The agents can't plan ${unplannable.join(", ")}`, 422);
@@ -145,7 +155,6 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
     if (!from || from < today || from.getTime() > today.getTime() + MAX_WORKFLOW_START_DAYS * DAY) {
       throw new WorkflowError(`The plan starts between today and ${MAX_WORKFLOW_START_DAYS} days from now`, 422);
     }
-    const destinations = new Set(body.targets.map(destinationOf)).size;
     if (destinations * body.schedule.postsPerDestination > MAX_WORKFLOW_POSTS) {
       throw new WorkflowError(`At most ${MAX_WORKFLOW_POSTS} posts per workflow: fewer destinations or fewer posts each`, 422);
     }
@@ -249,10 +258,14 @@ async function claimWaiting(scope: Scope, userId: string | undefined, body: z.in
     await tx.contentItem.updateMany({ where: { id: { in: ids }, ...continuable(scope) }, data: { workflowId: row.id } });
     const claimed = await tx.contentItem.findMany({ where: { workflowId: row.id, brandId: scope.brandId }, orderBy: order, select: { channel: true, connectionId: true, status: true } });
     if (!claimed.length) throw new WorkflowError("No posts are waiting for a brief or a draft", 409);
-    // One target per channel: the first account a post names on it.
-    const accounts = new Map<ContentChannel, string | null>();
-    for (const c of claimed) if (!accounts.get(c.channel)) accounts.set(c.channel, c.connectionId);
-    const targets = [...accounts].map(([channel, connectionId]) => ({ channel, connectionId }));
+    // Each channel and account its posts name (not capped: they are the posts', nobody chose them). While several
+    // accounts are off, one target per channel: the first account a post names on it.
+    const accounts = new Map<string, { channel: ContentChannel; connectionId: string | null }>();
+    for (const { channel, connectionId } of claimed) {
+      const key = multiAccountOn() ? `${channel}|${connectionId ?? ""}` : channel;
+      if (!accounts.get(key)?.connectionId) accounts.set(key, { channel, connectionId });
+    }
+    const targets = [...accounts.values()];
     const toBrief = claimed.some((c) => c.status === "PLANNED");
     // Only briefed posts: nothing to run, so the briefs wait for approval at once (the Brief writer would find nothing).
     await tx.contentWorkflow.update({ where: { id: row.id }, data: { status: toBrief ? "RUNNING" : "REVIEW_BRIEFS", input: { ...input, targets } as Prisma.InputJsonValue } });
@@ -698,6 +711,9 @@ export async function approveStage(
  * cancelWorkflow doesn't take the lock, so the write also needs the post still PLANNED (a cancel meanwhile: 409).
  * Products are checked as keepIdeas checks an idea's (manual: only the workflow's; "none": none); the account must be
  * an ACTIVE connection of this brand for the post's channel, or null (draft only; the channel stays).
+ * A post moves only to an account the workflow was started with, or to draft only, and never where the same idea (or the
+ * same campaign post) already has one on this channel: two copies would go out on one account. Both rules wait for
+ * several accounts to be on, so until then a one-account workflow takes any active account, as it always did.
  * Removing the last post leaves the plan empty: approving it is refused ("No posts are left to approve") and the person
  * cancels instead, as when a gate's posts were cancelled some other way. An idea left with no post but cancelled ones
  * goes back to what it was, shortlisted or new, at once (reopenIdeas), as a cancel would do.
@@ -710,7 +726,7 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
     const wf = await tx.contentWorkflow.findFirst({ where: { id: workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { status: true, input: true } });
     if (!wf) throw new WorkflowError("Workflow not found", 404);
     if (wf.status !== "REVIEW_PLAN") throw new WorkflowError(wf.status === "CANCELLED" ? "This workflow was cancelled" : "The plan can only be changed while it waits for your review", 409);
-    const post = await tx.contentItem.findFirst({ where: { id: edit.postId, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true, status: true } });
+    const post = await tx.contentItem.findFirst({ where: { id: edit.postId, workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true, status: true, connectionId: true, opportunityId: true, title: true } });
     if (!post) throw new WorkflowError("That post isn't in this plan", 404);
     if (edit.action === "remove-post" && post.status === "CANCELLED") return;
     if (post.status !== "PLANNED") throw new WorkflowError("That post is no longer in the plan", 409);
@@ -736,6 +752,20 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
           : null;
         if (!account) throw new WorkflowError("That account isn't connected to this brand for this post's channel", 422);
         if (account.status !== "ACTIVE") throw new WorkflowError("That account needs reconnecting: choose another, or draft only", 422);
+      }
+      const { targets } = wf.input as WorkflowInput;
+      if (edit.connectionId !== undefined && edit.connectionId !== post.connectionId && (multiAccountOn() || severalAccounts(targets))) {
+        if (edit.connectionId && !targets.some((t) => t.connectionId === edit.connectionId)) {
+          throw new WorkflowError("That account isn't one this workflow was started with: choose one of those, or draft only", 422);
+        }
+        const twin = await tx.contentItem.findFirst({
+          where: {
+            id: { not: edit.postId }, workflowId, brandId: scope.brandId, channel: post.channel, connectionId: edit.connectionId, status: { not: "CANCELLED" },
+            opportunityId: post.opportunityId, ...(post.opportunityId ? {} : { title: post.title }),
+          },
+          select: { id: true },
+        });
+        if (twin) throw new WorkflowError(edit.connectionId ? "That account already has its copy of this post" : "This post already has a draft only copy", 422);
       }
       if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;
     }

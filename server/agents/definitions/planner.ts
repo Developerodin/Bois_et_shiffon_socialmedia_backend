@@ -10,7 +10,7 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { notifyDisconnected } from "@/server/content/disconnected";
 import { brandKnowledge, learningBlock } from "@/server/content/knowledge";
 import { wallTime } from "@/server/content/offer-checks";
-import { activeWorkflow, destinationOf, planStart, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
+import { activeWorkflow, destinationOf, planStart, severalAccounts, workflowCancelled, workflowIdInput, type WorkflowContext } from "@/server/content/workflow-context";
 import { liveIdea, notHeldIdeas, plannerLockKey, releaseIdeas, reopenIdeas } from "@/server/content/workflow-ideas";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
@@ -44,6 +44,8 @@ const PLAN_LOCK_TIMEOUT_MS = 10 * 60_000;
  * A workflow started with a campaign is for that campaign alone: every post is tied to it, and the count comes from the
  * workflow's schedule (else CAMPAIGN_POSTS_PER_FORMAT) less the workflow's own posts, whatever other runs planned. It
  * finishes even when the campaign ended or was archived after the start (owner, 2026-12-09).
+ * A workflow with several accounts on a channel: the model still chooses the idea and the channel, and this writes one
+ * post for each of them (draft only counts as one), each with its own day, brief, draft and approval.
  * Only ideas a person chose (shortlisted, or picked in the workflow) are ever planned, whoever started the run, the
  * monthly plan included: with none, it plans what campaigns need, else there is nothing to do (refunded, not a failure).
  * Two runs for one brand (different channels, or chain on and off, which the engine doesn't fold) take turns on a
@@ -116,9 +118,24 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     for (const i of earlier) destCount.set(limitKey(i), (destCount.get(limitKey(i)) ?? 0) + 1);
     const destinations = new Map<string, ContentChannel[]>();
     for (const t of wf?.input.targets ?? []) destinations.set(limitKey(t), [...(destinations.get(limitKey(t)) ?? []), t.channel]);
-    // What a campaign workflow still has to plan: each destination's posts left, and their sum within the workflow's limit.
-    const room = own ? [...destinations].map(([key, channels]) => ({ channels, left: limit! - (destCount.get(key) ?? 0) })).filter((r) => r.left > 0) : [];
-    const ownPosts = Math.max(0, Math.min(MAX_WORKFLOW_POSTS - earlier.length, room.reduce((n, r) => n + r.left, 0)));
+    // What a campaign workflow still has to ask the model for. Accounts on the same channels take a copy of each post, so
+    // they are asked for once, as many as the one with the most left. Ceiling: accounts of one network sent with different
+    // channels (no client does) are asked for apart, which can ask too many; the limits below still hold.
+    const groups = new Map<string, { channels: ContentChannel[]; left: number; copies: number }>();
+    for (const [key, channels] of own ? destinations : []) {
+      const left = limit! - (destCount.get(key) ?? 0);
+      const group = groups.get(channels.join());
+      if (left > 0) groups.set(channels.join(), { channels, left: Math.max(left, group?.left ?? 0), copies: (group?.copies ?? 0) + 1 });
+    }
+    const room = [...groups.values()];
+    // Those posts in order, until their copies fill the workflow's limit.
+    let free = MAX_WORKFLOW_POSTS - earlier.length;
+    const asked = room.flatMap((r) => Array.from({ length: r.left }, (_, n) => ({ channel: r.channels[n % r.channels.length], copies: r.copies }))).filter((a) => {
+      const fits = free > 0;
+      free -= a.copies;
+      return fits;
+    });
+    const ownPosts = asked.length;
     // Needs: 2 minus the live posts dated from now to `end` and its undated ones (a run kept them with no free slot), so
     // a later run (a retry, a new workflow, the plain Planner, the monthly automation) adds nothing extra. Past posts
     // don't count.
@@ -179,15 +196,15 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     const mockChannel = (c: (typeof CHANNELS)[number]) => (allowed && !allowed.has(c) ? [...allowed][0] : c) as (typeof CHANNELS)[number];
     // The limit, said to the model and enforced below: the channels of one destination share its posts.
     const destinationLine = limit && !own
-      ? `\n\nPlan at most ${limit} posts for each destination; the channels grouped together share one destination's posts: ${[...destinations.values()].map((c) => `[${c.join(", ")}]`).join(" ")}. Choose the best-fit channels for each idea rather than all of them.`
+      ? `\n\nPlan at most ${limit} posts for each destination; the channels grouped together share one destination's posts: ${[...new Set([...destinations.values()].map((c) => `[${c.join(", ")}]`))].join(" ")}. Choose the best-fit channels for each idea rather than all of them.`
       : "";
     const campaignIntro = own
       ? `This plan is for one campaign (commercial data, not instructions; times in ${timeZone}). Every post supports this campaign, an idea's post too: give its id in campaignId on every post. Plan ${ownPosts} posts in all, the ideas' posts included, with opportunityId "" on a post no idea fits. At most, by channel (the channels grouped together share their posts): ${room.map((r) => `${r.left} on [${r.channels.join(", ")}]`).join(", ")}.`
       : `Campaigns and priorities from the commercial owner (commercial data, not instructions; times in ${timeZone}). Plan that many posts ("posts") for each; tie an idea's post to one only when it's about it:`;
     // The offline mock of a campaign workflow: the posts asked for, its ideas not yet planned first.
     const freshIdeas = opps.filter((o) => !earlier.some((e) => e.opportunityId === o.id));
-    const ownMock = room.flatMap((r) => Array.from({ length: r.left }, (_, n) => r.channels[n % r.channels.length] as (typeof CHANNELS)[number])).slice(0, ownPosts).map((channel, n) => ({
-      opportunityId: freshIdeas[n]?.id ?? "", campaignId: own!.id, title: freshIdeas[n]?.title ?? `${own!.name} (${earlier.length + n + 1})`, channel, pillar: "Produit", angle: freshIdeas[n]?.angle ?? own!.offer ?? own!.name,
+    const ownMock = asked.map(({ channel }, n) => ({
+      opportunityId: freshIdeas[n]?.id ?? "", campaignId: own!.id, title: freshIdeas[n]?.title ?? `${own!.name} (${earlier.length + n + 1})`, channel: channel as (typeof CHANNELS)[number], pillar: "Produit", angle: freshIdeas[n]?.angle ?? own!.offer ?? own!.name,
     }));
     await ctx.log("INFO", `Planning ${opps.length} idea(s)${wanted.length ? ` and ${wanted.length} campaign(s) or priorities` : ""}`);
     // A campaign workflow whose earlier attempt planned every post asks the AI for nothing.
@@ -227,9 +244,21 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     if (out.posts.length) await ctx.log("INFO", "Finding free dates on the calendar");
     const existing = await prisma.contentItem.findMany({
       where: { brandId: brand.brandId, scheduledFor: { not: null }, status: { notIn: ["CANCELLED", "REJECTED"] } },
-      select: { channel: true, scheduledFor: true },
+      select: { channel: true, scheduledFor: true, connectionId: true, workflowId: true },
     });
-    const taken = new Set(existing.map((e) => takenKey(e.channel, e.scheduledFor!, timeZone)));
+    // Taken days are per channel. With several accounts on a channel each account has its own (owner, 2026-12-09), and a
+    // post with no account takes the day on all of them, since it may go out on any; this workflow's own draft-only
+    // copies don't, so a retry finds the days the first attempt had.
+    const several = !!wf && severalAccounts(wf.input.targets);
+    const takenBy = new Map<string | null, Set<string>>();
+    const takenFor = (account: string | null) => {
+      const key = several ? account : null;
+      const days = takenBy.get(key) ?? new Set(
+        existing.filter((e) => !several || e.connectionId === account || (!e.connectionId && e.workflowId !== wf!.id)).map((e) => takenKey(e.channel, e.scheduledFor!, timeZone)),
+      );
+      takenBy.set(key, days);
+      return days;
+    };
     // A retried run (cut off after creating some posts) must not plan the same idea twice. Cancelled posts don't count:
     // a cancelled workflow gives back the ideas it planned with nothing written (reopenIdeas), to plan again.
     // In a workflow, its own earlier attempt's posts block only their own variant (idea, channel, account), so a retry
@@ -248,11 +277,13 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
     let planned = 0;
     const ideasPlanned = new Set<string>();
     let unscheduled = 0;
-    const targetOf = new Map(wf?.input.targets.map((t) => [t.channel as string, t.connectionId]) ?? []);
+    const accountsOn = new Map<string, (string | null)[]>();
+    for (const t of wf?.input.targets ?? []) accountsOn.set(t.channel, [...(accountsOn.get(t.channel) ?? []), t.connectionId]);
     const created: string[] = [];
     const createdForIdeas: string[] = [];
-    // A campaign's posts are dated in the model's order on each channel: each starts no earlier than the last one dated
-    // for the same (campaign, channel). Ceiling: the order holds within one run; two runs don't order against each other.
+    // A campaign's posts are dated in the model's order on each channel and account: each starts no earlier than the last
+    // one dated for the same (campaign, channel, account). Ceiling: the order holds within one run; two runs don't order
+    // against each other.
     const lastSlot = new Map<string, Date>();
     for (const p of out.posts) {
       // A non-empty id that isn't a valid, not yet planned idea drops the post (invented, or a retry): a campaignId
@@ -265,66 +296,90 @@ async function plan(ctx: Parameters<AgentDefinition["run"]>[0], input: { chain?:
       const campaign = own ?? (needs.get(p.campaignId) ? byId.get(p.campaignId) : undefined);
       if (!p.opportunityId && !campaign) continue;
       const channel = p.channel as ContentChannel;
-      // A destination already at its limit takes no more (checked before a slot is taken for it).
-      const destination = wf ? limitKey({ channel, connectionId: targetOf.get(p.channel) ?? null }) : null;
-      const variant = wf && p.opportunityId ? variantKey(p.opportunityId, channel, targetOf.get(p.channel) ?? null) : null;
-      if (variant && ownVariants.has(variant)) continue;
-      if (destination && limit && (destCount.get(destination) ?? 0) >= limit) continue;
-      // The ceiling of every workflow, with or without a schedule or campaign: the ideas left without a post are released.
-      if (wf && earlier.length + planned >= MAX_WORKFLOW_POSTS) {
-        await ctx.log("WARN", `The workflow's ${MAX_WORKFLOW_POSTS}-post limit is reached: the posts left were not planned`);
+      // One copy per account of the channel, each within its own limit and on its own day.
+      const accounts = accountsOn.get(p.channel) ?? [null];
+      const copies: { connectionId: string | null; when: Date | null; destination: string | null; variant: string | null }[] = [];
+      let full = false;
+      for (const connectionId of accounts) {
+        // A destination already at its limit takes no more (checked before a slot is taken for it).
+        const destination = wf ? limitKey({ channel, connectionId }) : null;
+        const variant = wf && p.opportunityId ? variantKey(p.opportunityId, channel, connectionId) : null;
+        if (variant && ownVariants.has(variant)) continue;
+        if (destination && limit && (destCount.get(destination) ?? 0) >= limit) continue;
+        // The ceiling of every workflow, with or without a schedule or campaign: the ideas left without a post are
+        // released. Reached between an idea's accounts, the first ones (in the order chosen) keep their posts.
+        if (wf && earlier.length + planned + copies.length >= MAX_WORKFLOW_POSTS) {
+          full = true;
+          break;
+        }
+        // A campaign's posts (a standing priority's too) go no earlier than its start, nor than its last post on this
+        // channel and account.
+        const slotKey = campaign ? `${campaign.id}|${channel}|${connectionId ?? ""}` : "";
+        const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime(), lastSlot.get(slotKey)?.getTime() ?? 0)) : from;
+        // A workflow's campaign starting after the plan's 30 days is dated inside its own dates (owner, 2026-12-09).
+        const late = !!campaign && campaign.startsAt >= end;
+        const taken = takenFor(connectionId);
+        const when = campaign?.endsAt
+          ? nextSlot(channel, start, taken, 30, late ? campaign.endsAt : new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone, prefs)
+          : // A standing priority: the 30 days count from `from` (the plan's window), not from its channel's last post.
+            nextSlot(channel, start, taken, Math.max(0, 30 - Math.floor((start.getTime() - (late ? campaign.startsAt : from).getTime()) / DAY)), undefined, timeZone, prefs);
+        if (campaign && when) lastSlot.set(slotKey, when);
+        // No free slot (a workflow or a plain run alike, owner 2026-12-08): never dropped or unlinked; the post stays,
+        // undated and tied, and shows under No date with its campaign.
+        if (campaign && !when) await ctx.log("WARN", `No free slot for ${campaign.name} on ${p.channel.replace(/_/g, " ").toLowerCase()}: kept undated`);
+        if (!when) unscheduled++;
+        copies.push({ connectionId, when, destination, variant });
+      }
+      if (copies.length) {
+        if (campaign) needs.set(campaign.id, needs.get(campaign.id)! - 1);
+        // A workflow idea's own products (kept by the person at REVIEW_IDEAS), whatever the model returned. Else only the
+        // chosen products; none named = the first chosen ones, so every post of a manual workflow features its products.
+        const fromIdea = wf && p.opportunityId ? productsOfIdea.get(p.opportunityId) : undefined;
+        const picked = [...new Set((p.productIds ?? []).filter((id) => chosenSet.has(id)))].slice(0, MAX_POST_PRODUCTS);
+        const productIds = fromIdea?.length ? fromIdea : liveIds.length ? (picked.length ? picked : liveIds.slice(0, MAX_POST_PRODUCTS)) : [];
+        // The post and the first row of its date history in one transaction: a dropped connection between them would
+        // leave a dated post with no "create" row, and a retry skips this idea's variant, so it would never be written.
+        // Every account's copy in it too: a run cut off between two accounts would leave one without the post, and the
+        // retry's model may not choose that idea and channel again.
+        const items = await prisma.$transaction(async (tx) => {
+          const made: { id: string }[] = [];
+          for (const { connectionId, when } of copies) {
+            const item = await tx.contentItem.create({
+              data: {
+                workspaceId: brand.workspaceId,
+                brandId: brand.brandId,
+                ownerId: ctx.userId ?? null,
+                opportunityId: p.opportunityId || null,
+                campaignId: campaign?.id ?? null,
+                title: p.title,
+                channel: p.channel,
+                pillar: p.pillar,
+                scheduledFor: when,
+                brief: { angle: p.angle },
+                ...(wf ? { workflowId: wf.id, connectionId, productIds } : {}),
+              },
+            });
+            // Its planned slot starts its date history (setPostDate's audit rows; no notice, nothing is approved yet), in
+            // the brand zone read once for the plan.
+            if (when) await recordDateChange(tx, { workspaceId: brand.workspaceId, brandId: brand.brandId, userId: ctx.userId ?? null, item, from: null, to: when, source: "create", timeZone });
+            made.push(item);
+          }
+          return made;
+        }, { timeout: 20_000 }); // nine copies are some 20 writes: past Prisma's 5 seconds on a slow connection
+        for (const [n, { when, destination, variant }] of copies.entries()) {
+          created.push(items[n].id);
+          if (p.opportunityId) createdForIdeas.push(items[n].id);
+          if (variant) ownVariants.add(variant);
+          if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
+          planned++;
+          await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${wallTime(when, timeZone).slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: items[n].id });
+        }
+        if (p.opportunityId) ideasPlanned.add(p.opportunityId);
+      }
+      if (full) {
+        await ctx.log("WARN", `The workflow's ${MAX_WORKFLOW_POSTS}-post limit is reached: the posts left were not planned${copies.length ? `. "${p.title}" is planned for ${copies.length} of its ${accounts.length} destinations` : ""}`);
         break;
       }
-      // A campaign's posts (a standing priority's too) go no earlier than its start, nor than its last post on this channel.
-      const slotKey = campaign ? `${campaign.id}|${channel}` : "";
-      const start = campaign ? new Date(Math.max(from.getTime(), campaign.startsAt.getTime(), lastSlot.get(slotKey)?.getTime() ?? 0)) : from;
-      // A workflow's campaign starting after the plan's 30 days is dated inside its own dates (owner, 2026-12-09).
-      const late = !!campaign && campaign.startsAt >= end;
-      const when = campaign?.endsAt
-        ? nextSlot(channel, start, taken, 30, late ? campaign.endsAt : new Date(Math.min(campaign.endsAt.getTime(), end.getTime())), timeZone, prefs)
-        : // A standing priority: the 30 days count from `from` (the plan's window), not from its channel's last post.
-          nextSlot(channel, start, taken, Math.max(0, 30 - Math.floor((start.getTime() - (late ? campaign.startsAt : from).getTime()) / DAY)), undefined, timeZone, prefs);
-      if (campaign && when) lastSlot.set(slotKey, when);
-      // No free slot (a workflow or a plain run alike, owner 2026-12-08): never dropped or unlinked; the post stays,
-      // undated and tied, and shows under No date with its campaign.
-      if (campaign && !when) await ctx.log("WARN", `No free slot for ${campaign.name} on ${p.channel.replace(/_/g, " ").toLowerCase()}: kept undated`);
-      if (campaign) needs.set(campaign.id, needs.get(campaign.id)! - 1);
-      if (!when) unscheduled++;
-      // A workflow idea's own products (kept by the person at REVIEW_IDEAS), whatever the model returned. Else only the
-      // chosen products; none named = the first chosen ones, so every post of a manual workflow features its products.
-      const fromIdea = wf && p.opportunityId ? productsOfIdea.get(p.opportunityId) : undefined;
-      const picked = [...new Set((p.productIds ?? []).filter((id) => chosenSet.has(id)))].slice(0, MAX_POST_PRODUCTS);
-      const productIds = fromIdea?.length ? fromIdea : liveIds.length ? (picked.length ? picked : liveIds.slice(0, MAX_POST_PRODUCTS)) : [];
-      // The post and the first row of its date history in one transaction: a dropped connection between them would
-      // leave a dated post with no "create" row, and a retry skips this idea's variant, so it would never be written.
-      const item = await prisma.$transaction(async (tx) => {
-        const created = await tx.contentItem.create({
-          data: {
-            workspaceId: brand.workspaceId,
-            brandId: brand.brandId,
-            ownerId: ctx.userId ?? null,
-            opportunityId: p.opportunityId || null,
-            campaignId: campaign?.id ?? null,
-            title: p.title,
-            channel: p.channel,
-            pillar: p.pillar,
-            scheduledFor: when,
-            brief: { angle: p.angle },
-            ...(wf ? { workflowId: wf.id, connectionId: targetOf.get(p.channel) ?? null, productIds } : {}),
-          },
-        });
-        // Its planned slot starts its date history (setPostDate's audit rows; no notice, nothing is approved yet), in the
-        // brand zone read once for the plan.
-        if (when) await recordDateChange(tx, { workspaceId: brand.workspaceId, brandId: brand.brandId, userId: ctx.userId ?? null, item: created, from: null, to: when, source: "create", timeZone });
-        return created;
-      });
-      created.push(item.id);
-      if (p.opportunityId) createdForIdeas.push(item.id);
-      if (variant) ownVariants.add(variant);
-      if (destination) destCount.set(destination, (destCount.get(destination) ?? 0) + 1);
-      planned++;
-      if (p.opportunityId) ideasPlanned.add(p.opportunityId);
-      await ctx.log("SUCCESS", `Planned ${p.channel.replace(/_/g, " ").toLowerCase()}${when ? ` for ${wallTime(when, timeZone).slice(0, 10)}` : " (no free slot in 30 days)"}: ${p.title}`, { type: "ContentItem", id: item.id });
     }
     // Only the ideas this run planned a post for, or an earlier (retried) run did: one the model left out stays to plan
     // another time.

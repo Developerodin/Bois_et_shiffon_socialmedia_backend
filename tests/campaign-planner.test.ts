@@ -578,3 +578,133 @@ describe("a campaign workflow", () => {
     expect(call().promptVersion).not.toContain("+campaign");
   });
 });
+
+describe("a workflow with several accounts on a channel", () => {
+  const A = { channel: "FACEBOOK_POST", connectionId: "pageA" };
+  const B = { channel: "FACEBOOK_POST", connectionId: "pageB" };
+  const DRAFT = { channel: "FACEBOOK_POST", connectionId: null, draftOnly: true };
+  const PIN = { channel: "PINTEREST_PIN", connectionId: "pin" };
+  const idea = (id: string) => ({ id, title: id, angle: "a", channels: [], timing: null, productIds: [] });
+  const workflow = (targets: object[], input: object = {}) =>
+    db.contentWorkflow.findFirst.mockResolvedValue({ id: "wf1", status: "PLANNING", input: { targets, productMode: "catalogue", productIds: [], ideaIds: ["o1", "o2", "o3", "o4", "o5"], ...input } });
+  const fb = (opportunityId: string, over: Partial<Post> = {}) => post({ campaignId: "", opportunityId, title: `on ${opportunityId}`, channel: "FACEBOOK_POST", ...over });
+  const returns = (posts: Post[]) => (ai = vi.fn(async () => ({ posts })));
+  const ideas = (...ids: string[]) => db.opportunity.findMany.mockResolvedValue(ids.map(idea));
+  const rows = () => created().map((p) => [p.opportunityId, (p as unknown as { connectionId: string | null }).connectionId, p.scheduledFor?.toISOString().slice(0, 10) ?? null]);
+  const prompt = () => String((ai.mock.calls[0] as unknown as [{ prompt: string }])[0].prompt);
+  const run = async () => {
+    const c = ctx();
+    await plannerAgent.run(c, { workflowId: "wf1" });
+    return (c as unknown as { log: { mock: { calls: string[][] } } }).log.mock.calls.filter((x) => x[0] === "WARN").map((x) => x[1]);
+  };
+  beforeEach(() => planning.mockResolvedValue({ campaigns: [campaign()] }));
+
+  it("writes one post for each account of the channel the model chose, draft only included, on the same days", async () => {
+    workflow([A, B, DRAFT, PIN]);
+    ideas("o1", "o2");
+    returns([fb("o1"), fb("o2"), fb("o1", { channel: "PINTEREST_PIN" })]);
+    await run();
+    const got = rows();
+    expect(got.map((r) => r.slice(0, 2))).toEqual([["o1", "pageA"], ["o1", "pageB"], ["o1", null], ["o2", "pageA"], ["o2", "pageB"], ["o2", null], ["o1", "pin"]]);
+    expect(new Set(got.slice(0, 3).map((r) => r[2])).size).toBe(1);
+    expect(new Set(got.slice(3, 6).map((r) => r[2])).size).toBe(1);
+    expect(got[0]![2]).not.toBe(got[3]![2]);
+    // The model hears nothing of the accounts.
+    expect(prompt()).not.toMatch(/pageA|pageB|connection|account/);
+  });
+
+  it("keeps each account's own days, and every account off a day held by a post with no account", async () => {
+    workflow([A, B, DRAFT]);
+    ideas("o1");
+    returns([fb("o1")]);
+    const on = (day: string, connectionId: string | null, workflowId: string | null) => ({ channel: "FACEBOOK_POST", scheduledFor: new Date(`${day}T08:00:00Z`), connectionId, workflowId });
+    // Facebook's days: Tuesday and Saturday, so Sat 7, Tue 10, Sat 14 November.
+    existing = [on("2026-11-07", "pageA", null), on("2026-11-10", null, null)];
+    await run();
+    expect(rows()).toEqual([["o1", "pageA", "2026-11-14"], ["o1", "pageB", "2026-11-07"], ["o1", null, "2026-11-07"]]);
+
+    // This workflow's own draft only copy (an earlier attempt's) holds only the draft only copies' day.
+    db.contentItem.create.mockClear();
+    existing = [on("2026-11-07", null, "wf1")];
+    await run();
+    expect(rows()).toEqual([["o1", "pageA", "2026-11-07"], ["o1", "pageB", "2026-11-07"], ["o1", null, "2026-11-10"]]);
+  });
+
+  it("a one-account workflow still keeps off every day its channel has a post on, whichever account", async () => {
+    workflow([B]);
+    ideas("o1");
+    returns([fb("o1")]);
+    existing = [{ channel: "FACEBOOK_POST", scheduledFor: new Date("2026-11-07T08:00:00Z"), connectionId: "pageA", workflowId: null } as never];
+    await run();
+    expect(rows()).toEqual([["o1", "pageB", "2026-11-10"]]);
+  });
+
+  it("a retry adds only the account whose copy is missing", async () => {
+    workflow([A, B]);
+    ideas("o1");
+    returns([fb("o1"), fb("o1")]);
+    earlier = [{ ...A, opportunityId: "o1" }];
+    done = [{ ...A, opportunityId: "o1", workflowId: "wf1" }];
+    await run();
+    expect(rows().map((r) => r[1])).toEqual(["pageB"]);
+  });
+
+  it("writes a post's copies in one transaction, so a cut-off run never leaves an account without its own", async () => {
+    workflow([A, B]);
+    ideas("o1");
+    returns([fb("o1")]);
+    await run();
+    expect(db.$transaction).toHaveBeenCalledTimes(2); // the brand's lock, and both copies
+    expect(created()).toHaveLength(2);
+  });
+
+  it("the 30-post limit cutting between an idea's accounts: the first ones keep their posts and the run says so", async () => {
+    workflow([A, B, DRAFT]);
+    ideas("o1", "o2");
+    returns([fb("o1"), fb("o2")]);
+    earlier = Array.from({ length: 25 }, () => ({ ...PIN, opportunityId: null }));
+    const warned = await run();
+    expect(rows().map((r) => r.slice(0, 2))).toEqual([["o1", "pageA"], ["o1", "pageB"], ["o1", null], ["o2", "pageA"], ["o2", "pageB"]]);
+    expect(warned).toContainEqual('The workflow\'s 30-post limit is reached: the posts left were not planned. "on o2" is planned for 2 of its 3 destinations');
+  });
+
+  it("holds the schedule's posts for each account, and lists accounts with the same channels once", async () => {
+    workflow([A, B, PIN], { schedule: { from: "2026-11-06", postsPerDestination: 2 } });
+    ideas("o1", "o2", "o3");
+    returns([fb("o1"), fb("o2"), fb("o3")]);
+    await run();
+    expect(rows().map((r) => r.slice(0, 2))).toEqual([["o1", "pageA"], ["o1", "pageB"], ["o2", "pageA"], ["o2", "pageB"]]);
+    expect(prompt()).toContain("destination's posts: [FACEBOOK_POST] [PINTEREST_PIN].");
+  });
+
+  describe("with a campaign", () => {
+    const forCampaign = (targets: object[], input: object = {}) => workflow(targets, { campaignId: "c1", ideaIds: undefined, ...input });
+
+    it("asks the model for the posts without their copies; each account gets its number, on its own days in order", async () => {
+      forCampaign([A, B, PIN]);
+      await run();
+      expect(prompt()).toContain("Plan 4 posts in all");
+      expect(prompt()).toContain("2 on [FACEBOOK_POST], 2 on [PINTEREST_PIN]");
+      const got = rows();
+      expect(got.map((r) => r[1])).toEqual(["pageA", "pageB", "pageA", "pageB", "pin", "pin"]);
+      expect(got[0]![2]).toBe(got[1]![2]);
+      expect(got[2]![2]).toBe(got[3]![2]);
+      expect(got[2]![2]! > got[0]![2]!).toBe(true);
+    });
+
+    it("a retry asks for as many as the account with the most left, and fills each to its number only", async () => {
+      forCampaign([A, B]);
+      earlier = [{ ...A, opportunityId: null }, { ...A, opportunityId: null }, { ...B, opportunityId: null }];
+      await run();
+      expect(prompt()).toContain("Plan 1 posts in all");
+      expect(rows().map((r) => r[1])).toEqual(["pageB"]);
+    });
+
+    it("asks for no more than the 30 posts hold with their copies", async () => {
+      forCampaign(Array.from({ length: 9 }, (_, n) => ({ channel: "FACEBOOK_POST", connectionId: `page${n}` })).flatMap((t) => [t, { ...t, channel: "INSTAGRAM_POST" }]));
+      await run();
+      expect(prompt()).toContain("Plan 4 posts in all"); // 4 × 9 = 36: the last one's copies are cut at 30
+      expect(created()).toHaveLength(30);
+    });
+  });
+});

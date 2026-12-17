@@ -94,12 +94,16 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     // read the connections), which keeps the first active one. A "brief" start carries on posts planned outside a
     // workflow, so those keep the first active one too. Ceiling: a workflow stored before the flag (or started by a
     // client that doesn't send it) can't tell the two apart, so it stays draft-only, as it always was.
+    // With several targets on the channel (two accounts, or an account and draft only) a post with none is never booked:
+    // the first active account may be one another copy of it goes out on.
     if (!item.connectionId && item.workflowId) {
       const wf = await prisma.contentWorkflow.findFirst({ where: { id: item.workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { input: true } });
       const input = wf?.input as { start?: string; targets?: { channel: string; draftOnly?: boolean }[] } | null | undefined;
       // A post whose type a person changed since keeps the plan of the type it was made as.
       const planned = typeOfVersion(await typeChanges(prisma, itemId), 0, item.channel);
-      const draftOnly = input?.targets?.find((t) => t.channel === planned)?.draftOnly;
+      const on = (channel: string) => input?.targets?.filter((t) => t.channel === channel) ?? [];
+      if (on(planned).length > 1 || on(item.channel).length > 1) return;
+      const draftOnly = on(planned)[0]?.draftOnly;
       if (draftOnly === true) return;
       if (draftOnly === undefined && input?.start !== "brief") return;
     }

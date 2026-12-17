@@ -78,6 +78,9 @@ export async function workflowCancelled(scope: Scope, id: string) {
  */
 export const destinationOf = (t: { channel: ContentChannel; connectionId: string | null }): string => t.connectionId ?? CHANNEL_PROVIDER[t.channel] ?? t.channel;
 
+/** Whether a workflow posts to several accounts of one channel (draft only counts as one). */
+export const severalAccounts = (targets: WorkflowInput["targets"]) => new Set(targets.map((t) => t.channel)).size < targets.length;
+
 /**
  * The first moment a plan may date a post: a day from now, or the start of its schedule's day in the brand zone when
  * later. The start check refuses a campaign over by then, so both read it here.

@@ -1965,6 +1965,20 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
+  // Of a workflow posting to several accounts on this network (the other accounts have their own copies): the account
+  // this copy is for, null when draft only, and whether it works now.
+  const targets = item.workflowId && req.provider
+    ? ((await prisma.contentWorkflow.findFirst({ where: { id: item.workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { input: true } }))?.input as { targets?: { channel: ContentChannel }[] } | null)?.targets ?? []
+    : [];
+  const onNetwork = targets.filter((t) => CHANNEL_PROVIDER[t.channel] === req.provider).map((t) => t.channel);
+  const seesAccounts = perms.has("publish.execute") || perms.has("content.approve");
+  const copyFor = new Set(onNetwork).size < onNetwork.length
+    ? {
+        account: !item.connectionId || !seesAccounts ? null : (await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { displayName: true } }))?.displayName ?? null,
+        draftOnly: !item.connectionId,
+        ready: accounts.some((a) => a.id === item.connectionId),
+      }
+    : null;
   const userIds = [...new Set([...decisions.map((d) => d.userId), ...attempts.map((a) => a.createdByUserId), ...[...dateEvents, ...removals].flatMap((e) => (e.actorUserId ? [e.actorUserId] : [])), ...[...mains, ...types].flatMap((m) => (m.by ? [m.by] : []))])];
   // Every decision and attempt names the version it was on, not only one on the latest (one read of their version numbers).
   const versionIds = [...new Set([...decisions.map((d) => d.contentVersionId), ...attempts.map((a) => a.contentVersionId)])];
@@ -2078,8 +2092,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Whether this person can make an older version the main one now (makeMainVersion).
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
-    // (the planned one while active, else the first active one; null with none).
-    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !(perms.has("publish.execute") || perms.has("content.approve")) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId ? undefined : accounts[0]))?.displayName ?? null },
+    // (the planned one while active, else the first active one; null with none, or for a draft only copy beside others).
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor ? undefined : accounts[0]))?.displayName ?? null },
+    ...(copyFor ? { copyFor } : {}),
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server

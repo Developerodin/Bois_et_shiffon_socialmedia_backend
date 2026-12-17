@@ -18,6 +18,7 @@ export const WORKFLOW_STAGES = ["scout", "planner", "brief", "creator", "quality
 export const WORKFLOW_STATUSES = ["DRAFT", "SCOUTING", "REVIEW_IDEAS", "PLANNING", "REVIEW_PLAN", "REVIEW_BRIEFS", "RUNNING", "DONE", "NEEDS_ATTENTION", "FAILED", "CANCELLED"] as const;
 export const MAX_WORKFLOW_IDEAS = 5;
 export const MAX_WORKFLOW_PRODUCTS = 10;
+/** The most destinations one workflow posts to: accounts and networks (WorkflowSchedule), not their formats. */
 export const MAX_WORKFLOW_TARGETS = 9;
 /** Products on one idea or post at most. */
 export const MAX_IDEA_PRODUCTS = 3;
@@ -41,7 +42,9 @@ export type WorkflowStage = (typeof WORKFLOW_STAGES)[number];
 export type WorkflowStatus = (typeof WORKFLOW_STATUSES)[number];
 
 /** Where posts go: a channel (format) and the connected account to post from; null = draft only or posted by hand.
- * One target per channel for now. draftOnly (only with no account): true = nothing publishes its posts on its own (the
+ * Several accounts of one channel, draft only among them, each get their own copy of every post (only where the server
+ * allows it, else one target per channel); the same channel and account twice is refused. With several on a channel, a
+ * post with no account is never published on its own. draftOnly (only with no account): true = nothing publishes its posts on its own (the
  * account is missing or broken; a person schedules them); false = bound to no account, so auto-publish takes the brand's
  * first active one, as before workflows. Absent (older clients and workflows): draft only, as it always was. */
 export type WorkflowTarget = { channel: string; connectionId: string | null; draftOnly?: boolean };
@@ -88,6 +91,8 @@ export type ApprovedIdea = { id: string; productIds?: string[] };
  * cancels one planned post (repeated: 200). change-post sets its products (at most MAX_IDEA_PRODUCTS; none = a brand
  * post, or in catalogue mode the Brief writer picks; manual mode: only the workflow's products; "none" mode: none) and/or
  * its account: an ACTIVE connection of this brand for the post's channel, or null for draft only. The channel stays.
+ * Where several accounts per channel are allowed: only an account of the workflow's targets, and not one (nor draft
+ * only) that already has this idea's post on the channel (422).
  */
 export type PlanPostEdit =
   | { action: "remove-post"; postId: string }
