@@ -58,7 +58,7 @@ function refusal(what: string, a: Answer): PublishRefused {
 
 /** An unseen link's 23 characters at X, less the shortest one's own: the most our count can be short of X's per link. */
 const LINK_SHORT = 20;
-/** What may be behind X refusing a text without naming a reason, when the account isn't known to have X Premium; else null. */
+/** What may be behind X refusing a text without naming a reason, whatever we hold about the account (its X Premium may have ended since); else null. */
 function lengthHint(text: string): string | null {
   const ours = postedLength("X_POST", text);
   if (ours > CAPTION_LIMITS.xMax) return "Over 280 characters may need X Premium. Shorten it to 280 or less, or upgrade.";
@@ -84,7 +84,7 @@ async function uploadPicture(read: () => Promise<Uint8Array>, n: number, send: (
 }
 
 export async function postToX(p: PostPayload, account: { id: string; token: string }): Promise<Published> {
-  const { attemptId, madeWithAi, premium, renew } = p.x!;
+  const { attemptId, madeWithAi, renew } = p.x!;
   const pictures = p.pictures ?? [];
   // Never a post without the pictures that were approved with it.
   if (pictures.length !== p.imageUrls.length) throw new PublishRefused("Nothing was posted: the post's pictures couldn't be read from storage. Try again.");
@@ -129,7 +129,7 @@ export async function postToX(p: PostPayload, account: { id: string; token: stri
     const refused = refusal("the post", res);
     // X documents no type for a text that is too long, and uses the same bare 403 for other things: its own words stand,
     // with what may be behind them. Nothing is concluded about the account.
-    const hint = res.status === 403 && type === null && !premium ? lengthHint(p.text) : null;
+    const hint = res.status === 403 && type === null ? lengthHint(p.text) : null;
     throw hint ? new PublishRefused(`${refused.message}${/[.…!?]$/.test(refused.message) ? "" : "."} ${hint}`, res, "x.mayBeTooLong") : refused;
   }
   const id = (res.body as { data?: { id?: unknown } } | null)?.data?.id;

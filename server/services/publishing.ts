@@ -1722,7 +1722,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   const forX = () => ({
     pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, X_MAX_PICTURE_BYTES)),
     beforePublish: beforeX,
-    x: { attemptId: a.id, madeWithAi: target.x?.madeWithAi ?? madeWithAiOf(item, target.media ?? []), premium: xPremium(conn.xTier), renew: async (refused: string) => (token = await xAccessToken(conn, { refused })) },
+    x: { attemptId: a.id, madeWithAi: target.x?.madeWithAi ?? madeWithAiOf(item, target.media ?? []), renew: async (refused: string) => (token = await xAccessToken(conn, { refused })) },
   });
   await deliver(conn, () => token, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.

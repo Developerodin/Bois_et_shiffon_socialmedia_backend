@@ -29,8 +29,8 @@ function xAnswers(answers: { tweets?: (() => Response)[]; upload?: (() => Respon
 }
 const beforePublish = vi.fn(async () => {});
 const renew = vi.fn(async () => "tok-2");
-const publish = (text = "Oak", pictures: (() => Promise<Uint8Array>)[] = [], madeWithAi = false, premium = false) =>
-  postToX({ text, title: "", altText: "", link: null, imageUrl: null, imageUrls: pictures.map(() => "u"), pictures, videoUrl: null, boardId: null, beforePublish, x: { attemptId: "att-1", madeWithAi, premium, renew } }, { id: "5", token: "tok-1" });
+const publish = (text = "Oak", pictures: (() => Promise<Uint8Array>)[] = [], madeWithAi = false) =>
+  postToX({ text, title: "", altText: "", link: null, imageUrl: null, imageUrls: pictures.map(() => "u"), pictures, videoUrl: null, boardId: null, beforePublish, x: { attemptId: "att-1", madeWithAi, renew } }, { id: "5", token: "tok-1" });
 const failed = (p: Promise<unknown>) => p.then(() => { throw new Error("posted"); }, (e: Error) => e);
 const sent = () => calls.filter((c) => c.path === "/2/tweets");
 
@@ -147,7 +147,7 @@ describe("the post's answer", () => {
     ["spending limit", 403, problem("spend-cap-reached"), "Oak", "x.paused", /paused on our side/],
     ["usage cap", 429, problem("usage-capped"), "Oak", "x.paused", /paused on our side/],
     ["our app refused, on a long post", 403, problem("client-forbidden"), LONG, "x.paused", /paused on our side/],
-    ["over 280, no Premium known: X's words and what may be behind them", 403, blank("You are not permitted to perform this action."), LONG, "x.mayBeTooLong", /X says: You are not permitted to perform this action\. Over 280 characters may need X Premium\. Shorten/],
+    ["over 280: X's words and what may be behind them", 403, blank("You are not permitted to perform this action."), LONG, "x.mayBeTooLong", /X says: You are not permitted to perform this action\. Over 280 characters may need X Premium\. Shorten/],
     ["over 280, an answer that isn't JSON", 403, null, LONG, "x.mayBeTooLong", /X didn't take the post \(403\)\. Over 280/],
     ["a link our count doesn't see", 403, blank("Not permitted"), `${"a".repeat(270)} a.ai`, "x.mayBeTooLong", /X says: Not permitted\. X may count this text as over 280/],
     ["too fast", 429, problem("rate-limit-exceeded"), "Oak", undefined, /slow down/],
@@ -162,12 +162,6 @@ describe("the post's answer", () => {
     expect(e.message.length).toBeLessThan(260);
     expect(refusalKind("X", e)).toBeNull();
     expect(sent()).toHaveLength(1);
-  });
-
-  it("a long post from an account with Premium: X's reason alone", async () => {
-    xAnswers({ tweets: [() => json(blank("This request looks automated."), 403)] });
-    const e = (await failed(publish(LONG, [], false, true))) as PublishRefused;
-    expect([e.message, e.code]).toEqual(["Nothing was posted. X says: This request looks automated.", undefined]);
   });
 
   it("a missing permission: reconnect", async () => {
