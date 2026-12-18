@@ -18,7 +18,8 @@ import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductScop
 import { mainChoices, personDrafts } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { storeImage } from "@/server/research/brand-assets";
-import { labelForPictures, lock, postAiAllowed, TX } from "@/server/services/publishing";
+import { resetAiLabel } from "@/server/content/ai-label";
+import { lock, postAiAllowed, TX } from "@/server/services/publishing";
 import { isStoryBody } from "@/server/stories/body";
 import { changeRequest, onlyMediaBlockers, writeStory } from "@/server/stories/writer";
 import { CAPTION_LIMITS, CHANNEL_IMAGES, paidStoryUnwritten, STAGE_WAITING_STATUSES } from "@/shared";
@@ -303,8 +304,9 @@ export const creatorAgent: AgentDefinition = {
         // nothing in stock keeps the item's list: Quality reads a non-empty one as "planned with products" (focused).
         await tx.contentItem.update({
           where: { id: item.id },
-          data: { status: "DRAFT_REVIEW", ...labelForPictures(last?.body, body), ...(switchNow ? { brief: { ...(item.brief as object | null), products: names } as Prisma.InputJsonValue, ...(productIds.length ? { productIds } : {}) } : {}) },
+          data: { status: "DRAFT_REVIEW", ...(switchNow ? { brief: { ...(item.brief as object | null), products: names } as Prisma.InputJsonValue, ...(productIds.length ? { productIds } : {}) } : {}) },
         });
+        await resetAiLabel(tx, { id: item.id, ...scope }, last?.body, body, null);
         if (switchNow) {
           await tx.auditEvent.create({
             data: { ...scope, action: "content.products_switched", entityType: "ContentItem", entityId: item.id, metadata: { version, from: currentIds(item), to: productIds, agentRunId: ctx.runId } },

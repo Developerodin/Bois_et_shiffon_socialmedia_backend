@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => {
   const d = {
-    contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), count: vi.fn(async () => 0) },
+    contentItem: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(async () => ({ count: 0 })), count: vi.fn(async () => 0) },
     contentVersion: { create: vi.fn(), findMany: vi.fn() },
     approvalDecision: { findMany: vi.fn() },
     auditEvent: { create: vi.fn() },

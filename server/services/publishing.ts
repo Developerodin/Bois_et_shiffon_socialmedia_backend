@@ -16,6 +16,7 @@ import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
+import { resetAiLabel } from "@/server/content/ai-label";
 import { channelsOff } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
@@ -760,12 +761,6 @@ export async function setPlannedBoard(scope: { workspaceId: string; brandId: str
 /** X's "Made with AI" label on a draft's pictures: as a person set it, else on when one comes from the photoshoot (shoot.ts names them). */
 const madeWithAiOf = (item: { madeWithAi: boolean | null }, pictures: readonly string[]) => item.madeWithAi ?? pictures.some((k) => /\/shoot-[^/]*$/.test(k));
 
-/** For a new draft: other pictures than the last one's put the label back to its default, as it was set for those. */
-export const labelForPictures = (before: unknown, after: unknown) => {
-  const [a, b] = [before, after].map((body) => [...new Set((body as { photoKeys?: string[] } | null | undefined)?.photoKeys ?? [])]) as [string[], string[]];
-  return sameSet(a, b) ? {} : { madeWithAi: null };
-};
-
 /** Who may set the label: whoever approves or publishes, and once the post is approved only who approves (owner, 2026-12-18). */
 const mayLabel = (perms: ReadonlySet<string>, status: string) => perms.has("content.approve") || (status !== "APPROVED" && perms.has("publish.execute"));
 
@@ -970,8 +965,9 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
       data: { contentItemId: item.id, version: (latest?.version ?? 0) + 1, body: merged as Prisma.InputJsonValue, createdBy: input.userId },
     });
     const status = byPerson ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
+    await resetAiLabel(tx, item, latest?.body, merged, input.userId);
     // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...labelForPictures(latest?.body, merged), ...(newType ? { channel, brief: briefForType(item.brief, channel) } : {}), ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel, brief: briefForType(item.brief, channel) } : {}), ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
@@ -1015,7 +1011,7 @@ export function mainVersionRefusal(item: { status: string; channel: string; stud
  * decision on this content is that approval and nobody sent the post back or rejected it since, whatever the version;
  * the planned date is still the one approved (none recorded, as on older decisions or an undated post: not kept); its
  * media is still stored; and nothing about its products and offer, held to what was recorded for `from`, or the
- * channel's limits refuses it. Otherwise it waits for approval (or its check).
+ * channel's limits refuses it. Never for an X post with pictures (its label). Otherwise it waits for approval (or its check).
  * Nothing is scheduled: the person does that.
  *
  * The post becomes the type `from` was saved as again (typeOfVersion), and all of the above is judged as that type: the
@@ -1054,8 +1050,11 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const last = await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, contentVersionId: { in: same.map((v) => v.id) } }, orderBy: { createdAt: "desc" } });
     const approvedOn = last?.verdict === "APPROVED" ? same.find((v) => v.id === last.contentVersionId) : undefined;
     const turnedDown = approvedOn && (await tx.approvalDecision.findFirst({ where: { contentItemId: item.id, verdict: { not: "APPROVED" }, createdAt: { gte: last!.createdAt } }, select: { id: true } }));
+    // X's "Made with AI" label isn't part of the draft, so it may not be what that approval saw any more: an X post with
+    // pictures is approved again.
+    const labelled = item.channel === "X_POST" && approvedMedia(item.channel, from.body).length > 0;
     const holds =
-      !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
+      !labelled && !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
       !textRefusal(item.channel, from.body as Body, item.title) && overCap(item.channel, approvedMedia(item.channel, from.body)) === null &&
       !(await productGate(tx, input, { latest: approvedOn, approval: last, at: new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0)) })).some((i) => i.refuses);
 
@@ -1069,8 +1068,9 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     });
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
     const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
+    await resetAiLabel(tx, item, latest.body, from.body, input.userId);
     const body = from.body as { productIds?: unknown } | null;
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...labelForPictures(latest.body, from.body), ...(newType ? { channel: item.channel, brief: briefForType(item.brief, item.channel) } : {}), ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel: item.channel, brief: briefForType(item.brief, item.channel) } : {}), ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,

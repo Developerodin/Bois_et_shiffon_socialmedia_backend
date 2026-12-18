@@ -12,6 +12,7 @@ vi.mock("@/server/storage/media", async (orig) => ({
   signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`),
   getMediaBytes: vi.fn(async () => stored.bytes),
   mediaSize: vi.fn(async () => stored.size),
+  mediaExists: vi.fn(async () => true),
 }));
 
 import { createHash } from "node:crypto";
@@ -338,6 +339,23 @@ describe("the AI label", () => {
     await post(id, { action: "madeWithAi", value: false });
     await makeMainVersion({ ...scope(), userId: owner.id, itemId: id, version: 3, from: 1 } as Parameters<typeof makeMainVersion>[0]);
     expect((await state(id)).x!.madeWithAi).toMatchObject({ value: false, isDefault: true });
+    expect(await prisma.auditEvent.count({ where: { entityId: id, action: "content.madeWithAi" } })).toBe(4); // two by hand, two resets
+  });
+
+  it("an older version made the main one again: with pictures it is approved again, as the label may have changed; text alone keeps its approval", async () => {
+    const at = { scheduledFor: soon() };
+    const again = async (photos: string[], other: string[]) => {
+      const id = await approved({ photos, item: at });
+      await prisma.approvalDecision.updateMany({ where: { contentItemId: id }, data: at });
+      const body = { hook: "", caption: "Elm", hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: other.map((p) => `${ws}/${brand}/${p}`) };
+      await saveDraft({ ...scope(), userId: owner.id, itemId: id, version: 1, body });
+      const made = await makeMainVersion({ ...scope(), userId: owner.id, itemId: id, version: 2, from: 1 });
+      return [made.approvalKept, made.status, await status(id), (await state(id)).mainVersions.map((m) => m.approvalKept)];
+    };
+    const waits = [false, "AWAITING_APPROVAL", "AWAITING_APPROVAL", [false]];
+    expect(await again(["shoot-1.jpg"], ["p-2.jpg"])).toEqual(waits);
+    expect(await again(["shoot-1.jpg"], ["shoot-1.jpg"])).toEqual(waits);
+    expect(await again([], [])).toEqual([true, "APPROVED", "APPROVED", [true]]);
   });
 
   it("once approved, only who approves changes it; before that, whoever publishes may too", async () => {
