@@ -66,12 +66,13 @@ describe("GET content/pinterest-boards", () => {
 });
 
 describe("the approver's summary line for a pin", () => {
-  it("names no account when the pin names none of several, and the one it names", async () => {
-    const pin = async (connectionId: string | null) => {
-      const { id } = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Pin", channel: "PINTEREST_PIN", status: "AWAITING_APPROVAL", connectionId, plannedBoardId: "broken-1", plannedBoardName: "Outdoor", brief: {} } });
+  it("with several accounts names the pin's own only when no planned board decides", async () => {
+    const pin = async (connectionId: string | null, board: string | null) => {
+      const { id } = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Pin", channel: "PINTEREST_PIN", status: "AWAITING_APPROVAL", connectionId, plannedBoardId: board, plannedBoardName: board && "Outdoor", brief: {} } });
       return ((await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["content.approve"]), who.userId)) as { goesOut: unknown }).goesOut;
     };
-    expect(await pin(null)).toEqual({ channel: "Pinterest", account: null });
-    expect(await pin(ids.broken!)).toEqual({ channel: "Pinterest", account: "broken" });
+    expect(await pin(null, null)).toEqual({ channel: "Pinterest", account: null });
+    expect(await pin(ids.oak!, "broken-1")).toEqual({ channel: "Pinterest", account: null });
+    expect(await pin(ids.broken!, null)).toEqual({ channel: "Pinterest", account: "broken" });
   });
 });
