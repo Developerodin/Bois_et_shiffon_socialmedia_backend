@@ -4,7 +4,6 @@ import { requireBrandAccess } from "@/server/auth/access";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { requirePermission } from "@/server/auth/permissions";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { alertRecipients } from "@/server/notifications/ads";
 import { reconcileProblems } from "@/server/notifications/problems";
 import { hashToken, newToken } from "@/server/auth/tokens";
 import { brandZone } from "@/server/brand-zone";
@@ -15,7 +14,7 @@ import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedin-api";
 import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
-import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
+import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
 import { CHANNEL_SPEC, CONNECT_PROBLEMS, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
@@ -561,19 +560,9 @@ export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconne
     await tx.contentItem.updateMany({ where: { id: { in: plain.map((a) => a.contentItemId) }, status: "SCHEDULED" }, data: { status: "APPROVED" } });
   }
   // A channel that falls back to by hand isn't reported as disconnected (content/disconnected.ts), so whoever booked or
-  // owns a post hears here that it no longer goes out by itself. Only people who can still open the brand.
+  // owns a post hears here that it no longer goes out by itself.
   const told = plain.filter((a) => CHANNEL_SPEC[a.item.channel].handWhenUnconnected);
-  if (told.length) {
-    const people = new Set(await alertRecipients(input, ["brand.read"], tx));
-    await tx.notification.createMany({
-      data: told.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId])].flatMap((userId) => (userId && people.has(userId) ? [{
-        userId, workspaceId: input.workspaceId, brandId: input.brandId, kind: "PUBLISH_PROBLEM" as const,
-        data: { itemId: a.contentItemId, title: a.item.title, message: "The account this post was booked on was disconnected, so it no longer goes out by itself. Post it by hand, or schedule it again on a connected account.", cause: "disconnected" },
-        dedupeKey: `PUBLISH_PROBLEM:${userId}:${a.contentItemId}:disconnected:${a.id}`,
-      }] : []))),
-      skipDuplicates: true,
-    });
-  }
+  await notifyNotGoingOut(tx, input, told, "The account this post was booked on was disconnected, so it no longer goes out by itself. Post it by hand, or schedule it again on a connected account.");
   await tx.auditEvent.create({
     data: {
       workspaceId: input.workspaceId,

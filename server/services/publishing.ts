@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ConnectionStatus, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { alertRecipients } from "@/server/notifications/ads";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
 import { publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
@@ -1360,6 +1361,28 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
+/**
+ * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone, one per booking. Only people who
+ * can still open the brand. `cause` is a disconnect's: the apps then show `message` whole.
+ */
+export async function notifyNotGoingOut(
+  db: Prisma.TransactionClient,
+  scope: { workspaceId: string; brandId: string },
+  bookings: readonly { id: string; contentItemId: string; createdByUserId: string; item: { title: string; ownerId: string | null } }[],
+  message: string,
+) {
+  if (!bookings.length) return;
+  const people = new Set(await alertRecipients(scope, ["brand.read"], db));
+  await db.notification.createMany({
+    data: bookings.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId])].flatMap((userId) => (userId && people.has(userId) ? [{
+      userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "PUBLISH_PROBLEM" as const,
+      data: { itemId: a.contentItemId, title: a.item.title, message, cause: "disconnected" },
+      dedupeKey: `PUBLISH_PROBLEM:${userId}:${a.contentItemId}:disconnected:${a.id}`,
+    }] : []))),
+    skipDuplicates: true,
+  });
+}
+
 /** beforePublish stopped the post before the platform's final call: nothing was sent. */
 class PublishStopped extends Error {}
 
@@ -1480,6 +1503,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   }
   if (publishingOff(a.provider)) {
     await fail("Posting to this channel is switched off on this server. Nothing was posted. Post it by hand.", "APPROVED");
+    // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
+    await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
+      .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
     return;
   }
   const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });

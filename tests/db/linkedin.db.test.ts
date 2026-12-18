@@ -378,11 +378,12 @@ describe("disconnecting", () => {
 });
 
 describe("switched off", () => {
-  it("everything is by hand, the Page isn't shown, a booked post isn't sent, and nothing rings", async () => {
+  it("everything is by hand, the Page isn't shown, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
     const c = await page({ tokenExpiresAt: soon(5) });
     const id = await approved({ connectionId: c });
-    const booked = await approved();
+    const booked = await approved({ ownerId: booker.id });
     await publish(booked, c, soon());
+    await prisma.notification.deleteMany();
     const { runAt } = await attempt(booked);
     vi.stubEnv("LINKEDIN_ENABLED", "");
     const s = await state(id);
@@ -399,6 +400,9 @@ describe("switched off", () => {
     await executePublication({ attemptId: (await attempt(booked)).id });
     expect(await attempt(booked)).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
     expect(await status(booked)).toBe("APPROVED");
+    const told = await prisma.notification.findMany();
+    expect(told.map((t) => [t.userId, t.kind, (t.data as { itemId: string }).itemId]).sort()).toEqual([[owner.id, "PUBLISH_PROBLEM", booked], [booker.id, "PUBLISH_PROBLEM", booked]].sort());
+    expect(JSON.stringify(await listNotifications(booker.id, ws))).toContain("was switched off, so this post didn't go out");
     expect(linkedin).not.toHaveBeenCalled();
   });
 });
