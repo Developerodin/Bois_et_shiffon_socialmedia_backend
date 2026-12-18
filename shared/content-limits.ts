@@ -66,7 +66,9 @@ export function counterMaxFor(channel: string, length: number): number {
 // X shortens every link to 23 characters. Addresses without http:// are links too when they end in a known domain. A
 // link stops at a wide letter, an emoji or a sign such as …, and where a comma starts the next one, as on X.
 // ponytail: X knows every domain ending, this the common ones; a rarer one is counted letter by letter.
-const X_PATH = String.raw`(?:(?:/|[:?#](?=\w))(?:(?:(?!,https?://)[^\s\u2000-\u{10FFFF}])*[^\s\u2000-\u{10FFFF}.,;:!?)\]'"»])?)?`;
+// X_CHAR names what a link may hold, not what it may not: ignoring case, "not \u2000 and up" leaves out k, å and ω too (K, Å and Ω have signs up there).
+const X_CHAR = String.raw`[\0-\x08\x0E-\x1F!-\x9F\xA1-\u167F\u1681-\u1FFF]`;
+const X_PATH = String.raw`(?:(?:/|[:?#](?=\w))(?:(?:(?!,https?://)${X_CHAR})*(?![.,;:!?)\]'"»])${X_CHAR})?)?`;
 const X_LINK = new RegExp(
   String.raw`(^|[^a-z0-9@#$])https?://(?:[\w\u00C0-\u024F-]+\.)+[a-z]{2,}${X_PATH}|(^|[^\w@./-])(?:[a-z0-9-]+\.)+(?:com|net|org|info|shop|store|fr|eu|be|ch|de|it|es|nl|uk|in|co|io)(?![\w.-]*\w)${X_PATH}`,
   "giu",

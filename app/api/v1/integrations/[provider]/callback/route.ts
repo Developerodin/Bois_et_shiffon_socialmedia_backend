@@ -2,6 +2,7 @@ import { auth } from "@/auth";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { appUrl, hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
+import { LINKEDIN_SCOPE_ERRORS } from "@/server/integrations/linkedin-api";
 import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/providers";
 import { kickRunner } from "@/server/jobs/runner";
 import { completeConnect, ConnectionError, connectProblemOf, sentBackProblem } from "@/server/services/connections";
@@ -41,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   // to the app, which completes with its own token (POST …/integrations/:provider/complete; user must match).
   const started = state ? await prisma.oAuthStateTransaction.findUnique({ where: { stateHash: hashToken(state) }, select: { client: true, provider: true, expiresAt: true } }) : null;
   // The person reads that we're working on it, so we are told. Only for a login really started here, as anyone can open this address.
-  if (started?.provider === "LINKEDIN" && started.expiresAt > new Date() && ["unauthorized_scope_error", "invalid_scope"].includes(said("error"))) await reportFault("linkedin-permissions");
+  if (started?.provider === "LINKEDIN" && started.expiresAt > new Date() && LINKEDIN_SCOPE_ERRORS.includes(said("error"))) await reportFault("linkedin-permissions");
   if (started?.client === "mobile") {
     const ok = code && !url.searchParams.get("error");
     if (!ok) refused();

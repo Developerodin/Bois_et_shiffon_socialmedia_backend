@@ -31,6 +31,21 @@ describe("postedLength", () => {
     expect(x("(https://a.fr/x?y=1&z=2)")).toBe(25);
     expect(x("https://\u{E9}t\u{E9}.fr/caf\u{E9}")).toBe(23);
   });
+  it("no letter ends a link early, and what isn't a letter of a link still does", () => {
+    expect(x("https://shop.fr/oakoakoakoak")).toBe(23);
+    for (const c of "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_~%&=+$@*\u00E5\u00C5\u00E9\u00E7\u0153\u00FF\u00D8\u017F\u03C9\u03A9\u0430\u1E9E") {
+      expect(x(`https://shop.fr/a${c}b${c}bbbbbbbbbbbb`), c).toBe(23);
+      expect(x(`shop.fr/a${c}bbbbbbbbbbbbbbb ok`), c).toBe(26);
+    }
+    for (const [end, n] of [["\u65E5", 2], ["\u{1FA91}", 2], ["\u2026", 2], ["\u2019", 1], ["\u3000", 2], ["\u00A0", 1], [" ", 1], ["\uFF01", 2]] as const) expect(x(`https://shop.fr/ok${end}`), end).toBe(23 + n);
+    for (const end of ".,;:!?)]'\"") expect(x(`https://shop.fr/ok${end}`), end).toBe(24);
+  });
+  it("stays quick on text made to be slow", () => {
+    const start = performance.now();
+    for (const t of ["https://a.fr/", "a.fr/.", "a.fr/!", "https://a.", "k.", "https://a.fr/k,", ",https://", "a.fr:", "-.fr/"]) for (const tail of ["", "!", "\u65E5"]) x(t.repeat(2_000) + tail);
+    for (const c of ["k", ".", ",", "!", "\u00BB"]) x(`https://a.fr/${c.repeat(20_000)} `);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
   it("counts plain characters on every other channel", () => {
     expect(postedLength("THREADS_POST", "https://example.com/abc 🪑")).toBe("https://example.com/abc 🪑".length);
   });

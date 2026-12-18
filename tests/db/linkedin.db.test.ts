@@ -55,9 +55,12 @@ let posted: () => Response;
 /** The answer to a picture's upload, and the Pages of the login. */
 let uploaded: () => Response | Promise<Response>;
 let pages: number[];
+/** Where the sign-in address leads without a login: LinkedIn's sign-in (connecting is open). */
+const signIn = () => new Response(null, { status: 303, headers: { location: "/uas/login?session_redirect=x" } });
 const linkedin = vi.fn(async (raw: string, init?: RequestInit) => {
   const url = new URL(raw);
   if (!/(^|\.)linkedin\.com$/.test(url.hostname)) throw new Error(`unexpected ${url.hostname}`);
+  if (url.pathname === "/oauth/v2/authorization") return signIn();
   if (url.pathname.endsWith("/accessToken")) return json({ access_token: "li-new", expires_in: 5_184_000, scope: "w_organization_social,rw_organization_admin" });
   if (url.pathname === "/rest/organizationAcls") return json({ elements: pages.map((id) => ({ role: "ADMINISTRATOR", state: "APPROVED", organization: `urn:li:organization:${id}` })) });
   if (url.pathname === "/rest/organizationsLookup") return json({ results: { 1: { localizedName: "Oak", vanityName: "oak" }, 2: { localizedName: "Elm" } } });
@@ -171,7 +174,7 @@ describe("connecting", () => {
     await arrive("error=user_cancelled_login");
     await callback(new Request("http://x/api/v1/integrations/linkedin/callback?state=made-up&error=unauthorized_scope_error"), { params: Promise.resolve({ provider: "linkedin" }) });
     expect(await ours()).toEqual([]);
-    await arrive("error=unauthorized_scope_error");
+    await arrive("error=invalid_scope_error");
     expect(await ours()).toEqual(["LinkedIn refuses to connect anyone: our app lacks a permission we ask for"]);
   });
 
@@ -406,7 +409,7 @@ describe("disconnecting", () => {
 });
 
 describe("switched off", () => {
-  it("everything is by hand, the Page isn't shown, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
+  it("everything is by hand, the Page isn't shown and none can be connected, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
     const c = await page({ tokenExpiresAt: soon(5) });
     const id = await approved({ connectionId: c });
     const booked = await approved({ ownerId: booker.id });
@@ -416,9 +419,9 @@ describe("switched off", () => {
     vi.stubEnv("LINKEDIN_ENABLED", "");
     const s = await state(id);
     expect([s.requirements.provider, s.accounts]).toEqual([null, []]);
-    const body = (await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string }[] };
+    const body = (await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string; configured: boolean }[] };
     expect(body.connections).toEqual([]);
-    expect(body.providers.map((p) => p.provider)).not.toContain("LINKEDIN");
+    expect(body.providers.find((p) => p.provider === "LINKEDIN")).toMatchObject({ configured: false });
     expect((await publish(id, c)).status).toBe(400);
     await prisma.contentItem.update({ where: { id }, data: { scheduledFor: soon() } });
     await autoPublish({ ...scope(), userId: owner.id }, id);

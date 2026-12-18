@@ -13,11 +13,12 @@ import { enqueueSourceSync } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedin-api";
+import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
 import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
-import { CHANNEL_SPEC, CONNECT_PROBLEMS, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
+import { CHANNEL_SPEC, CONNECT_PROBLEMS, LINKEDIN_NOT_YET, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
 import { isMetaProvider, META_APP_INACTIVE, scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
@@ -162,11 +163,11 @@ export async function refreshExpiringTokens() {
 export const switchedOff = (p: OAuthProvider) => (p === "GOOGLE_ADS" && !googleAdsEnabled()) || publishingOff(p);
 const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on on this server.`;
 
-/** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token"). */
-export function listProviders() {
+/** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token").
+ * `linkedinOpen`: whether LinkedIn can be connected now (linkedinConnectScopes); it is listed either way. */
+export function listProviders(linkedinOpen = false) {
   return [
-    // LinkedIn isn't listed at all while it is off: there is nothing to connect, and its posts are by hand.
-    ...(Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => !publishingOff(p)).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p), kind: "oauth" as const })),
+    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p) && (p !== "LINKEDIN" || linkedinOpen), kind: "oauth" as const })),
     // askCart: how this deployment can read a store through AskCart: "per-brand" (each brand connects its own store),
     // "single-store" (INTERIM: one store, one brand per deployment) or null (not set up). mcp: Shopify MCP can connect
     // (a public https agent profile URL is set; server/shopify/catalog-mcp.ts).
@@ -238,7 +239,7 @@ export function sentBackProblem(error: string | null): ConnectFailureId {
     case "access_denied": case "user_cancelled_login": case "user_cancelled_authorize": return "connect-cancelled";
     case "server_error": case "temporarily_unavailable": return "connect-no-answer";
     case "invalid_request": case "unauthorized_client": case "unsupported_response_type": case "invalid_scope": case "invalid_client": return "ours";
-    case "unauthorized_scope_error": return "ours"; // LinkedIn: our app lacks a permission we ask for
+    case "invalid_scope_error": case "unauthorized_scope_error": return "ours"; // LinkedIn: our app lacks a permission we ask for
     case "org_internal": return "ours"; // our Google project's setting. Not reported: anyone can open this address
     case "admin_policy_enforced": return "google-workspace-blocked";
     default: return "connect-refused";
@@ -257,11 +258,14 @@ export async function startConnect(input: {
   if (switchedOff(input.provider)) throw new ConnectionError(offMessage(input.provider), "ours");
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`, "ours");
+  // Asked again here: the page may have been open since before LinkedIn said otherwise.
+  const scopes = input.provider === "LINKEDIN" ? await linkedinConnectScopes() : PROVIDERS[input.provider].scopes;
+  if (!scopes) throw new ConnectionError(LINKEDIN_NOT_YET);
   return PROVIDERS[input.provider].authorizeUrl({
     clientId: cfg.clientId,
     redirectUri: cfg.redirectUri,
     state: await createConnectState(input),
-    scope: PROVIDERS[input.provider].scopes.join(","),
+    scope: scopes.join(","),
   });
 }
 

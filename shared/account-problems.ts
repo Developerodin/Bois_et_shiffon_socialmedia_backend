@@ -264,6 +264,8 @@ export const CONNECT_PROBLEMS = {
   "connect-google-ads-allowance": { text: "Nothing was connected: we've asked Google Ads as much as we may today. Try again tomorrow.", bell: "once" },
   "connect-other-store": { text: "AskCart answered for a different store. Open the right store in Shopify, then connect again.", bell: "once" },
 } as const satisfies Record<string, { text: string; bell: "once" | "never" }>;
+/** LinkedIn while it can't be connected: it hasn't approved our app, or it is switched off. */
+export const LINKEDIN_NOT_YET = "Connecting isn't available yet. You can still write and approve LinkedIn posts, and post them by hand.";
 export type ConnectProblemId = keyof typeof CONNECT_PROBLEMS;
 /** What `connectProblem` can hold. */
 export type ConnectFailureId = ConnectProblemId | AccountProblemId;
