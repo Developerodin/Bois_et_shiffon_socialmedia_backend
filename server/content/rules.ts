@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_SPEC, countedHashtags, postedLength, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, countedHashtags, postedLength, premiumNote, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 import { REFUSE } from "@/server/services/publish-readiness";
@@ -68,13 +68,16 @@ export function checkDraft(channel: ContentChannel, body: DraftBody, links?: Lin
   const spec = CHANNEL_SPEC[channel];
   if (!caption) add("Caption", "blocker", "The caption is empty.");
   // The posted text (postText: caption, AI line, hashtags), counted as scheduling counts it, against the channel's own
-  // limit in CHANNEL_SPEC. YouTube's is checked in bytes by youtubeProblem below. Facebook's levels are advice only.
+  // limit in CHANNEL_SPEC. YouTube's is checked in bytes by youtubeProblem below. Facebook's levels are advice only, as
+  // is X's 280.
   else if (spec.text.max !== null && channel !== "YOUTUBE_VIDEO") {
     const posted = postedLength(channel, postText(body));
     if (posted > spec.text.max) add(LENGTH_CHECK[channel] ?? "Caption length", "blocker", `${posted} characters with the hashtags; ${LENGTH_OWNER[channel] ?? "the limit is"} ${spec.text.max}.`);
+    const premium = premiumNote(channel, posted);
+    if (premium) add(LENGTH_CHECK[channel] ?? "Caption length", "warn", `${posted} characters with the hashtags. ${premium}`);
   } else if (spec.text.soft) {
     const posted = postText(body).length;
-    if (posted > spec.text.soft.strong) add("Length", "warn", `${posted} characters with the hashtags: very long for this channel. Readers see the start only; consider cutting it under ${spec.text.soft.strong.toLocaleString("en")}.`);
+    if (spec.text.soft.strong && posted > spec.text.soft.strong) add("Length", "warn", `${posted} characters with the hashtags: very long for this channel. Readers see the start only; consider cutting it under ${spec.text.soft.strong.toLocaleString("en")}.`);
     else if (posted > spec.text.soft.advisory) add("Length", "warn", `${posted} characters with the hashtags: long for this channel, though it posts. Shorter posts are read more.`);
   }
 

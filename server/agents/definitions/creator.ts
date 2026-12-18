@@ -21,7 +21,7 @@ import { storeImage } from "@/server/research/brand-assets";
 import { lock, postAiAllowed, TX } from "@/server/services/publishing";
 import { isStoryBody } from "@/server/stories/body";
 import { changeRequest, onlyMediaBlockers, writeStory } from "@/server/stories/writer";
-import { CHANNEL_IMAGES, paidStoryUnwritten, STAGE_WAITING_STATUSES } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, paidStoryUnwritten, STAGE_WAITING_STATUSES } from "@/shared";
 
 export const Draft = z.object({
   hook: z.string(),
@@ -258,8 +258,9 @@ export const creatorAgent: AgentDefinition = {
         // Our own hard rules (length, hashtags, slides…): a draft that breaks one is asked again with the reasons
         // (Creator is already the top tier, so the same model rewrites it); if it still breaks one, Quality blocks it.
         // Unknown product ids are dropped below, not asked again: a retry would double the top-tier call.
+        // Over 280 on X is only a note for people (X Premium), but the writer keeps to it.
         validate: (d) => {
-          const blockers = checkDraft(item.channel, d).filter((r) => r.status === "blocker").map((r) => `${r.check}: ${r.note}`);
+          const blockers = checkDraft(item.channel, d).filter((r) => r.status === "blocker" || r.check === "X length").map((r) => `${r.check}: ${r.note}${r.check === "X length" ? ` Keep it to ${CAPTION_LIMITS.xMax} at most.` : ""}`);
           if (d.photoKeys.some((k) => !itemKeys.has(k))) blockers.push("photoKeys: use only the listed keys, exactly");
           return blockers.length ? blockers.join("; ") : null;
         },

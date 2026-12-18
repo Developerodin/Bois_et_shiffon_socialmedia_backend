@@ -53,10 +53,12 @@ describe("POST content, written post", () => {
     expect(listed.items.find((i) => i.id === id)?.latest?.version).toBe(1);
   });
 
-  it("refuses an X post over 280 characters and stores nothing", async () => {
+  it("stores an X post over 280 characters, refuses one over 5,000 and stores nothing of it", async () => {
+    for (const n of [280, 281, 5000]) expect((await post({ channel: "X_POST", text: "a".repeat(n) })).status, String(n)).toBe(201);
     const before = await prisma.contentItem.count({ where: { brandId: brand } });
-    const res = await post({ channel: "X_POST", text: "a".repeat(281) });
-    expect(res.status).toBe(400);
+    expect((await post({ channel: "X_POST", text: "a".repeat(5001) })).status).toBe(400);
+    // Under 5,000 as typed, over it as X counts.
+    expect((await post({ channel: "X_POST", text: "日".repeat(2501) })).status).toBe(400);
     expect(await prisma.contentItem.count({ where: { brandId: brand } })).toBe(before);
   });
 });

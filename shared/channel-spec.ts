@@ -7,7 +7,8 @@
  * - `provider`: the publishing API that posts it (an IntegrationProvider), or null: posted by hand (LinkedIn, X).
  * - `text.max`: the posted text's limit (postText: the caption, the AI line, the hashtags, a blank line between): a
  *   Quality blocker over it and refused when scheduling. null: no limit of ours. `text.soft`: advisory levels only,
- *   never a block (Facebook, owner's decision 2026-12-03: a subtle note past `advisory`, a stronger one past `strong`).
+ *   never a block (Facebook, owner's decision 2026-12-03: a subtle note past `advisory`, a stronger one past `strong`;
+ *   X, owner's decision 2026-12-18: past 280 a post needs X Premium, premiumNote). X's `max` is the most a draft stores.
  * - `fields`: other posted fields' limits (a Pin's title and its alt text; Pinterest refuses longer ones).
  * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames.
  * - `altText`: sent with each picture, sent once for all of a carousel's pictures, or not sent at all.
@@ -21,7 +22,7 @@ export type SpecChannel =
 export type PictureType = "jpg" | "png";
 export type ChannelSpec = {
   provider: "INSTAGRAM" | "META" | "THREADS" | "PINTEREST" | "YOUTUBE" | null;
-  text: { max: number | null; soft?: { advisory: number; strong: number } };
+  text: { max: number | null; soft?: { advisory: number; strong?: number } };
   fields: { pinTitle?: number; altText?: number };
   media: { kind: "pictures" | "video" | "frames"; min: number; max: number; types: readonly PictureType[] };
   altText: "sent" | "sentOnce" | "none";
@@ -56,7 +57,7 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // Posted by hand: the approved text is copied and the pictures downloaded (content package). LinkedIn takes 20
   // pictures (10 is our own limit), X 4.
   LINKEDIN_POST: { provider: null, text: { max: 3000 }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
-  X_POST: { provider: null, text: { max: 280 }, fields: {}, media: { kind: "pictures", min: 0, max: 4, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  X_POST: { provider: null, text: { max: 5000, soft: { advisory: 280 } }, fields: {}, media: { kind: "pictures", min: 0, max: 4, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
   // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
   YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
 };

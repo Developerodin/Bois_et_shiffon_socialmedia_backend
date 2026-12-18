@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_TEXT_MAX, captionMaxFor, countedHashtags, hashtagCount, reelPostProblem, writtenPostProblem } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_IMAGES, captionMaxFor, countedHashtags, hashtagCount, reelPostProblem, writtenPostProblem } from "@/shared";
 
 const db = vi.hoisted(() => {
   const d = {
@@ -49,11 +49,11 @@ beforeEach(() => {
 
 describe("writtenPostProblem (shared by the route and New post)", () => {
   const ok = { text: "Hello", photos: 0 };
-  it("X counts against its 280", () => {
-    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST!) })).toBeNull();
-    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(CHANNEL_TEXT_MAX.X_POST! + 1) })).toMatch(/280/);
+  it("X takes past 280, up to the 5,000 a draft stores", () => {
+    for (const n of [280, 281, 5000]) expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(n) })).toBeNull();
+    expect(writtenPostProblem("X_POST", { ...ok, text: "a".repeat(5001) })).toBe("The text takes 5000 characters at most.");
     // Counted trimmed, as saved.
-    expect(writtenPostProblem("X_POST", { ...ok, text: ` ${"a".repeat(280)} ` })).toBeNull();
+    expect(writtenPostProblem("X_POST", { ...ok, text: ` ${"a".repeat(5000)} ` })).toBeNull();
   });
   it("each channel's text limit", () => {
     expect(captionMaxFor("THREADS_POST")).toBe(500);
@@ -159,7 +159,7 @@ describe("POST content with a written post", () => {
   });
 
   it.each([
-    [{ channel: "X_POST", text: "a".repeat(281) }, /280/],
+    [{ channel: "X_POST", text: "日".repeat(2501) }, /5000/],
     [{ channel: "PINTEREST_PIN", text: "Desc", pinTitle: "T" }, /image/],
     [{ channel: "X_POST", text: "Hi", photoKeys: ["a", "b", "c", "d", "e"].map((k) => `w1/b1/${k}.jpg`) }, /4 images/],
     [{ channel: "FACEBOOK_POST", text: "Hi", photoKeys: Array.from({ length: 11 }, (_, n) => `w1/b1/${n}.jpg`) }, /Invalid request/],

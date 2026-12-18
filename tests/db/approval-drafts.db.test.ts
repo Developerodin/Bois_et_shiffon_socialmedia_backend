@@ -320,6 +320,30 @@ describe("a person's draft", () => {
     expect((await approve("boss", own, 1)).status).toBe(403);
   });
 
+  it("an X post over 280 is saved, checked with a note, approved and posted by hand; over 5,000 stops", async () => {
+    const draft = (caption: string) => ({ hook: "", caption, hashtags: [] as string[], slides: [], script: [], pinTitle: "", altText: "" });
+    for (const n of [280, 281, 5000, 5001]) {
+      // An agent's draft, so the check's blocker would stop it: 5,001 is stored by the hashtags going under the caption.
+      const id = await post("DRAFT_REVIEW", [{ check: null, body: n > 5000 ? { ...draft("a".repeat(4995)), hashtags: ["#oak"] } : draft("a".repeat(n)) }], { channel: "X_POST" });
+      await qualityAgent.run(ctx(), { itemId: id, version: 1 });
+      const { status, versions } = await row(id);
+      const length = (versions[0]!.checks[0]!.results as { check: string; status: string }[]).find((r) => r.check === "X length")?.status;
+      expect([status, length], String(n)).toEqual(n > 5000 ? ["DRAFT_REVIEW", "blocker"] : ["AWAITING_APPROVAL", n > 280 ? "warn" : undefined]);
+      if (n > 5000) {
+        expect((await anyway("boss", id, 1)).body.code).toBe("text.tooLong");
+        continue;
+      }
+      expect((await approve("approver", id, 1)).status, String(n)).toBe(200);
+      expect((await send("boss", id, { action: "postedByHand" })).status, String(n)).toBe(200);
+      expect((await row(id)).status).toBe("PUBLISHED");
+    }
+    // A person's edit past 280 is saved too, and one past 5,000 isn't.
+    const id = await post("AWAITING_APPROVAL", [{ by: users.editor, check: null, body: draft("Oak.") }], { channel: "X_POST" });
+    expect((await edit("editor", id, 1, draft("a".repeat(281)))).status).toBe(200);
+    expect((await edit("editor", id, 2, draft("a".repeat(5001)))).status).toBe(400);
+    expect((await row(id)).versions).toHaveLength(2);
+  });
+
   it("the price it states is kept with the approval: a later change stops scheduling", async () => {
     const p = await product("Walnut shelf", 120);
     const id = await post("AWAITING_APPROVAL", [{ by: users.editor, check: null, body: words("Walnut shelf at 120 €.", { productIds: [p.id] }) }]);

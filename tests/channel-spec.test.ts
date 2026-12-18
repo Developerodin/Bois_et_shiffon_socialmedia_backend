@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CAPTION_LIMITS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, captionMaxFor, HASHTAGS_MOST, hashtagLimitFor, postText } from "@/shared";
+import { CAPTION_LIMITS, CAPTION_STORAGE_MAX, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, captionMaxFor, HASHTAGS_MOST, hashtagLimitFor, postText } from "@/shared";
 import { CHANNEL_PROVIDER, publishRequirements } from "@/server/services/publishing";
 import { checkDraft } from "@/server/content/rules";
 import { CREATOR_SYSTEM } from "@/server/agents/prompts/content";
@@ -32,7 +32,8 @@ describe("CHANNEL_SPEC agrees with the limits derived from it and the code that 
     expect(CHANNEL_SPEC.INSTAGRAM_POST.text.max).toBe(CAPTION_LIMITS.captionMax);
     expect(CHANNEL_SPEC.THREADS_POST.text.max).toBe(CAPTION_LIMITS.threadsMax);
     expect(CHANNEL_SPEC.LINKEDIN_POST.text.max).toBe(CAPTION_LIMITS.linkedinMax);
-    expect(CHANNEL_SPEC.X_POST.text.max).toBe(CAPTION_LIMITS.xMax);
+    // X: the most a draft stores; its 280 is advice for people and the writer's limit.
+    expect(CHANNEL_SPEC.X_POST.text).toEqual({ max: CAPTION_STORAGE_MAX, soft: { advisory: CAPTION_LIMITS.xMax } });
     expect(CHANNEL_SPEC.PINTEREST_PIN.text.max).toBe(CAPTION_LIMITS.pinDescriptionMax);
     expect(CHANNEL_SPEC.PINTEREST_PIN.fields.pinTitle).toBe(CAPTION_LIMITS.pinTitleMax);
     for (const [channel, max] of Object.entries(CHANNEL_TEXT_MAX)) expect(CHANNEL_SPEC[channel as keyof typeof CHANNEL_SPEC].text.max, channel).toBe(max);
@@ -81,7 +82,7 @@ describe("the consumers count what CHANNEL_SPEC says", () => {
   it("Facebook has no limit of ours: advice only, never a block, never Instagram's 2,200", () => {
     expect(CHANNEL_TEXT_MAX.FACEBOOK_POST).toBeUndefined();
     const soft = CHANNEL_SPEC.FACEBOOK_POST.text.soft!;
-    for (const n of [soft.advisory + 1, soft.strong + 1]) expect(checkDraft("FACEBOOK_POST", body(posted(n))).filter((r) => r.status === "blocker")).toEqual([]);
+    for (const n of [soft.advisory + 1, soft.strong! + 1]) expect(checkDraft("FACEBOOK_POST", body(posted(n))).filter((r) => r.status === "blocker")).toEqual([]);
   });
 
   it("the Pinterest publisher sends the posted text, title and alt text whole when within the caps", async () => {

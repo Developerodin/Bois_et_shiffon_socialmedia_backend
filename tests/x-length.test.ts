@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { postedLength, writtenPostProblem } from "@/shared";
+import { captionMaxFor, CHANNEL_SPEC, counterMaxFor, postedLength, premiumNote, writtenPostProblem } from "@/shared";
 import { checkDraft } from "@/server/content/rules";
 
 const x = (t: string) => postedLength("X_POST", t);
@@ -37,9 +37,15 @@ describe("postedLength", () => {
   it("decides New post and the Quality check", () => {
     const long = `${"a".repeat(250)} https://example.com/${"b".repeat(60)}`;
     expect(writtenPostProblem("X_POST", { text: long, photos: 0 })).toBeNull();
-    expect(writtenPostProblem("X_POST", { text: "日".repeat(141), photos: 0 })).toMatch(/280/);
+    expect(writtenPostProblem("X_POST", { text: "日".repeat(141), photos: 0 })).toBeNull();
+    expect(writtenPostProblem("X_POST", { text: "日".repeat(2501), photos: 0 })).toMatch(/5000/);
     const over = (caption: string) => checkDraft("X_POST", { hook: "", caption, hashtags: [] } as never).some((c) => c.check === "X length");
     expect(over(long)).toBe(false);
     expect(over("日".repeat(141))).toBe(true);
+  });
+  it("notes X Premium from 281 to 5,000 and counts against 280 until then; no other channel has the note", () => {
+    const note = "Over 280 characters needs X Premium.";
+    expect([280, 281, 5000, 5001].map((n) => [premiumNote("X_POST", n), counterMaxFor("X_POST", n)])).toEqual([[null, 280], [note, 280], [note, 280], [null, 5000]]);
+    for (const c of Object.keys(CHANNEL_SPEC).filter((k) => k !== "X_POST")) for (const n of [281, 5001]) expect([premiumNote(c, n), counterMaxFor(c, n)], c).toEqual([null, captionMaxFor(c)]);
   });
 });

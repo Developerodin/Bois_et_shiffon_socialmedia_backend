@@ -39,10 +39,15 @@ describe("content rules", () => {
     expect(tags("#a #b #c", ["#d", "#e", "#f"], "FACEBOOK_POST")).toBeUndefined();
   });
 
-  it("X caption over 280 flagged", () => {
+  it("X caption over 280 is a note, over 5,000 a blocker", () => {
     const caption = `${"Un chêne massif, huilé à la main. ".repeat(9)}Enregistrez ce post.`;
     expect(caption.length).toBeGreaterThan(280);
-    expect(checkDraft("X_POST", { ...good, caption }).find((x) => x.check === "X length")?.status).toBe("blocker");
+    const x = (n: number) => checkDraft("X_POST", { ...good, caption: `${"a".repeat(n - 5)} save`, hashtags: [] }).find((r) => r.check === "X length");
+    expect(x(280)).toBeUndefined();
+    expect(x(281)).toMatchObject({ status: "warn", note: "281 characters with the hashtags. Over 280 characters needs X Premium." });
+    expect(x(5000)?.status).toBe("warn");
+    expect(x(5001)).toMatchObject({ status: "blocker", note: "5001 characters with the hashtags; X allows 5000." });
+    expect(checkDraft("X_POST", { ...good, caption }).find((r) => r.check === "X length")?.status).toBe("warn");
     expect(checkDraft("X_POST", good).find((x) => x.check === "X length")).toBeUndefined();
     expect(checkDraft("LINKEDIN_POST", { ...good, caption: `${"a".repeat(3001)} save` }).find((x) => x.check === "LinkedIn length")?.status).toBe("blocker");
     expect(checkDraft("LINKEDIN_POST", { ...good, caption: `${"a".repeat(2500)} save` }).map((x) => x.check)).not.toContain("Caption length");

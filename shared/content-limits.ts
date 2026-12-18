@@ -5,7 +5,8 @@ import { safeHttpUrl } from "./website";
  * Caption and hashtag limits for post text; server/content/rules.ts, the reel plan (server/reels/plan.ts), the content
  * route's studio-reel guard (publishing.ts saveDraft), the web draft editor and the reel Review step all read these.
  * hashtagLengthMax: one hashtag's characters, with its #. How many hashtags a channel takes is CHANNEL_SPEC's
- * (hashtagLimitFor), not a number here.
+ * (hashtagLimitFor), not a number here. xMax: what the AI writer aims at and where the preview folds; people may write
+ * past it (premiumNote).
  */
 export const CAPTION_LIMITS = { captionMax: 2200, previewChars: 125, hashtagLengthMax: 100, pinTitleMax: 100, pinDescriptionMax: 500, threadsMax: 500, linkedinMax: 3000, xMax: 280 } as const;
 /**
@@ -46,6 +47,20 @@ export const CHANNEL_IMAGES = Object.fromEntries(
  */
 export function captionMaxFor(channel: string): number {
   return (CHANNEL_TEXT_MAX as Record<string, number>)[channel] ?? CAPTION_STORAGE_MAX;
+}
+
+/**
+ * X posts text past 280 only from an account with X Premium: a note for people, never a block. Null up to 280, past the
+ * hard limit (refused) and on every other channel. `length`: postedLength's.
+ */
+export function premiumNote(channel: string, length: number): string | null {
+  const { max, soft } = CHANNEL_SPEC.X_POST.text;
+  return channel === "X_POST" && length > soft!.advisory && length <= max! ? `Over ${soft!.advisory} characters needs X Premium.` : null;
+}
+/** The number a counter shows a posted text against: captionMaxFor, but on X its 280 until the text is past the hard limit. */
+export function counterMaxFor(channel: string, length: number): number {
+  const max = captionMaxFor(channel);
+  return channel === "X_POST" && length <= max ? CAPTION_LIMITS.xMax : max;
 }
 
 // X shortens every link to 23 characters. Addresses without http:// are links too when they end in a known domain. A

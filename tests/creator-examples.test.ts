@@ -109,6 +109,22 @@ describe("Creator pictures on a Facebook post", () => {
   });
 });
 
+describe("the Creator's own check", () => {
+  it("asks an X draft over 280 again; the same length elsewhere is fine", async () => {
+    const check = async (channel: string, caption: string) => {
+      ai.mockClear();
+      db.contentItem.findMany.mockResolvedValue([item("i1", channel)]);
+      await creatorAgent.run(ctx, {});
+      const { validate } = ai.mock.calls[0]![0] as unknown as { validate: (d: object) => string | null };
+      return validate({ ...body, caption });
+    };
+    expect(await check("X_POST", "a".repeat(280))).toBeNull();
+    expect(await check("X_POST", "a".repeat(281))).toBe("X length: 281 characters with the hashtags. Over 280 characters needs X Premium. Keep it to 280 at most.");
+    expect(await check("X_POST", "a".repeat(5001))).toContain("Keep it to 280 at most.");
+    expect(await check("THREADS_POST", "a".repeat(281))).toBeNull();
+  });
+});
+
 describe("Creator examples", () => {
   it("loads once per channel for a 3-post run and keeps the cached prefix unchanged", async () => {
     approvals([{ item: "x", version: "vx", caption: "Voice sample" }]);
