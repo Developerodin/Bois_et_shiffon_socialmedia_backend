@@ -6,9 +6,10 @@ import { PROVIDERS, PROVIDER_SLUGS, ProviderError } from "@/server/integrations/
 import { kickRunner } from "@/server/jobs/runner";
 import { completeConnect, ConnectionError, connectProblemOf, sentBackProblem } from "@/server/services/connections";
 import { connectFailed } from "@/server/notifications/problems";
+import { reportFault } from "@/server/services/our-faults";
 import { CHOOSES, receiveLogin } from "@/server/services/login-choice";
 import { readSite } from "@/server/services/site-analytics";
-import type { ConnectFailureId } from "@/shared";
+import { ACCOUNT_PROBLEMS, type ConnectFailureId } from "@/shared";
 
 // The connected ad account's first history window runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -30,20 +31,28 @@ export async function GET(request: Request, context: { params: Promise<{ provide
   const code = url.searchParams.get("code");
   if (!provider) return failed("Unknown provider");
 
+  // The provider's reason (access_denied, invalid_scope, …) is only in the URL; keep it for whoever debugs a failed connect.
+  // Cut and on one line: anyone can open this address.
+  const said = (name: string) => (url.searchParams.get(name) ?? "").replace(/[\p{Cc}\u2028\u2029]+/gu, " ").slice(0, 200);
+  const refused = () => console.warn(`[integrations] ${slug} connect refused:`, said("error"), said("error_description"));
+
   // Started in the app: the in-app browser has no web session, and connecting by state alone would let someone
   // send their own consent link to a victim and get the victim's account on their brand. So the code goes back
   // to the app, which completes with its own token (POST …/integrations/:provider/complete; user must match).
-  const started = state ? await prisma.oAuthStateTransaction.findUnique({ where: { stateHash: hashToken(state) }, select: { client: true } }) : null;
+  const started = state ? await prisma.oAuthStateTransaction.findUnique({ where: { stateHash: hashToken(state) }, select: { client: true, provider: true, expiresAt: true } }) : null;
+  // The person reads that we're working on it, so we are told. Only for a login really started here, as anyone can open this address.
+  if (started?.provider === "LINKEDIN" && started.expiresAt > new Date() && ["unauthorized_scope_error", "invalid_scope"].includes(said("error"))) await reportFault("linkedin-permissions");
   if (started?.client === "mobile") {
     const ok = code && !url.searchParams.get("error");
+    if (!ok) refused();
     return Response.redirect(`${MOBILE_RETURN}?${new URLSearchParams({ provider: slug, ...(ok ? { state: state!, code } : { error: "cancelled" }) })}`, 303);
   }
   if (url.searchParams.get("error") || !code || !state) {
-    // The provider's reason (access_denied, invalid_scope, …) is only in the URL; keep it for whoever debugs a failed connect.
-    console.warn(`[integrations] ${slug} connect refused:`, url.searchParams.get("error"), url.searchParams.get("error_description") ?? "");
+    refused();
     const problem = sentBackProblem(url.searchParams.get("error"));
     await connectFailed({ state, userId: (await auth())?.user?.id, provider, problem });
-    return failed("Connection was cancelled or denied", problem);
+    // LinkedIn refuses the whole sign-in for a permission our app lacks: not something the person cancelled.
+    return failed(provider === "LINKEDIN" && problem === "ours" ? ACCOUNT_PROBLEMS.ours.text : "Connection was cancelled or denied", problem);
   }
 
   const session = await auth();

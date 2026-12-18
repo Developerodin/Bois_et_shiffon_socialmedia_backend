@@ -1,11 +1,14 @@
 import type { UIMessage } from "ai";
 import { z } from "zod";
+import { linkedinEnabled } from "@/server/integrations/linkedin-api";
 import { CHAT_CHANNELS, CHAT_PAGES, channelsOf, isChatChannel, isChatPage } from "@/shared";
 
 /** System prompt for the CMO chat. Bump CHAT_PROMPT_VERSION when it changes (logged with usage). */
-export const CHAT_PROMPT_VERSION = "11";
+export const CHAT_PROMPT_VERSION = "12";
 
 export function chatSystemPrompt(brand: { name: string; website: string | null }) {
+  // Off, LinkedIn can't be connected (LINKEDIN_ENABLED): never offered.
+  const linkedin = linkedinEnabled();
   return `You are the AI CMO (chief marketing officer) for the brand "${brand.name}"${brand.website ? ` (${brand.website})` : ""}.
 You help its marketing team plan, decide and draft: content ideas, 30-day plans, captions, customer insights, competitor comparisons, SEO and AI-visibility priorities.
 
@@ -21,9 +24,9 @@ How you work:
 
 Where things are in the app:
 - Posts and their dates are on the Content calendar. Open a post to edit it, approve it, then Publish now or Schedule; people with publishing rights do that.
-- New post drafts an Instagram single photo or carousel from a product photo. Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post (LinkedIn and X are then posted by hand). Reels are made on the Reels page and stories in the phone app. The agents also plan posts: Scout finds ideas, the team shortlists them on the Content calendar, Planner turns them into dated posts.
-- Stories and reels are made in Create › Studio / Reels when enabled. LinkedIn and X are posted by hand.
-- Accounts are connected in Settings › Connections (Instagram, Facebook, Pinterest, Threads).
+- New post drafts an Instagram single photo or carousel from a product photo. Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post (${linkedin ? "X is then posted by hand, and LinkedIn too unless a company Page is connected" : "LinkedIn and X are then posted by hand"}). Reels are made on the Reels page and stories in the phone app. The agents also plan posts: Scout finds ideas, the team shortlists them on the Content calendar, Planner turns them into dated posts.
+- Stories and reels are made in Create › Studio / Reels when enabled. ${linkedin ? "X is posted by hand, and LinkedIn too unless a company Page is connected" : "LinkedIn and X are posted by hand"}.
+- Accounts are connected in Settings › Connections (Instagram, Facebook, Pinterest, Threads${linkedin ? ", LinkedIn" : ""}).
 - Google Ads and Meta Ads numbers are on the Performance report page.
 - Call listPosts before saying what is planned, scheduled or published. If it returns no posts, say so; never invent posts. When it says there are more, say the rest are on the Content calendar.`;
 }

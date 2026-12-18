@@ -196,7 +196,7 @@ describe("releaseState", () => {
     db.approvalDecision.findMany.mockResolvedValue([{ ...approval(), userId: "u2", note: null, createdAt: new Date() }]);
     db.publicationAttempt.findMany.mockResolvedValue([{ id: "a1", status: "PUBLISHED", runAt: new Date(), createdByUserId: "u3", connectionId: "conn", updatedAt: new Date() }]);
     db.user.findMany.mockResolvedValue([{ id: "u2", name: null, email: "dana@shop.com" }, { id: "u3", name: "Eli", email: "eli@shop.com" }]);
-    db.integrationConnection.findMany.mockResolvedValue([{ id: "conn", displayName: "Shop" }]);
+    db.integrationConnection.findMany.mockResolvedValue([{ id: "conn", displayName: "Shop", status: "ACTIVE" }]);
     const reviewer = await releaseState(scope, "i1", new Set(["brand.read", "content.approve"]));
     expect(reviewer.decisions[0]?.by).toBe("A team member");
     expect(reviewer.attempts[0]).toMatchObject({ by: "Eli", account: "Shop" });

@@ -51,9 +51,13 @@ export const ACCOUNT_PROBLEMS = {
   "saved-access-unreadable": {
     text: "Our saved access can't be read any more.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
   },
-  /** Pinterest. */
+  /** Pinterest and LinkedIn. */
   "access-ended": {
     text: "This account's access stopped working.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
+  },
+  /** LinkedIn: on a connection that still works (ACTIVE), as "meta-access-ending". */
+  "access-ending": {
+    text: "This account's access ends {date}.", steps: ["Press Reconnect before then."], buttons: ["reconnect"], bell: "once",
   },
   /** No button and no notice until Reddit's access can be renewed: a reconnect lasts a day at most. */
   "reddit-access-ended": {
@@ -224,7 +228,7 @@ export type AccountProblemId = keyof typeof ACCOUNT_PROBLEMS;
 
 /**
  * A connection's `problem` in the API: for one that doesn't work, and for a working one whose access ends within 7 days
- * and can't renew itself ("meta-access-ending", with `until`: when it ends, ISO). Absent: nothing known to say beyond
+ * and can't renew itself ("meta-access-ending", "access-ending", with `until`: when it ends, ISO). Absent: nothing known to say beyond
  * `status` and `lastError` (rows an older version marked).
  */
 export type ConnectionProblem = { cause: AccountProblemId; until?: string };
@@ -253,6 +257,8 @@ export const CONNECT_PROBLEMS = {
   "connect-no-google-ads": { text: "This Google login has no Google Ads accounts.", bell: "once" },
   "connect-no-meta-ads": { text: "This Meta login has no active ad accounts. Sign in with the account that runs your ads.", bell: "once" },
   "connect-no-page": { text: "No Facebook Pages were granted. Connect again and tick your Page.", bell: "once" },
+  "connect-no-linkedin-page": { text: "This LinkedIn login can't post to any company Page. Sign in with someone who is an admin or a content admin of the Page.", bell: "once" },
+  "connect-too-many-pages": { text: "This LinkedIn login can post to too many company Pages to connect them all at once. Connect on the website, where you can choose.", bell: "once" },
   "connect-no-business-profile": { text: "This Google account doesn't manage a Business Profile. Sign in with the account that does.", bell: "once" },
   // Our own daily share of Google Ads, not the person's tries (connect-daily-limit).
   "connect-google-ads-allowance": { text: "Nothing was connected: we've asked Google Ads as much as we may today. Try again tomorrow.", bell: "once" },

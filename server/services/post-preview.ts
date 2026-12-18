@@ -6,13 +6,14 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
+import { publishingOff } from "@/server/integrations/linkedin-api";
 import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
+import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
 import { CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
 const VERSIONS = 50;
-const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube" };
+const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" };
 
 /**
  * One version's state: `approvedCurrent` is the approval that publishes (only ever the latest version, currentApproval);
@@ -38,7 +39,7 @@ async function loadPost(scope: Scope, itemId: string, perms: ReadonlySet<string>
 /** Destination accounts of the post's own platform, `{ id, displayName, provider }` only, for people who publish or approve. */
 async function destinations(scope: Scope, channel: string, perms: ReadonlySet<string>) {
   const provider = CHANNEL_SPEC[channel as SpecChannel]?.provider ?? null;
-  if (!provider || !(perms.has("publish.execute") || perms.has("content.approve"))) return [];
+  if (!provider || publishingOff(provider) || !(perms.has("publish.execute") || perms.has("content.approve"))) return [];
   return prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, provider: true } });
 }
 
@@ -81,7 +82,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const pick = version === undefined ? latest : versions.find((v) => v.version === version) ?? (await prisma.contentVersion.findFirst({ where: { contentItemId: item.id, version }, select: { id: true, version: true } }));
   if (version !== undefined && !pick) throw new PublishingError("This version doesn't exist", 404, "preview.noVersion");
   const latestFull = latest ? await prisma.contentVersion.findFirst({ where: { id: latest.id }, select: { id: true, body: true } }) : null;
-  const [approval, decisions, profile, brand, accounts, mains, standings] = await Promise.all([
+  const [approval, decisions, profile, brand, accounts, mains, standings, handNow] = await Promise.all([
     currentApproval(item.id, latestFull, item.channel),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { contentVersionId: true, verdict: true } }),
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
@@ -90,6 +91,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
     mainChoices(prisma, scope, [item.id]),
     // A person's draft at review waits for approval, as the posts list reads it (draft-author.ts).
     draftStandings(prisma, item.status === "DRAFT_REVIEW" ? [item.id] : []),
+    channelByHand(scope, item.channel),
   ]);
   const copyOf = new Map(mains.map((m) => [m.version, m.from]));
   // The last decision per version (decisions are newest first).
@@ -110,6 +112,8 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
     item: { ...item, status: (standings.get(item.id)?.status as typeof item.status | undefined) ?? item.status },
     brandName: brand?.displayName ?? "",
     accounts,
+    // By hand: how this post went out, else how the brand posts this channel now.
+    byHand: postByHand(item, live.length > 0, handNow),
     // `from`: a copy of that older version, made the main one again (makeMainVersion).
     versions: versions.map((v) => ({ version: v.version, state: stateOf(v.id), from: copyOf.get(v.version) ?? null })),
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, live) === null,
@@ -168,8 +172,9 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   else if (edits.youtube !== undefined) body.youtube = (saved?.body as Body | undefined)?.youtube;
   const view = await rendered(scope, item, body, profile?.websiteUrl);
   const spec = CHANNEL_SPEC[item.channel as SpecChannel];
-  const req = publishRequirements(item.channel);
-  const activeAccounts = spec.provider ? await prisma.integrationConnection.count({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: spec.provider, status: "ACTIVE" } }) : 0;
+  const byHand = await channelByHand(scope, item.channel);
+  const req = publishRequirements(item.channel, byHand);
+  const connected = req.provider ? await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, select: { status: true } }) : [];
   const readiness = publishReadiness({
     status: "AWAITING_APPROVAL",
     provider: req.provider,
@@ -185,7 +190,8 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     hasVideo: !!view.video,
     videoVerified: req.needsVideo && !item.studio && body.videoKey ? await verifiedClip(prisma, scope, body.videoKey) : true,
     refusingIssues: [],
-    activeAccounts,
+    activeAccounts: connected.filter((c) => c.status === "ACTIVE").length,
+    needsReconnect: connected.length > 0,
     framesReady: false,
     textLength: postedLength(item.channel, view.text),
     textLimit: spec.text.max ?? undefined,
@@ -195,7 +201,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     altTextLength: (body.altText ?? "").length,
     youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? youtubeProblem({ ...(body.youtube as YouTubeSettings), description: postText(body) }) : null,
   });
-  return { item, brandName: brand?.displayName ?? "", accounts, versions: [], unsaved: { readiness, timeZone: resolveBrandZone(profile?.timeZone).timeZone, ...view } };
+  return { item, brandName: brand?.displayName ?? "", accounts, byHand, versions: [], unsaved: { readiness, timeZone: resolveBrandZone(profile?.timeZone).timeZone, ...view } };
 }
 
 export type PreviewState = Awaited<ReturnType<typeof previewState>>;

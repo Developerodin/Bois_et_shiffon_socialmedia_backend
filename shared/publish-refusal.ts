@@ -3,7 +3,7 @@
  * them). Meta's own text names the app and user ids: the server logs it and never stores or sends it. Pure: no server
  * imports, so the web reads stored rows the same way.
  *
- * - "expired": Graph's token errors (190, 102, HTTP 401). The account needs reconnecting.
+ * - "expired": Graph's token errors (190, 102, HTTP 401), and LinkedIn's 401. The account needs reconnecting.
  * - "app-access": "Cannot call API for app X on behalf of user Y": the app is in development mode and the person has no
  *   role on it, or lost it. An admin adds them to the Meta app, then reconnects.
  * - "app-inactive": "App not active": Meta paused the app, for every account. Nothing to reconnect: the account stays.
@@ -19,7 +19,8 @@ const META_TOKEN_TEXT = /error validating access token|session has expired|acces
 export type RefusalKind = "expired" | "app-access" | "app-inactive" | "pinterest-trial";
 const META_NAME: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads" };
 export const isMetaProvider = (provider: string) => provider in META_NAME;
-const name = (provider: string) => META_NAME[provider] ?? "The account";
+const NAME: Record<string, string> = { ...META_NAME, LINKEDIN: "LinkedIn" };
+const name = (provider: string) => NAME[provider] ?? "The account";
 /** "Facebook's", "Threads'". */
 const owner = (provider: string) => (name(provider).endsWith("s") ? `${name(provider)}'` : `${name(provider)}'s`);
 

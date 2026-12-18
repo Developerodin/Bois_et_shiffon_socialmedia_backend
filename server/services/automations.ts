@@ -2,9 +2,11 @@ import { z } from "zod";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { publishingOff } from "@/server/integrations/linkedin-api";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { publishRequirements, PublishingError, schedulePublication } from "@/server/services/publishing";
 import { requirePlan } from "@/server/services/subscriptions";
+import { autoPublishNeedsAccount } from "@/shared";
 
 /**
  * The owner's automations (mobile Business M10), on BrandProfile.automations:
@@ -87,7 +89,8 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (item.channel === "INSTAGRAM_STORY") return; // stories are packaged and posted by a person
     if (item.studio) return; // reels made in the studio are published from the reel page or the phone
     const req = publishRequirements(item.channel);
-    if (!req.provider || req.needsBoard) return;
+    if (!req.provider || req.needsBoard || publishingOff(req.provider)) return;
+    if (!item.connectionId && autoPublishNeedsAccount(item.channel)) return; // LinkedIn: a person chooses the Page
     // A post planned for an account goes out on that account or not at all (never another one of the brand's).
     // A workflow post with none: its target for the channel says whether it was planned draft-only (draftOnly true:
     // the account was missing or broken; a person schedules it) or bound to no account (false: the wizard couldn't

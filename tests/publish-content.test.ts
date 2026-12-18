@@ -207,9 +207,8 @@ describe("the preview's platform fields are what the real publishers send", () =
     expect("image_url" in calls[0].params).toBe(false);
   });
 
-  it("LinkedIn and X are posted by hand: the text whole (never cut) and the first picture", () => {
+  it("LinkedIn and X: the text whole (never cut) and the first picture", () => {
     for (const [channel, platform] of [["LINKEDIN_POST", "linkedin"], ["X_POST", "x"]] as const) {
-      expect(CHANNEL_SPEC[channel].provider).toBeNull();
       const body = { ...BODIES.plain, caption: LONG.repeat(10) };
       expect(fields(channel, body)).toMatchObject({ platform, text: postText(body), picture: "w/b/1.jpg", pictures: body.photoKeys });
       expect(fields(channel, { ...body, photoKeys: [] })).toMatchObject({ picture: null });

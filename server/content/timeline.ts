@@ -4,7 +4,7 @@ import { mainChoices } from "@/server/content/draft-author";
 import { savedTypeChanges, typeChanges as changesOf } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { prisma } from "@/server/db/prisma";
-import { CHANNEL_PROVIDER, PublishingError } from "@/server/services/publishing";
+import { channelByHand, postByHand, PublishingError } from "@/server/services/publishing";
 
 /**
  * A post's timeline (plan Phase 7): where it is on its way from idea to published, each step dated from the rows that
@@ -55,6 +55,8 @@ const AT_OR_AFTER_APPROVAL_ASK: readonly ContentStatus[] = ["AWAITING_APPROVAL",
 
 export type TimelineRows = {
   item: { id: string; status: ContentStatus; channel: ContentChannel; workflowId: string | null; createdAt: Date };
+  /** The brand posts this channel by hand now (channelByHand). */
+  byHand: boolean;
   idea: { createdAt: Date } | null;
   versions: { createdAt: Date }[];
   checks: { createdAt: Date; overall: QualityOverall }[];
@@ -62,7 +64,7 @@ export type TimelineRows = {
   attempts: { createdAt: Date; status: PublicationStatus; publishedAt: Date | null }[];
   /**
    * The audit rows that say a post went out without a PUBLISHED attempt: "I posted it" (content.publish.manual, every
-   * LinkedIn and X post, and any post posted by hand) and a part-posted story left as it is (content.publish.partial-done).
+   * X post, and any post posted by hand) and a part-posted story left as it is (content.publish.partial-done).
    */
   postedRows?: { createdAt: Date; action: string }[];
   /** Agent events on the post, oldest first. */
@@ -82,13 +84,14 @@ const last = <T extends { createdAt: Date }>(rows: readonly T[]) => rows.reduce<
  * don't count). `at` is the first such row's time, except Approved (the latest approval: a newer draft is approved
  * again), Scheduled (the latest attempt not cancelled or failed) and Published (its attempt's publishedAt, else the
  * audit row that says it went out: "I posted it" or a part-posted story left as it is).
- * A by-hand channel (no provider) shows "manual" (ready to post by hand) instead of "scheduled"; the other shows none.
+ * A by-hand channel (channelByHand) shows "manual" (ready to post by hand) instead of "scheduled"; the other shows none.
+ * On a channel that is by hand only without an account (LinkedIn), a post that was booked or posted keeps the way it went,
+ * whatever is connected or disconnected later.
  * A post posted by hand ("I posted it") was never booked: its Scheduled stays unreached.
  * Steps a post never takes stay unreached: an idea-less post's Idea, a cancelled post's later steps.
  */
 export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTimeline {
   const { item } = rows;
-  const byHand = CHANNEL_PROVIDER[item.channel] === null;
   const after = (statuses: readonly ContentStatus[]) => statuses.includes(item.status);
   const briefEvent = first(rows.events.filter((e) => e.agentKey === "brief" && e.level === "SUCCESS"));
   const firstVersion = first(rows.versions);
@@ -101,6 +104,7 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
   const postedAt = published?.publishedAt ?? last(rows.postedRows ?? [])?.createdAt;
   // "I posted it" with no attempt that published: it went out by hand, so it was never scheduled to post by itself.
   const byHandPosted = !published && !!handPosted && after(["PUBLISHED", "REVIEWED"]);
+  const byHand = postByHand(item, !!attempt, rows.byHand);
   const drafted = !!firstVersion || after(["DRAFT_REVIEW", ...AT_OR_AFTER_APPROVAL_ASK]);
   // From the approval ask on, the post's status alone says how far it is: a post approved, then redrafted, is back
   // before approval, and one whose schedule was cancelled is back at Approved. Rows only date those steps.
@@ -151,7 +155,7 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
     select: { id: true, status: true, channel: true, workflowId: true, createdAt: true, opportunityId: true },
   });
   if (!item) throw new PublishingError("Post not found", 404);
-  const [idea, versions, decisions, attempts, events, postedRows, mains, types] = await Promise.all([
+  const [idea, versions, decisions, attempts, events, postedRows, mains, types, byHand] = await Promise.all([
     item.opportunityId ? prisma.opportunity.findFirst({ where: { id: item.opportunityId, brandId: scope.brandId }, select: { createdAt: true } }) : null,
     prisma.contentVersion.findMany({ where: { contentItemId: item.id }, select: { createdAt: true, checks: { select: { createdAt: true, overall: true } } } }),
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id, brandId: scope.brandId }, select: { createdAt: true, verdict: true } }),
@@ -173,6 +177,7 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
       : [],
     mainChoices(prisma, scope, [item.id]),
     changesOf(prisma, item.id).then(savedTypeChanges),
+    channelByHand(scope, item.channel),
   ]);
   const by = [...mains, ...types].flatMap((m) => (m.by ? [m.by] : []));
   const people = by.length ? await prisma.user.findMany({ where: { id: { in: by } }, select: { id: true, name: true, email: true } }) : [];
@@ -185,7 +190,7 @@ export async function postTimeline(scope: { workspaceId: string; brandId: string
   const runIds = withAgents ? [...new Set(events.map((e) => e.runId))] : [];
   const runs = runIds.length ? await prisma.agentRun.findMany({ where: { id: { in: runIds }, brandId: scope.brandId }, select: { id: true, status: true } }) : [];
   return buildTimeline(
-    { item, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs, postedRows, mainVersions, typeChanges },
+    { item, byHand, idea, versions, checks: versions.flatMap((v) => v.checks), decisions, attempts, events, runs, postedRows, mainVersions, typeChanges },
     withAgents,
   );
 }

@@ -68,6 +68,8 @@ export type ReadinessFacts = {
   /** Product and offer issues that refuse the post (productGate), already judged for when it would go out. */
   refusingIssues: readonly { message: string }[];
   activeAccounts: number;
+  /** The channel has an account; with none active, it needs reconnecting. */
+  needsReconnect?: boolean;
   /** A story whose frames all have their rendered file. */
   framesReady: boolean;
   /** The posted text's length and the channel's limit (none: no limit). */
@@ -94,7 +96,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     add("manual", REFUSE.manual);
     return { ready: false, blockers };
   }
-  if (f.activeAccounts === 0) add("connect", `Connect an account for ${f.providerName ?? "this channel"} to publish this post.`, "connect");
+  if (f.activeAccounts === 0) add("connect", f.needsReconnect ? `Reconnect the ${f.providerName ?? "channel's"} account to publish this post.` : `Connect an account for ${f.providerName ?? "this channel"} to publish this post.`, "connect");
   if (f.story) {
     if (!f.framesReady) add("story", REFUSE.framesNotReady);
   } else if (f.youtube) {

@@ -4,6 +4,7 @@ import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, type RefusalKind } from "@/shared/publish-refusal";
 import { CHANNEL_SPEC } from "@/shared/channel-spec";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
+import { postToPage } from "@/server/integrations/linkedin";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
 /** Pinterest's posted fields (CHANNEL_SPEC): their caps. */
@@ -21,6 +22,8 @@ export type PostPayload = {
   link: string | null; // brand website for Pins
   imageUrl: string | null; // the first image
   imageUrls: string[]; // all images (carousels, a Facebook or Threads post or a Pin with several)
+  /** LinkedIn takes the pictures' bytes: a reader of each from our storage, in order (never a link). */
+  pictures?: (() => Promise<Uint8Array>)[];
   videoUrl: string | null; // Reels
   boardId: string | null;
   /** An Instagram story: one container per frame (see the INSTAGRAM publisher). */
@@ -69,6 +72,7 @@ export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalK
     const message = String((body as { message?: unknown } | null)?.message ?? "");
     return status === 403 && PINTEREST_TRIAL.test(message) ? "pinterest-trial" : null;
   }
+  if (provider === "LINKEDIN") return status === 401 ? "expired" : null; // linkedin.ts words the rest
   if (!isMetaProvider(provider)) return null;
   const message = String((body as { error?: { message?: unknown } } | null)?.error?.message ?? "");
   if (META_APP_INACTIVE.test(message)) return "app-inactive";
@@ -256,6 +260,8 @@ export const PUBLISHERS: Partial<
     if (!p.youtube) throw new PublishRefused("This post has no video to upload. Nothing was posted.");
     return uploadVideo(p.youtube, token, p.beforePublish);
   },
+
+  LINKEDIN: postToPage,
 
   async PINTEREST(p, { token }) {
     // Resolved before beforePublish: a bad PINTEREST_API_BASE is a refusal with nothing sent, never "unknown".

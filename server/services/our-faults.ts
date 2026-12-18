@@ -10,7 +10,7 @@ import { PROVIDERS, type OAuthProvider } from "@/server/integrations/providers";
  * Only our own words and settings' names, never a value, an address, a business or a provider's text.
  */
 export type FaultId =
-  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "google-app-internal" | "mcp-profile" | "meta-app-paused" | "search-console-off"
+  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "google-app-internal" | "linkedin-permissions" | "mcp-profile" | "meta-app-paused" | "search-console-off"
   | `keys-missing:${OAuthProvider}` | `keys-refused:${OAuthProvider}`;
 
 /** `warn`: one server lacks it, so another may still do the work; `down`: a provider refuses us wherever we ask from. */
@@ -22,6 +22,7 @@ const FIXED = {
   "credentials-key": { status: "warn", text: "The key for stored account access is wrong or missing on one of our servers", settings: "CREDENTIALS_ENCRYPTION_KEY" },
   "google-ads-project": { status: "down", text: "Google hasn't approved our project for live Google Ads accounts", settings: "the Google Cloud project" },
   "google-app-internal": { status: "down", text: "Google lets only our own organization's accounts use our app", settings: "the Google Cloud project" },
+  "linkedin-permissions": { status: "down", text: "LinkedIn refuses to connect anyone: our app lacks a permission we ask for", settings: "the products on the LinkedIn app, LINKEDIN_SCOPES" },
   "mcp-profile": { status: "warn", text: "Shopify MCP has no public profile address on one of our servers", settings: "UCP_PROFILE_URL" },
   "meta-app-paused": { status: "down", text: "Meta has paused our app", settings: "the Meta app" },
   "search-console-off": { status: "down", text: "The Search Console API is off in our Google project", settings: "the Google Cloud project" },

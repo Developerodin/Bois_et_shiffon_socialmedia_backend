@@ -3,6 +3,7 @@ import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
+import { LINKEDIN_NEEDS, LINKEDIN_POSTING_ROLES, LINKEDIN_REST, LINKEDIN_SCOPES, linkedinHeaders } from "@/server/integrations/linkedin-api";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
@@ -35,7 +36,7 @@ type Adapter = {
   refresh?: (p: { credentials: ConnectedAccount["credentials"]; clientId: string; secret: string }) => Promise<Pick<ConnectedAccount, "credentials" | "tokenExpiresAt">>;
   /**
    * The token can't be refreshed and is used until it actually expires, then the account needs reconnecting
-   * (Meta Ads: a 60-day user token). Without it, an expiring token with no `refresh` is treated as refused 3 days early.
+   * (Meta Ads and LinkedIn: a 60-day user token). Without it, an expiring token with no `refresh` is treated as refused 3 days early.
    */
   noRefresh?: true;
 };
@@ -79,10 +80,11 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     error?: { message?: string; code?: unknown; error_subcode?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
     error_message?: string;
     error_description?: string;
+    message?: string;
   };
   if (!res.ok) {
     const e = body.error;
-    const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e;
+    const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e ?? (url.startsWith(LINKEDIN_REST) ? body.message : undefined); // LinkedIn's REST answers; the others' texts stay as they are
     const raw = typeof e === "object" ? e?.code : e;
     const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_]{1,60}$/.test(v);
     // Google's ErrorInfo says more than the older list, which calls a missing scope and a missing role the same.
@@ -355,6 +357,71 @@ const metaAds: Adapter = {
   },
 };
 
+const LINKEDIN_ACL_PAGES = 20; // ponytail: 20 reads of the 100 a day; a login with roles on more than 2,000 Pages sees the first ones
+
+/** The company Pages this login may post to (organization ids). A Page comes once per role the person has on it. */
+async function linkedinPageIds(token: string): Promise<string[]> {
+  const ids = new Set<string>();
+  for (let i = 0, start = 0; i < LINKEDIN_ACL_PAGES; i++) {
+    const page = await call<{ elements?: { role?: string; state?: string; organization?: string; organizationTarget?: string }[]; paging?: { links?: { rel?: string }[] } }>(
+      `${LINKEDIN_REST}/organizationAcls?${qs({ q: "roleAssignee", state: "APPROVED", count: "100", start: String(start) })}`,
+      { headers: linkedinHeaders(token) },
+    );
+    const rows = page.elements ?? [];
+    for (const r of rows) {
+      const id = /^urn:li:organization:(\d+)$/.exec(r.organization ?? r.organizationTarget ?? "")?.[1];
+      if (id && r.state === "APPROVED" && LINKEDIN_POSTING_ROLES.includes(r.role ?? "")) ids.add(id);
+    }
+    start += rows.length; // `next` only says there is more; its address is never fetched
+    if (!rows.length || !page.paging?.links?.some((l) => l.rel === "next")) break;
+  }
+  return [...ids];
+}
+
+/**
+ * LinkedIn company Pages: one connection per Page, all sharing the person's 60-day token. Nothing renews it (noRefresh): a
+ * renewal token is only given to some apps, so one that comes is not kept. When the login ends each Page fails, and is
+ * marked, on its own; one reconnect with all of them ticked repairs them together. LINKEDIN_ENABLED gates connecting in
+ * services/connections.ts, never here.
+ */
+const linkedin: Adapter = {
+  label: "LinkedIn",
+  envId: "LINKEDIN_CLIENT_ID",
+  envSecret: "LINKEDIN_CLIENT_SECRET",
+  scopes: LINKEDIN_SCOPES,
+  noRefresh: true,
+  authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
+    `https://www.linkedin.com/oauth/v2/authorization?${qs({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, state, scope: scope.replaceAll(",", " ") })}`,
+  async exchange({ code, clientId, secret, redirectUri }) {
+    const tok = await call<{ access_token: string; expires_in?: number; scope?: string }>(
+      "https://www.linkedin.com/oauth/v2/accessToken",
+      form({ grant_type: "authorization_code", code, client_id: clientId, client_secret: secret, redirect_uri: redirectUri }),
+    );
+    const scopes = tok.scope ? tok.scope.split(/[ ,]+/) : LINKEDIN_SCOPES;
+    if (LINKEDIN_NEEDS.some((s) => !scopes.includes(s))) throw cantConnect("connect-permission-missing");
+    const ids = await linkedinPageIds(tok.access_token);
+    if (!ids.length) throw cantConnect("connect-no-linkedin-page");
+    type Org = { localizedName?: string; vanityName?: string };
+    const names = new Map<string, Org>();
+    for (let i = 0; i < ids.length; i += 50) {
+      const found = await call<{ results?: Record<string, Org> }>(`${LINKEDIN_REST}/organizationsLookup?ids=List(${ids.slice(i, i + 50).join(",")})`, { headers: linkedinHeaders(tok.access_token) });
+      for (const [id, org] of Object.entries(found.results ?? (found as Record<string, Org>))) names.set(id, org);
+    }
+    const tokenExpiresAt = expiry(tok.expires_in || SIXTY_DAYS_S);
+    return ids.map((id) => {
+      const org = names.get(id);
+      return {
+        externalAccountId: id,
+        displayName: org?.localizedName || `LinkedIn Page ${id}`,
+        credentials: { accessToken: tok.access_token },
+        tokenExpiresAt,
+        scopes,
+        ...(org?.vanityName && { detail: org.vanityName }),
+      };
+    });
+  },
+};
+
 export const PROVIDERS: Record<OAuthProvider, Adapter> = {
   PINTEREST: pinterest,
   META: {
@@ -543,7 +610,11 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
   META_ADS: metaAds,
   YOUTUBE: youtube,
   GOOGLE_ADS: googleAds,
+  LINKEDIN: linkedin,
 };
+
+/** The providers whose logins can't renew themselves: people are warned before one ends, and reconnect. */
+export const noRefreshProviders = () => (Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => PROVIDERS[p].noRefresh);
 
 /** URL slug ↔ enum. Callback paths match the *_REDIRECT_URI values in .env. */
 export const PROVIDER_SLUGS: Record<string, OAuthProvider> = {
@@ -557,6 +628,7 @@ export const PROVIDER_SLUGS: Record<string, OAuthProvider> = {
   meta_ads: "META_ADS",
   youtube: "YOUTUBE",
   google_ads: "GOOGLE_ADS",
+  linkedin: "LINKEDIN",
 };
 export const providerSlug = (p: IntegrationProvider) => p.toLowerCase();
 

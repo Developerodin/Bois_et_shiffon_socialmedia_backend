@@ -6,8 +6,9 @@ import { linkedProducts } from "@/server/catalog/linked";
 import { nextSlot, takenKey } from "@/server/content/calendar";
 import { heldWorkflowIds, plannerLockKey } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
+import { publishingOff } from "@/server/integrations/linkedin-api";
 import { recordDateChange } from "@/server/services/date-history";
-import { CHANNEL_PROVIDER, lock, postedCount, PublishingError, storyTargetOf, TX } from "@/server/services/publishing";
+import { byHandNow, CHANNEL_PROVIDER, lock, postedCount, PublishingError, storyTargetOf, TX } from "@/server/services/publishing";
 import {
   IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, parsePostingSlots,
   type IdeaPlanned, type IdeaPlanRefusal, type IdeaPlanStart, type IdeaPost,
@@ -64,7 +65,7 @@ export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date
   const [{ timeZone }, profile, connections, dated, posts] = await Promise.all([
     brandZone(scope),
     prisma.brandProfile.findFirst({ where: scope, select: { postingSlots: true } }),
-    prisma.integrationConnection.findMany({ where: { ...scope, status: "ACTIVE" }, select: { id: true, provider: true, displayName: true }, orderBy: { createdAt: "asc" } }),
+    prisma.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" } }, select: { id: true, provider: true, displayName: true, status: true }, orderBy: { createdAt: "asc" } }),
     prisma.contentItem.findMany({ where: { ...scope, scheduledFor: { gte: now }, status: { notIn: ["CANCELLED", "REJECTED"] } }, select: { channel: true, scheduledFor: true } }),
     livePosts(prisma, scope, idea.id),
   ]);
@@ -77,7 +78,8 @@ export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date
     channels: IDEA_PLAN_CHANNELS.map((channel) => ({
       channel,
       suggested: channels.includes(channel),
-      accounts: connections.filter((c) => c.provider === CHANNEL_PROVIDER[channel]).map((c) => ({ connectionId: c.id, name: c.displayName })),
+      byHand: byHandNow(channel, connections),
+      accounts: connections.filter((c) => c.provider === CHANNEL_PROVIDER[channel] && c.status === "ACTIVE" && !publishingOff(c.provider)).map((c) => ({ connectionId: c.id, name: c.displayName })),
       next: nextSlot(channel, new Date(now.getTime() + DAY), taken, 30, undefined, timeZone, prefs)?.toISOString() ?? null,
     })),
     posts,

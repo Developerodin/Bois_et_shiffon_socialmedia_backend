@@ -5,9 +5,10 @@ import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { chooseMetaAdAccount, shownMetaAdAccount } from "@/server/integrations/meta-ads";
+import { MAX_LINKEDIN_PAGES } from "@/server/integrations/linkedin-api";
 import { MAX_AD_ACCOUNTS, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { enqueueJob } from "@/server/jobs/queue";
-import { claimConnectState, ConnectionError, disconnectIn, exchangeCode, keepRule, saveConnections } from "@/server/services/connections";
+import { claimConnectState, ConnectionError, disconnectIn, exchangeCode, keepRule, saveConnections, switchedOff } from "@/server/services/connections";
 
 /**
  * Choosing which of a login's accounts to connect, on the website. A login often sees accounts of other businesses, so
@@ -24,7 +25,7 @@ import { claimConnectState, ConnectionError, disconnectIn, exchangeCode, keepRul
 /** The providers whose login can return several accounts, and the most a brand may connect. 1: Google reviews and posts use one location.
  * The website's list must know each of them (CHOICE in its components/settings/choose-accounts-dialog.tsx), and be
  * released first: one it doesn't know returns to Connections with nothing connected and no message. */
-export const CHOOSES: Partial<Record<OAuthProvider, number>> = { META_ADS: MAX_AD_ACCOUNTS, META: 50, YOUTUBE: 50, GOOGLE_BUSINESS: 1 };
+export const CHOOSES: Partial<Record<OAuthProvider, number>> = { META_ADS: MAX_AD_ACCOUNTS, META: 50, YOUTUBE: 50, GOOGLE_BUSINESS: 1, LINKEDIN: MAX_LINKEDIN_PAGES };
 const CHOOSE_MS = 10 * 60_000;
 export const CLEAR_LOGIN_JOB = "integrations.clear-login";
 
@@ -42,7 +43,7 @@ export class ChoiceRefused extends Error {
 const waiting = (scope: Scope, state: string) => ({
   ...scope,
   stateHash: hashToken(state),
-  provider: { in: Object.keys(CHOOSES) as IntegrationProvider[] },
+  provider: { in: (Object.keys(CHOOSES) as OAuthProvider[]).filter((p) => !switchedOff(p)) as IntegrationProvider[] },
   consumedAt: { not: null },
   codeVerifier: { not: null },
   expiresAt: { gt: new Date() },

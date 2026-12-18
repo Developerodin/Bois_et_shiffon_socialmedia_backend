@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = { id: string; workspaceId: string; brandId: string; channel: string; status: string; title: string; scheduledFor: Date | null; createdAt: Date };
 type Where = { workspaceId: string; brandId: string; channel?: string; status: { in: string[] }; scheduledFor?: { gte: Date } };
-const db = vi.hoisted(() => ({ rows: [] as Row[], asked: [] as string[], contentItem: { groupBy: vi.fn(), findMany: vi.fn() } }));
+const db = vi.hoisted(() => ({ rows: [] as Row[], asked: [] as string[], contentItem: { groupBy: vi.fn(), findMany: vi.fn() }, integrationConnection: { findMany: vi.fn(async (): Promise<unknown[]> => []) } }));
 
 const cut = vi.hoisted(() => ({ posts: [] as { channel: string }[] }));
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
@@ -72,6 +72,17 @@ describe("GET content/summary", () => {
     cut.posts = [{ channel: "PINTEREST_PIN" }, { channel: "PINTEREST_PIN" }, { channel: "FACEBOOK_POST" }];
     const a = (await call()) as { channels: { channel: string; disconnected: number }[] };
     expect(Object.fromEntries(a.channels.filter((c) => c.disconnected).map((c) => [c.channel, c.disconnected]))).toEqual({ PINTEREST_PIN: 2, FACEBOOK_POST: 1 });
+  });
+
+  it("says which channels are posted by hand: LinkedIn while no Page is connected or the switch is off", async () => {
+    const hand = async () => ((await call()) as { channels: { channel: string; byHand: boolean }[] }).channels.filter((c) => c.byHand).map((c) => c.channel);
+    expect(await hand()).toEqual(["LINKEDIN_POST", "X_POST"]);
+    db.integrationConnection.findMany.mockResolvedValue([{ provider: "LINKEDIN", status: "ERROR" }]);
+    expect(await hand()).toEqual(["LINKEDIN_POST", "X_POST"]);
+    vi.stubEnv("LINKEDIN_ENABLED", "true");
+    expect(await hand()).toEqual(["X_POST"]);
+    vi.unstubAllEnvs();
+    db.integrationConnection.findMany.mockResolvedValue([]);
   });
 
   it("counts only posts awaiting approval, per channel and brand", async () => {

@@ -29,7 +29,7 @@ score 0-100 = fit × timing × evidence. Suggest channels from: INSTAGRAM_POST, 
 When INSTAGRAM_REEL is among the channels, start the angle with the reel's hook type and content pillar in brackets, then the angle: "[question · care] Votre table survivra-t-elle aux fêtes ?". Hook types: question, surprising fact, result, story. Pillars: product, care, styling, craft, behind the scenes, seasonal.`;
 
 /**
- * Channels posted by hand; the Planner offers them only with PLANNER_HAND_CHANNELS=on (see the Planner, which builds its
+ * Channels posted by hand (LinkedIn: unless a Page is connected); the Planner offers them only with PLANNER_HAND_CHANNELS=on (see the Planner, which builds its
  * channel list from this too). Each one's line in the Planner's prompt.
  */
 export const HAND_CHANNELS = ["LINKEDIN_POST", "X_POST"] as const;
