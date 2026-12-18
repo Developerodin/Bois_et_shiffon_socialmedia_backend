@@ -25,5 +25,5 @@ export function postDateRefusal(status: string, perms: { has(key: string): boole
 export type PostDateSource = "schedule" | "publishNow" | "manualPost" | "byHand" | "create";
 /** A planned-date change as the post's history shows it. `source`: absent for a change made in the date field. */
 export type PostDateChange = { op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string; by: string; at: string; source?: PostDateSource };
-/** What the server says about a date it just set, or about a booking ("loginEnds": the account's login ends before the post goes out). */
-export type PostDateWarning = { code: "pastDate" | "sameDayChannel" | "loginEnds"; message: string };
+/** What the server says about a date it just set, or about a booking ("loginEnds": the account's login ends before the post goes out; "xSpend": the month's X allowance may be used up by then). */
+export type PostDateWarning = { code: "pastDate" | "sameDayChannel" | "loginEnds" | "xSpend"; message: string };

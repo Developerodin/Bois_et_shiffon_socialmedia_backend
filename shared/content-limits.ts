@@ -50,7 +50,8 @@ export function captionMaxFor(channel: string): number {
 }
 
 /**
- * X posts text past 280 only from an account with X Premium: a note for people, never a block. Null up to 280, past the
+ * X posts text past 280 only from an account with X Premium: a note for people writing, never a block; scheduling on an
+ * account without it is refused (X_NEEDS_PREMIUM). Null up to 280, past the
  * hard limit (refused) and on every other channel. `length`: postedLength's.
  */
 export function premiumNote(channel: string, length: number): string | null {
@@ -136,7 +137,7 @@ export function cleanPinLink(raw: string): string | null {
 
 /** New post drafts these with the Creator from a product photo (the server's NewPostInput), or takes the person's own words when they go to Facebook too (WrittenPostInput). */
 export const AI_POST_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"] as const;
-/** New post takes these as the person writes them (the server's WrittenPostInput). X is posted by hand, and LinkedIn while no Page is connected (postsByHand). */
+/** New post takes these as the person writes them (the server's WrittenPostInput). LinkedIn and X are posted by hand while no account is connected (postsByHand). */
 export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"] as const;
 /** An Instagram post or carousel can be the person's own words too: New post sends one with the same Facebook post. */
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number] | (typeof AI_POST_CHANNELS)[number];

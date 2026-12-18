@@ -224,13 +224,15 @@ describe("LinkedIn publisher", () => {
 
 describe("posted by hand", () => {
   const page = (status: string, provider = "LINKEDIN") => ({ provider, status });
-  it("LinkedIn until a Page is there, working or to reconnect; X always; the others never", () => {
+  it("LinkedIn and X until an account is there, working or to reconnect; the others never", () => {
     expect(postsByHand("LINKEDIN_POST", [])).toBe(true);
     expect(postsByHand("LINKEDIN_POST", [page("REVOKED"), page("ACTIVE", "META")])).toBe(true);
     expect(postsByHand("LINKEDIN_POST", [page("ACTIVE")])).toBe(false);
     expect(postsByHand("LINKEDIN_POST", [page("ERROR")])).toBe(false);
     expect(postsByHand("X_POST", [page("ACTIVE")])).toBe(true);
+    expect(postsByHand("X_POST", [page("ACTIVE", "X")])).toBe(false);
+    expect(postsByHand("X_POST", [page("ERROR", "X")])).toBe(false);
     expect(postsByHand("FACEBOOK_POST", [])).toBe(false);
-    expect((["LINKEDIN_POST", "X_POST", "FACEBOOK_POST", "INSTAGRAM_POST"] as const).filter(autoPublishNeedsAccount)).toEqual(["LINKEDIN_POST"]);
+    expect((["LINKEDIN_POST", "X_POST", "FACEBOOK_POST", "INSTAGRAM_POST"] as const).filter(autoPublishNeedsAccount)).toEqual(["LINKEDIN_POST", "X_POST"]);
   });
 });

@@ -7,13 +7,14 @@ import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
 import { publishingOff } from "@/server/integrations/linkedin-api";
+import { xPremium } from "@/server/integrations/x-api";
 import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
-import { CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
 const VERSIONS = 50;
-const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" };
+const PLATFORM: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn", X: "X" };
 
 /**
  * One version's state: `approvedCurrent` is the approval that publishes (only ever the latest version, currentApproval);
@@ -174,7 +175,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   const spec = CHANNEL_SPEC[item.channel as SpecChannel];
   const byHand = await channelByHand(scope, item.channel);
   const req = publishRequirements(item.channel, byHand);
-  const connected = req.provider ? await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, select: { status: true } }) : [];
+  const connected = req.provider ? await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, select: { status: true, xTier: true } }) : [];
   const readiness = publishReadiness({
     status: "AWAITING_APPROVAL",
     provider: req.provider,
@@ -195,6 +196,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     framesReady: false,
     textLength: postedLength(item.channel, view.text),
     textLimit: spec.text.max ?? undefined,
+    needsPremium: item.channel === "X_POST" && postedLength("X_POST", view.text) > CAPTION_LIMITS.xMax && connected.length > 0 && !connected.some((c) => xPremium(c.xTier)),
     hashtagsOver: hashtagsOver(item.channel, body),
     fields: spec.fields,
     pinTitleLength: pinTitleOf(body, item.title).length,

@@ -8,13 +8,18 @@ import { publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
+import { providerConfig } from "@/server/integrations/providers";
+import { X_MAX_PICTURE_BYTES } from "@/server/integrations/x";
+import { xEnabled, xPremium } from "@/server/integrations/x-api";
 import { linkedinWasOpen } from "@/server/integrations/linkedin-open";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
-import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
+import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
+import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
+import { releaseXSpend, reserveXSpend, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -68,8 +73,7 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
   INSTAGRAM_REEL: "INSTAGRAM",
   INSTAGRAM_STORY: "INSTAGRAM",
   LINKEDIN_POST: "LINKEDIN", // by hand while the brand has no Page connected (byHandNow)
-  // No publishing API yet: planned, then posted by hand (registerManualPost).
-  X_POST: null,
+  X_POST: "X", // by hand while the brand has no X account connected (byHandNow)
   YOUTUBE_VIDEO: "YOUTUBE",
 };
 // How many images each channel takes [min, max] (shared with New post); Reels take a video, stories their frames.
@@ -104,7 +108,7 @@ export const channelByHand = async (scope: { workspaceId: string; brandId: strin
   CHANNEL_SPEC[channel].handWhenUnconnected ? (await handChannels(scope, db))(channel) : byHandNow(channel, []);
 
 /**
- * By hand, for one post (`now`: channelByHand): on LinkedIn one that is booked or out keeps the way it went, whatever is
+ * By hand, for one post (`now`: channelByHand): on LinkedIn and X one that is booked or out keeps the way it went, whatever is
  * connected or switched off since. `booked`: it has an attempt that is LIVE_STATUSES; out without one, a person posted it.
  */
 export const postByHand = (post: { channel: ContentChannel; status: ContentStatus }, booked: boolean, now: boolean) =>
@@ -118,7 +122,7 @@ export function publishRequirements(channel: ContentChannel, byHand = false) {
 }
 
 /** Where the post's media lives: our private uploads (signed at posting time) and/or public links. */
-type Target = { boardId: string | null; imageUrl?: string | null; media?: string[]; links?: string[]; videoUrl?: string | null; videoKey?: string | null };
+type Target = { boardId: string | null; imageUrl?: string | null; media?: string[]; links?: string[]; videoUrl?: string | null; videoKey?: string | null; /** An X post's "Made with AI" label and its cost (x-spend.ts), as booked. */ x?: { madeWithAi: boolean; cost: number } };
 /**
  * A story attempt posts the frames of its sealed version (no media in the target). `progress`: every frame this
  * attempt or an earlier one of the same story posted, and the one in flight (see server/stories/publish.ts).
@@ -201,7 +205,7 @@ async function settleRefusal(attempt: { id: string; provider: IntegrationProvide
   const kind = refusalKind(attempt.provider, e);
   const message = kind ? REFUSALS[kind].message(attempt.provider) : scrubRefusal(attempt.provider, raw);
   if (message !== raw) logRefusal(attempt.id, attempt.provider, raw, e);
-  if (kind ? REFUSALS[kind].reconnect : e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
+  if (kind ? REFUSALS[kind].reconnect : attempt.provider !== "X" && e instanceof PublishRefused && /^401 |access token|OAuthException/i.test(raw)) {
     const answer = e instanceof PublishRefused ? (e.answer?.body as { error?: unknown } | null | undefined) : null;
     await markReconnect(conn.id, kind === "app-access" ? "meta-app-access" : loginProblem(attempt.provider, answer?.error), undefined, token);
   }
@@ -747,6 +751,29 @@ export async function setPlannedBoard(scope: { workspaceId: string; brandId: str
     await tx.contentItem.update({ where: { id: item.id }, data: { plannedBoardId: board?.id ?? null, plannedBoardName: board?.name ?? null } });
     await tx.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.board", entityType: "ContentItem", entityId: item.id, metadata: { from: item.plannedBoardId, to: board?.id ?? null } },
+    });
+  }, TX);
+}
+
+/** X's "Made with AI" label on a draft's pictures: as a person set it, else on when one comes from the photoshoot (shoot.ts names them). */
+const madeWithAiOf = (item: { madeWithAi: boolean | null }, pictures: readonly string[]) => item.madeWithAi ?? pictures.some((k) => /\/shoot-[^/]*$/.test(k));
+
+/**
+ * Sets an X post's "Made with AI" label (null: the default), by whoever approves or publishes, until it is booked: the
+ * booking keeps the value it goes out with. It isn't part of the draft, so an approval holds.
+ */
+export async function setMadeWithAi(scope: { workspaceId: string; brandId: string; userId: string; perms: ReadonlySet<string> }, itemId: string, value: boolean | null) {
+  if (!scope.perms.has("content.approve") && !scope.perms.has("publish.execute")) throw new PublishingError("Only people who approve or publish posts can change this.", 403, "madeWithAi.forbidden");
+  await prisma.$transaction(async (tx) => {
+    await lock(tx, itemId);
+    const item = await tx.contentItem.findFirst({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true, channel: true, status: true, madeWithAi: true } });
+    if (!item) throw new PublishingError("Post not found", 404);
+    if (item.channel !== "X_POST") throw new PublishingError("Only an X post has this label", 400, "madeWithAi.notX");
+    if (!EDITABLE.includes(item.status)) throw new PublishingError(item.status === "SCHEDULED" ? "Cancel the schedule first to change this." : "This post can't be changed any more.", 409, "madeWithAi.booked");
+    if (item.madeWithAi === value) return;
+    await tx.contentItem.update({ where: { id: item.id }, data: { madeWithAi: value } });
+    await tx.auditEvent.create({
+      data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.madeWithAi", entityType: "ContentItem", entityId: item.id, metadata: { from: item.madeWithAi, to: value } },
     });
   }, TX);
 }
@@ -1394,7 +1421,8 @@ export async function schedulePublication(input: {
       // publisher (nothing is ever trimmed silently). publishReadiness says the same.
       const refusal = textRefusal(item.channel, latest.body as Body, item.title, true);
       if (refusal) throw refusal;
-      target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey } satisfies Target;
+      const x = conn.provider === "X" ? await xBooking(item, conn, postText(latest.body as Body), media) : null;
+      target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey, ...(x && { x }) } satisfies Target;
     }
 
     const live = await tx.publicationAttempt.findFirst({ where: { contentVersionId: latest.id, connectionId: conn.id, status: LIVE } });
@@ -1427,6 +1455,15 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
+/** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
+async function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[]) {
+  if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
+  // A size storage can't tell now is checked again when the picture is sent.
+  const big = (await Promise.all(media.map((k) => mediaSize(k).catch(() => 0)))).findIndex((bytes) => bytes > X_MAX_PICTURE_BYTES);
+  if (big >= 0) throw new PublishingError(`Picture ${big + 1} is too large for X (5 MB at most). Use a smaller one.`, 400, "media.tooLarge");
+  return { madeWithAi: media.length > 0 && madeWithAiOf(item, media), cost: xPostCost(text) };
+}
+
 /**
  * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone, one per booking. Only people who
  * can still open the brand. `cause` is a disconnect's: the apps then show `message` whole.
@@ -1447,6 +1484,19 @@ export async function notifyNotGoingOut(
     }] : []))),
     skipDuplicates: true,
   });
+}
+
+/**
+ * An X post that didn't go out: whoever booked or owns it hears why, as nobody may be looking when its time comes (the
+ * month's allowance, a login that ended). A notice that fails changes nothing.
+ */
+async function tellXFailed(a: { id: string; workspaceId: string; brandId: string; contentItemId: string; createdByUserId: string }, message: string) {
+  try {
+    const item = await prisma.contentItem.findFirst({ where: { id: a.contentItemId }, select: { title: true, ownerId: true } });
+    if (item) await notifyNotGoingOut(prisma, a, [{ ...a, item }], message);
+  } catch (e) {
+    console.error("[notifications] failed X post not told", a.id, e);
+  }
 }
 
 /** beforePublish stopped the post before the platform's final call: nothing was sent. */
@@ -1472,15 +1522,20 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     ({ id: a.id, status: "PUBLISHING", ...(ytRun === null ? {} : { target: { path: ["youtube", "resumes"], equals: ytRun } }) });
   type ItemStatus = "PUBLISHED" | "APPROVED" | "SCHEDULED" | "AWAITING_APPROVAL";
   // Only while still PUBLISHING: a slow worker must not overwrite PENDING_VERIFY or a person's settle (then reschedule).
-  const finish = (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) =>
-    prisma.$transaction(async (tx) => {
+  const finish = async (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) => {
+    const settled = await prisma.$transaction(async (tx) => {
+      // FAILED: X didn't post it, so it costs nothing, also when the attempt was declared lost meanwhile.
+      if (status === "FAILED" && a.provider === "X") await releaseXSpend(tx, a.id);
       const { count } = await tx.publicationAttempt.updateMany({ where: ours(), data: { status, ...data } });
-      if (count !== 1) return;
+      if (count !== 1) return false;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: itemStatus } });
       await tx.auditEvent.create({
         data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: a.createdByUserId, action: `content.publish.${status.toLowerCase()}`, entityType: "PublicationAttempt", entityId: a.id, metadata: { provider: a.provider, overrideUsed } },
       });
+      return true;
     }, TX);
+    if (settled && status === "FAILED" && a.provider === "X") await tellXFailed(a, String(data.error));
+  };
   // A story records its frames as it goes. Its every write needs the attempt still PUBLISHING: once the lost-job
   // handler has settled it, a worker that is somehow still running can neither post another frame nor overwrite that.
   const storyT = storyTargetOf(a.target);
@@ -1624,11 +1679,23 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   }
   // The text fields exactly as the Post Preview shows them (shared/publish-content.ts).
   const content = publishContent({ channel: item.channel, body, itemTitle: item.title, websiteUrl: profile?.websiteUrl });
+  // X's cost is kept first, then the check every post makes: whatever stops it from here on gives the cost back (finish).
+  const beforeX = async () => {
+    const kept = await reserveXSpend(a, xPostCost(content.text)).catch(() => null);
+    if (kept === null) throw new PublishStopped();
+    if (!kept) throw new PublishRefused(xLimitReached(), undefined, "x.monthLimit");
+    await beforePublish();
+  };
+  const forX = () => ({
+    pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, X_MAX_PICTURE_BYTES)),
+    beforePublish: beforeX,
+    x: { attemptId: a.id, madeWithAi: target.x?.madeWithAi ?? madeWithAiOf(item, target.media ?? []), renew: async (refused: string) => (token = await xAccessToken(conn, { refused })) },
+  });
   await deliver(conn, () => token, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube, ...(a.provider === "LINKEDIN" && { pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, MAX_PICTURE_BYTES)) }) },
+      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube, ...(a.provider === "LINKEDIN" && { pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, MAX_PICTURE_BYTES)) }), ...(a.provider === "X" && forX()) },
       { id: conn.externalAccountId, token },
     );
   });
@@ -1638,6 +1705,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   try {
     const res = await run();
     await finish("PUBLISHED", { externalId: res.externalId, externalUrl: safeHttpUrl(res.externalUrl)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
+    if (a.provider === "X") await endFault("x-credits");
   } catch (e) {
     // Nothing was sent. Still PUBLISHING (a lease that is late or lost, or a database error): FAILED, back to APPROVED,
     // so it isn't left for releaseState to call "check the account". Already settled or declared lost: the CAS in
@@ -1645,7 +1713,10 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     if (e instanceof PublishStopped) return void (await finish("FAILED", { error: "Publishing stopped before posting. Nothing was posted. Try again." }, "APPROVED"));
     // A refusal: in plain words when it is of a kind (with its code: never a YouTube attempt's, so a.target is still the
     // row's; only a YouTube upload rewrites it midway), else the platform's text, Meta's ids masked.
-    const { message, code } = await settleRefusal(a, conn, e, used());
+    const { message, code: kindCode } = await settleRefusal(a, conn, e, used());
+    const code = kindCode ?? (e instanceof PublishRefused ? e.code : undefined);
+    if (code === "x.needsPremium") await prisma.integrationConnection.updateMany({ where: { id: conn.id }, data: { xTier: "None" } });
+    if (code === "x.paused") await reportFault("x-credits");
     if (e instanceof PublishRefused) await finish("FAILED", { error: message, ...(code ? { target: { ...(a.target as object), errorCode: code } } : {}) }, "APPROVED");
     else await finish("PENDING_VERIFY", { error: `We couldn't confirm whether it posted (${message}). Check the account before trying again.` }, "SCHEDULED");
   }
@@ -1865,6 +1936,7 @@ async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object
     });
   }, TX);
   if (posted) await enqueueStoryRead(a.id);
+  if (a.provider === "X") await tellXFailed(a, error);
 }
 
 /**
@@ -1944,6 +2016,7 @@ export async function settlePublication(input: {
     });
     if (count !== 1) throw new PublishingError(input.action === "cancel" ? "It's no longer scheduled" : "This was already settled");
     if (input.action === "cancel") await retireJob();
+    if (input.action === "not-posted") await releaseXSpend(tx, a.id); // a person looked: X didn't post it, so it costs nothing
     await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: to === "PUBLISHED" ? "PUBLISHED" : "APPROVED" } });
     await tx.auditEvent.create({
       data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: `content.publish.${input.action}`, entityType: "PublicationAttempt", entityId: a.id, metadata: {} },
@@ -2050,7 +2123,7 @@ async function draftVideoUrl(scope: { workspaceId: string; brandId: string }, bo
  */
 /** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). `clientReviewer`: they review as the client, who isn't offered a blocked draft. */
 /** A platform as people name it (the approver's summary line: "on Instagram @account"). */
-const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" };
+const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN" | "X", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn", X: "X" };
 
 export async function releaseState(scope: { workspaceId: string; brandId: string; clientReviewer?: boolean }, itemId: string, perms: ReadonlySet<string>, userId?: string, /** `group: false`: leave `alsoOn` empty, for a reader that shows none (its read scans the brand's posts). */ { group = true } = {}) {
   const { item, latest } = await loadItem(scope, itemId);
@@ -2116,7 +2189,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const booked = attempts.some((a) => (LIVE_STATUSES as readonly string[]).includes(a.status));
   const req = publishRequirements(item.channel, postByHand(item, booked, await channelByHand(scope, item.channel)));
   const connected = req.provider
-    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, status: true } })
+    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, status: true, xTier: true } })
     : [];
   const accounts = connected.filter((c) => c.status === "ACTIVE").map(({ id, displayName }) => ({ id, displayName }));
   // Of a workflow posting to several accounts on this network (the other accounts have their own copies): the account
@@ -2160,6 +2233,23 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   // count only while gated, as above; a non-Studio reel's clip is checked as scheduling checks it (one read, reels only).
   const body = (latest?.body ?? {}) as Body & { photoKeys?: unknown; videoKey?: unknown; frames?: { renderedKey?: string }[]; youtube?: YouTubeSettings };
   const videoKey = typeof body.videoKey === "string" ? body.videoKey : null;
+  const pictures = approvedMedia(item.channel, body);
+  // X: whether the account takes more than 280, and for people who publish what posts cost this month (shared/x-post.ts).
+  const x = item.channel === "X_POST" ? await xView() : null;
+  async function xView(): Promise<XPostView> {
+    const text = postText(body);
+    const premium = connected.length ? connected.some((c) => xPremium(c.xTier)) : null;
+    const publishes = !!req.provider && !!latest && perms.has("publish.execute") && !scope.clientReviewer;
+    return {
+      premium,
+      needsPremium: premium === false && postedLength("X_POST", text) > CAPTION_LIMITS.xMax,
+      madeWithAi: pictures.length
+        ? { value: madeWithAiOf(item, pictures), isDefault: item.madeWithAi === null, canChange: (perms.has("content.approve") || perms.has("publish.execute")) && EDITABLE.includes(item.status) }
+        : null,
+      spend: publishes ? await xSpendView(scope.workspaceId, text) : null,
+      paused: publishes && (await faultLive("x-credits")),
+    };
+  }
   const readiness = publishReadiness({
     status: standing.status,
     provider: req.provider,
@@ -2171,7 +2261,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     youtube: item.channel === "YOUTUBE_VIDEO",
     story: item.channel === "INSTAGRAM_STORY",
     // What scheduling would post (approvedMedia: a reel's cover never counts), against the channel's spec.
-    media: approvedMedia(item.channel, body).filter((k) => ownMediaKey(scope, k)),
+    media: pictures.filter((k) => ownMediaKey(scope, k)),
     mediaTypes: CHANNEL_SPEC[item.channel].media.types,
     hasVideo: item.channel === "YOUTUBE_VIDEO" ? !!videoKey && ownVideoKey(scope, videoKey) : !!videoKey,
     videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
@@ -2179,6 +2269,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     activeAccounts: accounts.length,
     needsReconnect: connected.length > 0,
     canConnectPage: !req.provider && item.channel === "LINKEDIN_POST" && (await linkedinWasOpen()),
+    canConnectX: !req.provider && item.channel === "X_POST" && xEnabled() && providerConfig("X") !== null,
+    needsPremium: x?.needsPremium,
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],
@@ -2214,6 +2306,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       : { text: sentText };
   return {
     readiness,
+    ...(x && { x }),
     posted,
     products,
     latestVersion: latest?.version ?? null,

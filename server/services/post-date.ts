@@ -7,6 +7,7 @@ import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/pr
 import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
 import { recordDateChange, sameInstant as same } from "@/server/services/date-history";
+import { xSpendWarning } from "@/server/services/x-spend";
 import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
@@ -54,6 +55,8 @@ export async function setPostDate(input: {
   to: Date | null;
   requestId: string;
   now?: Date;
+  /** Never told what X posts cost. */
+  clientReviewer?: boolean;
 }): Promise<DateChange> {
   const now = input.now ?? new Date();
   return prisma.$transaction(async (tx) => {
@@ -98,6 +101,7 @@ export async function setPostDate(input: {
     }
 
     if (to && booking) warnings.push(...(await loginEndsWarning(tx, booking.connectionId, to, timeZone)));
+    if (to && booking && !input.clientReviewer) warnings.push(...(await xSpendWarning(tx, { workspaceId: input.workspaceId, connectionId: booking.connectionId, runAt: to })));
 
     // The person who approved an approved or scheduled post hears about it (not when they made the change themselves).
     const approved = item.status === "APPROVED" || item.status === "SCHEDULED";

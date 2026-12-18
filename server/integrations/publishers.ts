@@ -5,6 +5,7 @@ import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, t
 import { CHANNEL_SPEC } from "@/shared/channel-spec";
 import { GRAPH, IG_GRAPH as IG, ProviderError, THREADS_GRAPH as THREADS } from "@/server/integrations/providers";
 import { postToPage } from "@/server/integrations/linkedin";
+import { postToX, xLoginRefused } from "@/server/integrations/x";
 import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 
 /** Pinterest's posted fields (CHANNEL_SPEC): their caps. */
@@ -22,7 +23,7 @@ export type PostPayload = {
   link: string | null; // brand website for Pins
   imageUrl: string | null; // the first image
   imageUrls: string[]; // all images (carousels, a Facebook or Threads post or a Pin with several)
-  /** LinkedIn takes the pictures' bytes: a reader of each from our storage, in order (never a link). */
+  /** LinkedIn and X take the pictures' bytes: a reader of each from our storage, in order (never a link). */
   pictures?: (() => Promise<Uint8Array>)[];
   videoUrl: string | null; // Reels
   boardId: string | null;
@@ -30,6 +31,8 @@ export type PostPayload = {
   story?: StoryPayload;
   /** A YouTube video: its settings and a reader for the file in our storage (see server/integrations/youtube.ts). */
   youtube?: YouTubeUpload;
+  /** An X post: its attempt (the Idempotency-Key), the "Made with AI" label, and a new access for one X just refused. */
+  x?: { attemptId: string; madeWithAi: boolean; renew: (refused: string) => Promise<string> };
   /**
    * Awaited immediately before the platform's final, irreversible call (media_publish, threads_publish, the Page post,
    * the Pin). If it throws, nothing is sent. Not used for stories, which check per frame (onPublishing). YouTube awaits
@@ -51,8 +54,11 @@ export type StoryPayload = {
 export type Published = { externalId: string; externalUrl: string | null };
 
 export class PublishRefused extends Error {
-  /** The platform's own answer (HTTP status, JSON body) when the refusal is one; read by refusalKind, never shown. */
-  constructor(message: string, readonly answer?: { status: number; body: unknown }) {
+  /**
+   * The platform's own answer (HTTP status, JSON body) when the refusal is one; read by refusalKind, never shown. `code`:
+   * the attempt's errorCode, for a refusal that is no RefusalKind.
+   */
+  constructor(message: string, readonly answer?: { status: number; body: unknown }, readonly code?: string) {
     super(message);
   }
 }
@@ -73,6 +79,7 @@ export function refusalKind(provider: IntegrationProvider, e: unknown): RefusalK
     return status === 403 && PINTEREST_TRIAL.test(message) ? "pinterest-trial" : null;
   }
   if (provider === "LINKEDIN") return status === 401 ? "expired" : null; // linkedin.ts words the rest
+  if (provider === "X") return xLoginRefused(e.answer) ? "expired" : null; // x.ts words the rest
   if (!isMetaProvider(provider)) return null;
   const message = String((body as { error?: { message?: unknown } } | null)?.error?.message ?? "");
   if (META_APP_INACTIVE.test(message)) return "app-inactive";
@@ -139,6 +146,7 @@ function facebookPost(res: { id?: string; post_id?: string }): Published {
 export const PUBLISHERS: Partial<
   Record<IntegrationProvider, (p: PostPayload, account: { id: string; token: string }) => Promise<Published>>
 > = {
+  X: postToX,
   async META(p, { id, token }) {
     if (p.imageUrls.length > 1) {
       // Every photo is uploaded unpublished, together (each call waits 30 s at most, so all of them do), then one feed

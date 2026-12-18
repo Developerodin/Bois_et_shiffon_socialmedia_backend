@@ -1,3 +1,5 @@
+import { X_NEEDS_PREMIUM } from "@/shared";
+
 /**
  * Whether a post could be published now, and if not, every reason, worded as scheduling words its refusals. The
  * release read (releaseState) returns it so the drawer shows the server's reasons instead of working them out again;
@@ -20,6 +22,8 @@ export const REFUSE = {
   approval: "Only an approved version can be published",
   manual: "This format can't be published automatically yet. Export it and post it in the app.",
   connectPage: "LinkedIn posts are posted by hand while no company Page is connected. Connect a Page in Connections to publish them from here.",
+  connectX: "X posts are posted by hand while no account is connected. Connect X in Connections to publish them from here.",
+  needsPremium: X_NEEDS_PREMIUM,
   needsImage: "This channel needs an image",
   minImages: (n: number) => `A carousel needs at least ${n} images`,
   maxImages: (n: number) => (n === 0 ? "Reels take a video, not images" : `This channel takes at most ${n} image${n === 1 ? "" : "s"}`),
@@ -41,7 +45,7 @@ export const REFUSE = {
 export type ReadinessAction = "addPicture" | "removePicture" | "connect" | "chooseVideo" | "shorten" | "approve" | null;
 export type ReadinessCode =
   | "published" | "scheduled" | "approval" | "manual" | "product" | "connect" | "story" | "youtube"
-  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard";
+  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard" | "needsPremium";
 export type Blocker = { code: ReadinessCode; message: string; action: ReadinessAction };
 export type Readiness = { ready: boolean; blockers: Blocker[] };
 
@@ -73,6 +77,10 @@ export type ReadinessFacts = {
   needsReconnect?: boolean;
   /** By hand only because the brand has no LinkedIn Page, and one can be connected now. */
   canConnectPage?: boolean;
+  /** By hand only because the brand has no X account, and one can be connected now. */
+  canConnectX?: boolean;
+  /** Over 280 on a connected X account without X Premium. */
+  needsPremium?: boolean;
   /** A story whose frames all have their rendered file. */
   framesReady: boolean;
   /** The posted text's length and the channel's limit (none: no limit). */
@@ -96,7 +104,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
   else if (!f.hasDraft || !f.approvalValid || f.status !== "APPROVED") add("approval", REFUSE.approval, "approve");
   for (const i of f.refusingIssues) add("product", i.message);
   if (!f.provider) {
-    add("manual", f.canConnectPage ? REFUSE.connectPage : REFUSE.manual);
+    add("manual", f.canConnectPage ? REFUSE.connectPage : f.canConnectX ? REFUSE.connectX : REFUSE.manual);
     return { ready: false, blockers };
   }
   if (f.activeAccounts === 0) add("connect", f.needsReconnect ? `Reconnect the ${f.providerName ?? "channel's"} account to publish this post.` : `Connect an account for ${f.providerName ?? "this channel"} to publish this post.`, "connect");
@@ -114,6 +122,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     if (f.requirements.needsVideo && !f.hasVideo) add("noVideo", REFUSE.reelNoVideo, f.studio ? null : "chooseVideo");
     else if (f.requirements.needsVideo && !f.studio && !f.videoVerified) add("videoUnknown", REFUSE.reelVideoUnknown, "chooseVideo");
     if (f.textLimit && f.textLength > f.textLimit) add("textOver", REFUSE.textOver(f.textLimit), "shorten");
+    else if (f.needsPremium) add("needsPremium", REFUSE.needsPremium, "shorten");
     if (f.hashtagsOver) add("hashtagsOver", REFUSE.hashtagsOver(f.hashtagsOver), "shorten");
     if (f.fields.pinTitle && f.pinTitleLength > f.fields.pinTitle) add("pinTitleOver", REFUSE.pinTitleOver(f.fields.pinTitle), "shorten");
     if (f.fields.altText && f.altTextLength > f.fields.altText) add("altTextOver", REFUSE.altTextOver(f.fields.altText), "shorten");

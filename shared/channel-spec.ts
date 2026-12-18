@@ -4,8 +4,8 @@
  * the publishers' Pinterest caps and the apps' counters and previews. Facts only: labels and help text stay in the apps.
  * tests/channel-spec.test.ts holds the rules, the derived limits and the publisher payloads to it.
  *
- * - `provider`: the publishing API that posts it (an IntegrationProvider), or null: posted by hand (X).
- * - `handWhenUnconnected`: posted by hand while the brand has no account for it (postsByHand): LinkedIn.
+ * - `provider`: the publishing API that posts it (an IntegrationProvider), or null: posted by hand (none now).
+ * - `handWhenUnconnected`: posted by hand while the brand has no account for it (postsByHand): LinkedIn and X.
  * - `text.max`: the posted text's limit (postText: the caption, the AI line, the hashtags, a blank line between): a
  *   Quality blocker over it and refused when scheduling. null: no limit of ours. `text.soft`: advisory levels only,
  *   never a block (Facebook, owner's decision 2026-12-03: a subtle note past `advisory`, a stronger one past `strong`;
@@ -22,7 +22,7 @@ export type SpecChannel =
   | "PINTEREST_PIN" | "THREADS_POST" | "LINKEDIN_POST" | "X_POST" | "YOUTUBE_VIDEO";
 export type PictureType = "jpg" | "png";
 export type ChannelSpec = {
-  provider: "INSTAGRAM" | "META" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN" | null;
+  provider: "INSTAGRAM" | "META" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN" | "X" | null;
   handWhenUnconnected?: true;
   text: { max: number | null; soft?: { advisory: number; strong?: number } };
   fields: { pinTitle?: number; altText?: number };
@@ -59,9 +59,9 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // linkedin.ts: the text as `commentary` (escaped there only, so counted as typed) and the pictures, without alt text.
   // LinkedIn takes 20 pictures (10 is our own limit).
   LINKEDIN_POST: { provider: "LINKEDIN", handWhenUnconnected: true, text: { max: 3000 }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
-  // Posted by hand, as LinkedIn is without a Page: the approved text is copied and the pictures downloaded (content
-  // package). X takes 4 pictures.
-  X_POST: { provider: null, text: { max: 5000, soft: { advisory: 280 } }, fields: {}, media: { kind: "pictures", min: 0, max: 4, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // x.ts: the text and the pictures (X takes 4), without alt text. By hand without an account, as LinkedIn: the approved
+  // text is copied and the pictures downloaded (content package).
+  X_POST: { provider: "X", handWhenUnconnected: true, text: { max: 5000, soft: { advisory: 280 } }, fields: {}, media: { kind: "pictures", min: 0, max: 4, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
   // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
   YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
 };
@@ -78,8 +78,8 @@ export function postsByHand(channel: SpecChannel, connections: readonly { provid
 }
 
 /**
- * Whether auto-publish leaves a post that names no account to a person (owner, 2026-12-18): LinkedIn, even with one Page
- * connected. Its posts were planned as by hand, and nobody chose to have them go out by themselves. Elsewhere such a post
+ * Whether auto-publish leaves a post that names no account to a person (owner, 2026-12-18): LinkedIn and X, even with
+ * one account connected. Its posts were planned as by hand, and nobody chose to have them go out by themselves. Elsewhere such a post
  * goes out on the first account.
  */
 export const autoPublishNeedsAccount = (channel: SpecChannel): boolean => !!CHANNEL_SPEC[channel].handWhenUnconnected;

@@ -10,9 +10,10 @@ import { boardsByAccount } from "@/server/services/pinterest-boards";
 import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { autoPublish } from "@/server/services/automations";
-import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
+import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, setMadeWithAi, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
+import { xSpendWarning } from "@/server/services/x-spend";
 import { registerManualPost } from "@/server/services/manual-post";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
@@ -84,6 +85,8 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("setOwner"), userId: z.string().min(1).max(100).nullable() }),
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
   z.object({ action: z.literal("planBoard"), board: board.nullable() }),
+  // X's "Made with AI" label (null: back to the default). For whoever approves or publishes: setMadeWithAi checks it.
+  z.object({ action: z.literal("madeWithAi"), value: z.boolean().nullable() }),
   // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
   // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
@@ -104,7 +107,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { addChannel: "content.create", rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { addChannel: "content.create", rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", makeMain: "content.create", planBoard: "content.create", madeWithAi: "brand.read", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -151,6 +154,10 @@ export async function POST(request: Request, context: Params) {
     }
     if (body.action === "planBoard") {
       await setPlannedBoard(scope, itemId, body.board);
+      return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
+    }
+    if (body.action === "madeWithAi") {
+      await setMadeWithAi(scope, itemId, body.value);
       return Response.json(await releaseState(scope, itemId, scope.perms, scope.userId));
     }
     if (body.action === "set-date") {
@@ -264,8 +271,11 @@ export async function POST(request: Request, context: Params) {
       const a = await schedulePublication({ ...scope, itemId, version: body.version, connectionId: body.connectionId, boardId: body.boardId, boardName: body.boardName, imageUrl: body.imageUrl, imageLinks: body.imageLinks, mediaKeys: body.mediaKeys, videoUrl: body.videoUrl, runAt: body.runAt ? new Date(body.runAt) : undefined });
       if (a.runAt.getTime() <= Date.now() + 5_000) kickRunner();
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
-      // `warnings`: only when the account's login ends before the post goes out.
-      const warnings = await loginEndsWarning(prisma, a.connectionId, a.runAt, state.date.timeZone);
+      // `warnings`: the account's login ends before the post goes out, or X's monthly allowance may be used up by then.
+      const warnings = [
+        ...(await loginEndsWarning(prisma, a.connectionId, a.runAt, state.date.timeZone)),
+        ...(scope.clientReviewer ? [] : await xSpendWarning(prisma, a)),
+      ];
       return Response.json({ ...state, ...(warnings.length && { warnings }) });
     } else if (body.action === "postRest") {
       await postRest({ ...scope, itemId, attemptId: body.attemptId, confirm: body.confirm });
