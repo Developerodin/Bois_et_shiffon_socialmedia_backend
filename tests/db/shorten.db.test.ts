@@ -91,10 +91,19 @@ describe("POST content/shorten", () => {
     for (const b of [null, { channel: "YOUTUBE_VIDEO", text: "a" }, { channel: "X_POST", text: " " }, { channel: "X_POST", text: "a".repeat(5001) }]) expect((await shorten(b)).status).toBe(400);
     expect(ai.calls).toHaveLength(0);
   });
-  it("says so when the AI is down", async () => {
+  it("gives < and > back as they were", async () => {
+    ai.answer = "Table ‹90 cm, I ‹3 oak https://shop.example/table #Oak";
+    expect(await shorten({ channel: "X_POST", text: `Table <90 cm, I <3 oak ${LONG}` })).toMatchObject({ status: 200, text: "Table <90 cm, I <3 oak https://shop.example/table #Oak" });
+    expect((ai.calls[0] as Call).prompt).toContain("Table ‹90 cm");
+  });
+  it("says so when the AI is down, and gives the press back; an unreadable answer still counts", async () => {
     ai.error = new AiProviderError("secret detail", true, "unavailable");
     const res = await shorten();
     expect(res).toMatchObject({ status: 502, code: "shorten.unavailable" });
     expect(JSON.stringify(res)).not.toContain("secret");
+    expect([await count(`shorten:user:${users.editor}`), await count(`post-ai:${ws}`)]).toEqual([0, 0]);
+    ai.error = new AiProviderError("not JSON", true, "schema");
+    expect((await shorten()).status).toBe(502);
+    expect([await count(`shorten:user:${users.editor}`), await count(`post-ai:${ws}`)]).toEqual([1, 1]);
   });
 });

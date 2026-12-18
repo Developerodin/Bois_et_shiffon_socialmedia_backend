@@ -30,6 +30,11 @@ export async function hitRateLimit(key: string, limit: number, windowMs: number,
   return { allowed: rows[0].count <= limit, count: rows[0].count };
 }
 
+/** Takes one hit back from each key, for work that was counted but never done. Never below 0. */
+export async function giveBackHit(...keys: string[]) {
+  await prisma.rateLimitBucket.updateMany({ where: { key: { in: keys }, count: { gt: 0 } }, data: { count: { decrement: 1 } } });
+}
+
 export async function resetRateLimit(key: string) {
   await prisma.rateLimitBucket.deleteMany({ where: { key } });
 }

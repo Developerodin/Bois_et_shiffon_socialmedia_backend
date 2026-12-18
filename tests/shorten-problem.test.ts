@@ -21,6 +21,23 @@ describe("shortenProblem", () => {
   it("refuses a number, price or discount that wasn't there", () => {
     for (const to of ["Now 999 €", "Now 24 €", "Now 299 €", "1299 €", "1.299 €", "1 299 $", "50% off", "24% off", "Only ½ left"]) expect(problem(`${to} ${KEPT}`), to).toMatch(/no number, price or discount/);
   });
+  it("reads a glued link, a year before a count, and money and percent words", () => {
+    const ok = (from: string, to: string) => expect(shortenProblem("THREADS_POST", from, to), to).toBeNull();
+    const no = (from: string, to: string) => expect(shortenProblem("THREADS_POST", from, to), to).not.toBeNull();
+    ok("Voir ici:https://a.fr/oak et plus", "Voir https://a.fr/oak");
+    ok("橡木桌，详情https://a.fr/oak。谢谢", "橡木桌 https://a.fr/oak");
+    ok("En 2026 500 tables", "500 tables");
+    ok("20 % de remise", "20 pour cent de remise");
+    no("See https://a.fr/oak now", "See https://a.fr/oak，https://evil.example");
+    no("See https://a.fr/oak now", "See https://a.fr/oak。evil.ru");
+    no("See https://a.fr/oak now", "See https://evil.example/?u=https://a.fr/oak");
+    no("See https://a.fr/r?u=https://b.fr now", "See https://a.fr/r?u= https://b.fr");
+    no("20 chaises", "Remise de 20 pour cent");
+    no("20 chairs", "20 percent off");
+    no("20 chairs", "only$20");
+    no("CA$20", "US$20");
+    no("500 zł", "500 kr");
+  });
   it("holds X to 280 as X counts, the others to their own limit", () => {
     const long = `${"a".repeat(281)}`;
     expect(shortenProblem("X_POST", long, "a".repeat(281))).toMatch(/280 at most/);
