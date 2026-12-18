@@ -9,7 +9,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 
 import { GET as open, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
-import { addChannel } from "@/server/services/publishing";
+import { addChannel, decide, schedulePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { autoPublish } from "@/server/services/automations";
 
@@ -49,14 +49,14 @@ describe("addChannel", () => {
     expect((await copyOf(one.id)).channel).toBe("INSTAGRAM_POST");
     await expect(addChannel(scope, (await make("FACEBOOK_POST", { body: { photoKeys: [] } })).id)).rejects.toThrow("Instagram needs a picture.");
   });
-  it("refuses an unchecked, blocked or turned-down draft, an old version, another channel and another business", async () => {
-    for (const status of ["DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"] as const) await expect(addChannel(scope, (await make("INSTAGRAM_POST", { status })).id), status).rejects.toThrow(/isn't ready to copy/);
+  it.each([undefined, "threads"] as const)("refuses an unchecked, blocked or turned-down draft, an old version, another channel and another business (tick: %s)", async (tick) => {
+    for (const status of ["DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"] as const) await expect(addChannel(scope, (await make("INSTAGRAM_POST", { status })).id, { tick, text: tick && "Other words" }), status).rejects.toThrow(/isn't ready to copy/);
     const claims = { body: { needsConfirmation: ["Solid oak"] } };
-    await expect(addChannel(scope, (await make("INSTAGRAM_POST", { ...claims, status: "AWAITING_APPROVAL" })).id)).rejects.toThrow(/Approve this post first/);
-    await expect(addChannel(scope, (await make("INSTAGRAM_POST", claims)).id)).resolves.toMatchObject({ repeated: false });
-    await expect(addChannel(scope, (await make("INSTAGRAM_POST")).id, { version: 2 })).rejects.toThrow(/newer draft/);
+    await expect(addChannel(scope, (await make("INSTAGRAM_POST", { ...claims, status: "AWAITING_APPROVAL" })).id, { tick })).rejects.toThrow(/Approve this post first/);
+    await expect(addChannel(scope, (await make("INSTAGRAM_POST", claims)).id, { tick })).resolves.toMatchObject({ repeated: false });
+    await expect(addChannel(scope, (await make("INSTAGRAM_POST")).id, { tick, version: 2 })).rejects.toThrow(/newer draft/);
     await expect(addChannel(scope, (await make("X_POST")).id)).rejects.toThrow(/Only Instagram and Facebook/);
-    await expect(addChannel({ ...scope, brandId: "other" }, (await make("INSTAGRAM_POST")).id)).rejects.toThrow("Post not found");
+    await expect(addChannel({ ...scope, brandId: "other" }, (await make("INSTAGRAM_POST")).id, { tick })).rejects.toThrow("Post not found");
   });
   it("a reel is only marked, its brief kept, and unmarked", async () => {
     const reel = await make("INSTAGRAM_REEL", { brief: { handReel: true, goal: "g" } });
@@ -70,6 +70,11 @@ describe("addChannel", () => {
 describe("addChannel with a tick", () => {
   const PIN = { pinTitle: "Oak table", pinLink: "https://shop.example/oak", board: { id: "b1", name: "Tables" } };
   const remove = (id: string) => deletePost({ ...scope, perms: new Set(["content.create", "publish.execute"]) }, id);
+  const autoPublishing = () => {
+    const automations = { autoPublish: true };
+    return prisma.brandProfile.upsert({ where: { brandId: scope.brandId }, create: { workspaceId: scope.workspaceId, brandId: scope.brandId, automations }, update: { automations } });
+  };
+  const connection = (provider: "LINKEDIN" | "PINTEREST") => prisma.integrationConnection.create({ data: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, externalAccountId: "p1", displayName: "Page", status: "ACTIVE", scopes: [], connectedByUserId: scope.userId, credentialKeyVersion: 1 } });
   const groupSize = (group: string) => prisma.contentItem.count({ where: { brandId: scope.brandId, brief: { path: ["group"], equals: group } } });
 
   it("makes one post per tick, whichever post of the group it is asked from", async () => {
@@ -109,6 +114,7 @@ describe("addChannel with a tick", () => {
     expect(await addChannel(scope, fb.id, { tick: "instagram" })).toEqual({ id: ig.id, repeated: true });
     const threads = await addChannel(scope, fb.id, { tick: "threads" });
     expect(await addChannel(scope, ig.id, { tick: "threads" })).toEqual({ id: threads.id, repeated: true });
+    expect(await addChannel(scope, threads.id, { tick: "facebook" })).toEqual({ id: fb.id, repeated: true });
   });
   it("the first post deleted: the others stay linked, and its channel can be added again once", async () => {
     const item = await make("INSTAGRAM_CAROUSEL", { status: "AWAITING_APPROVAL" });
@@ -127,15 +133,20 @@ describe("addChannel with a tick", () => {
     for (const channel of ["THREADS_POST", "LINKEDIN_POST", "X_POST", "PINTEREST_PIN"] as const) expect((await addChannel(scope, (await make(channel)).id, { tick: "facebook" })).repeated, channel).toBe(false);
     for (const channel of ["INSTAGRAM_STORY", "YOUTUBE_VIDEO", "INSTAGRAM_REEL"] as const) await expect(addChannel(scope, (await make(channel)).id, { tick: "facebook" }), channel).rejects.toThrow(/Only a post with text and pictures/);
   });
-  it("other pictures bring their own products and other words their own offer; a plain copy keeps the first post's", async () => {
+  it("other pictures bring their own products, one no picture names stays, and the offer stays whatever the words", async () => {
     await prisma.brandProfile.create({ data: { workspaceId: scope.workspaceId, brandId: scope.brandId, assets: { products: [{ title: "Elm", kind: null, url: "https://shop.example/products/elm", imageKey: key("b") }] } } });
     const elm = await prisma.product.create({ data: { workspaceId: scope.workspaceId, brandId: scope.brandId, source: "SHOPIFY", externalId: "elm", title: "Elm", url: "https://shop.example/products/elm" } });
     const item = await make("INSTAGRAM_CAROUSEL", { body: { altText: "An oak table" } });
     const x = await copyOf((await addChannel(scope, item.id, { tick: "x", text: "Elm, short", photoKeys: [key("b")] })).id);
-    expect(x).toMatchObject({ channel: "X_POST", productIds: [elm.id], campaignId: null });
+    expect(x).toMatchObject({ channel: "X_POST", productIds: [elm.id, "prod-x"], campaignId });
     expect(x.versions[0]!.body).toMatchObject({ caption: "Elm, short", photoKeys: [key("b")], altText: "" });
     const words = await copyOf((await addChannel(scope, item.id, { tick: "threads", text: "Other words", photoKeys: [key("a"), key("b")] })).id);
-    expect(words).toMatchObject({ productIds: ["prod-x"], campaignId: null });
+    expect(words).toMatchObject({ productIds: ["prod-x"], campaignId });
+    // The first post names elm by its second picture: without that picture the product goes, reordered it stays.
+    const both = await make("INSTAGRAM_CAROUSEL");
+    await prisma.contentItem.update({ where: { id: both.id }, data: { productIds: [elm.id, "prod-x"] } });
+    expect((await copyOf((await addChannel(scope, both.id, { tick: "x", photoKeys: [key("a")] })).id)).productIds).toEqual(["prod-x"]);
+    expect((await copyOf((await addChannel(scope, both.id, { tick: "threads", photoKeys: [key("b"), key("a")] })).id)).productIds).toEqual([elm.id, "prod-x"]);
     const plain = await copyOf((await addChannel(scope, item.id, { tick: "facebook" })).id);
     expect(plain).toMatchObject({ productIds: ["prod-x"], campaignId });
     expect(plain.versions[0]!.body).toMatchObject({ altText: "An oak table" });
@@ -147,17 +158,30 @@ describe("addChannel with a tick", () => {
     await expect(addChannel(scope, item.id, { tick: "facebook", photoKeys: ["other/brand/a.jpg"] })).rejects.toThrow("Unknown image");
     await expect(addChannel(scope, (await make("FACEBOOK_POST")).id, { tick: "instagram", photoKeys: [`${scope.workspaceId}/${scope.brandId}/a.png`] })).rejects.toThrow(/only accepts JPEG/);
   });
-  it("Pinterest needs its title, link and board, saved together", async () => {
+  it("Pinterest needs only its title; a link and a board are saved with it when given", async () => {
     const item = await make("INSTAGRAM_POST");
-    for (const [field, why] of [["pinTitle", "Give the pin a title."], ["pinLink", "Give the pin a link."], ["board", "Choose the pin's board."]] as const) await expect(addChannel(scope, item.id, { tick: "pinterest", ...PIN, [field]: undefined }), field).rejects.toThrow(why);
+    await expect(addChannel(scope, item.id, { tick: "pinterest", ...PIN, pinTitle: undefined })).rejects.toThrow("Give the pin a title.");
     const pin = await copyOf((await addChannel(scope, item.id, { tick: "pinterest", ...PIN })).id);
     expect(pin).toMatchObject({ title: "Oak table", plannedBoardId: "b1", plannedBoardName: "Tables" });
     expect(pin.versions[0]!.body).toMatchObject({ pinTitle: "Oak table", pinLink: "https://shop.example/oak" });
   });
+  it("a pin without a board waits for a person to choose one: auto-publish leaves it and scheduling asks", async () => {
+    await autoPublishing();
+    const page = await connection("PINTEREST");
+    const fb = await make("FACEBOOK_POST", { scheduledFor: soon });
+    await prisma.contentItem.update({ where: { id: fb.id }, data: { productIds: [] } });
+    const { id } = await addChannel(scope, fb.id, { tick: "pinterest", pinTitle: "Oak" });
+    expect(await copyOf(id)).toMatchObject({ plannedBoardId: null, plannedBoardName: null });
+    expect((await copyOf(id)).versions[0]!.body).not.toHaveProperty("pinLink");
+    await decide({ ...scope, itemId: id, version: 1, verdict: "APPROVED", seenScheduledFor: soon, byClient: false });
+    await autoPublish(scope, id);
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
+    await expect(schedulePublication({ ...scope, itemId: id, version: 1, connectionId: page.id, runAt: soon })).rejects.toThrow(/board/i);
+    await prisma.integrationConnection.delete({ where: { id: page.id } });
+  });
   it("a LinkedIn copy names no Page, so auto-publish leaves it to a person", async () => {
-    const automations = { autoPublish: true };
-    await prisma.brandProfile.upsert({ where: { brandId: scope.brandId }, create: { workspaceId: scope.workspaceId, brandId: scope.brandId, automations }, update: { automations } });
-    const page = await prisma.integrationConnection.create({ data: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "LINKEDIN", externalAccountId: "p1", displayName: "Page", status: "ACTIVE", scopes: [], connectedByUserId: scope.userId, credentialKeyVersion: 1 } });
+    await autoPublishing();
+    const page = await connection("LINKEDIN");
     const { id } = await addChannel(scope, (await make("FACEBOOK_POST", { scheduledFor: soon })).id, { tick: "linkedin" });
     expect((await copyOf(id)).connectionId).toBeNull();
     await prisma.contentItem.update({ where: { id }, data: { status: "APPROVED" } });
@@ -198,10 +222,10 @@ describe("addChannel with a tick", () => {
       const two = await Promise.all([1, 2].map(() => post({ channel: "X_POST", text: "Oak", group, requestId: crypto.randomUUID() })));
       expect(two.map((t) => t.status).sort()).toEqual([201, 409]);
     });
-    it("a pin made alone still needs no link or board; one in a group does", async () => {
+    it("a pin needs no link or board, alone or in a group", async () => {
       const pin = { channel: "PINTEREST_PIN", text: "Oak", pinTitle: "Oak", photoKeys: [key("a")] };
       expect((await post(pin)).status).toBe(201);
-      expect(await post({ ...pin, group: crypto.randomUUID() })).toMatchObject({ status: 400, detail: "Give the pin a link." });
+      expect(await post({ ...pin, group: crypto.randomUUID() })).toMatchObject({ status: 201 });
     });
     it("the older app's request still makes the other of Instagram and Facebook", async () => {
       const item = await make("INSTAGRAM_POST");
@@ -214,6 +238,41 @@ describe("addChannel with a tick", () => {
       const item = await make("INSTAGRAM_POST");
       for (const b of [{ channel: "THREADS_POST" }, { tick: "youtube" }, { text: "Oak" }]) expect((await send(item.id, b)).status, JSON.stringify(b)).toBe(400);
       expect(await groupSize(item.id)).toBe(0);
+    });
+    it("New post and Add channel at the same moment make one post, and Add channel gives it back", async () => {
+      for (let i = 0; i < 5; i++) {
+        const group = crypto.randomUUID();
+        const first = await post({ channel: "THREADS_POST", text: "Oak", group });
+        const [made, added] = await Promise.all([post({ channel: "X_POST", text: "Oak", group }), send(first.id, { tick: "x" })]);
+        expect([200, 201]).toContain(added.status);
+        expect(made.id).toBe(added.id);
+        expect(await groupSize(group)).toBe(2);
+      }
+    });
+    it("a group reaches no other business, also with the same group id", async () => {
+      const group = crypto.randomUUID();
+      const first = await post({ channel: "THREADS_POST", text: "Oak", group });
+      const brief = { written: true, group };
+      const sister = await prisma.brand.create({ data: { workspaceId: scope.workspaceId, slug: "sister", displayName: "S" } });
+      const ws = await prisma.workspace.create({ data: { name: "G", slug: "g-add-channel" } });
+      const far = await prisma.brand.create({ data: { workspaceId: ws.id, slug: "b", displayName: "G" } });
+      for (const b of [sister, far]) await prisma.contentItem.create({ data: { workspaceId: b.workspaceId, brandId: b.id, title: "Theirs", channel: "FACEBOOK_POST", status: "AWAITING_APPROVAL", brief } });
+      const state = async () => ((await (await open(new Request(`${base()}/${first.id}`), params(first.id))).json()) as { alsoOn: { id: string }[] }).alsoOn;
+      expect(await state()).toEqual([]);
+      const fb = await send(first.id, { tick: "facebook" });
+      expect(fb).toMatchObject({ status: 201, repeated: false });
+      expect((await state()).map((s) => s.id)).toEqual([fb.id]);
+    });
+    it("the others are listed as the calendar shows them, without a cancelled one", async () => {
+      const group = crypto.randomUUID();
+      const first = await post({ channel: "THREADS_POST", text: "Oak", group });
+      const fb = await send(first.id, { tick: "facebook" });
+      const x = await send(first.id, { tick: "x" });
+      // A person's draft stored as in review waits for approval.
+      await prisma.contentItem.update({ where: { id: fb.id }, data: { status: "DRAFT_REVIEW" } });
+      await prisma.contentItem.update({ where: { id: x.id }, data: { status: "CANCELLED" } });
+      const { alsoOn } = (await (await open(new Request(`${base()}/${first.id}`), params(first.id))).json()) as { alsoOn: object[] };
+      expect(alsoOn).toEqual([{ id: fb.id, channel: "FACEBOOK_POST", status: "AWAITING_APPROVAL", scheduledFor: null }]);
     });
     it("needs content.create, and only reaches this business's posts", async () => {
       const item = await make("INSTAGRAM_POST");

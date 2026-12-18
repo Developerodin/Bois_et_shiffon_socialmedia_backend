@@ -125,7 +125,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const [row, check, release] = await Promise.all([
     prisma.contentVersion.findFirst({ where: { id: pick.id }, select: { body: true } }),
     prisma.qualityCheck.findFirst({ where: { contentVersionId: pick.id }, orderBy: { createdAt: "desc" }, select: { overall: true } }),
-    isLatest ? releaseState(scope, item.id, perms, scope.userId) : null,
+    isLatest ? releaseState(scope, item.id, perms, scope.userId, { group: false }) : null,
   ]);
   return {
     ...base,

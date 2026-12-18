@@ -446,12 +446,14 @@ export function mergeYouTube(previous: unknown, sent: Partial<YouTubeSettings> |
 }
 
 export const APP_GOALS = { newArrival: "awareness", productFeature: "saves", specialOffer: "sales" } as const;
+/** postAiAllowed's count, for a caller that gives a hit back. */
+export const postAiKey = (workspaceId: string) => `post-ai:${workspaceId}`;
 /**
  * Writing and checking posts from the app is free (event runs), so cap it per workspace per day.
  * ponytail: one flat cap shared by create, edit and re-generate; per-plan allowances come with billing.
  */
 export async function postAiAllowed(workspaceId: string) {
-  return (await hitRateLimit(`post-ai:${workspaceId}`, 60, 86_400_000)).allowed;
+  return (await hitRateLimit(postAiKey(workspaceId), 60, 86_400_000)).allowed;
 }
 
 /** `scheduledFor`: the day and time it is planned for (the calendar's empty day); omitted, it is unscheduled. */
@@ -532,7 +534,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the reel for Facebook too, which the app can't publish yet.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. A grouped pin needs its link and board. */ group?: string; /** A pin's planned board, saved with it (setPlannedBoard changes it later). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -545,9 +547,6 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   const reel = input.channel === REEL_POST_CHANNEL;
   const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
-  // Only a post made with others asks for these: a pin made alone may still go without (its link falls back to the website).
-  if (pin && input.group && !input.pinLink?.trim()) throw new PublishingError("Give the pin a link.", 400, "post.invalid");
-  if (pin && input.group && !input.board) throw new PublishingError("Choose the pin's board.", 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   if (input.channel.startsWith("INSTAGRAM") && input.photoKeys.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
   const body = cleanDraft(input, {
@@ -596,7 +595,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   }, TX);
 }
 
-/** What a copy gets of its own (addChannel); what is left out comes from the first post. `pinTitle`, `pinLink`, `board`: Pinterest's, all three needed. */
+/** What a copy gets of its own (addChannel); what is left out comes from the first post. `pinTitle`, `pinLink`, `board`: Pinterest's; only the title is needed, as for a pin made alone. */
 export type ChannelCopy = { tick?: PostTick; text?: string; photoKeys?: string[]; pinTitle?: string; pinLink?: string; board?: { id: string; name: string } };
 
 /**
@@ -635,17 +634,26 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
   const photoKeys = own.photoKeys ?? body.photoKeys ?? [];
   const channel = channelForTick(to, new Set(photoKeys).size);
-  const text = own.text ?? postText(body);
-  // Other pictures bring their own products, other words their own offer; the same ones keep the first post's, some of
-  // which no picture names (an agent's post).
-  const samePictures = photoKeys.join() === (body.photoKeys ?? []).join();
-  const sameText = text.trim() === postText(body);
+  // Other pictures bring their own products, and those only the left-out pictures name go. One no picture names (an
+  // agent's post, one linked by hand) stays, so its stock and price are still checked.
+  const firstKeys = body.photoKeys ?? [];
+  let productIds = item.productIds;
+  if (photoKeys.join() !== firstKeys.join()) {
+    const [named, before] = await Promise.all([photoKeys, firstKeys].map((keys) => productIdsForPhotos(scope.workspaceId, scope.brandId, keys)));
+    productIds = [...new Set([...named!, ...item.productIds.filter((id) => !before!.includes(id))])];
+  }
   const copy = await createWrittenPost({
-    ...scope, channel, group, text, photoKeys, ...(sameText ? { campaignId: item.campaignId } : {}), ...(samePictures ? { productIds: item.productIds } : {}),
+    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds,
+    // Whatever its words, as an edit keeps it: when the offer ends, both stop (owner, 2026-12-18).
+    campaignId: item.campaignId,
     // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
     ...(channel === "PINTEREST_PIN" ? { pinTitle: own.pinTitle, pinLink: own.pinLink, board: own.board } : { title: item.title }),
-    ...(photoKeys[0] === body.photoKeys?.[0] ? { altText: body.altText } : {}),
+    ...(photoKeys[0] === firstKeys[0] ? { altText: body.altText } : {}),
     requestId: alsoKey(group, to), ...(item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {}),
+  }).catch((e: unknown) => {
+    // Another request put it on that channel since the look above: that post, as for any repeat.
+    if (e instanceof PublishingError && e.code === "group.channelTaken") return { item: { id: String(e.data!.id) }, repeated: true };
+    throw e;
   });
   return { id: copy.item.id, repeated: copy.repeated };
 }
@@ -2043,7 +2051,7 @@ async function draftVideoUrl(scope: { workspaceId: string; brandId: string }, bo
 /** A platform as people name it (the approver's summary line: "on Instagram @account"). */
 const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" };
 
-export async function releaseState(scope: { workspaceId: string; brandId: string; clientReviewer?: boolean }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
+export async function releaseState(scope: { workspaceId: string; brandId: string; clientReviewer?: boolean }, itemId: string, perms: ReadonlySet<string>, userId?: string, /** `group: false`: leave `alsoOn` empty, for a reader that shows none (its read scans the brand's posts). */ { group = true } = {}) {
   const { item, latest } = await loadItem(scope, itemId);
   const standing = await draftStanding(prisma, item, latest);
   // A blocked agent draft the team can decide on (approve anyway, send back, reject).
@@ -2065,7 +2073,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
     mainChoices(prisma, scope, [item.id]),
     typeChanges(prisma, item.id).then(savedTypeChanges),
-    alsoOn(scope, item),
+    group ? alsoOn(scope, item) : [],
   ]);
   const zone = resolveBrandZone(brandProfile?.timeZone);
   // Shown while it is about the latest version and nothing was booked since (a person scheduling it settles it).
