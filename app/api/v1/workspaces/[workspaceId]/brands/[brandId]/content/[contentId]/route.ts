@@ -1,6 +1,6 @@
 import { ContentChannel } from "@prisma/client";
 import { z } from "zod";
-import { CAPTION_STORAGE_MAX, isHandReel } from "@/shared";
+import { CAPTION_STORAGE_MAX, isHandReel, POST_TICKS } from "@/shared";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { YouTubeEdit } from "@/server/youtube/edit-input";
@@ -29,6 +29,8 @@ type Params = { params: Promise<BrandRouteParams & { contentId: string }> };
 const text = (max: number) => z.string().max(max).default("");
 const CAPTION_OVER = `The text takes ${CAPTION_STORAGE_MAX} characters at most.`;
 const list = (items: number, max: number) => z.array(z.string().max(max, `${max} characters at most`)).max(items, `${items} at most`).default([]);
+
+const board = z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) });
 
 const Action = z.discriminatedUnion("action", [
   z.object({
@@ -82,15 +84,21 @@ const Action = z.discriminatedUnion("action", [
   // Give the post to someone who works on the brand, or to nobody (null).
   z.object({ action: z.literal("setOwner"), userId: z.string().min(1).max(100).nullable() }),
   // A Pinterest Pin's planned board, from the boards this view lists (null clears it).
-  z.object({ action: z.literal("planBoard"), board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }).nullable() }),
+  z.object({ action: z.literal("planBoard"), board: board.nullable() }),
   // The post's planned date (null clears it), or a scheduled post's Move. `from`: the date the person saw (compare-and-set);
   // `timeZone` (their browser zone) is still accepted and ignored: the brand's zone, else UTC, decides (setPostDate).
   // Permission depends on the status: setPostDate checks it.
   z.object({ action: z.literal("set-date"), from: z.string().datetime({ offset: true }).nullable(), scheduledFor: z.string().datetime({ offset: true }).nullable(), requestId: z.string().min(8).max(100), timeZone: z.string().max(100).optional() }),
   // "Make this the main version": `from`, an older version, over `version`, the latest the person was shown.
   z.object({ action: z.literal("makeMain"), version: z.number().int().min(1), from: z.number().int().min(1) }),
-  // Instagram's post on Facebook too, or the other way round (addChannel); a reel is only marked, `off` unmarks it.
-  z.object({ action: z.literal("addChannel"), version: z.number().int().min(1).optional(), off: z.boolean().optional() }),
+  // The post on another channel too (addChannel): `tick` and what is that channel's own. Without a tick, as older apps
+  // send it, Instagram's post goes on Facebook or the other way round; a reel is only marked, `off` unmarks it.
+  // Strict: a server that doesn't know a field must refuse it, never drop it and make the wrong post.
+  z.object({
+    action: z.literal("addChannel"), version: z.number().int().min(1).optional(), off: z.boolean().optional(),
+    tick: z.enum(POST_TICKS).optional(), text: z.string().max(CAPTION_STORAGE_MAX, CAPTION_OVER).optional(), photoKeys: z.array(z.string().min(1).max(300)).max(10).optional(),
+    pinTitle: z.string().max(200).optional(), pinLink: z.string().max(2000).optional(), board: board.optional(),
+  }).strict().refine((b) => b.tick || [b.text, b.photoKeys, b.pinTitle, b.pinLink, b.board].every((v) => v === undefined), { path: ["tick"], message: "Choose the channel." }),
   z.object({ action: z.literal("duplicate") }),
   z.object({ action: z.literal("delete") }),
   // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.

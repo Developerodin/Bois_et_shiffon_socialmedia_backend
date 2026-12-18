@@ -206,6 +206,9 @@ const WrittenPostInput = z.object({
   pinTitle: z.string({ error: "Give the pin a title." }).max(200, { error: "The pin title takes 200 characters at most." }).optional(),
   pinLink: z.string({ error: "The pin's link must be a full https:// address." }).max(2000, { error: "The pin's link takes 2000 characters at most." }).optional(),
   photoKeys: z.array(z.string({ error: "One of the images couldn't be read. Choose it again." }).min(1, { error: "One of the images couldn't be read. Choose it again." }).max(300, { error: "One of the images couldn't be read. Choose it again." }), { error: ASK.photos }).max(10, { error: ASK.photos }).default([]),
+  // One post of several made together: the dialog's uuid, the same on each (shared postGroup). A pin's board is planned with it.
+  group: requestId.optional(),
+  board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }, { error: "Choose the pin's board." }).optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });

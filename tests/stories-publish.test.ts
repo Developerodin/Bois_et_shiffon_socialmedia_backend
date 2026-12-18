@@ -14,6 +14,7 @@ vi.mock("@/server/db/prisma", () => {
     // SELECT … FOR UPDATE: whatever a concurrent writer committed before the lock was granted happens in onRowLock.
     $queryRaw: async () => { db.onRowLock?.(); return []; },
     contentItem: {
+      findMany: async () => [],
       findFirst: async ({ where }: Row) => {
         const i = db.items.find((r) => match(r, where));
         if (!i) return null;

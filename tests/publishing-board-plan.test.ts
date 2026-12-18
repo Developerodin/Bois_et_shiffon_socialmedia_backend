@@ -6,7 +6,7 @@ const db = vi.hoisted(() => {
   const d = {
     $executeRaw: vi.fn(async () => 0),
     $transaction: vi.fn(async (arg: unknown): Promise<unknown> => (typeof arg === "function" ? (arg as (tx: unknown) => unknown)(d) : Promise.all(arg as unknown[]))),
-    contentItem: { findFirst: vi.fn(), update: vi.fn(async () => ({})) },
+    contentItem: { findMany: async () => [], findFirst: vi.fn(), update: vi.fn(async () => ({})) },
     contentVersion: { findMany: vi.fn(async () => []) },
     approvalDecision: { findFirst: vi.fn(), findMany: vi.fn(async (): Promise<object[]> => []) },
     auditEvent: { create: vi.fn(async () => ({})), findMany: vi.fn(async () => []) },

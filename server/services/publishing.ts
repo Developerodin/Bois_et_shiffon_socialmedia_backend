@@ -13,7 +13,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -474,6 +474,22 @@ export async function itemForRequest(scope: { workspaceId: string; brandId: stri
 /** One lock per (brand, request id) for new posts and stories alike, so two requests with one id at once make one item. */
 export const requestLockKey = (scope: { workspaceId: string; brandId: string }, requestId: string) => `content-request:${scope.workspaceId}:${scope.brandId}:${requestId}`;
 
+/** The request id of a group's copy for a tick: the tick, not the post type, as Instagram's type follows the picture count. */
+const alsoKey = (group: string, tick: PostTick) => `${ALSO}${group}:${tick}`;
+/**
+ * The posts made together (shared postGroup): those that store the group, the first post when the group is its id, and
+ * copies made before groups were stored (`also:<id>`), of the group or of `itemId` itself.
+ * ponytail: brief JSON paths with no index, so it scans the brand's posts, as itemForRequest does; fine at today's
+ * sizes. A column with a (brandId, group) index if a brand gets tens of thousands.
+ */
+const groupWhere = (scope: { workspaceId: string; brandId: string }, group: string, itemId = group) => ({
+  workspaceId: scope.workspaceId, brandId: scope.brandId,
+  OR: [{ id: group }, { brief: { path: ["group"], equals: group } }, ...[...new Set([group, itemId])].map((id) => ({ brief: { path: ["requestId"], equals: ALSO + id } }))],
+}) satisfies Prisma.ContentItemWhereInput;
+/** The group's post on a tick, whatever its type now (a post changed to a carousel or a Reel is still Instagram's). */
+const onTick = (db: Prisma.TransactionClient | typeof prisma, where: Prisma.ContentItemWhereInput, tick: PostTick) =>
+  db.contentItem.findFirst({ where: { ...where, channel: { in: [...PLATFORM_CHANNELS[tick]] } }, orderBy: { createdAt: "asc" }, select: { id: true } });
+
 /**
  * A post the person asks for in the app (P06): its brief is what they chose, so it skips the Brief writer;
  * the caller starts the Creator on it. Unscheduled until they pick a slot (P05), unless it comes with `scheduledFor`
@@ -516,7 +532,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the reel for Facebook too, which the app can't publish yet.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. A grouped pin needs its link and board. */ group?: string; /** A pin's planned board, saved with it (setPlannedBoard changes it later). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -529,6 +545,9 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   const reel = input.channel === REEL_POST_CHANNEL;
   const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
+  // Only a post made with others asks for these: a pin made alone may still go without (its link falls back to the website).
+  if (pin && input.group && !input.pinLink?.trim()) throw new PublishingError("Give the pin a link.", 400, "post.invalid");
+  if (pin && input.group && !input.board) throw new PublishingError("Choose the pin's board.", 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   if (input.channel.startsWith("INSTAGRAM") && input.photoKeys.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
   const body = cleanDraft(input, {
@@ -551,12 +570,20 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
       const existing = await itemForRequest(input, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
       if (existing) return { item: existing, version: 0, repeated: true };
     }
+    const tick = input.group ? tickOfChannel(input.channel) : null;
+    if (input.group && tick) {
+      // Its own lock: two requests with different ids (two tabs, New post beside Add channel) still make one post per tick.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(input, alsoKey(input.group, tick))}))`;
+      const taken = await onTick(tx, groupWhere(input, input.group), tick);
+      if (taken) throw new PublishingError("This post is already on that channel. Open that one to change it.", 409, "group.channelTaken", { id: taken.id });
+    }
     if (reel && body.videoKey !== undefined && !(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
     const item = await tx.contentItem.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { written: true, ...(reel ? HAND_REEL : {}), ...(reel && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        ...(pin && input.board ? { plannedBoardId: input.board.id, plannedBoardName: input.board.name } : {}),
+        brief: { written: true, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(reel && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -569,27 +596,34 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   }, TX);
 }
 
-const ALSO = "also:";
+/** What a copy gets of its own (addChannel); what is left out comes from the first post. `pinTitle`, `pinLink`, `board`: Pinterest's, all three needed. */
+export type ChannelCopy = { tick?: PostTick; text?: string; photoKeys?: string[]; pinTitle?: string; pinLink?: string; board?: { id: string; name: string } };
+
 /**
- * Puts a post on the other of Instagram and Facebook too. A post: a new one there from its saved draft (text, pictures,
- * products, a date still to come), approved and edited apart; asked again, either of the two gives back the one already
- * made. Not before its check and not once turned down, or the copy, a person's post, would skip both. A reel is only
+ * Puts a post on another channel too (`tick`; left out, as older apps do, the other of Instagram and Facebook): a new
+ * post there from its saved draft, or from the text and pictures given, approved and edited apart, with a date still to
+ * come. Not before its check and not once turned down, or the copy, a person's post, would skip both. A reel is only
  * marked (`off` unmarks it): the app can't publish a Facebook Reel yet. `version`: the draft the person was shown.
+ * A copy names no account, so auto-publish leaves a LinkedIn one to a person (autoPublishNeedsAccount).
+ *
+ * One post per tick in a group (postGroup), from whichever of its posts this is asked:
+ * - pressed twice, in two tabs, or tried again after a partial save: the one already made comes back (`repeated`),
+ *   unchanged, so a text edited since is not in it and the person edits that post;
+ * - the first post deleted: the copies keep the group, so they still find each other, and its channel can be added again;
+ * - a copy deleted: adding its channel makes a new one.
  */
-export async function addChannel(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, { version, off }: { version?: number; off?: boolean } = {}): Promise<{ id: string; repeated: boolean }> {
+export async function addChannel(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, { version, off, tick, ...own }: { version?: number; off?: boolean } & ChannelCopy = {}): Promise<{ id: string; repeated: boolean }> {
   const { item, latest } = await loadItem(scope, itemId);
-  if (item.channel === REEL_POST_CHANNEL) {
+  if (item.channel === REEL_POST_CHANNEL && !tick) {
     await prisma.$executeRaw`UPDATE "ContentItem" SET "updatedAt" = now(), brief = (CASE WHEN jsonb_typeof(brief) = 'object' THEN brief ELSE '{}'::jsonb END - 'alsoFacebook') || ${off ? "{}" : '{"alsoFacebook":true}'}::jsonb WHERE id = ${item.id}`;
     return { id: item.id, repeated: false };
   }
-  const instagram = item.channel === "INSTAGRAM_POST" || item.channel === "INSTAGRAM_CAROUSEL";
-  if (!instagram && item.channel !== "FACEBOOK_POST") throw new PublishingError("Only Instagram and Facebook posts can be put on the other one.", 400);
-  const from = (item.brief as { requestId?: unknown } | null)?.requestId;
-  if (typeof from === "string" && from.startsWith(ALSO)) {
-    const first = await prisma.contentItem.findFirst({ where: { id: from.slice(ALSO.length), workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true } });
-    if (first) return { id: first.id, repeated: true };
-  }
-  const made = await itemForRequest(scope, ALSO + item.id, { channel: [...NEW_POST_CHANNELS] });
+  const from = CHANNEL_SPEC[item.channel].media.kind === "pictures" ? tickOfChannel(item.channel) : null;
+  if (!tick && from !== "instagram" && from !== "facebook") throw new PublishingError("Only Instagram and Facebook posts can be put on the other one.", 400);
+  if (!from) throw new PublishingError("Only a post with text and pictures can be put on other channels.", 400);
+  const to = tick ?? (from === "instagram" ? "facebook" : "instagram");
+  const group = postGroup(item);
+  const made = await onTick(prisma, groupWhere(scope, group, item.id), to);
   if (made) return { id: made.id, repeated: true };
   if (!latest) throw new PublishingError("This post has no draft yet.", 409);
   if (version !== undefined && latest.version !== version) throw new PublishingError("This post has a newer draft. Reload it.", 409);
@@ -599,12 +633,28 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
-  const photoKeys = body.photoKeys ?? [];
+  const photoKeys = own.photoKeys ?? body.photoKeys ?? [];
+  const channel = channelForTick(to, new Set(photoKeys).size);
+  const text = own.text ?? postText(body);
+  // Other pictures bring their own products, other words their own offer; the same ones keep the first post's, some of
+  // which no picture names (an agent's post).
+  const samePictures = photoKeys.join() === (body.photoKeys ?? []).join();
+  const sameText = text.trim() === postText(body);
   const copy = await createWrittenPost({
-    ...scope, channel: instagram ? "FACEBOOK_POST" : photoKeys.length > 1 ? "INSTAGRAM_CAROUSEL" : "INSTAGRAM_POST", title: item.title, text: postText(body), photoKeys, campaignId: item.campaignId, productIds: item.productIds, altText: body.altText,
-    requestId: ALSO + item.id, ...(item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {}),
+    ...scope, channel, group, text, photoKeys, ...(sameText ? { campaignId: item.campaignId } : {}), ...(samePictures ? { productIds: item.productIds } : {}),
+    // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
+    ...(channel === "PINTEREST_PIN" ? { pinTitle: own.pinTitle, pinLink: own.pinLink, board: own.board } : { title: item.title }),
+    ...(photoKeys[0] === body.photoKeys?.[0] ? { altText: body.altText } : {}),
+    requestId: alsoKey(group, to), ...(item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {}),
   });
   return { id: copy.item.id, repeated: copy.repeated };
+}
+
+/** The other posts made together with this one, for "Also on" and the channels still to add; any date or none. */
+async function alsoOn(scope: { workspaceId: string; brandId: string }, item: { id: string; brief: unknown }) {
+  const rows = await prisma.contentItem.findMany({ where: { ...groupWhere(scope, postGroup(item), item.id), id: { not: item.id }, status: { not: "CANCELLED" } }, orderBy: { createdAt: "asc" }, select: { id: true, channel: true, status: true, scheduledFor: true } });
+  const standings = await draftStandings(prisma, rows.map((r) => r.id));
+  return rows.map((r) => ({ ...r, status: standings.get(r.id)?.status ?? r.status }));
 }
 
 /**
@@ -1998,7 +2048,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const standing = await draftStanding(prisma, item, latest);
   // A blocked agent draft the team can decide on (approve anyway, send back, reject).
   const blocked = standing.blocked && !scope.clientReviewer;
-  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed, mains, types] = await Promise.all([
+  const [decisions, attempts, approval, ownDraft, dateEvents, brandProfile, removals, autoFailed, mains, types, siblings] = await Promise.all([
     prisma.approvalDecision.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     prisma.publicationAttempt.findMany({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, take: 20 }),
     currentApproval(item.id, latest, item.channel),
@@ -2015,6 +2065,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     prisma.auditEvent.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, entityType: "ContentItem", entityId: item.id, action: "content.autopublish.failed" }, orderBy: { createdAt: "desc" }, take: 1 }).then((r) => r[0]),
     mainChoices(prisma, scope, [item.id]),
     typeChanges(prisma, item.id).then(savedTypeChanges),
+    alsoOn(scope, item),
   ]);
   const zone = resolveBrandZone(brandProfile?.timeZone);
   // Shown while it is about the latest version and nothing was booked since (a person scheduling it settles it).
@@ -2163,6 +2214,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Scheduling still checks whichever account is chosen.
     plannedConnectionId: item.connectionId,
     scheduledFor: item.scheduledFor,
+    // The posts made together with it on other channels (none: []), each approved and edited apart.
+    alsoOn: siblings,
     // The planned date's controls: free (set, change, clear), move (scheduled) or final; why this person can't; the
     // brand's zone (`timeZone`, UTC when unset; `timeZoneSet`: shared/brand-zone.ts); every change so far (append-only
     // audit rows).
