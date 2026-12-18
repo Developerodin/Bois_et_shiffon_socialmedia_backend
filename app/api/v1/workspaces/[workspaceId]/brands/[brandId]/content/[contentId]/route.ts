@@ -53,7 +53,7 @@ const Action = z.discriminatedUnion("action", [
   // seenScheduledFor: the planned date the approver was shown (null: none); another date now is a 409 unless dateOverride,
   // which names the date it approves (overrideScheduledFor: the 409's date). Optional here only so a missing one reaches
   // decide, which refuses an approval without it (409 approval.dateUnknown); a send-back or rejection doesn't need it.
-  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional() }),
+  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), shownMadeWithAi: z.boolean().optional() }),
   z.object({
     action: z.literal("publish"),
     version: z.number().int(),
@@ -66,6 +66,8 @@ const Action = z.discriminatedUnion("action", [
     mediaKeys: z.array(z.string().max(300)).max(10).optional(),
     videoUrl: z.string().max(2000).optional(),
     runAt: z.string().datetime({ offset: true }).optional(),
+    // An X post: the "Made with AI" label the person was shown (here and in decide); another one now is a 409.
+    shownMadeWithAi: z.boolean().optional(),
   }),
   z.object({ action: z.enum(["cancel", "posted", "not-posted"]), attemptId: z.string().min(1), url: z.string().max(2000).optional() }),
   // The app's "Fix it" / "Try again": the writer (re)writes a post that's waiting for a draft, blocked or sent back,
@@ -256,7 +258,7 @@ export async function POST(request: Request, context: Params) {
         rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO" && !isHandReel(item.brief);
         if (rewrite) await aiCap();
       };
-      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, beforeWrite });
+      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, shownMadeWithAi: body.shownMadeWithAi, beforeWrite });
       // After an override the person schedules: auto-publish would re-book the first account after a cancelled schedule.
       // A client reviewer's approval never publishes by itself: staff schedule or post it.
       if (body.verdict === "APPROVED" && !body.noAutoPublish && !body.override && !decision.byClient) {
@@ -268,7 +270,7 @@ export async function POST(request: Request, context: Params) {
         kickRunner();
       }
     } else if (body.action === "publish") {
-      const a = await schedulePublication({ ...scope, itemId, version: body.version, connectionId: body.connectionId, boardId: body.boardId, boardName: body.boardName, imageUrl: body.imageUrl, imageLinks: body.imageLinks, mediaKeys: body.mediaKeys, videoUrl: body.videoUrl, runAt: body.runAt ? new Date(body.runAt) : undefined });
+      const a = await schedulePublication({ ...scope, itemId, version: body.version, connectionId: body.connectionId, boardId: body.boardId, boardName: body.boardName, imageUrl: body.imageUrl, imageLinks: body.imageLinks, mediaKeys: body.mediaKeys, videoUrl: body.videoUrl, runAt: body.runAt ? new Date(body.runAt) : undefined, shownMadeWithAi: body.shownMadeWithAi });
       if (a.runAt.getTime() <= Date.now() + 5_000) kickRunner();
       const state = await releaseState(scope, itemId, scope.perms, scope.userId);
       // `warnings`: the account's login ends before the post goes out, or X's monthly allowance may be used up by then.

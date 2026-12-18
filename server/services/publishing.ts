@@ -761,6 +761,13 @@ export async function setPlannedBoard(scope: { workspaceId: string; brandId: str
 /** X's "Made with AI" label on a draft's pictures: as a person set it, else on when one comes from the photoshoot (shoot.ts names them). */
 const madeWithAiOf = (item: { madeWithAi: boolean | null }, pictures: readonly string[]) => item.madeWithAi ?? pictures.some((k) => /\/shoot-[^/]*$/.test(k));
 
+/** The label changed since the person was shown it (`shown`; not sent: nothing to compare). Called under the post's lock. X posts only. */
+function assertLabelShown(item: { channel: string; madeWithAi: boolean | null }, body: unknown, shown: boolean | undefined) {
+  if (shown === undefined || item.channel !== "X_POST") return;
+  const pictures = approvedMedia(item.channel, body);
+  if (shown !== (pictures.length > 0 && madeWithAiOf(item, pictures))) throw new PublishingError("The \"Made with AI\" label was changed meanwhile. Check it and try again.", 409, "x.labelChanged");
+}
+
 /** Who may set the label: whoever approves or publishes, and once the post is approved only who approves (owner, 2026-12-18). */
 const mayLabel = (perms: ReadonlySet<string>, status: string) => perms.has("content.approve") || (status !== "APPROVED" && perms.has("publish.execute"));
 
@@ -1148,6 +1155,8 @@ export async function decide(input: {
    * examples skip a client's approvals, the apps say "by client"), and limits what they can send back.
    */
   byClient: boolean;
+  /** APPROVED, an X post: the "Made with AI" label the approver was shown (assertLabelShown). */
+  shownMadeWithAi?: boolean;
   /**
    * Runs once the decision is known to be possible (a send-back: also within the send-back limits), before
    * anything is written: the route spends the workspace's post-AI allowance here, so a made-up id or a send-back that
@@ -1320,9 +1329,9 @@ async function dateChangedError(db: Prisma.TransactionClient, input: { workspace
 
 /** The latest version, if the decision can be made on it now; else the reason it can't. */
 async function assertDecidable<V extends { id: string; version: number; body: unknown; createdBy: string; checks: { overall: string }[] }>(
-  item: { id: string; status: string; channel: string; studio: boolean },
+  item: { id: string; status: string; channel: string; studio: boolean; madeWithAi: boolean | null },
   latest: V | null,
-  input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean; packageHash?: string },
+  input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean; packageHash?: string; shownMadeWithAi?: boolean },
   db: Prisma.TransactionClient = prisma,
 ) {
   // The draft the person was shown isn't the latest any more (a new version arrived while they reviewed): the decision
@@ -1331,6 +1340,7 @@ async function assertDecidable<V extends { id: string; version: number; body: un
     throw new PublishingError("A new draft arrived while you were reviewing. Review the latest version.", 409, "approval.stale");
   }
   if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. Review the latest version.");
+  if (input.verdict === "APPROVED") assertLabelShown(item, latest.body, input.shownMadeWithAi);
   // An approved, not yet scheduled post can still be approved anyway or sent back (a product sold out since),
   // as long as its approval holds. A client sends back only what they approved themselves, not the team's approval.
   const afterApproval = item.status === "APPROVED" && (input.override || input.verdict === "CHANGES_REQUESTED");
@@ -1359,6 +1369,7 @@ export async function schedulePublication(input: {
   mediaKeys?: string[]; // files uploaded to this brand's media storage
   videoUrl?: string;
   runAt?: Date; // omitted = now
+  shownMadeWithAi?: boolean; // an X post: the "Made with AI" label the person was shown (assertLabelShown)
 }) {
   const asked = input.runAt ?? new Date();
   if (asked.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
@@ -1375,6 +1386,7 @@ export async function schedulePublication(input: {
     if (item.status === "SCHEDULED") throw new PublishingError(REFUSE.scheduled);
     if (item.status === "PUBLISHED") throw new PublishingError(REFUSE.published);
     if (!approval || item.status !== "APPROVED") throw new PublishingError(REFUSE.approval);
+    assertLabelShown(item, latest.body, input.shownMadeWithAi);
     const refused = (await productGate(tx, input, { latest, approval, at: runAt })).find((i) => i.refuses);
     if (refused) throw new PublishingError(refused.message);
 

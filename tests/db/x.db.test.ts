@@ -370,6 +370,31 @@ describe("the AI label", () => {
     expect((await state(id, publisher)).x!.madeWithAi).toMatchObject({ value: false });
   });
 
+  it("booked or approved with another label than the person was shown: refused, and nothing is booked or decided", async () => {
+    const c = await account();
+    const changed = { status: 409, text: expect.stringMatching(/was changed meanwhile\. Check it and try again\.".*"x\.labelChanged"/) };
+    const id = await approved({ photos: ["shoot-1.jpg"] });
+    const book = (shownMadeWithAi?: boolean) => post(id, { action: "publish", version: 1, connectionId: c.id, runAt: soon().toISOString(), shownMadeWithAi });
+    expect(await book(false)).toMatchObject(changed);
+    expect(await prisma.publicationAttempt.count({ where: { contentItemId: id } })).toBe(0);
+    expect((await book(true)).status).toBe(200);
+
+    const waiting = async (channel: "X_POST" | "FACEBOOK_POST", photos: string[]) => {
+      const w = await approved({ photos, item: { channel, status: "AWAITING_APPROVAL" } });
+      await prisma.approvalDecision.deleteMany({ where: { contentItemId: w } });
+      await prisma.contentVersion.updateMany({ where: { contentItemId: w }, data: { createdBy: booker.id } }); // nobody approves their own
+      return w;
+    };
+    const decide = (w: string, shownMadeWithAi?: boolean) => post(w, { action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null, noAutoPublish: true, shownMadeWithAi });
+    const w = await waiting("X_POST", ["shoot-1.jpg"]);
+    expect(await decide(w, false)).toMatchObject(changed);
+    expect(await prisma.approvalDecision.count({ where: { contentItemId: w } })).toBe(0);
+    expect([(await decide(w, true)).status, await status(w)]).toEqual([200, "APPROVED"]);
+    expect((await decide(await waiting("X_POST", ["shoot-1.jpg"]))).status).toBe(200); // left out: as before
+    expect((await decide(await waiting("X_POST", []), true)).status).toBe(409); // no pictures: no label
+    expect((await decide(await waiting("FACEBOOK_POST", ["p-1.jpg"]), true)).status).toBe(200); // other channels: ignored
+  });
+
   it("only who approves or publishes changes it", async () => {
     const id = await approved({ photos: ["shoot-1.jpg"] });
     const role = await prisma.role.create({ data: { workspaceId: ws, slug: "writer", name: "writer", permissions: ["brand.read", "content.read", "content.create"] } });
