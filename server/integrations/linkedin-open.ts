@@ -2,6 +2,7 @@ import { hashToken, newToken } from "@/server/auth/tokens";
 import { claimTransient, getTransient, putTransient } from "@/server/db/transient";
 import { LINKEDIN_PAGE_SCOPES, LINKEDIN_SCOPE_ERRORS, LINKEDIN_SCOPES, linkedinEnabled } from "@/server/integrations/linkedin-api";
 import { providerConfig, PROVIDERS } from "@/server/integrations/providers";
+import { reportFault } from "@/server/services/our-faults";
 
 /**
  * Whether LinkedIn lets people sign in to our app yet, and for which permissions (owner, 2026-12-18: connecting opens by
@@ -11,7 +12,7 @@ import { providerConfig, PROVIDERS } from "@/server/integrations/providers";
  * It opens the sign-in address as a browser with no login would. Seen on 2026-12-18 while closed: a 200 page that sends
  * the browser back to our callback with error=invalid_scope_error. Open was NOT seen (our app had no permission yet): it
  * is taken as a redirect to LinkedIn's sign-in, or its form. If LinkedIn does it another way the answer stays "unknown",
- * connecting stays closed, and the log below says what came.
+ * connecting stays closed, the log below says what came, and the platform admins are told once it lasts (UNCLEAR_TIMES).
  */
 const ASK_MS = 3_000;
 /** The longest a page waits for a check; past it the last answer is used and the check goes on by itself. */
@@ -21,10 +22,15 @@ const OPEN_MS = 60 * 60_000;
 /** Frees the turn of a check that died. Longer than the two questions one check can ask. */
 const TURN_MS = 30_000;
 const KEEP_MS = 365 * 86_400_000;
+/** Unclear answers in a row, at least 15 minutes apart, before it is a fault: never one timeout. */
+const UNCLEAR_TIMES = 4;
 
 type Answer = "open" | "closed" | "unknown";
-/** `scopes`: the list that passed, null while closed; `next`: when to ask again. */
-type Kept = { scopes: string[] | null; next: number };
+/**
+ * `scopes`: the list a sign-in may ask for, null while closed; `next`: when to ask again; `passed`: the list that last
+ * passed, kept while closed; `unclear`: unclear answers in a row.
+ */
+type Kept = { scopes: string[] | null; next: number; passed: string[] | null; unclear: number };
 
 async function ask(cfg: { clientId: string; redirectUri: string }, scopes: string[]): Promise<Answer> {
   let said = "no answer";
@@ -60,20 +66,32 @@ async function ask(cfg: { clientId: string; redirectUri: string }, scopes: strin
 }
 const sentBack = (error: string | null): Answer => (error && LINKEDIN_SCOPE_ERRORS.includes(error) ? "closed" : unknown(`sent back: ${error}`));
 function unknown(said: string): Answer {
-  console.warn("[linkedin] can't tell whether connecting is open:", said);
+  console.warn("[linkedin] can't tell whether connecting is open:", JSON.stringify(said).slice(0, 200));
   return "unknown";
 }
 
-/** The Page permissions alone when the full list is refused: the others are only for later. */
-async function check(key: string, cfg: { clientId: string; redirectUri: string }, last: string[] | null): Promise<string[] | null> {
-  let scopes = LINKEDIN_SCOPES;
+/**
+ * The list that last passed, else the full one; the Page permissions alone when that is refused. So the list never grows
+ * by itself (owner, 2026-12-18; how to grow it: LINKEDIN_SCOPES). A list just refused isn't offered again, also when the
+ * second answer is unclear.
+ */
+async function check(key: string, cfg: { clientId: string; redirectUri: string }, kept: Kept | null): Promise<string[] | null> {
+  let scopes = kept?.passed ?? LINKEDIN_SCOPES;
+  let unclear = kept?.scopes ?? null;
   let answer = await ask(cfg, scopes);
-  if (answer === "closed") answer = await ask(cfg, (scopes = LINKEDIN_PAGE_SCOPES));
-  const now = answer === "open" ? scopes : answer === "closed" ? null : last;
-  await putTransient(key, { scopes: now, next: Date.now() + (answer === "open" ? OPEN_MS : CLOSED_MS) } satisfies Kept, KEEP_MS);
+  if (answer === "closed" && scopes.length > LINKEDIN_PAGE_SCOPES.length) {
+    unclear = null;
+    answer = await ask(cfg, (scopes = LINKEDIN_PAGE_SCOPES));
+  }
+  const now = answer === "open" ? scopes : answer === "closed" ? null : unclear;
+  const times = answer === "unknown" ? (kept?.unclear ?? 0) + 1 : 0;
+  await putTransient(key, { scopes: now, next: Date.now() + (answer === "open" ? OPEN_MS : CLOSED_MS), passed: answer === "open" ? scopes : (kept?.passed ?? null), unclear: times } satisfies Kept, KEEP_MS);
+  if (!now && times >= UNCLEAR_TIMES) await reportFault("linkedin-unclear");
   return now;
 }
 
+/** LINKEDIN_ENABLED=force, the last resort: connecting is open whatever LinkedIn's answer looks like. */
+const forced = () => process.env.LINKEDIN_ENABLED === "force";
 /** The app and callback a sign-in would use, and where its answer is kept. */
 function where() {
   const cfg = linkedinEnabled() ? providerConfig("LINKEDIN") : null;
@@ -82,7 +100,7 @@ function where() {
 /** The last answer alone, for a sentence that mentions connecting: LinkedIn isn't asked. */
 export async function linkedinWasOpen(): Promise<boolean> {
   const at = where();
-  return !!at && !!(await getTransient<Kept>(at.key))?.scopes;
+  return !!at && (forced() || !!(await getTransient<Kept>(at.key))?.scopes);
 }
 
 /**
@@ -94,12 +112,13 @@ export async function linkedinWasOpen(): Promise<boolean> {
 export async function linkedinConnectScopes(): Promise<string[] | null> {
   const at = where();
   if (!at) return null;
+  if (forced()) return LINKEDIN_PAGE_SCOPES;
   const { key, cfg } = at;
   const kept = await getTransient<Kept>(key);
   const last = kept?.scopes ?? null;
   if ((kept && kept.next > Date.now()) || !(await claimTransient(`${key}:turn`, null, TURN_MS))) return last;
   let timer: NodeJS.Timeout;
   const late = new Promise<string[] | null>((done) => { timer = setTimeout(() => done(last), PAGE_WAIT_MS); });
-  const checked = check(key, cfg, last).catch((e: unknown) => (console.error("[linkedin] connect check not saved", (e as Error)?.name ?? null), last));
+  const checked = check(key, cfg, kept).catch((e: unknown) => (console.error("[linkedin] connect check not saved", (e as Error)?.name ?? null), last));
   return Promise.race([checked, late]).finally(() => clearTimeout(timer));
 }

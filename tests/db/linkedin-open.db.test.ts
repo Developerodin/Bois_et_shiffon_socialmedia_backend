@@ -7,7 +7,8 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn(), kickIfDue: vi.fn(a
 import { GET as connections } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route";
 import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/start/route";
 import { prisma } from "@/server/db/prisma";
-import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
+import { linkedinConnectScopes, linkedinWasOpen } from "@/server/integrations/linkedin-open";
+import { liveFaults } from "@/server/services/our-faults";
 import { LINKEDIN_NOT_YET } from "@/shared";
 
 /** Whether LinkedIn can be connected now, asked of a stand-in for its sign-in address: nothing real is called. */
@@ -91,11 +92,13 @@ describe("what LinkedIn's answer means", () => {
     ["a disabled app", () => html('<p class="error__message-text"> The application is disabled</p>')],
     ["another error", () => refused("invalid_request")],
     ["a redirect elsewhere", () => to("https://linkedin.com.evil.example/login")],
+    ["its sign-in without https", () => to("http://www.linkedin.com/login")],
     ["redirects without end", () => to("/oauth/v2/step")],
   ])("%s is no answer: closed when there was none, else the last one stays", async (_, said) => {
     answer = said;
     expect(await linkedinConnectScopes()).toBeNull();
-    expect(asked.mock.calls.every(([u]) => new URL(u).hostname === "www.linkedin.com")).toBe(true);
+    expect(asked.mock.calls.every(([u]) => new URL(u).origin === "https://www.linkedin.com")).toBe(true);
+    expect(asked.mock.calls.length).toBeLessThanOrEqual(4);
     expect(console.warn).toHaveBeenCalled();
     await later(16);
     answer = signIn;
@@ -139,6 +142,28 @@ describe("when it asks", () => {
     expect(asked).toHaveBeenCalledTimes(1);
   });
 
+  it("a check that died frees its turn within 30 seconds, and the answer is kept a year", async () => {
+    const before = Date.now();
+    await linkedinConnectScopes();
+    const left = async (turn: boolean) => (await prisma.transientEntry.findMany()).find((e) => e.key.endsWith(":turn") === turn)!.expiresAt.getTime() - before;
+    expect(await left(true)).toBeGreaterThan(6_000);
+    expect(await left(true)).toBeLessThan(35_000);
+    expect(await left(false)).toBeGreaterThan(300 * 86_400_000);
+  });
+
+  it("forced open: the Page permissions, LinkedIn never asked; still nothing without keys", async () => {
+    answer = () => refused();
+    await linkedinConnectScopes();
+    asked.mockClear();
+    vi.stubEnv("LINKEDIN_ENABLED", "force");
+    expect(await linkedinConnectScopes()).toEqual(PAGE);
+    expect(await linkedinWasOpen()).toBe(true);
+    expect(asked).not.toHaveBeenCalled();
+    vi.stubEnv("LINKEDIN_CLIENT_SECRET", "");
+    expect(await linkedinConnectScopes()).toBeNull();
+    expect(await linkedinWasOpen()).toBe(false);
+  });
+
   it("never while switched off or without keys, whatever it last said", async () => {
     await linkedinConnectScopes();
     asked.mockClear();
@@ -158,6 +183,49 @@ describe("when it asks", () => {
     expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain("redirect_uri does not match");
     vi.stubEnv("LINKEDIN_REDIRECT_URI", CALLBACK);
     expect(await linkedinConnectScopes()).toEqual(ALL);
+    vi.stubEnv("LINKEDIN_CLIENT_ID", "another-app");
+    expect(await linkedinConnectScopes()).toBeNull();
+  });
+});
+
+describe("an answer that stays unclear", () => {
+  const told = async () => (await liveFaults()).some((f) => f.text.startsWith("We can't tell whether LinkedIn lets people connect"));
+  const times = async (n: number) => {
+    for (let i = 0; i < n; i++) {
+      await linkedinConnectScopes();
+      await later(16);
+    }
+  };
+  beforeEach(() => void vi.spyOn(console, "error").mockImplementation(() => {}));
+
+  it("is a fault of ours from the fourth in a row; a clear answer between starts the count again", async () => {
+    answer = () => html("Hello");
+    await times(3);
+    expect(await told()).toBe(false);
+    answer = () => refused();
+    await times(1);
+    answer = () => html("Hello");
+    await times(3);
+    expect(await told()).toBe(false);
+    await times(1);
+    expect(await told()).toBe(true);
+  });
+
+  it("isn't one while connecting stays open", async () => {
+    await linkedinConnectScopes();
+    await later(61);
+    answer = () => html("Hello");
+    await times(6);
+    expect(await linkedinConnectScopes()).toEqual(ALL);
+    expect(await told()).toBe(false);
+  });
+
+  it("is logged on one short line", async () => {
+    answer = () => to(`${CALLBACK}?error=${encodeURIComponent(`a\nb${"x".repeat(5_000)}`)}`);
+    await linkedinConnectScopes();
+    const said = vi.mocked(console.warn).mock.calls[0]!.join(" ");
+    expect(said).not.toContain("\n");
+    expect(said.length).toBeLessThan(300);
   });
 });
 
@@ -190,8 +258,29 @@ describe("connecting", () => {
     expect(await row()).toMatchObject({ configured: true });
     const scope = async () => new URL((await press()).body.url!).searchParams.get("scope");
     expect(await scope()).toBe(PAGE.join(" "));
+  });
+
+  it("keeps to the list that passed: it never grows by itself, also after LinkedIn closed for a while", async () => {
+    answer = (scopes) => (scopes.includes("w_member_social") ? refused() : signIn());
+    expect(await linkedinConnectScopes()).toEqual(PAGE);
     await later(61);
     answer = signIn;
-    expect(await scope()).toBe(ALL.join(" "));
+    expect(await linkedinConnectScopes()).toEqual(PAGE);
+    await later(61);
+    answer = () => refused();
+    expect(await linkedinConnectScopes()).toBeNull();
+    await later(16);
+    answer = signIn;
+    expect(await linkedinConnectScopes()).toEqual(PAGE);
+  });
+
+  it("never offers a list LinkedIn has just refused, when the second answer is unclear", async () => {
+    expect(await linkedinConnectScopes()).toEqual(ALL);
+    await later(61);
+    answer = (scopes) => (scopes.includes("w_member_social") ? refused() : html("", 500));
+    expect(await linkedinConnectScopes()).toBeNull();
+    await later(16);
+    answer = (scopes) => (scopes.includes("w_member_social") ? refused() : signIn());
+    expect(await linkedinConnectScopes()).toEqual(PAGE);
   });
 });
