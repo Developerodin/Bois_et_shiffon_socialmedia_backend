@@ -47,3 +47,4 @@ export * from "./posting-slots";
 export * from "./idea-signals";
 export * from "./idea-themes";
 export * from "./publish-content";
+export * from "./post-channels";
