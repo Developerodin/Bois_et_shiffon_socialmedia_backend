@@ -340,7 +340,8 @@ describe("a person's draft", () => {
     // A person's edit past 280 is saved too, and one past 5,000 isn't.
     const id = await post("AWAITING_APPROVAL", [{ by: users.editor, check: null, body: draft("Oak.") }], { channel: "X_POST" });
     expect((await edit("editor", id, 1, draft("a".repeat(281)))).status).toBe(200);
-    expect((await edit("editor", id, 2, draft("a".repeat(5001)))).status).toBe(400);
+    const over = await edit("editor", id, 2, draft("a".repeat(5001)));
+    expect([over.status, (over.body as { detail?: string }).detail]).toEqual([400, "The text takes 5000 characters at most."]);
     expect((await row(id)).versions).toHaveLength(2);
   });
 

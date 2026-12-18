@@ -32,7 +32,7 @@ export type CheckResult = { check: string; status: CheckStatus; note: string; fi
 export const LIMITS = CAPTION_LIMITS;
 /** The length check's name and its sentence's owner, per channel (the rest: "Caption length", "the limit is"). */
 const LENGTH_CHECK: Partial<Record<ContentChannel, string>> = { THREADS_POST: "Threads length", LINKEDIN_POST: "LinkedIn length", X_POST: "X length", PINTEREST_PIN: "Pin description" };
-const LENGTH_OWNER: Partial<Record<ContentChannel, string>> = { THREADS_POST: "Threads allows", LINKEDIN_POST: "LinkedIn allows", X_POST: "X allows", PINTEREST_PIN: "Pinterest takes" };
+const LENGTH_OWNER: Partial<Record<ContentChannel, string>> = { THREADS_POST: "Threads allows", LINKEDIN_POST: "LinkedIn allows", PINTEREST_PIN: "Pinterest takes" };
 
 /** Phrases that read as AI-written marketing filler, in French and English. Lower-case. */
 export const SLOP = [

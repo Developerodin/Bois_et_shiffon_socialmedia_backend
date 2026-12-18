@@ -256,9 +256,9 @@ export const creatorAgent: AgentDefinition = {
           report?.length ? `\nQuality report to fix:\n${report.map((r) => `- [${r.status}] ${r.check}: ${r.note}${r.fix ? ` Fix: ${r.fix}` : ""}`).join("\n")}\n` : ""
         }\nBrand photos (key | product):\n${photoList}\nphotoKeys: exact keys of the photos that show this post's product: 1 for single-image posts and Pins, at most 1 for Facebook and Threads posts, 2 to 10 for carousels (one per slide where you can), [] when none fits or for Reels.\nFill unused fields with "" or []: slides only for carousels, script only for Reels, pinTitle only for Pinterest.${products}${campaignLine}${voice}`,
         // Our own hard rules (length, hashtags, slides…): a draft that breaks one is asked again with the reasons
-        // (Creator is already the top tier, so the same model rewrites it); if it still breaks one, Quality blocks it.
+        // (Creator is already the top tier, so the same model rewrites it); if it still breaks one, Quality blocks it
+        // (X's 280: only a note there for people, who may have X Premium; the writer is asked to keep to it).
         // Unknown product ids are dropped below, not asked again: a retry would double the top-tier call.
-        // Over 280 on X is only a note for people (X Premium), but the writer keeps to it.
         validate: (d) => {
           const blockers = checkDraft(item.channel, d).filter((r) => r.status === "blocker" || r.check === "X length").map((r) => `${r.check}: ${r.note}${r.check === "X length" ? ` Keep it to ${CAPTION_LIMITS.xMax} at most.` : ""}`);
           if (d.photoKeys.some((k) => !itemKeys.has(k))) blockers.push("photoKeys: use only the listed keys, exactly");

@@ -46,7 +46,7 @@ describe("content rules", () => {
     expect(x(280)).toBeUndefined();
     expect(x(281)).toMatchObject({ status: "warn", note: "281 characters with the hashtags. Over 280 characters needs X Premium." });
     expect(x(5000)?.status).toBe("warn");
-    expect(x(5001)).toMatchObject({ status: "blocker", note: "5001 characters with the hashtags; X allows 5000." });
+    expect(x(5001)).toMatchObject({ status: "blocker", note: "5001 characters with the hashtags; the limit is 5000." });
     expect(checkDraft("X_POST", { ...good, caption }).find((r) => r.check === "X length")?.status).toBe("warn");
     expect(checkDraft("X_POST", good).find((x) => x.check === "X length")).toBeUndefined();
     expect(checkDraft("LINKEDIN_POST", { ...good, caption: `${"a".repeat(3001)} save` }).find((x) => x.check === "LinkedIn length")?.status).toBe("blocker");
