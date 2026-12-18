@@ -89,7 +89,8 @@ export function hashtagCount(caption: string, hashtags: readonly string[] = []):
   return tags.size;
 }
 
-/** Where a text's hashtags are, as hashtagCount reads them: each from its # to its end. A # inside a word or a link isn't one. */
+/** Where a text's hashtags are, as hashtagCount reads them: each from its # to its end. A # inside a word or a link isn't one,
+ * except in a link without http:// whose ending X_LINK doesn't know (boutique.example/#oak). */
 export function hashtagSpans(text: string): [start: number, end: number][] {
   // Links become as many plain letters, so every position stays the text's own.
   const masked = text.replace(X_LINK, (link, before?: string, bare?: string) => (before ?? bare ?? "").padEnd(link.length, "a"));

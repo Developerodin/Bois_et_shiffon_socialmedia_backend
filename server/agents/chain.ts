@@ -5,7 +5,7 @@ import { HAND_CHANNELS } from "@/server/agents/prompts/content";
 // No INSTAGRAM_REEL: a planned reel would have a script but no video to post. Reels are made in the app's Studio.
 // Stories are planned: the Creator writes their frames from the brand's photos (paid by the Planner's own charge).
 export const PLANNER_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "INSTAGRAM_STORY"] as const;
-// HAND_CHANNELS (LinkedIn and X) are posted by hand; the Planner offers them only with PLANNER_HAND_CHANNELS=on, turned on
+// HAND_CHANNELS (X, and LinkedIn also when a Page is connected: owner, 2026-12-18): the Planner offers them only with PLANNER_HAND_CHANNELS=on, turned on
 // once the phone build that names them is released. Posts on them (made by hand, publishing, limits) work either way.
 export const handChannelsOn = () => process.env.PLANNER_HAND_CHANNELS === "on";
 /** The channels the Planner can plan on now. */

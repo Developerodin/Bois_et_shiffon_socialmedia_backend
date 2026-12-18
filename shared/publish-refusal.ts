@@ -19,7 +19,8 @@ const META_TOKEN_TEXT = /error validating access token|session has expired|acces
 export type RefusalKind = "expired" | "app-access" | "app-inactive" | "pinterest-trial";
 const META_NAME: Record<string, string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads" };
 export const isMetaProvider = (provider: string) => provider in META_NAME;
-const name = (provider: string) => META_NAME[provider] ?? (provider === "LINKEDIN" ? "LinkedIn" : undefined) ?? "The account";
+const NAME: Record<string, string> = { ...META_NAME, LINKEDIN: "LinkedIn" };
+const name = (provider: string) => NAME[provider] ?? "The account";
 /** "Facebook's", "Threads'". */
 const owner = (provider: string) => (name(provider).endsWith("s") ? `${name(provider)}'` : `${name(provider)}'s`);
 
