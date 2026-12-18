@@ -31,8 +31,9 @@ export type PostPayload = {
   story?: StoryPayload;
   /** A YouTube video: its settings and a reader for the file in our storage (see server/integrations/youtube.ts). */
   youtube?: YouTubeUpload;
-  /** An X post: its attempt (the Idempotency-Key), the "Made with AI" label, and a new access for one X just refused. */
-  x?: { attemptId: string; madeWithAi: boolean; renew: (refused: string) => Promise<string> };
+  /** An X post: its attempt (the Idempotency-Key), the "Made with AI" label, whether the
+   * account has X Premium as far as we know, and a new access for one X just refused. */
+  x?: { attemptId: string; madeWithAi: boolean; premium: boolean; renew: (refused: string) => Promise<string> };
   /**
    * Awaited immediately before the platform's final, irreversible call (media_publish, threads_publish, the Page post,
    * the Pin). If it throws, nothing is sent. Not used for stories, which check per frame (onPublishing). YouTube awaits

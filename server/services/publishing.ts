@@ -758,6 +758,12 @@ export async function setPlannedBoard(scope: { workspaceId: string; brandId: str
 /** X's "Made with AI" label on a draft's pictures: as a person set it, else on when one comes from the photoshoot (shoot.ts names them). */
 const madeWithAiOf = (item: { madeWithAi: boolean | null }, pictures: readonly string[]) => item.madeWithAi ?? pictures.some((k) => /\/shoot-[^/]*$/.test(k));
 
+/** For a new draft: other pictures than the last one's put the label back to its default, as it was set for those. */
+export const labelForPictures = (before: unknown, after: unknown) => {
+  const [a, b] = [before, after].map((body) => [...new Set((body as { photoKeys?: string[] } | null | undefined)?.photoKeys ?? [])]) as [string[], string[]];
+  return sameSet(a, b) ? {} : { madeWithAi: null };
+};
+
 /**
  * Sets an X post's "Made with AI" label (null: the default), by whoever approves or publishes, until it is booked: the
  * booking keeps the value it goes out with. It isn't part of the draft, so an approval holds.
@@ -960,7 +966,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     });
     const status = byPerson ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     // The item's own list follows the version's (the calendar's product filter reads it), in the same transaction.
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel, brief: briefForType(item.brief, channel) } : {}), ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...labelForPictures(latest?.body, merged), ...(newType ? { channel, brief: briefForType(item.brief, channel) } : {}), ...(newIds ? { productIds: newIds } : {}), ...(offerId ? { campaignId: offerId } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
@@ -1059,7 +1065,7 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const byPerson = (await personDrafts(tx, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [made] }])).has(item.id);
     const status = holds ? ("APPROVED" as const) : byPerson || (check && check.overall !== "BLOCKER") ? ("AWAITING_APPROVAL" as const) : ("DRAFT_REVIEW" as const);
     const body = from.body as { productIds?: unknown } | null;
-    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...(newType ? { channel: item.channel, brief: briefForType(item.brief, item.channel) } : {}), ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
+    await tx.contentItem.update({ where: { id: item.id }, data: { status, ...labelForPictures(latest.body, from.body), ...(newType ? { channel: item.channel, brief: briefForType(item.brief, item.channel) } : {}), ...(Array.isArray(body?.productIds) ? { productIds: linkedIds(from.body) } : {}) } });
     await tx.auditEvent.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, actorUserId: input.userId,
@@ -1351,6 +1357,8 @@ export async function schedulePublication(input: {
 }) {
   const asked = input.runAt ?? new Date();
   if (asked.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
+  // Asked of storage before the post is locked; one not read here (a draft saved meanwhile) is checked when it is sent.
+  const sizes = await xPictureSizes(input);
   const attempt = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
@@ -1421,7 +1429,7 @@ export async function schedulePublication(input: {
       // publisher (nothing is ever trimmed silently). publishReadiness says the same.
       const refusal = textRefusal(item.channel, latest.body as Body, item.title, true);
       if (refusal) throw refusal;
-      const x = conn.provider === "X" ? await xBooking(item, conn, postText(latest.body as Body), media) : null;
+      const x = conn.provider === "X" ? xBooking(item, conn, postText(latest.body as Body), media, sizes) : null;
       target = { boardId: input.boardId ?? null, imageUrl: null, media, links: [], videoUrl: null, videoKey, ...(x && { x }) } satisfies Target;
     }
 
@@ -1456,12 +1464,17 @@ export async function schedulePublication(input: {
 }
 
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
-async function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[]) {
+function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
-  // A size storage can't tell now is checked again when the picture is sent.
-  const big = (await Promise.all(media.map((k) => mediaSize(k).catch(() => 0)))).findIndex((bytes) => bytes > X_MAX_PICTURE_BYTES);
+  const big = media.findIndex((k) => (sizes.get(k) ?? 0) > X_MAX_PICTURE_BYTES);
   if (big >= 0) throw new PublishingError(`Picture ${big + 1} is too large for X (5 MB at most). Use a smaller one.`, 400, "media.tooLarge");
   return { madeWithAi: media.length > 0 && madeWithAiOf(item, media), cost: xPostCost(text) };
+}
+/** The sizes of an X draft's pictures, as far as storage tells them; none for other channels. */
+async function xPictureSizes(input: { workspaceId: string; brandId: string; itemId: string }): Promise<ReadonlyMap<string, number>> {
+  const { item, latest } = await loadItem(input, input.itemId);
+  const own = item.channel === "X_POST" && latest ? approvedMedia(item.channel, latest.body).filter((k) => ownMediaKey(input, k)) : [];
+  return new Map(await Promise.all(own.map(async (k) => [k, await mediaSize(k).catch(() => 0)] as const)));
 }
 
 /**
@@ -1689,7 +1702,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   const forX = () => ({
     pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, X_MAX_PICTURE_BYTES)),
     beforePublish: beforeX,
-    x: { attemptId: a.id, madeWithAi: target.x?.madeWithAi ?? madeWithAiOf(item, target.media ?? []), renew: async (refused: string) => (token = await xAccessToken(conn, { refused })) },
+    x: { attemptId: a.id, madeWithAi: target.x?.madeWithAi ?? madeWithAiOf(item, target.media ?? []), premium: xPremium(conn.xTier), renew: async (refused: string) => (token = await xAccessToken(conn, { refused })) },
   });
   await deliver(conn, () => token, async () => {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
@@ -1715,10 +1728,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     // row's; only a YouTube upload rewrites it midway), else the platform's text, Meta's ids masked.
     const { message, code: kindCode } = await settleRefusal(a, conn, e, used());
     const code = kindCode ?? (e instanceof PublishRefused ? e.code : undefined);
-    if (code === "x.needsPremium") await prisma.integrationConnection.updateMany({ where: { id: conn.id }, data: { xTier: "None" } });
-    if (code === "x.paused") await reportFault("x-credits");
     if (e instanceof PublishRefused) await finish("FAILED", { error: message, ...(code ? { target: { ...(a.target as object), errorCode: code } } : {}) }, "APPROVED");
     else await finish("PENDING_VERIFY", { error: `We couldn't confirm whether it posted (${message}). Check the account before trying again.` }, "SCHEDULED");
+    if (code === "x.paused") await reportFault("x-credits"); // once the result is kept
   }
   }
 

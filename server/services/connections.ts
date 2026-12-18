@@ -75,7 +75,7 @@ export const temporary = (e: ProviderError) => e.status === 408 || e.status === 
  */
 export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
-  if (conn.provider === "X") return xAccessToken(conn, opts);
+  if (conn.provider === "X") return xAccessToken(conn, { onFault: opts.onFault });
   const creds = await storedCredentials<ConnectedAccount["credentials"]>(conn, conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
   // Google access tokens live an hour: refresh just before, not 3 days ahead (that would refresh on every call). A
@@ -134,11 +134,11 @@ const X_REFRESH_AHEAD_MS = 10 * 60_000;
  * ponytail: X is called inside the transaction, which holds one database connection for at most its 15 s timeout; fine at
  * a renewal every two hours per account. Past a few hundred accounts posting at once, keep a claim on the row instead.
  */
-export async function xAccessToken(conn: IntegrationConnection, opts: { refused?: string; force?: boolean; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
+export async function xAccessToken(conn: IntegrationConnection, opts: { refused?: string; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
   type Creds = ConnectedAccount["credentials"];
   const usable = (row: Pick<IntegrationConnection, "tokenExpiresAt">, creds: Creds) =>
     opts.refused !== undefined ? creds.accessToken !== opts.refused && (row.tokenExpiresAt?.getTime() ?? 0) > Date.now()
-    : !opts.force && (row.tokenExpiresAt?.getTime() ?? 0) - Date.now() > X_REFRESH_AHEAD_MS;
+    : (row.tokenExpiresAt?.getTime() ?? 0) - Date.now() > X_REFRESH_AHEAD_MS;
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
   // After a refusal only the stored row counts: the caller's may be from before an earlier renewal of the same post.
   if (opts.refused === undefined) {
@@ -146,9 +146,11 @@ export async function xAccessToken(conn: IntegrationConnection, opts: { refused?
     if (usable(conn, held)) return held.accessToken;
   }
 
-  type Lost = { failed: unknown; row: IntegrationConnection; creds: Creds };
+  type Lost = { failed: unknown; row: IntegrationConnection; creds: Creds } | { unsaved: Creds | null };
   // A failure comes back instead of being thrown: what follows it (the mark) is done once the lock is free.
   const got = await prisma.$transaction(async (tx): Promise<string | Lost> => {
+    // Waiting is cut short, so there is always time left to save what X answers (its 15 s, inside the 45).
+    await tx.$executeRaw`SET LOCAL lock_timeout = '20s'`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`x-renew:${conn.id}`}))`;
     const read = () => tx.integrationConnection.findFirst({ where: { id: conn.id, status: "ACTIVE", encryptedCredentials: { not: null } } });
     const row = await read();
@@ -156,10 +158,12 @@ export async function xAccessToken(conn: IntegrationConnection, opts: { refused?
     const creds = await storedCredentials<Creds>(row, row.encryptedCredentials!);
     if (usable(row, creds)) return creds.accessToken;
     const cfg = providerConfig("X");
+    let made: Creds | null = null;
     let failed: unknown = cfg ? null : new CredentialsUnavailable("keys-missing:X");
     if (cfg) {
       try {
         const next = await PROVIDERS.X.refresh!({ credentials: creds, ...cfg });
+        made = next.credentials;
         const keyVersion = currentKeyVersion();
         const { count } = await tx.integrationConnection.updateMany({
           where: { id: row.id, status: "ACTIVE", encryptedCredentials: row.encryptedCredentials },
@@ -172,12 +176,17 @@ export async function xAccessToken(conn: IntegrationConnection, opts: { refused?
     }
     // Reconnected (or disconnected) during the call: what is stored now counts, whatever X said about the old login.
     const now = await read();
-    if (!now) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+    if (!now) return { unsaved: made };
     if (now.encryptedCredentials !== row.encryptedCredentials) return (await storedCredentials<Creds>(now, now.encryptedCredentials!)).accessToken;
     return { failed, row, creds };
   }, { timeout: 45_000, maxWait: 45_000 });
   if (typeof got === "string") return got;
 
+  if ("unsaved" in got) {
+    // Disconnected during the call: nobody holds the new login, so it ends at X too.
+    if (got.unsaved) await endXLogin(conn.id, got.unsaved);
+    throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+  }
   const { failed, row, creds } = got;
   const fault = renewalFault("X", failed);
   if (!fault && failed instanceof ProviderError && (failed.status === 400 || failed.status === 401)) {
@@ -197,13 +206,16 @@ export async function xAccessToken(conn: IntegrationConnection, opts: { refused?
  * each: X being down never keeps an account connected here.
  */
 export async function revokeX(conn: IntegrationConnection) {
+  if (conn.encryptedCredentials) await endXLogin(conn.id, () => decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials!));
+}
+async function endXLogin(id: string, creds: ConnectedAccount["credentials"] | (() => ConnectedAccount["credentials"])) {
   const cfg = providerConfig("X");
-  if (!cfg || !conn.encryptedCredentials) return;
+  if (!cfg) return;
   try {
-    const { refreshToken, accessToken: access } = decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials);
+    const { refreshToken, accessToken: access } = typeof creds === "function" ? creds() : creds;
     await Promise.all([refreshToken, access].map((t) => t && revokeXToken(t, cfg)));
   } catch (e) {
-    console.warn("[connections] X login not ended at X", conn.id, e instanceof ProviderError ? (e.status ?? null) : ((e as Error)?.name ?? null));
+    console.warn("[connections] X login not ended at X", id, e instanceof ProviderError ? (e.status ?? null) : ((e as Error)?.name ?? null));
   }
 }
 

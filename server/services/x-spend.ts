@@ -10,15 +10,22 @@ import type { PostDateWarning, XPostView } from "@/shared";
  * a person saying so), and left when nobody can tell. Amounts are tenths of a US cent.
  */
 
-// A dot inside a word, and what follows it: X makes a link of any "word.ending" whose ending is a real domain ending, and
-// charges for it, also where our counter doesn't see one (X_LINK knows the common endings). Wide letters may follow
-// the ending directly. When in doubt it counts as a link: the limit is then reached early, never passed.
-const ENDING = /(?<=[\p{L}\p{N}_-])\.([\p{L}\p{N}-]{2,63})/gu;
+// A dot after anything but a space or punctuation (a vowel sign or an invisible character too, as X's published rules),
+// and what follows it: X makes a link of a "word.ending" whose ending is a real domain ending, and charges for it, also
+// where our counter doesn't see one (X_LINK knows the common endings). Other letters may follow the ending directly
+// (brand.ca看看, 例え.みんなです). When in doubt it counts as a link: the limit is then reached early.
+const ENDING = /(?<=[^\s\p{P}\p{Z}]|[_-])\.([\p{L}\p{M}\p{N}-]{2,63})/gu;
 const LATIN_START = /^[a-z]+(?![\p{Script=Latin}\p{M}])/iu;
-export function hasXLink(text: string): boolean {
+const isEnding = (end: string) => {
+  if (TLDS.has(end) || TLDS.has(LATIN_START.exec(end)?.[0] ?? "")) return true;
+  return !/^\p{Script=Latin}/u.test(end) && Array.from(end).some((_, i, all) => TLDS.has(all.slice(0, i).join("")));
+};
+/** How many links X may make of a text. */
+export function xLinks(text: string): number {
   const t = text.normalize("NFKC");
-  return /https?:\/\//i.test(t) || [...t.matchAll(ENDING)].some(([, end]) => [end!, LATIN_START.exec(end!)?.[0] ?? ""].some((e) => TLDS.has(e.toLowerCase())));
+  return (t.match(/https?:\/\//gi)?.length ?? 0) + [...t.matchAll(ENDING)].filter(([, end]) => isEnding(end!.toLowerCase())).length;
 }
+export const hasXLink = (text: string) => xLinks(text) > 0;
 export const xPostCost = (text: string) => (hasXLink(text) ? X_LINK_POST_COST : X_POST_COST);
 
 const monthOf = (at: Date) => at.toISOString().slice(0, 7);
@@ -56,7 +63,7 @@ export async function xSpendView(workspaceId: string, text: string, now = new Da
   return { used: usd(await spentIn(prisma, workspaceId, month)), limit: usd(X_MONTH_LIMIT), month, thisPost: usd(xPostCost(text)), hasLink: hasXLink(text) };
 }
 
-const WARN_FROM = X_MONTH_LIMIT * 0.95;
+const WARN_FROM = X_MONTH_LIMIT * 0.8; // $8 (owner, 2026-12-18)
 /**
  * The warning for a post just booked on X in a month that is nearly used up, counting what is booked in it (this one
  * too). Booked anyway: what is left is only known when it goes out.

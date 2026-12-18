@@ -29,8 +29,8 @@ function xAnswers(answers: { tweets?: (() => Response)[]; upload?: (() => Respon
 }
 const beforePublish = vi.fn(async () => {});
 const renew = vi.fn(async () => "tok-2");
-const publish = (text = "Oak", pictures: (() => Promise<Uint8Array>)[] = [], madeWithAi = false) =>
-  postToX({ text, title: "", altText: "", link: null, imageUrl: null, imageUrls: pictures.map(() => "u"), pictures, videoUrl: null, boardId: null, beforePublish, x: { attemptId: "att-1", madeWithAi, renew } }, { id: "5", token: "tok-1" });
+const publish = (text = "Oak", pictures: (() => Promise<Uint8Array>)[] = [], madeWithAi = false, premium = false) =>
+  postToX({ text, title: "", altText: "", link: null, imageUrl: null, imageUrls: pictures.map(() => "u"), pictures, videoUrl: null, boardId: null, beforePublish, x: { attemptId: "att-1", madeWithAi, premium, renew } }, { id: "5", token: "tok-1" });
 const failed = (p: Promise<unknown>) => p.then(() => { throw new Error("posted"); }, (e: Error) => e);
 const sent = () => calls.filter((c) => c.path === "/2/tweets");
 
@@ -87,6 +87,17 @@ describe("posting", () => {
     expect(sent()).toHaveLength(0);
   });
 
+  it("four pictures refused at once share one renewal, also one that fails", async () => {
+    const four = Array.from({ length: 4 }, () => async () => jpg);
+    xAnswers({ upload: [() => (calls.at(-1)!.token === "Bearer tok-1" ? json({}, 401) : json({ data: { id: "11" } }))] });
+    await publish("Oak", four);
+    expect(renew).toHaveBeenCalledTimes(1);
+    xAnswers({ upload: [() => json({}, 401)] });
+    renew.mockClear().mockRejectedValue(new Error("timeout"));
+    expect((await failed(publish("Oak", four))).message).toContain("couldn't be renewed just now");
+    expect(renew).toHaveBeenCalledTimes(1);
+  });
+
   it("a login refused for a picture is renewed and used from there on", async () => {
     xAnswers({ upload: [() => json({}, 401), () => json({ data: { id: "11" } })] });
     await publish("Oak", [async () => jpg]);
@@ -136,7 +147,9 @@ describe("the post's answer", () => {
     ["spending limit", 403, problem("spend-cap-reached"), "Oak", "x.paused", /paused on our side/],
     ["usage cap", 429, problem("usage-capped"), "Oak", "x.paused", /paused on our side/],
     ["our app refused, on a long post", 403, problem("client-forbidden"), LONG, "x.paused", /paused on our side/],
-    ["over 280 without Premium", 403, blank("You are not permitted to perform this action."), LONG, "x.needsPremium", /no X Premium\. Upgrade, or shorten it to 280 or less/],
+    ["over 280, no Premium known: X's words and what may be behind them", 403, blank("You are not permitted to perform this action."), LONG, "x.mayBeTooLong", /X says: You are not permitted to perform this action\. Over 280 characters may need X Premium\. Shorten/],
+    ["over 280, an answer that isn't JSON", 403, null, LONG, "x.mayBeTooLong", /X didn't take the post \(403\)\. Over 280/],
+    ["a link our count doesn't see", 403, blank("Not permitted"), `${"a".repeat(270)} a.ai`, "x.mayBeTooLong", /X says: Not permitted\. X may count this text as over 280/],
     ["too fast", 429, problem("rate-limit-exceeded"), "Oak", undefined, /slow down/],
     ["anything else, in X's words", 403, blank(`Not allowed. See https://x.com/rules ${"z".repeat(300)}`), "Oak", undefined, /^Nothing was posted\. X says: Not allowed\. See … z+…$/],
     ["a suspended account's long post", 403, problem("user-suspended", "Suspended."), LONG, undefined, /X says: Suspended\./],
@@ -146,9 +159,15 @@ describe("the post's answer", () => {
     expect(e).toBeInstanceOf(PublishRefused);
     expect(e.code).toBe(code);
     expect(e.message).toMatch(says as RegExp);
-    expect(e.message.length).toBeLessThan(220);
+    expect(e.message.length).toBeLessThan(260);
     expect(refusalKind("X", e)).toBeNull();
     expect(sent()).toHaveLength(1);
+  });
+
+  it("a long post from an account with Premium: X's reason alone", async () => {
+    xAnswers({ tweets: [() => json(blank("This request looks automated."), 403)] });
+    const e = (await failed(publish(LONG, [], false, true))) as PublishRefused;
+    expect([e.message, e.code]).toEqual(["Nothing was posted. X says: This request looks automated.", undefined]);
   });
 
   it("a missing permission: reconnect", async () => {
@@ -203,16 +222,22 @@ describe("the login", () => {
     expect(calls.filter((c) => c.path.startsWith("/2/users"))).toHaveLength(0);
   });
 
+  it("no subscription named: the check mark says it", async () => {
+    for (const [user, tier] of [[{ verified_type: "blue" }, "blue"], [{ verified_type: "none" }, "none"], [{ subscription_type: "None", verified_type: "blue" }, "None"], [{}, null]] as const) {
+      expect((await exchange(good, { data: { id: "5", username: "oak", ...user } }))[0]!.xTier).toBe(tier);
+    }
+  });
+
   it("None, or nothing said, is no Premium; every other subscription is", () => {
     expect([null, undefined, "", "None", "none", "Basic", "Premium", "PremiumPlus", "Later"].map(xPremium)).toEqual([false, false, false, false, false, true, true, true, true]);
   });
 });
 
 describe("what a post costs", () => {
-  it.each(["brand.ca", "See brand.app.", "brand.paris", "brand.ai", "Brand.ME!", "brand.us", "bit.ly/x", "été.fr", "https://a.example", "voir:brand.ca,merci", "brand.ca看看", "shop.brand.co.uk"])("%s has a link", (t) => {
+  it.each(["brand.ca", "See brand.app.", "brand.paris", "brand.ai", "Brand.ME!", "brand.us", "bit.ly/x", "été.fr", "https://a.example", "voir:brand.ca,merci", "brand.ca看看", "shop.brand.co.uk", "हिन्दी.com", "भारत.भारत", "brand\u200b.com", "brand\u00ad.com", "例え.みんなです"])("%s has a link", (t) => {
     expect([hasXLink(t), xPostCost(t)]).toEqual([true, 200]);
   });
-  it.each(["Oak table", "1.5 m", "12.30", "Merci.Bonne journée", "fin.coût", "Oak… ash", "www", "a . fr", "#oak @oak"])("%s has none", (t) => {
+  it.each(["Oak table", "1.5 m", "12.30", "Merci.Bonne journée", "fin.coût", "Oak… ash", "www", "a . fr", "#oak @oak", "...com", "fin. La"])("%s has none", (t) => {
     expect([hasXLink(t), xPostCost(t)]).toEqual([false, 15]);
   });
   it("the limit's sentence names the next month, also in December", () => {

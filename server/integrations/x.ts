@@ -3,8 +3,9 @@ import { ProviderError } from "@/server/integrations/providers";
 import { PublishRefused, type PostPayload, type Published } from "@/server/integrations/publishers"; // used only inside calls: the import cycle is safe
 import { X_API } from "@/server/integrations/x-api";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { xLinks } from "@/server/services/x-spend";
 import { MediaTooLarge } from "@/server/storage/media";
-import { CAPTION_LIMITS, postedLength, X_NEEDS_PREMIUM, X_PAUSED } from "@/shared";
+import { CAPTION_LIMITS, postedLength, X_PAUSED } from "@/shared";
 
 /**
  * Posts to an X account: text alone, or with 1 to 4 pictures. From docs.x.com (2026-12-18), not checked on a real account.
@@ -55,6 +56,15 @@ function refusal(what: string, a: Answer): PublishRefused {
   return none(said ? `X says: ${said.length > 150 ? `${said.slice(0, 149)}…` : said}` : `X didn't take ${what} (${a.status}).`);
 }
 
+/** An unseen link's 23 characters at X, less the shortest one's own: the most our count can be short of X's per link. */
+const LINK_SHORT = 20;
+/** What may be behind X refusing a text without naming a reason, when the account isn't known to have X Premium; else null. */
+function lengthHint(text: string): string | null {
+  const ours = postedLength("X_POST", text);
+  if (ours > CAPTION_LIMITS.xMax) return "Over 280 characters may need X Premium. Shorten it to 280 or less, or upgrade.";
+  return ours + xLinks(text) * LINK_SHORT > CAPTION_LIMITS.xMax ? "X may count this text as over 280 characters, as links count for more. Shorten it." : null;
+}
+
 async function uploadPicture(read: () => Promise<Uint8Array>, n: number, send: (run: (token: string) => Promise<Answer>) => Promise<Answer>): Promise<string> {
   const bytes = await read().catch((e) => {
     throw new PublishRefused(e instanceof MediaTooLarge ? `Nothing was posted: picture ${n} is too large for X (5 MB at most). Use a smaller one.` : `Nothing was posted: picture ${n} couldn't be read from storage. Try again.`);
@@ -74,20 +84,25 @@ async function uploadPicture(read: () => Promise<Uint8Array>, n: number, send: (
 }
 
 export async function postToX(p: PostPayload, account: { id: string; token: string }): Promise<Published> {
-  const { attemptId, madeWithAi, renew } = p.x!;
+  const { attemptId, madeWithAi, premium, renew } = p.x!;
   const pictures = p.pictures ?? [];
   // Never a post without the pictures that were approved with it.
   if (pictures.length !== p.imageUrls.length) throw new PublishRefused("Nothing was posted: the post's pictures couldn't be read from storage. Try again.");
   let token = account.token;
+  /** One renewal per refused access, for all pictures together: its outcome, a failure too, is every waiting call's. */
+  const renewals = new Map<string, Promise<string>>();
   /** A call, and once more with a renewed login when X refuses the one it was made with. */
   const send = async (run: (token: string, again: boolean) => Promise<Answer>): Promise<Answer> => {
     const used = token;
     const first = await run(used, false);
     if (first.status !== 401) return first;
-    token = await renew(used).catch((e) => {
+    const renewal = renewals.get(used) ?? renew(used);
+    renewals.set(used, renewal);
+    const next = await renewal.catch((e) => {
       throw e instanceof ReconnectNeeded ? refusal("the login", first) : new PublishRefused("Nothing was posted: the account's access couldn't be renewed just now. Try again.");
     });
-    return run(token, true);
+    if (token === used) token = next;
+    return run(next, true);
   };
 
   // Together, and all of them finish before one failure counts: no upload is left running behind it.
@@ -111,9 +126,11 @@ export async function postToX(p: PostPayload, account: { id: string; token: stri
     const { type, said } = problemIn(res.body);
     if (!oursToFix(res) && (res.status < 400 || res.status === 408 || res.status === 409 || res.status >= 500 || type === "idempotency-conflict")) throw new ProviderError(`X answered ${res.status}`);
     if (res.status === 403 && /duplicate/i.test(said)) throw new PublishRefused("X says this is already posted. Check the account", res);
-    // X names no type for a text that is too long; its other refusals (a suspended account) have one.
-    if (res.status === 403 && type === null && postedLength("X_POST", p.text) > CAPTION_LIMITS.xMax) throw new PublishRefused(`Nothing was posted. ${X_NEEDS_PREMIUM}`, res, "x.needsPremium");
-    throw refusal("the post", res);
+    const refused = refusal("the post", res);
+    // X documents no type for a text that is too long, and uses the same bare 403 for other things: its own words stand,
+    // with what may be behind them. Nothing is concluded about the account.
+    const hint = res.status === 403 && type === null && !premium ? lengthHint(p.text) : null;
+    throw hint ? new PublishRefused(`${refused.message}${/[.…!?]$/.test(refused.message) ? "" : "."} ${hint}`, res, "x.mayBeTooLong") : refused;
   }
   const id = (res.body as { data?: { id?: unknown } } | null)?.data?.id;
   if (typeof id !== "string" || !/^\d+$/.test(id)) throw new ProviderError("X didn't name the post");

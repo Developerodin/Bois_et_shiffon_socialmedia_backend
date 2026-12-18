@@ -463,7 +463,7 @@ const x: Adapter = {
     const scopes = tok.scope ? tok.scope.split(/[ ,]+/) : X_SCOPES;
     // Without a refresh token the access would end two hours from now.
     if (!tok.refresh_token || !scopes.includes("tweet.write")) throw cantConnect("connect-permission-missing");
-    const me = (await call<{ data?: { id?: string; username?: string; subscription_type?: string } }>(
+    const me = (await call<{ data?: { id?: string; username?: string; subscription_type?: string; verified_type?: string } }>(
       `${X_API}/users/me?${qs({ "user.fields": "verified_type,subscription_type" })}`, { headers: { authorization: `Bearer ${tok.access_token}` } },
     )).data;
     if (!me?.id || !me.username) throw cantConnect("connect-no-answer");
@@ -473,7 +473,8 @@ const x: Adapter = {
       credentials: { accessToken: tok.access_token, refreshToken: tok.refresh_token },
       tokenExpiresAt: expiry(tok.expires_in || X_TOKEN_S),
       scopes,
-      xTier: typeof me.subscription_type === "string" ? me.subscription_type.slice(0, 40) : null,
+      // No subscription named: its check mark instead ("blue", "business" and "government" post long texts too, "none" doesn't).
+      xTier: String(me.subscription_type || me.verified_type || "").slice(0, 40) || null,
     }];
   },
   async refresh({ credentials, clientId, secret }) {

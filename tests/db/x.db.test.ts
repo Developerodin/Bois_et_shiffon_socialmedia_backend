@@ -28,7 +28,7 @@ import { autoPublish } from "@/server/services/automations";
 import { accessToken, X_CONNECTS_PER_DAY, xAccessToken } from "@/server/services/connections";
 import { liveFaults } from "@/server/services/our-faults";
 import { setPostDate } from "@/server/services/post-date";
-import { executePublication, onPublishJobLost, packageHash, releaseState, settlePublication } from "@/server/services/publishing";
+import { executePublication, makeMainVersion, onPublishJobLost, packageHash, releaseState, saveDraft, settlePublication } from "@/server/services/publishing";
 import { releaseXSpend, reserveXSpend, xSpendView } from "@/server/services/x-spend";
 
 /** An X account against a real database, through the real routes; X and storage are stubbed: nothing is sent. */
@@ -201,6 +201,17 @@ describe("renewing the access", () => {
     expect(await creds(c.id)).toEqual({ accessToken: "a-2", refreshToken: "r-2" });
   });
 
+  it("disconnected during a renewal: the new login ends at X too", async () => {
+    const c = await ending();
+    renewed = async () => {
+      await prisma.integrationConnection.update({ where: { id: c.id }, data: { status: "REVOKED", encryptedCredentials: null } });
+      return json({ access_token: "a-2", refresh_token: "r-2" });
+    };
+    await expect(accessToken(c)).rejects.toThrow("isn't connected");
+    const ended = x.mock.calls.filter(([u]) => u.endsWith("/revoke")).map(([, i]) => new URLSearchParams(String(i!.body)).get("token"));
+    expect(ended.sort()).toEqual(["a-2", "r-2"]);
+  });
+
   it("with more than 10 minutes left nothing is asked", async () => {
     expect(await accessToken(await account())).toBe("a-1");
     expect(x).not.toHaveBeenCalled();
@@ -312,6 +323,20 @@ describe("the AI label", () => {
     expect([await status(id), sent.made_with_ai]).toEqual(["PUBLISHED", false]);
   });
 
+  it("other pictures on a new draft put it back to the default; a new text doesn't", async () => {
+    const id = await approved({ photos: ["p-1.jpg"] });
+    await post(id, { action: "madeWithAi", value: false });
+    const keys = (p: string) => [`${ws}/${brand}/${p}`];
+    const save = (version: number, caption: string, p: string) => saveDraft({ ...scope(), userId: owner.id, itemId: id, version, body: { hook: "", caption, hashtags: [], slides: [], script: [], pinTitle: "", altText: "", photoKeys: keys(p) } as unknown as Parameters<typeof saveDraft>[0]["body"] });
+    await save(1, "Oak chair", "p-1.jpg");
+    expect((await state(id)).x!.madeWithAi).toMatchObject({ value: false, isDefault: false });
+    await save(2, "Oak chair", "shoot-1.jpg");
+    expect((await state(id)).x!.madeWithAi).toMatchObject({ value: true, isDefault: true });
+    await post(id, { action: "madeWithAi", value: false });
+    await makeMainVersion({ ...scope(), userId: owner.id, itemId: id, version: 3, from: 1 } as Parameters<typeof makeMainVersion>[0]);
+    expect((await state(id)).x!.madeWithAi).toMatchObject({ value: false, isDefault: true });
+  });
+
   it("only who approves or publishes changes it", async () => {
     const id = await approved({ photos: ["shoot-1.jpg"] });
     const role = await prisma.role.create({ data: { workspaceId: ws, slug: "writer", name: "writer", permissions: ["brand.read", "content.read", "content.create"] } });
@@ -367,6 +392,15 @@ describe("the month's allowance", () => {
     expect(await move(at("01-10"), at("01-12"))).toContain("xSpend");
     expect(await move(at("01-12"), at("01-14"), true)).not.toContain("xSpend");
     expect(await move(at("01-14"), at("02-14"))).not.toContain("xSpend");
+  });
+
+  it("the warning starts at $8, this post counted", async () => {
+    const c = await account();
+    for (const [m, before, warned] of [["03", 7_984, 0], ["04", 7_985, 1]] as const) {
+      await used(before, `2031-${m}`);
+      const res = await publish(await approved(), c.id, new Date(`2031-${m}-10T10:00:00Z`));
+      expect([res.status, res.body.warnings?.length ?? 0]).toEqual([200, warned]);
+    }
   });
 
   it("a deleted post and the nightly clean-up leave what was spent", async () => {
@@ -440,14 +474,13 @@ describe("publishing", () => {
     expect([await status(id), await liveFaults()]).toEqual(["PUBLISHED", []]);
   });
 
-  it("X refusing a long post for an account we thought had Premium: we remember it hasn't", async () => {
+  it("X refusing a long post from an account with Premium: its reason, and nothing is concluded about the account", async () => {
     const c = await account({ xTier: "Premium" });
     const id = await approved({ caption: "a".repeat(281) });
     await publish(id, c.id);
     tweeted = () => json({ type: "about:blank", detail: "not permitted" }, 403);
     await run(id);
-    expect([(await attempt(id)).error, (await row(c.id)).xTier]).toEqual([`Nothing was posted. ${NEEDS_PREMIUM}`, "None"]);
-    expect((await state(id)).x).toMatchObject({ premium: false, needsPremium: true });
+    expect([(await attempt(id)).error, (await row(c.id)).xTier]).toEqual(["Nothing was posted. X says: not permitted", "Premium"]);
   });
 
   it("unsure: a person saying it didn't post gives the cost back, saying it did keeps it", async () => {
