@@ -16,6 +16,7 @@ import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedi
 import { xPremium } from "@/server/integrations/x-api";
 import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
 import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, revokeXToken, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
+import { channelsOff } from "@/server/services/x-allowed";
 import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
@@ -267,10 +268,11 @@ export const switchedOff = (p: OAuthProvider) => (p === "GOOGLE_ADS" && !googleA
 const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on on this server.`;
 
 /** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token").
- * `linkedinOpen`: whether LinkedIn can be connected now (linkedinConnectScopes); it is listed either way. */
-export function listProviders(linkedinOpen = false) {
+ * `linkedinOpen`: whether LinkedIn can be connected now (linkedinConnectScopes); it is listed either way.
+ * `off`: what is off for the workspace (channelsOff). */
+export function listProviders(linkedinOpen = false, off: (p: OAuthProvider) => boolean = () => false) {
   return [
-    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p) && (p !== "LINKEDIN" || linkedinOpen), kind: "oauth" as const })),
+    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p) && !off(p) && (p !== "LINKEDIN" || linkedinOpen), kind: "oauth" as const })),
     // askCart: how this deployment can read a store through AskCart: "per-brand" (each brand connects its own store),
     // "single-store" (INTERIM: one store, one brand per deployment) or null (not set up). mcp: Shopify MCP can connect
     // (a public https agent profile URL is set; server/shopify/catalog-mcp.ts).
@@ -310,11 +312,13 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   ...(c.provider === "X" && { xTier: c.xTier, premium: xPremium(c.xTier) }),
 });
 
-export const listConnections = async (workspaceId: string, brandId: string) =>
-  (await prisma.integrationConnection.findMany({
+export const listConnections = async (workspaceId: string, brandId: string) => {
+  const off = await channelsOff(workspaceId);
+  return (await prisma.integrationConnection.findMany({
     where: { workspaceId, brandId, status: { not: "REVOKED" } },
     orderBy: [{ provider: "asc" }, { createdAt: "asc" }],
-  })).filter((c) => !publishingOff(c.provider));
+  })).filter((c) => !off(c.provider));
+};
 
 /**
  * Why a connect failed, for `connectProblem` beside today's text; undefined when nothing says (a bug of ours: the text
@@ -360,7 +364,7 @@ export async function startConnect(input: {
   /** "mobile": the callback sends the code back to the app instead of connecting (see the callback route). */
   client?: "web" | "mobile";
 }) {
-  if (switchedOff(input.provider)) throw new ConnectionError(offMessage(input.provider), "ours");
+  if (switchedOff(input.provider) || (await channelsOff(input.workspaceId))(input.provider)) throw new ConnectionError(offMessage(input.provider), "ours");
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`, "ours");
   // Asked again here: the page may have been open since before LinkedIn said otherwise.
@@ -438,6 +442,8 @@ export async function completeConnect(input: {
   if (claimed.replay) return claimed.replay;
   const { st } = claimed;
 
+  // Taken from the workspace since the connect started (exchangeCode checks the switches).
+  if ((await channelsOff(st.workspaceId))(input.provider)) throw new ConnectionError(offMessage(input.provider), "ours");
   // Counted before exchangeCode, so a refused one makes no Google call. Google Ads isn't in login-choice's CHOOSES,
   // so this is its only connect path.
   if (input.provider === "GOOGLE_ADS" && !(await hitRateLimit(`google-ads:connect-day:${input.userId}`, GOOGLE_ADS_CONNECTS_PER_DAY, 86_400_000)).allowed) {

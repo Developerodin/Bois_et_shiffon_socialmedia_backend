@@ -309,9 +309,7 @@ describe("chat request and page notes", () => {
     vi.unstubAllEnvs();
     expect(on).toContain("(X is then posted by hand, and LinkedIn too unless a company Page is connected)");
     expect(on).toContain("(Instagram, Facebook, Pinterest, Threads, and LinkedIn once its row there has a Connect button).");
-    vi.stubEnv("X_ENABLED", "true");
-    const x = chatSystemPrompt({ name: "Oak & Co", website: null });
-    vi.unstubAllEnvs();
+    const x = chatSystemPrompt({ name: "Oak & Co", website: null, x: true });
     expect(x).toContain("(LinkedIn is then posted by hand, and X too unless its account is connected)");
     expect(x).toContain("(Instagram, Facebook, Pinterest, Threads, X).");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");

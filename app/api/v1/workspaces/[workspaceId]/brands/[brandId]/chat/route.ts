@@ -21,6 +21,7 @@ import { ChatBody, chatSystemPrompt, CHAT_PROMPT_VERSION, withPage, withPageNote
 import { chatTools } from "@/server/chat/tools";
 import { activeTools, askedToSearch, hideOutputs, historyWindow } from "@/server/chat/turn";
 import { prisma } from "@/server/db/prisma";
+import { xAllowedIn } from "@/server/services/x-allowed";
 
 // Streaming replies with a few tool steps can take a while.
 export const maxDuration = 300;
@@ -92,7 +93,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     // Same ledger and per-call checks as agent calls (server/ai/provider.ts): one row per turn, with its cost and
     // grade; failed turns too. A streamed reply is already on screen, so a finding is recorded, not retried.
     const ctx = { workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, workflowId: "chat.turn", promptVersion: CHAT_PROMPT_VERSION };
-    const system = chatSystemPrompt({ name: brand.displayName, website: brand.profile?.websiteUrl ?? null });
+    const system = chatSystemPrompt({ name: brand.displayName, website: brand.profile?.websiteUrl ?? null, x: (await xAllowedIn([scope.workspaceId])).size > 0 });
     // What the model reads: the saved data steps as GET shows them (hideOutputs, by the keys the person holds now). Only
     // this copy is redacted; `messages` keeps the figures, so the saved thread is never overwritten with the redactions.
     const history = hideOutputs(historyWindow(messages), scope.perms);

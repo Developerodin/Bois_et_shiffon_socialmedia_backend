@@ -312,7 +312,7 @@ export type AdminPlans = Paged & {
   /** Workspaces without an active plan (never had one, or it was canceled), those with unlimited credits left out. */
   withoutPlan: number;
   /** Every workspace that has or had a plan: active ones first, soonest period end first. `credits` is the balance. */
-  rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number; unlimited: boolean })[];
+  rows: (AdminSubscription & { workspaceId: string; workspace: string; credits: number; unlimited: boolean; /** May connect X and post there on our bill. */ xAllowed: boolean })[];
 };
 
 /**
@@ -332,6 +332,13 @@ export type AdminPlanResult = {
   credits: number;
 };
 
+/**
+ * PUT /admin/workspaces/:workspaceId/x: whether the workspace may connect X and post there on our bill. The same value
+ * again changes nothing. 400 for anything but true or false, 404 for no such workspace, 429 as the plan's.
+ */
+export type AdminXRequest = { allowed: boolean };
+export type AdminXResult = { allowed: boolean };
+
 /** GET /admin/workspaces/:workspaceId */
 export type AdminWorkspaceDetail = {
   workspace: { id: string; name: string; slug: string; createdAt: string; owner: { email: string; name: string | null } | null };
@@ -343,6 +350,10 @@ export type AdminWorkspaceDetail = {
   plans: AdminPlanOption[];
   /** As on the Workspaces list. */
   unlimited: boolean;
+  /** May connect X and post there on our bill. */
+  xAllowed: boolean;
+  /** What its X posts cost this month (UTC, "2026-12"), in US dollars, and the most they may cost. */
+  xSpend: { used: number; limit: number; month: string };
   spend30: number;
   calls30: number;
   members: {

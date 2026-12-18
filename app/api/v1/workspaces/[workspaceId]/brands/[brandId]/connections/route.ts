@@ -8,6 +8,7 @@ import { shownMetaAdAccount } from "@/server/integrations/meta-ads";
 import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
 import { kickIfDue } from "@/server/jobs/runner";
 import { listConnections, listProviders, toConnectionDto } from "@/server/services/connections";
+import { channelsOff } from "@/server/services/x-allowed";
 
 /**
  * Which channels can be connected (keys present) and what this brand has connected. For the people who answer
@@ -31,7 +32,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const connections = rows.map((r) => ({ ...toConnectionDto(r), ...(shown?.connectionId === r.id && { inAnalytics: true as const }) }));
     // The same set for the providers list: someone who can't manage connections isn't told Shopify or an ad platform
     // "isn't connected" when its accounts are only hidden from them.
-    const providers = listProviders((await linkedinConnectScopes()) !== null).filter((p) => manage || !MANAGE_ONLY.has(p.provider));
+    const providers = listProviders((await linkedinConnectScopes()) !== null, await channelsOff(scope.workspaceId)).filter((p) => manage || !MANAGE_ONLY.has(p.provider));
     if (!connections.some((c) => c.provider === "SHOPIFY")) return Response.json({ providers, connections });
     // The product sync is one per business, so its status goes on one Shopify row: the store products are read from
     // (catalogSource: the newest working one). Only its time, a small state and "running" are sent, never the object.

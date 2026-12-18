@@ -6,6 +6,7 @@ import { prisma } from "@/server/db/prisma";
 import { REACTIVATED_REF } from "@/server/email/outbox";
 import { hasUnlimitedCredits, unlimitedWorkspaceIds } from "@/server/services/credits";
 import { planOptions, planUse } from "@/server/services/subscriptions";
+import { xSpendThisMonth } from "@/server/services/x-spend";
 
 /**
  * The platform admin console (/admin): every workspace and person, their roles and permissions, spend, usage and
@@ -135,11 +136,11 @@ const perms = (keys: string[], via: string): MemberPermissions => keys.map((key)
  * project.
  */
 export async function workspaceDetail(workspaceId: string) {
-  const [ws, credits, plans, spend30, calls30] = await Promise.all([
+  const [ws, credits, plans, spend30, calls30, xSpend] = await Promise.all([
     prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: {
-        id: true, name: true, slug: true, createdAt: true,
+        id: true, name: true, slug: true, createdAt: true, xAllowed: true,
         owner: { select: { email: true, name: true } },
         roles: { orderBy: [{ scope: "asc" }, { isSystem: "desc" }, { name: "asc" }] },
         members: { orderBy: { createdAt: "asc" }, include: { user: { select: { id: true, email: true, name: true, status: true, createdAt: true } }, roleRef: true } },
@@ -157,6 +158,7 @@ export async function workspaceDetail(workspaceId: string) {
       prisma.apiCall.aggregate({ where: { workspaceId, createdAt: { gte: since(30) } }, _sum: { costUsd: true } }),
     ]),
     prisma.aiWorkflowRun.count({ where: { workspaceId, createdAt: { gte: since(30) } } }),
+    xSpendThisMonth(workspaceId),
   ]);
   if (!ws) return null;
 
@@ -184,6 +186,8 @@ export async function workspaceDetail(workspaceId: string) {
     subscription: plans.get(workspaceId) ?? null,
     plans: planOptions(),
     unlimited: hasUnlimitedCredits(workspaceId),
+    xAllowed: ws.xAllowed,
+    xSpend,
     spend30: num(spend30[0]._sum.costUsd) + num(spend30[1]._sum.costUsd),
     calls30,
     members,
@@ -200,7 +204,7 @@ export async function listPlans(page: number) {
     prisma.subscription.count(),
     prisma.workspace.count({ where: { id: { notIn: unlimitedWorkspaceIds() }, subscription: { isNot: { status: "ACTIVE" } } } }),
     prisma.subscription.groupBy({ by: ["planId"], where: { status: "ACTIVE" }, _count: { _all: true } }),
-    prisma.subscription.findMany({ orderBy: [{ status: "asc" }, { periodEnd: "asc" }, { id: "asc" }], skip: (page - 1) * PAGE, take: PAGE, select: { workspaceId: true, workspace: { select: { name: true } } } }),
+    prisma.subscription.findMany({ orderBy: [{ status: "asc" }, { periodEnd: "asc" }, { id: "asc" }], skip: (page - 1) * PAGE, take: PAGE, select: { workspaceId: true, workspace: { select: { name: true, xAllowed: true } } } }),
   ]);
   const ids = subs.map((s) => s.workspaceId);
   const [use, balances] = await Promise.all([planUse(ids), prisma.creditEntry.groupBy({ by: ["workspaceId"], where: { workspaceId: { in: ids } }, _sum: { delta: true } })]);
@@ -211,7 +215,7 @@ export async function listPlans(page: number) {
     withoutPlan,
     rows: subs.flatMap((s) => {
       const u = use.get(s.workspaceId);
-      return u ? [{ workspaceId: s.workspaceId, workspace: s.workspace.name, credits: balances.find((b) => b.workspaceId === s.workspaceId)?._sum.delta ?? 0, unlimited: hasUnlimitedCredits(s.workspaceId), ...u }] : []; // gone between the two reads
+      return u ? [{ workspaceId: s.workspaceId, workspace: s.workspace.name, credits: balances.find((b) => b.workspaceId === s.workspaceId)?._sum.delta ?? 0, unlimited: hasUnlimitedCredits(s.workspaceId), xAllowed: s.workspace.xAllowed, ...u }] : []; // gone between the two reads
     }),
   };
 }

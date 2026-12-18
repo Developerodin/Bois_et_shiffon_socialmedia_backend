@@ -20,7 +20,10 @@ import { GET as callback } from "@/app/api/v1/integrations/[provider]/callback/r
 import { GET as connections } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/route";
 import { DELETE as disconnect } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/[connectionId]/route";
 import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/connections/start/route";
+import { PUT as allowX } from "@/app/api/v1/admin/workspaces/[workspaceId]/x/route";
+import { GET as adminWorkspace } from "@/app/api/v1/admin/workspaces/[workspaceId]/route";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { disconnectedPosts } from "@/server/content/disconnected";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { pruneOldRows } from "@/server/jobs/runner";
@@ -28,7 +31,7 @@ import { autoPublish } from "@/server/services/automations";
 import { accessToken, X_CONNECTS_PER_DAY, xAccessToken } from "@/server/services/connections";
 import { liveFaults } from "@/server/services/our-faults";
 import { setPostDate } from "@/server/services/post-date";
-import { executePublication, makeMainVersion, onPublishJobLost, packageHash, releaseState, saveDraft, settlePublication } from "@/server/services/publishing";
+import { executePublication, makeMainVersion, onPublishJobLost, packageHash, releaseState, saveDraft, setMadeWithAi, settlePublication } from "@/server/services/publishing";
 import { releaseXSpend, reserveXSpend, xSpendView } from "@/server/services/x-spend";
 
 /** An X account against a real database, through the real routes; X and storage are stubbed: nothing is sent. */
@@ -66,7 +69,7 @@ const renewals = () => x.mock.calls.filter(([, i]) => String(i?.body).includes("
 beforeAll(async () => {
   vi.stubEnv("CREDENTIALS_ENCRYPTION_KEY", Buffer.alloc(32, 9).toString("base64"));
   stored.bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#aaa" } }).jpeg().toBuffer();
-  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-x" } })).id;
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-x", xAllowed: true } })).id;
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "B" } })).id;
   await prisma.brandProfile.create({ data: { workspaceId: ws, brandId: brand, timeZone: "UTC", automations: { autoPublish: true } } });
   const role = await prisma.role.create({ data: { workspaceId: ws, slug: "owner", name: "owner", permissions: PERMS } });
@@ -337,6 +340,18 @@ describe("the AI label", () => {
     expect((await state(id)).x!.madeWithAi).toMatchObject({ value: false, isDefault: true });
   });
 
+  it("once approved, only who approves changes it; before that, whoever publishes may too", async () => {
+    const id = await approved({ photos: ["shoot-1.jpg"] });
+    const publisher = new Set(["brand.read", "content.read", "publish.execute"]);
+    const set = () => setMadeWithAi({ ...scope(), userId: booker.id, perms: publisher }, id, false);
+    expect((await state(id, publisher)).x!.madeWithAi).toMatchObject({ canChange: false });
+    await expect(set()).rejects.toMatchObject({ status: 403, code: "madeWithAi.forbidden" });
+    await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
+    expect((await state(id, publisher)).x!.madeWithAi).toMatchObject({ value: true, canChange: true });
+    await set();
+    expect((await state(id, publisher)).x!.madeWithAi).toMatchObject({ value: false });
+  });
+
   it("only who approves or publishes changes it", async () => {
     const id = await approved({ photos: ["shoot-1.jpg"] });
     const role = await prisma.role.create({ data: { workspaceId: ws, slug: "writer", name: "writer", permissions: ["brand.read", "content.read", "content.create"] } });
@@ -522,6 +537,60 @@ describe("publishing", () => {
     uploading = () => onPublishJobLost({ attemptId });
     await executePublication({ attemptId });
     expect([(await attempt(id)).status, tweets(), await spent()]).toEqual(["PENDING_VERIFY", 0, 0]);
+  });
+});
+
+describe("a workspace X isn't allowed in", () => {
+  const allow = (xAllowed: boolean) => prisma.workspace.update({ where: { id: ws }, data: { xAllowed } });
+  afterEach(() => allow(true));
+  const providers = async () => ((await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string; configured: boolean }[] });
+
+  it("off by default; nothing to connect, the account hidden, posts by hand, not booked or auto-published", async () => {
+    expect((await prisma.workspace.create({ data: { name: "N", slug: "n-x" } })).xAllowed).toBe(false);
+    const c = await account();
+    const id = await approved({ item: { scheduledFor: soon(), connectionId: c.id } });
+    const begun = new URL(((await (await start(req({ provider: "X" }), params())).json()) as { url: string }).url).searchParams.get("state");
+    await allow(false);
+    const seen = await providers();
+    expect([seen.connections, seen.providers.find((p) => p.provider === "X")!.configured]).toEqual([[], false]);
+    expect((await start(req({ provider: "X" }), params())).status).toBe(409);
+    const back = await callback(new Request(`http://x/api/v1/integrations/x/callback?state=${begun}&code=c`), { params: Promise.resolve({ provider: "x" }) });
+    expect(new URL(back.headers.get("location")!).searchParams.get("connectError")).toContain("isn't switched on");
+    const s = await state(id);
+    expect([s.requirements.provider, s.accounts, s.x!.spend, s.readiness.blockers[0]!.message]).toEqual([null, [], null, expect.not.stringContaining("Connect X")]);
+    expect((await publish(id, c.id)).status).toBe(400);
+    await autoPublish({ ...scope(), userId: owner.id }, id);
+    expect(await disconnectedPosts(new Date(), scope())).toEqual([]);
+    expect([await status(id), x.mock.calls.length, await prisma.notification.count()]).toEqual(["APPROVED", 0, 0]);
+    expect((await disconnect(req(), params({ connectionId: c.id }))).status).toBe(200);
+  });
+
+  it.each([["before its time", false], ["while its picture is sent", true]])("taken away %s: nothing is sent or kept, back to approved, its people told", async (_n, late) => {
+    const c = await account();
+    const id = await approved({ photos: ["p-1.jpg"] });
+    await publish(id, c.id, soon());
+    await prisma.notification.deleteMany();
+    if (late) uploading = async () => void (await allow(false));
+    else await allow(false);
+    await run(id);
+    expect(await attempt(id)).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
+    expect([await status(id), tweets(), await spent(), await prisma.notification.count({ where: { kind: "PUBLISH_PROBLEM" } })]).toEqual(["APPROVED", 0, 0, 1]);
+  });
+
+  it("a platform admin sets it, recorded once; nobody else can", async () => {
+    const put = async (body: unknown, workspaceId = ws) => {
+      const res = await allowX(new Request("http://x/", { method: "PUT", body: JSON.stringify(body) }), { params: Promise.resolve({ workspaceId }) });
+      return [res.status, res.ok ? await res.json() : null];
+    };
+    expect((await put({ allowed: false }))[0]).toBe(404);
+    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: ws } })).xAllowed).toBe(true);
+    who.userId = (await prisma.user.create({ data: { email: "admin@x.test", status: "ACTIVE", isPlatformAdmin: true } })).id;
+    expect([await put({ allowed: false }), await put({ allowed: false })]).toEqual([[200, { allowed: false }], [200, { allowed: false }]]);
+    expect([(await put({ allowed: "yes" }))[0], (await put({ allowed: true }, "nope"))[0]]).toEqual([400, 404]);
+    expect((await prisma.auditEvent.findMany({ where: { action: "platform.x_allowed_set" } })).map((e) => [e.workspaceId, e.actorUserId, e.metadata])).toEqual([[ws, who.userId, { from: true, to: false }]]);
+    await used(1_500);
+    const detail = await (await adminWorkspace(new Request("http://x/"), { params: Promise.resolve({ workspaceId: ws }) })).json();
+    expect(detail).toMatchObject({ xAllowed: false, xSpend: { used: 1.5, limit: 10, month: month() } });
   });
 });
 

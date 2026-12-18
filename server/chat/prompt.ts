@@ -1,16 +1,15 @@
 import type { UIMessage } from "ai";
 import { z } from "zod";
 import { linkedinEnabled } from "@/server/integrations/linkedin-api";
-import { xEnabled } from "@/server/integrations/x-api";
 import { CHAT_CHANNELS, CHAT_PAGES, channelsOf, isChatChannel, isChatPage } from "@/shared";
 
 /** System prompt for the CMO chat. Bump CHAT_PROMPT_VERSION when it changes (logged with usage). */
 export const CHAT_PROMPT_VERSION = "13";
 
-export function chatSystemPrompt(brand: { name: string; website: string | null }) {
-  // Off, LinkedIn or X can't be connected (LINKEDIN_ENABLED, X_ENABLED): never offered.
+export function chatSystemPrompt(brand: { name: string; website: string | null; /** X can be used here (xAllowedIn). */ x?: boolean }) {
+  // Off, LinkedIn or X can't be connected (LINKEDIN_ENABLED, or `x`): never offered.
   const linkedin = linkedinEnabled();
-  const x = xEnabled();
+  const x = brand.x ?? false;
   const byHand = (then: string) =>
     x && linkedin ? `LinkedIn and X are ${then}posted by hand unless a company Page or the X account is connected`
     : x ? `LinkedIn is ${then}posted by hand, and X too unless its account is connected`

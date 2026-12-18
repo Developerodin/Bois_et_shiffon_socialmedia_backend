@@ -6,7 +6,7 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
-import { publishingOff } from "@/server/integrations/linkedin-api";
+import { channelsOff } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
 import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
@@ -40,7 +40,7 @@ async function loadPost(scope: Scope, itemId: string, perms: ReadonlySet<string>
 /** Destination accounts of the post's own platform, `{ id, displayName, provider }` only, for people who publish or approve. */
 async function destinations(scope: Scope, channel: string, perms: ReadonlySet<string>) {
   const provider = CHANNEL_SPEC[channel as SpecChannel]?.provider ?? null;
-  if (!provider || publishingOff(provider) || !(perms.has("publish.execute") || perms.has("content.approve"))) return [];
+  if (!provider || !(perms.has("publish.execute") || perms.has("content.approve")) || (await channelsOff(scope.workspaceId))(provider)) return [];
   return prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, provider: true } });
 }
 

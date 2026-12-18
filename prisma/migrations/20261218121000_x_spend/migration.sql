@@ -1,4 +1,6 @@
--- Empty columns and a new table: nothing existing is rewritten, and a server from before them doesn't read them.
+-- New columns (empty, or off) and a new table: nothing existing is rewritten, and a server from before them doesn't read them.
+ALTER TABLE "Workspace" ADD COLUMN "xAllowed" BOOLEAN NOT NULL DEFAULT false;
+
 ALTER TABLE "IntegrationConnection" ADD COLUMN "xTier" TEXT;
 
 ALTER TABLE "ContentItem" ADD COLUMN "madeWithAi" BOOLEAN;

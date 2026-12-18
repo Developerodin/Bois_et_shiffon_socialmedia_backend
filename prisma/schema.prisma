@@ -146,6 +146,8 @@ model Workspace {
   slug        String   @unique
   /// Primary owner (the creator): can't be demoted or removed; only they can hand it over
   ownerUserId String?
+  /// Whether it may connect X and post there on our bill: a platform admin's switch (server/services/x-allowed.ts)
+  xAllowed    Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

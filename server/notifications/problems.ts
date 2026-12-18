@@ -4,7 +4,7 @@ import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
-import { publishingOff } from "@/server/integrations/linkedin-api";
+import { channelsOff } from "@/server/services/x-allowed";
 import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/providers";
 import { causeOf, endingProblem, loginProblem } from "@/server/services/reconnect-needed";
 import { isAskCart } from "@/server/shopify/askcart";
@@ -141,10 +141,11 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('problems:' || ${brandId}))`;
       const rows = await openRows(tx, scope);
-      // Switched off, nothing reads Google Ads and no page shows it: as if it weren't there. LinkedIn the same, left out
+      // Switched off, nothing reads Google Ads and no page shows it: as if it weren't there. LinkedIn and X the same, left out
       // after the read: a database without its enum value refuses a query that names it.
       const off = googleAdsEnabled() ? [] : (["GOOGLE_ADS"] as const);
-      const connections = (await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } })).filter((c) => !publishingOff(c.provider));
+      const hidden = await channelsOff(workspaceId, tx);
+      const connections = (await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } })).filter((c) => !hidden(c.provider));
       const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" }, kind: { notIn: [...off] } }, orderBy: { createdAt: "asc" } });
       const catalogue = (await tx.brandProfile.findFirst({ where: scope, select: { catalogSync: true } }))?.catalogSync as (CatalogSync & { connectionId?: string }) | null | undefined;
       const failingKey = `problems-failing:${brandId}`;

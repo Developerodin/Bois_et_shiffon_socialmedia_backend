@@ -10,12 +10,13 @@ import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal"
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
 import { providerConfig } from "@/server/integrations/providers";
 import { X_MAX_PICTURE_BYTES } from "@/server/integrations/x";
-import { xEnabled, xPremium } from "@/server/integrations/x-api";
+import { xPremium } from "@/server/integrations/x-api";
 import { linkedinWasOpen } from "@/server/integrations/linkedin-open";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
+import { channelsOff } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
@@ -95,17 +96,18 @@ function overCap(channel: ContentChannel, keys: readonly string[]) {
 export const LIVE_STATUSES = ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] as const;
 const LIVE: Prisma.EnumPublicationStatusFilter = { in: [...LIVE_STATUSES] };
 
-/** postsByHand on this server: an account behind a switch that is off counts as none. */
-export const byHandNow = (channel: ContentChannel, connections: readonly { provider: IntegrationProvider; status: ConnectionStatus }[]) =>
-  postsByHand(channel, connections.filter((c) => !publishingOff(c.provider)));
+/** postsByHand for a workspace: an account of a channel that is off for it (channelsOff) counts as none. */
+export const byHandNow = (channel: ContentChannel, connections: readonly { provider: IntegrationProvider; status: ConnectionStatus }[], off: (provider: IntegrationProvider) => boolean) =>
+  postsByHand(channel, connections.filter((c) => !off(c.provider)));
 /** byHandNow for a brand, its connections read once. */
 export async function handChannels(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma) {
   const connections = await db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { provider: true, status: true } });
-  return (channel: ContentChannel) => byHandNow(channel, connections);
+  const off = await channelsOff(scope.workspaceId, db);
+  return (channel: ContentChannel) => byHandNow(channel, connections, off);
 }
 /** For one channel: nothing is read where the connections don't matter. */
 export const channelByHand = async (scope: { workspaceId: string; brandId: string }, channel: ContentChannel, db?: Prisma.TransactionClient) =>
-  CHANNEL_SPEC[channel].handWhenUnconnected ? (await handChannels(scope, db))(channel) : byHandNow(channel, []);
+  CHANNEL_SPEC[channel].handWhenUnconnected ? (await handChannels(scope, db))(channel) : byHandNow(channel, [], publishingOff);
 
 /**
  * By hand, for one post (`now`: channelByHand): on LinkedIn and X one that is booked or out keeps the way it went, whatever is
@@ -764,17 +766,20 @@ export const labelForPictures = (before: unknown, after: unknown) => {
   return sameSet(a, b) ? {} : { madeWithAi: null };
 };
 
+/** Who may set the label: whoever approves or publishes, and once the post is approved only who approves (owner, 2026-12-18). */
+const mayLabel = (perms: ReadonlySet<string>, status: string) => perms.has("content.approve") || (status !== "APPROVED" && perms.has("publish.execute"));
+
 /**
- * Sets an X post's "Made with AI" label (null: the default), by whoever approves or publishes, until it is booked: the
- * booking keeps the value it goes out with. It isn't part of the draft, so an approval holds.
+ * Sets an X post's "Made with AI" label (null: the default), by mayLabel's people, until it is booked: the booking
+ * keeps the value it goes out with. It isn't part of the draft, so an approval holds.
  */
 export async function setMadeWithAi(scope: { workspaceId: string; brandId: string; userId: string; perms: ReadonlySet<string> }, itemId: string, value: boolean | null) {
-  if (!scope.perms.has("content.approve") && !scope.perms.has("publish.execute")) throw new PublishingError("Only people who approve or publish posts can change this.", 403, "madeWithAi.forbidden");
   await prisma.$transaction(async (tx) => {
     await lock(tx, itemId);
     const item = await tx.contentItem.findFirst({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { id: true, channel: true, status: true, madeWithAi: true } });
     if (!item) throw new PublishingError("Post not found", 404);
     if (item.channel !== "X_POST") throw new PublishingError("Only an X post has this label", 400, "madeWithAi.notX");
+    if (!mayLabel(scope.perms, item.status)) throw new PublishingError(scope.perms.has("publish.execute") ? "This post is approved. Only someone who approves posts can change this now." : "Only people who approve or publish posts can change this.", 403, "madeWithAi.forbidden");
     if (!EDITABLE.includes(item.status)) throw new PublishingError(item.status === "SCHEDULED" ? "Cancel the schedule first to change this." : "This post can't be changed any more.", 409, "madeWithAi.booked");
     if (item.madeWithAi === value) return;
     await tx.contentItem.update({ where: { id: item.id }, data: { madeWithAi: value } });
@@ -1463,6 +1468,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
+const SWITCHED_OFF = "Posting to this channel is switched off on this server. Nothing was posted. Post it by hand.";
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
@@ -1635,8 +1641,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail(refusal, "APPROVED");
     return;
   }
-  if (publishingOff(a.provider)) {
-    await fail("Posting to this channel is switched off on this server. Nothing was posted. Post it by hand.", "APPROVED");
+  if ((await channelsOff(a.workspaceId))(a.provider)) {
+    await fail(SWITCHED_OFF, "APPROVED");
     // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
     await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
       .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
@@ -1693,7 +1699,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   // The text fields exactly as the Post Preview shows them (shared/publish-content.ts).
   const content = publishContent({ channel: item.channel, body, itemTitle: item.title, websiteUrl: profile?.websiteUrl });
   // X's cost is kept first, then the check every post makes: whatever stops it from here on gives the cost back (finish).
+  // Asked again here: X taken from the workspace (or switched off) meanwhile stops the spending at once.
   const beforeX = async () => {
+    if ((await channelsOff(a.workspaceId).catch(() => { throw new PublishStopped(); }))("X")) throw new PublishRefused(SWITCHED_OFF);
     const kept = await reserveXSpend(a, xPostCost(content.text)).catch(() => null);
     if (kept === null) throw new PublishStopped();
     if (!kept) throw new PublishRefused(xLimitReached(), undefined, "x.monthLimit");
@@ -2256,7 +2264,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       premium,
       needsPremium: premium === false && postedLength("X_POST", text) > CAPTION_LIMITS.xMax,
       madeWithAi: pictures.length
-        ? { value: madeWithAiOf(item, pictures), isDefault: item.madeWithAi === null, canChange: (perms.has("content.approve") || perms.has("publish.execute")) && EDITABLE.includes(item.status) }
+        ? { value: madeWithAiOf(item, pictures), isDefault: item.madeWithAi === null, canChange: mayLabel(perms, item.status) && EDITABLE.includes(item.status) }
         : null,
       spend: publishes ? await xSpendView(scope.workspaceId, text) : null,
       paused: publishes && (await faultLive("x-credits")),
@@ -2281,7 +2289,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     activeAccounts: accounts.length,
     needsReconnect: connected.length > 0,
     canConnectPage: !req.provider && item.channel === "LINKEDIN_POST" && (await linkedinWasOpen()),
-    canConnectX: !req.provider && item.channel === "X_POST" && xEnabled() && providerConfig("X") !== null,
+    canConnectX: !req.provider && item.channel === "X_POST" && providerConfig("X") !== null && !(await channelsOff(scope.workspaceId))("X"),
     needsPremium: x?.needsPremium,
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,

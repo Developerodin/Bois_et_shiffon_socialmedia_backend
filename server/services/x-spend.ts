@@ -56,12 +56,15 @@ export async function reserveXSpend(a: { id: string; workspaceId: string; brandI
 /** X didn't post it: what was kept goes back, once (there is one row). */
 export const releaseXSpend = (db: Prisma.TransactionClient, attemptId: string) => db.xSpend.deleteMany({ where: { attemptId } });
 
-/** The post view's `x.spend`. */
-export async function xSpendView(workspaceId: string, text: string, now = new Date()): Promise<NonNullable<XPostView["spend"]>> {
+const usd = (tenths: number) => tenths / 1000;
+/** What a client's X posts cost so far this month, in US dollars. */
+export async function xSpendThisMonth(workspaceId: string, now = new Date()) {
   const month = monthOf(now);
-  const usd = (n: number) => n / 1000;
-  return { used: usd(await spentIn(prisma, workspaceId, month)), limit: usd(X_MONTH_LIMIT), month, thisPost: usd(xPostCost(text)), hasLink: hasXLink(text) };
+  return { used: usd(await spentIn(prisma, workspaceId, month)), limit: usd(X_MONTH_LIMIT), month };
 }
+/** The post view's `x.spend`. */
+export const xSpendView = async (workspaceId: string, text: string, now = new Date()): Promise<NonNullable<XPostView["spend"]>> =>
+  ({ ...(await xSpendThisMonth(workspaceId, now)), thisPost: usd(xPostCost(text)), hasLink: hasXLink(text) });
 
 const WARN_FROM = X_MONTH_LIMIT * 0.8; // $8 (owner, 2026-12-18)
 /**

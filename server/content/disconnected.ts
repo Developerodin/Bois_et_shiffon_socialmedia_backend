@@ -2,7 +2,9 @@ import "server-only";
 import type { ConnectionStatus, ContentChannel, IntegrationProvider } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { publishingOff } from "@/server/integrations/linkedin-api";
 import { byHandNow, CHANNEL_PROVIDER } from "@/server/services/publishing";
+import { xAllowedIn } from "@/server/services/x-allowed";
 
 /**
  * Owner answer 6: a post planned for a channel that isn't connected stays a draft. If its date is still ahead, the
@@ -22,10 +24,10 @@ export const DISCONNECT_STATUSES = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "A
 
 type Conn = { id: string; provider: IntegrationProvider; status: ConnectionStatus };
 
-/** Pure: whether one post can't go out on its planned channel today (see above). `conns`: the brand's connections. */
+/** Pure: whether one post can't go out on its planned channel today (see above). `conns`: the brand's connections, without X where the workspace isn't allowed it. */
 export function isDisconnected(item: { channel: ContentChannel; connectionId: string | null }, conns: readonly Conn[]): boolean {
   const provider = CHANNEL_PROVIDER[item.channel];
-  if (!provider || byHandNow(item.channel, conns)) return false;
+  if (!provider || byHandNow(item.channel, conns, publishingOff)) return false;
   if (item.connectionId) return conns.find((c) => c.id === item.connectionId)?.status !== "ACTIVE";
   return !conns.some((c) => c.provider === provider && c.status === "ACTIVE");
 }
@@ -34,7 +36,7 @@ const API_CHANNELS = (Object.keys(CHANNEL_PROVIDER) as ContentChannel[]).filter(
 
 /**
  * The future, still-open posts on a disconnected channel, with their brand and network. `brandId`: one brand (the
- * summary, a Planner run, a disconnect), else every brand (the daily sweep). Two queries.
+ * summary, a Planner run, a disconnect), else every brand (the daily sweep). Three queries.
  * ponytail: the sweep reads every brand's open future posts on API channels (no index on scheduledFor alone); fine at
  * thousands. Past that, add a partial index on scheduledFor for these statuses or sweep brand by brand.
  */
@@ -45,7 +47,11 @@ export async function disconnectedPosts(now: Date, scope?: { workspaceId: string
   });
   if (!items.length) return [];
   const brandIds = [...new Set(items.map((i) => i.brandId))];
-  const conns = await prisma.integrationConnection.findMany({ where: { brandId: { in: brandIds } }, select: { id: true, brandId: true, provider: true, status: true } });
+  const [all, xAllowed] = await Promise.all([
+    prisma.integrationConnection.findMany({ where: { brandId: { in: brandIds } }, select: { id: true, workspaceId: true, brandId: true, provider: true, status: true } }),
+    xAllowedIn([...new Set(items.map((i) => i.workspaceId))]),
+  ]);
+  const conns = all.filter((c) => c.provider !== "X" || xAllowed.has(c.workspaceId));
   const byBrand = new Map<string, Conn[]>();
   for (const c of conns) byBrand.set(c.brandId, [...(byBrand.get(c.brandId) ?? []), c]);
   return items
