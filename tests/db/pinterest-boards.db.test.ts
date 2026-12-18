@@ -14,6 +14,7 @@ vi.mock("@/server/integrations/publishers", async (orig) => ({
 
 import { prisma } from "@/server/db/prisma";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/pinterest-boards/route";
+import { releaseState } from "@/server/services/publishing";
 
 /** The boards New post offers before a pin exists. */
 let ws: string;
@@ -61,5 +62,16 @@ describe("GET content/pinterest-boards", () => {
   it("stops at 60 an hour per person", async () => {
     await prisma.rateLimitBucket.updateMany({ where: { key: `pin-boards:${brand}:${users.creator}` }, data: { count: 60 } });
     expect((await boards()).status).toBe(429);
+  });
+});
+
+describe("the approver's summary line for a pin", () => {
+  it("names no account when the pin names none of several, and the one it names", async () => {
+    const pin = async (connectionId: string | null) => {
+      const { id } = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand, title: "Pin", channel: "PINTEREST_PIN", status: "AWAITING_APPROVAL", connectionId, plannedBoardId: "broken-1", plannedBoardName: "Outdoor", brief: {} } });
+      return ((await releaseState({ workspaceId: ws, brandId: brand }, id, new Set(["content.approve"]), who.userId)) as { goesOut: unknown }).goesOut;
+    };
+    expect(await pin(null)).toEqual({ channel: "Pinterest", account: null });
+    expect(await pin(ids.broken!)).toEqual({ channel: "Pinterest", account: "broken" });
   });
 });
