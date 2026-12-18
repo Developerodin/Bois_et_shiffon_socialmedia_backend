@@ -799,6 +799,7 @@ enum IntegrationProvider {
   YOUTUBE // a YouTube channel (Google login, upload + read scopes only): one connection per channel
   GOOGLE_ADS // a Google login with the adwords scope: one connection per login; the ad account is chosen on the DataSource
   LINKEDIN // a company Page: one connection per Page (its organization id), all of one login sharing the token
+  X // an X account: one per business
 }
 
 enum ConnectionStatus {
@@ -825,6 +826,8 @@ model IntegrationConnection {
   lastError            String?
   /// Why it stopped working: an ACCOUNT_PROBLEMS id (shared/account-problems.ts), written with lastError, its sentence.
   problem              String?
+  /// X: the account's subscription as X names it ("None", "Basic", "Premium", "PremiumPlus"), read when it is connected.
+  xTier                String?
   connectedByUserId    String
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -1091,6 +1094,8 @@ model ContentItem {
   // (a workflow target; null = by hand, draft only or chosen at schedule time). Plain ids, like plannedBoardId.
   workflowId       String?
   connectionId     String?
+  // X's "Made with AI" label on the pictures, as a person set it; null: the default (a photoshoot picture is on the draft).
+  madeWithAi       Boolean?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
 
@@ -1464,6 +1469,22 @@ model PublicationAttempt {
   @@index([contentItemId, createdAt])
   @@index([status, runAt])
   @@index([brandId, status, publishedAt])
+}
+
+/// What a post to X cost us, kept just before it is sent (server/services/x-spend.ts). Plain ids, no relations: a deleted
+/// post, account or brand keeps its cost, or deleting would reset the month's limit. Taken back only when X didn't post.
+model XSpend {
+  id          String   @id @default(cuid())
+  workspaceId String
+  brandId     String
+  attemptId   String   @unique
+  /// The UTC month it counts in, "2026-12"
+  month       String
+  /// In tenths of a US cent: 15 is $0.015
+  amount      Int
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, month])
 }
 
 /// Paid Higgsfield assets for reels (templates.ts): a brand's template preview, later its presenters.
