@@ -6,10 +6,9 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { YouTubeEdit } from "@/server/youtube/edit-input";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
-import { pinterestBoards } from "@/server/integrations/publishers";
+import { boardsByAccount } from "@/server/services/pinterest-boards";
 import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
-import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
@@ -115,16 +114,8 @@ export async function GET(request: Request, context: Params) {
     const { contentId } = await context.params;
     const perms = scope.perms;
     const state = await releaseState(scope, contentId, perms, scope.userId);
-    const boards: Record<string, { id: string; name: string }[] | null> = {};
     // Boards are for scheduling: only people who publish make the Pinterest calls.
-    if (state.requirements.needsBoard && perms.has("publish.execute")) {
-      // Any failure (expired access, bad key, Pinterest down) shows as "couldn't load boards", not a broken page.
-      // Accounts load side by side, so several accounts still wait at most one boards deadline (~20 s).
-      await Promise.all(state.accounts.map(async (a) => {
-        const c = await prisma.integrationConnection.findUnique({ where: { id: a.id } });
-        boards[a.id] = c ? await accessToken(c).then((t) => pinterestBoards(t)).catch(() => null) : null;
-      }));
-    }
+    const boards = state.requirements.needsBoard && perms.has("publish.execute") ? await boardsByAccount(state.accounts.map((a) => a.id)) : {};
     return Response.json({ ...state, readiness: withBoards(state.readiness, boards), boards, ...(await storyExtras(scope, contentId, state.requirements)) });
   } catch (error) {
     return toProblem(error);
