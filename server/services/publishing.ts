@@ -8,6 +8,7 @@ import { publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
+import { linkedinWasOpen } from "@/server/integrations/linkedin-open";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
@@ -2090,7 +2091,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     const u = users.find((x) => x.id === id);
     return u ? personName(u, { reveal }) : "Someone";
   };
-  const accountName = new Map(accounts.map((a) => [a.id, a.displayName]));
+  // An attempt's account keeps its name while it is connected, also when it needs reconnecting or LinkedIn is switched off.
+  const unnamed = attempts.map((a) => a.connectionId).filter((id) => !accounts.some((a) => a.id === id));
+  const others = unnamed.length ? await prisma.integrationConnection.findMany({ where: { id: { in: unnamed }, brandId: item.brandId, status: { not: "REVOKED" } }, select: { id: true, displayName: true } }) : [];
+  const accountName = new Map([...accounts, ...others].map((a) => [a.id, a.displayName]));
   const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`), ...(o.quality ?? [])];
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
   // Whether it could go out now and every reason it can't, as scheduling words them (publishReadiness). Product issues
@@ -2115,6 +2119,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     refusingIssues: productIssues.filter((i) => i.refuses),
     activeAccounts: accounts.length,
     needsReconnect: connected.length > 0,
+    canConnectPage: !req.provider && item.channel === "LINKEDIN_POST" && (await linkedinWasOpen()),
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],

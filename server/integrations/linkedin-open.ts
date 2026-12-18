@@ -74,6 +74,17 @@ async function check(key: string, cfg: { clientId: string; redirectUri: string }
   return now;
 }
 
+/** The app and callback a sign-in would use, and where its answer is kept. */
+function where() {
+  const cfg = linkedinEnabled() ? providerConfig("LINKEDIN") : null;
+  return cfg && { cfg, key: `linkedin-open:${hashToken([cfg.clientId, cfg.redirectUri, ...LINKEDIN_SCOPES].join(" "))}` };
+}
+/** The last answer alone, for a sentence that mentions connecting: LinkedIn isn't asked. */
+export async function linkedinWasOpen(): Promise<boolean> {
+  const at = where();
+  return !!at && !!(await getTransient<Kept>(at.key))?.scopes;
+}
+
 /**
  * The permissions a LinkedIn sign-in asks for now, or null while connecting isn't possible (switched off, no keys, not
  * approved, or never clearly answered). LinkedIn is asked at most every 15 minutes while closed or unclear and every
@@ -81,9 +92,9 @@ async function check(key: string, cfg: { clientId: string; redirectUri: string }
  * and list, so a developer's machine on the same database never answers for the live site.
  */
 export async function linkedinConnectScopes(): Promise<string[] | null> {
-  const cfg = linkedinEnabled() ? providerConfig("LINKEDIN") : null;
-  if (!cfg) return null;
-  const key = `linkedin-open:${hashToken([cfg.clientId, cfg.redirectUri, ...LINKEDIN_SCOPES].join(" "))}`;
+  const at = where();
+  if (!at) return null;
+  const { key, cfg } = at;
   const kept = await getTransient<Kept>(key);
   const last = kept?.scopes ?? null;
   if ((kept && kept.next > Date.now()) || !(await claimTransient(`${key}:turn`, null, TURN_MS))) return last;

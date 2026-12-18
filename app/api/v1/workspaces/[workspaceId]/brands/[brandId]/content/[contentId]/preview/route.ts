@@ -49,7 +49,10 @@ export async function POST(request: Request, context: Params) {
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;
     const parsed = Unsaved.safeParse(await request.json().catch(() => null));
-    if (!parsed.success) return invalid("Invalid draft");
+    if (!parsed.success) {
+      const long = parsed.error.issues.some((i) => i.code === "too_big" && i.path.join(".") === "body.caption");
+      return invalid(long ? `The text takes ${CAPTION_STORAGE_MAX} characters at most.` : "Something in this draft can't be previewed.");
+    }
     const { contentId } = await context.params;
     return Response.json(await unsavedPreview(scope, contentId, scope.perms, parsed.data.body, parsed.data.channel));
   } catch (error) {

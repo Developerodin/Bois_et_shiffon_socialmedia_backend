@@ -408,6 +408,21 @@ describe("disconnecting", () => {
   });
 });
 
+describe("without a Page", () => {
+  it("says a Page can be connected only once LinkedIn lets us, and never asks LinkedIn for it", async () => {
+    await prisma.transientEntry.deleteMany();
+    const id = await approved();
+    const says = async () => (await state(id)).readiness.blockers.map((b) => b.message).join();
+    expect(await says()).toContain("can't be published automatically yet");
+    expect(linkedin).not.toHaveBeenCalled();
+    await connections(req(), params());
+    expect(await says()).toContain("Connect a Page in Connections to publish them from here.");
+    expect((await state(await approved({}, "X_POST"))).readiness.blockers[0]!.message).toContain("can't be published automatically yet");
+    vi.stubEnv("LINKEDIN_ENABLED", "");
+    expect(await says()).toContain("can't be published automatically yet");
+  });
+});
+
 describe("switched off", () => {
   it("everything is by hand, the Page isn't shown and none can be connected, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
     const c = await page({ tokenExpiresAt: soon(5) });
@@ -431,6 +446,14 @@ describe("switched off", () => {
     await executePublication({ attemptId: (await attempt(booked)).id });
     expect(await attempt(booked)).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
     expect(await status(booked)).toBe("APPROVED");
+    // Switched off isn't disconnected: the history keeps the Page's name.
+    const name = (await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c } })).displayName;
+    expect((await state(booked)).attempts[0]).toMatchObject({ status: "FAILED", account: name });
+    vi.stubEnv("LINKEDIN_ENABLED", "true");
+    await prisma.integrationConnection.update({ where: { id: c }, data: { status: "ERROR" } });
+    expect((await state(booked)).attempts[0]!.account).toBe(name);
+    await disconnect(req(), params({ connectionId: c }));
+    expect((await state(booked)).attempts[0]!.account).toBe("Disconnected account");
     const told = await prisma.notification.findMany();
     expect(told.map((t) => [t.userId, t.kind, (t.data as { itemId: string }).itemId]).sort()).toEqual([[owner.id, "PUBLISH_PROBLEM", booked], [booker.id, "PUBLISH_PROBLEM", booked]].sort());
     expect(JSON.stringify(await listNotifications(booker.id, ws))).toContain("was switched off, so this post didn't go out");
