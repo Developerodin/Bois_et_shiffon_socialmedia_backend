@@ -31,6 +31,8 @@ export type IdeaPlanStart = {
     channel: PostChannel;
     /** Scout suggested it. */
     suggested: boolean;
+    /** Posted by hand by this brand now (postsByHand). Optional: servers before this field don't send it. */
+    byHand?: boolean;
     /** The live accounts that can publish it; none: the post can be planned without one. */
     accounts: { connectionId: string; name: string }[];
     /** The next free posting day at the brand's usual time (an instant); null: none in 30 days. */

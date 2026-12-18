@@ -2,6 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
+import { publishingOff } from "@/server/integrations/linkedin-api";
+import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/providers";
 import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
 import { recordDateChange, sameInstant as same } from "@/server/services/date-history";
@@ -74,11 +76,11 @@ export async function setPostDate(input: {
     const { timeZone } = await brandZone(input, tx);
     if (same(item.scheduledFor, input.to)) return { from: item.scheduledFor, to: item.scheduledFor, timeZone, warnings: [], replayed: false };
 
-    let attemptId: string | undefined;
+    let booking: { id: string; connectionId: string } | undefined;
     if (mode === "move") {
       if (!input.to) throw new PublishingError("A scheduled post can't lose its date. Move it, or cancel the schedule.", 400, "date.moveOnly");
       if (input.to.getTime() < now.getTime()) throw new PublishingError("Pick a time from now on", 400, "date.past");
-      attemptId = await moveBooking(tx, input, item, latest, input.to, now);
+      booking = await moveBooking(tx, input, item, latest, input.to, now);
     }
     const to = input.to;
     await tx.contentItem.update({ where: { id: item.id }, data: { scheduledFor: to } });
@@ -95,20 +97,33 @@ export async function setPostDate(input: {
       if (others) warnings.push({ code: "sameDayChannel", message: `Another ${CHAT_CHANNELS[item.channel]} post is already planned for this day.` });
     }
 
+    if (to && booking) warnings.push(...(await loginEndsWarning(tx, booking.connectionId, to, timeZone)));
+
     // The person who approved an approved or scheduled post hears about it (not when they made the change themselves).
     const approved = item.status === "APPROVED" || item.status === "SCHEDULED";
     const approval = approved ? await currentApproval(item.id, latest, item.channel, tx) : null;
     await recordDateChange(tx, {
       workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: item.scheduledFor, to, op: mode === "move" ? "move" : to ? "set" : "clear",
-      timeZone, requestId: input.requestId, warnings, attemptId, version: latest?.version ?? null, approverId: approval?.userId ?? null, notify: approved,
+      timeZone, requestId: input.requestId, warnings, attemptId: booking?.id, version: latest?.version ?? null, approverId: approval?.userId ?? null, notify: approved,
     });
     return { from: item.scheduledFor, to, timeZone, warnings, replayed: false };
   }, TX);
 }
 
+/**
+ * The warning for a booking whose account's login ends before it goes out and can't renew itself (noRefresh: LinkedIn).
+ * Booked anyway: a reconnect before then keeps the booking, and until then the bell and Connections say so as well.
+ */
+export async function loginEndsWarning(db: Prisma.TransactionClient, connectionId: string, at: Date, timeZone: string): Promise<DateWarning[]> {
+  const c = await db.integrationConnection.findFirst({ where: { id: connectionId }, select: { provider: true, displayName: true, tokenExpiresAt: true } });
+  if (!c?.tokenExpiresAt || c.tokenExpiresAt > at || !noRefreshProviders().includes(c.provider as OAuthProvider)) return [];
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", timeZone }).format(c.tokenExpiresAt);
+  return [{ code: "loginEnds", message: `The login for ${c.displayName} ends on ${day}, before this post goes out. Reconnect it before then.` }];
+}
+
 type Loaded = Awaited<ReturnType<typeof loadItem>>;
 
-/** Move's booking swap (see setPostDate). Returns the new attempt's id. Runs inside setPostDate's transaction. */
+/** Move's booking swap (see setPostDate). Returns the new attempt. Runs inside setPostDate's transaction. */
 async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: string; brandId: string; userId: string }, item: Loaded["item"], latest: Loaded["latest"], to: Date, now: Date) {
   const live = await tx.publicationAttempt.findMany({ where: { contentItemId: item.id, status: { in: ["SCHEDULED", "PUBLISHING", "PENDING_VERIFY", "PARTIAL"] } } });
   if (live.some((a) => a.status === "PUBLISHING")) throw new PublishingError("This post is being published right now. It can't be moved.", 409, "date.publishing");
@@ -117,6 +132,7 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   const old = live.filter((a) => a.status === "SCHEDULED");
   if (old.length !== 1) throw new PublishingError("This post isn't booked any more. Reload it.", 409, "date.notBooked");
   const a = old[0]!;
+  if (publishingOff(a.provider)) throw new PublishingError("Posting to this channel is switched off on this server. Cancel the schedule and post it by hand.", 409, "date.notConnected");
   // A booking on an account that was disconnected meanwhile isn't carried to a new time.
   if (!(await tx.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" }, select: { id: true } }))) {
     throw new PublishingError("This post's account isn't connected any more. Reconnect it, then schedule the post again.", 409, "date.notConnected");
@@ -150,5 +166,5 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
     },
   });
   await enqueueJob({ type: PUBLISH_JOB, workspaceId: a.workspaceId, brandId: a.brandId, payload: { attemptId: next.id }, runAt: to, maxAttempts: 1, idempotencyKey: `publish:${next.id}` }, tx);
-  return next.id;
+  return next;
 }

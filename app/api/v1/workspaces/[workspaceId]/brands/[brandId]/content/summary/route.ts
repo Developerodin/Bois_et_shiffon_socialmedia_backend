@@ -3,6 +3,7 @@ import { fromAccessError } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { disconnectedPosts } from "@/server/content/disconnected";
 import { prisma } from "@/server/db/prisma";
+import { handChannels } from "@/server/services/publishing";
 import { OPEN_STATUSES, STATUS_GROUPS } from "@/shared";
 
 /** A dated post that can still go out: open, and not blocked. */
@@ -12,7 +13,8 @@ const UPCOMING = OPEN_STATUSES.filter((s) => s !== "BLOCKED");
  * Per channel, for the Social & Content landing (web /social): how many posts wait for approval and the next planned
  * post (dated from now, open, not blocked), with its status so a dated draft reads differently from a scheduled post.
  * `disconnected`: its future open posts that can't go out because the channel isn't connected (owner answer 6,
- * server/content/disconnected.ts), the row's attention badge. Every channel is listed, empty ones with 0 and null. Read straight from the table, not the calendar's 200-row
+ * server/content/disconnected.ts), the row's attention badge. `byHand`: the brand
+ * posts this channel by hand now (postsByHand). Every channel is listed, empty ones with 0 and null. Read straight from the table, not the calendar's 200-row
  * window, so many undated posts can't hide the dated ones.
  * ponytail: two reads: a groupBy, and the brand's open dated posts from now on (five columns) on the
  * (brandId, scheduledFor) index, the first per channel kept here. Fine at hundreds of future posts; past a few thousand
@@ -25,7 +27,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const brand = { workspaceId: scope.workspaceId, brandId: scope.brandId };
     const now = new Date();
     const channels = Object.values(ContentChannel);
-    const [awaiting, upcoming, disconnected] = await Promise.all([
+    const [awaiting, upcoming, disconnected, byHand] = await Promise.all([
       prisma.contentItem.groupBy({ by: ["channel"], where: { ...brand, status: { in: [...STATUS_GROUPS.awaiting] } }, _count: { _all: true } }),
       prisma.contentItem.findMany({
         where: { ...brand, status: { in: [...UPCOMING] }, scheduledFor: { gte: now } },
@@ -33,6 +35,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         select: { id: true, title: true, scheduledFor: true, status: true, channel: true },
       }),
       disconnectedPosts(now, brand),
+      handChannels(brand),
     ]);
     const cut = new Map<string, number>();
     for (const p of disconnected) cut.set(p.channel, (cut.get(p.channel) ?? 0) + 1);
@@ -40,7 +43,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // Sorted by date: the first row seen per channel is its next post.
     const first = new Map<string, { id: string; title: string; scheduledFor: Date | null; status: string }>();
     for (const { channel, ...post } of upcoming) if (!first.has(channel)) first.set(channel, post);
-    return Response.json({ channels: channels.map((channel) => ({ channel, awaiting: counts.get(channel) ?? 0, next: first.get(channel) ?? null, disconnected: cut.get(channel) ?? 0 })) });
+    return Response.json({ channels: channels.map((channel) => ({ channel, awaiting: counts.get(channel) ?? 0, next: first.get(channel) ?? null, disconnected: cut.get(channel) ?? 0, byHand: byHand(channel) })) });
   } catch (error) {
     return fromAccessError(error);
   }

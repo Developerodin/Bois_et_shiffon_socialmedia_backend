@@ -81,7 +81,7 @@ function youtubeOf(raw: unknown): PublishContent["youtube"] {
  * - Pinterest: `title`, `description` and `altText` cut to CHANNEL_SPEC's caps, the `link` when there is one, `pictures` in order.
  * - Threads: the `text` whole (the publisher doesn't cut it; scheduling refuses it over 500), `pictures` in order, each
  *   with the `altText`.
- * - LinkedIn and X: posted by hand (no provider), so nothing is cut: the `text` whole and `pictures` in order.
+ * - LinkedIn and X: nothing is cut, posted by us or by hand: the `text` whole and `pictures` in order.
  * - YouTube: the `title` and the `description` (the posted text) whole, as uploadVideo sends them (youtubeProblem
  *   refuses them over YouTube's limits), the `videoKey`, and whether it is a `short` (vertical, from the video).
  */

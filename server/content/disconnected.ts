@@ -2,14 +2,15 @@ import "server-only";
 import type { ConnectionStatus, ContentChannel, IntegrationProvider } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
-import { CHANNEL_PROVIDER } from "@/server/services/publishing";
+import { byHandNow, CHANNEL_PROVIDER } from "@/server/services/publishing";
 
 /**
  * Owner answer 6: a post planned for a channel that isn't connected stays a draft. If its date is still ahead, the
  * people who can reconnect hear about it (a CHANNEL_DISCONNECTED notice) and /social marks that channel's row (the
  * content summary's `disconnected` count); a past date says nothing.
  *
- * Disconnected, for one post: its channel publishes through an API (not by hand), and
+ * Disconnected, for one post: its channel publishes through an API (not by hand: byHandNow, so LinkedIn never counts
+ * while the brand has no Page), and
  *  - it is planned to an account (connectionId) that is no longer ACTIVE (needs reconnect, disconnected or gone), or
  *  - it names no account and the brand has no ACTIVE account for the channel's network.
  * A draft-only workflow target counts too: it was planned knowing, but it still can't go out until someone connects.
@@ -24,7 +25,7 @@ type Conn = { id: string; provider: IntegrationProvider; status: ConnectionStatu
 /** Pure: whether one post can't go out on its planned channel today (see above). `conns`: the brand's connections. */
 export function isDisconnected(item: { channel: ContentChannel; connectionId: string | null }, conns: readonly Conn[]): boolean {
   const provider = CHANNEL_PROVIDER[item.channel];
-  if (!provider) return false;
+  if (!provider || byHandNow(item.channel, conns)) return false;
   if (item.connectionId) return conns.find((c) => c.id === item.connectionId)?.status !== "ACTIVE";
   return !conns.some((c) => c.provider === provider && c.status === "ACTIVE");
 }

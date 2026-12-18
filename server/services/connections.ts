@@ -4,6 +4,7 @@ import { requireBrandAccess } from "@/server/auth/access";
 import { AccessDeniedError } from "@/server/auth/errors";
 import { requirePermission } from "@/server/auth/permissions";
 import { hitRateLimit } from "@/server/auth/rate-limit";
+import { alertRecipients } from "@/server/notifications/ads";
 import { reconcileProblems } from "@/server/notifications/problems";
 import { hashToken, newToken } from "@/server/auth/tokens";
 import { brandZone } from "@/server/brand-zone";
@@ -12,11 +13,12 @@ import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/ser
 import { enqueueSourceSync } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
-import { MAX_AD_ACCOUNTS, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
+import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedin-api";
+import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
-import type { ConnectFailureId, ConnectionProblem, DataSourceKind } from "@/shared";
+import { CHANNEL_SPEC, CONNECT_PROBLEMS, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
 import { isMetaProvider, META_APP_INACTIVE, scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
@@ -30,7 +32,7 @@ export class ConnectionError extends Error {
 /** The account's access is gone (expired, revoked on the platform): a person must reconnect it. */
 export { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { reportFault, type FaultId } from "@/server/services/our-faults";
-import { causeOf, CredentialsUnavailable, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { causeOf, CredentialsUnavailable, endingProblem, loginProblem, problemOf, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { markReconnect, storedCredentials } from "@/server/services/stored-credentials";
 
 const REFRESH_AHEAD_MS = 3 * 86_400_000;
@@ -78,7 +80,7 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
   // Shopify Admin tokens don't expire and have no refresh.
   if (conn.provider === "SHOPIFY" || (!opts.force && (!expiresAt || expiresAt - Date.now() > ahead))) return creds.accessToken;
   const adapter = PROVIDERS[conn.provider];
-  // Can't be refreshed (Meta Ads): used until it actually expires, then only a person reconnecting brings it back.
+  // Can't be refreshed (Meta Ads, LinkedIn): used until it actually expires, then only a person reconnecting brings it back.
   if (adapter.noRefresh) {
     if (!expiresAt || expiresAt > Date.now()) return creds.accessToken;
     await markReconnect(conn.id, loginProblem(conn.provider), undefined, creds.accessToken);
@@ -131,7 +133,7 @@ const WARN_AHEAD_MS = 7 * 86_400_000;
 
 /**
  * Daily: refresh every token that expires within 3 days, so posts never meet an expired one. Tokens that can't be
- * refreshed (noRefresh: Meta Ads) get a "Reconnect … before <date>" note from 7 days ahead, status unchanged; once
+ * refreshed (noRefresh: Meta Ads, LinkedIn) get a "Reconnect … before <date>" note from 7 days ahead, status unchanged; once
  * expired, accessToken marks them Needs reconnect (so an ad sync then stops with reason "reconnect", as expected).
  * A fault of ours met on the way is reported once a run, however many accounts it stops, and already while their tokens
  * still work: there is time to repair it before posts fail.
@@ -144,7 +146,7 @@ export async function refreshExpiringTokens() {
   const faults = new Set<FaultId>();
   for (const c of soon) await accessToken(c, { onFault: (fault) => faults.add(fault) }).catch((e: unknown) => void (e instanceof CredentialsUnavailable && faults.add(e.fault)));
   for (const fault of faults) await reportFault(fault);
-  const noRefresh = (Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => PROVIDERS[p].noRefresh);
+  const noRefresh = noRefreshProviders().filter((p) => !switchedOff(p));
   const ending = await prisma.integrationConnection.findMany({
     where: { status: "ACTIVE", provider: { in: noRefresh }, tokenExpiresAt: { gt: new Date(now), lt: new Date(now + WARN_AHEAD_MS) } },
     select: { id: true, workspaceId: true, brandId: true, provider: true, tokenExpiresAt: true },
@@ -157,14 +159,15 @@ export async function refreshExpiringTokens() {
   }
 }
 
-/** A provider behind its own switch: Google Ads only while GOOGLE_ADS_ENABLED is on (keys alone aren't enough). */
-const switchedOff = (p: OAuthProvider) => p === "GOOGLE_ADS" && !googleAdsEnabled();
-const OFF_MESSAGE = "Google Ads isn't switched on on this server.";
+/** A provider behind its own switch (keys alone aren't enough): Google Ads (GOOGLE_ADS_ENABLED), LinkedIn (LINKEDIN_ENABLED). */
+export const switchedOff = (p: OAuthProvider) => (p === "GOOGLE_ADS" && !googleAdsEnabled()) || publishingOff(p);
+const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on on this server.`;
 
 /** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token"). */
 export function listProviders() {
   return [
-    ...(Object.keys(PROVIDERS) as OAuthProvider[]).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p), kind: "oauth" as const })),
+    // LinkedIn isn't listed at all while it is off: there is nothing to connect, and its posts are by hand.
+    ...(Object.keys(PROVIDERS) as OAuthProvider[]).filter((p) => !publishingOff(p)).map((p) => ({ provider: p, label: PROVIDERS[p].label, configured: providerConfig(p) !== null && !switchedOff(p), kind: "oauth" as const })),
     // askCart: how this deployment can read a store through AskCart: "per-brand" (each brand connects its own store),
     // "single-store" (INTERIM: one store, one brand per deployment) or null (not set up). mcp: Shopify MCP can connect
     // (a public https agent profile URL is set; server/shopify/catalog-mcp.ts).
@@ -179,9 +182,9 @@ function connectionProblem(c: IntegrationConnection): { problem?: ConnectionProb
     return cause ? { problem: { cause } } : {};
   }
   const left = (c.tokenExpiresAt?.getTime() ?? 0) - Date.now();
-  // Meta Ads' personal login is the only one that is used until it ends without renewing (noRefresh).
-  const ending = c.provider === "META_ADS" && left > 0 && left < WARN_AHEAD_MS;
-  return ending ? { problem: { cause: "meta-access-ending", until: c.tokenExpiresAt!.toISOString() } } : {};
+  // A login that is used until it ends without renewing (noRefresh).
+  const ending = noRefreshProviders().includes(c.provider as OAuthProvider) && left > 0 && left < WARN_AHEAD_MS;
+  return ending ? { problem: { cause: endingProblem(c.provider), until: c.tokenExpiresAt!.toISOString() } } : {};
 }
 
 export const toConnectionDto = (c: IntegrationConnection) => ({
@@ -202,11 +205,11 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   ...(c.provider === "META_ADS" && { accountId: c.externalAccountId }),
 });
 
-export const listConnections = (workspaceId: string, brandId: string) =>
-  prisma.integrationConnection.findMany({
+export const listConnections = async (workspaceId: string, brandId: string) =>
+  (await prisma.integrationConnection.findMany({
     where: { workspaceId, brandId, status: { not: "REVOKED" } },
     orderBy: [{ provider: "asc" }, { createdAt: "asc" }],
-  });
+  })).filter((c) => !publishingOff(c.provider));
 
 /**
  * Why a connect failed, for `connectProblem` beside today's text; undefined when nothing says (a bug of ours: the text
@@ -229,13 +232,14 @@ export function connectProblemOf(e: unknown, provider?: OAuthProvider): ConnectF
 
 /**
  * Why a provider sent the person back without a code, from the `error` in the address: OAuth's own names (RFC 6749,
- * 4.1.2.1; access_denied is also what Cancel sends) and Google's policy ones. From documentation, not checked on a real login.
+ * 4.1.2.1; access_denied is also what Cancel sends), Google's policy ones and LinkedIn's own. From documentation, not checked on a real login.
  */
 export function sentBackProblem(error: string | null): ConnectFailureId {
   switch (error) {
-    case "access_denied": return "connect-cancelled";
+    case "access_denied": case "user_cancelled_login": case "user_cancelled_authorize": return "connect-cancelled";
     case "server_error": case "temporarily_unavailable": return "connect-no-answer";
     case "invalid_request": case "unauthorized_client": case "unsupported_response_type": case "invalid_scope": case "invalid_client": return "ours";
+    case "unauthorized_scope_error": return "ours"; // LinkedIn: our app lacks a permission we ask for
     case "org_internal": return "ours"; // our Google project's setting. Not reported: anyone can open this address
     case "admin_policy_enforced": return "google-workspace-blocked";
     default: return "connect-refused";
@@ -251,7 +255,7 @@ export async function startConnect(input: {
   /** "mobile": the callback sends the code back to the app instead of connecting (see the callback route). */
   client?: "web" | "mobile";
 }) {
-  if (switchedOff(input.provider)) throw new ConnectionError(OFF_MESSAGE, "ours");
+  if (switchedOff(input.provider)) throw new ConnectionError(offMessage(input.provider), "ours");
   const cfg = providerConfig(input.provider);
   if (!cfg) throw new ConnectionError(`${PROVIDERS[input.provider].label} isn't set up yet (missing app keys)`, "ours");
   return PROVIDERS[input.provider].authorizeUrl({
@@ -331,6 +335,7 @@ export async function completeConnect(input: {
   }
   const accounts = await exchangeCode(input.provider, input.code);
   if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length), undefined, undefined, { connect: "connect-too-many-accounts" });
+  if (input.provider === "LINKEDIN" && accounts.length > MAX_LINKEDIN_PAGES) throw new ProviderError(CONNECT_PROBLEMS["connect-too-many-pages"].text, undefined, undefined, { connect: "connect-too-many-pages" });
 
   const saved = await saveConnections({ workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts, ...keepRule(input.provider) });
   return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved };
@@ -339,7 +344,7 @@ export async function completeConnect(input: {
 /** A used state's code for the login's accounts. Also services/login-choice.ts. */
 export async function exchangeCode(provider: OAuthProvider, code: string) {
   // Switched off since the connect started: save nothing (the state is used up either way).
-  if (switchedOff(provider)) throw new ConnectionError(OFF_MESSAGE, "ours");
+  if (switchedOff(provider)) throw new ConnectionError(offMessage(provider), "ours");
   const cfg = providerConfig(provider);
   if (!cfg) throw new ConnectionError("Provider keys were removed during connect", "ours");
   return PROVIDERS[provider].exchange({ code, ...cfg });
@@ -537,7 +542,7 @@ export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconne
     data: { status: "REVOKED", encryptedCredentials: null, problem: null },
   });
   if (count === 0) return null;
-  const scheduled = await tx.publicationAttempt.findMany({ where: { connectionId: input.connectionId, status: "SCHEDULED" }, select: { id: true, contentItemId: true, target: true } });
+  const scheduled = await tx.publicationAttempt.findMany({ where: { connectionId: input.connectionId, status: "SCHEDULED" }, select: { id: true, contentItemId: true, target: true, createdByUserId: true, item: { select: { title: true, channel: true, ownerId: true } } } });
   // A story's Post the rest carries frames already out: it goes back to PARTIAL with its item still SCHEDULED (as
   // cancelling it does), not to an approved story whose next schedule would post those frames again.
   const partial = scheduled.filter((a) => postedCount(storyTargetOf(a.target)?.progress ?? []) > 0);
@@ -554,6 +559,20 @@ export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconne
       data: { status: "CANCELLED", error: "Cancelled because the account was disconnected. Schedule it again with a connected account." },
     });
     await tx.contentItem.updateMany({ where: { id: { in: plain.map((a) => a.contentItemId) }, status: "SCHEDULED" }, data: { status: "APPROVED" } });
+  }
+  // A channel that falls back to by hand isn't reported as disconnected (content/disconnected.ts), so whoever booked or
+  // owns a post hears here that it no longer goes out by itself. Only people who can still open the brand.
+  const told = plain.filter((a) => CHANNEL_SPEC[a.item.channel].handWhenUnconnected);
+  if (told.length) {
+    const people = new Set(await alertRecipients(input, ["brand.read"], tx));
+    await tx.notification.createMany({
+      data: told.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId])].flatMap((userId) => (userId && people.has(userId) ? [{
+        userId, workspaceId: input.workspaceId, brandId: input.brandId, kind: "PUBLISH_PROBLEM" as const,
+        data: { itemId: a.contentItemId, title: a.item.title, message: "The account this post was booked on was disconnected, so it no longer goes out by itself. Post it by hand, or schedule it again on a connected account.", cause: "disconnected" },
+        dedupeKey: `PUBLISH_PROBLEM:${userId}:${a.contentItemId}:disconnected:${a.id}`,
+      }] : []))),
+      skipDuplicates: true,
+    });
   }
   await tx.auditEvent.create({
     data: {

@@ -13,7 +13,7 @@ import { accessToken } from "@/server/services/connections";
 import { autoPublish } from "@/server/services/automations";
 import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, saveDraft, schedulePublication, setOwner, setPlannedBoard, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
-import { setPostDate } from "@/server/services/post-date";
+import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
 import { registerManualPost } from "@/server/services/manual-post";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
@@ -263,6 +263,10 @@ export async function POST(request: Request, context: Params) {
     } else if (body.action === "publish") {
       const a = await schedulePublication({ ...scope, itemId, version: body.version, connectionId: body.connectionId, boardId: body.boardId, boardName: body.boardName, imageUrl: body.imageUrl, imageLinks: body.imageLinks, mediaKeys: body.mediaKeys, videoUrl: body.videoUrl, runAt: body.runAt ? new Date(body.runAt) : undefined });
       if (a.runAt.getTime() <= Date.now() + 5_000) kickRunner();
+      const state = await releaseState(scope, itemId, scope.perms, scope.userId);
+      // `warnings`: only when the account's login ends before the post goes out.
+      const warnings = await loginEndsWarning(prisma, a.connectionId, a.runAt, state.date.timeZone);
+      return Response.json({ ...state, ...(warnings.length && { warnings }) });
     } else if (body.action === "postRest") {
       await postRest({ ...scope, itemId, attemptId: body.attemptId, confirm: body.confirm });
       kickRunner();

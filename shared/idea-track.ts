@@ -23,6 +23,8 @@ export type TrackPost = Pick<StagedPost, "publishIssue" | "latest"> & {
   step: PostStep;
   scheduledFor: string | null;
   byHand: boolean;
+  /** Its channel is posted by hand by this brand now (postsByHand); `byHand` is a story someone posts. Optional: servers before this field don't send it. */
+  channelByHand?: boolean;
   /** The account it went out on or is planned for; null: none yet. Left out for someone who may not see accounts. */
   account?: string | null;
   /** What the stage's words read (web stageHint). */

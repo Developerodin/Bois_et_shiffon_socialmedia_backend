@@ -297,9 +297,10 @@ describe("chat request and page notes", () => {
     expect(prompt).toContain("Never put product, document or report content into a web search");
   });
 
-  it("knows where things are in the app and never invents posts (prompt version 11)", () => {
+  it("knows where things are in the app and never invents posts (prompt version 12)", () => {
     const prompt = chatSystemPrompt({ name: "Oak & Co", website: null });
-    expect(CHAT_PROMPT_VERSION).toBe("11");
+    expect(CHAT_PROMPT_VERSION).toBe("12");
+    expect(prompt).toContain("LinkedIn too unless a company Page is connected");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");
     for (const tool of ["adsSummary", "adCampaigns", "adBudgets", "revenuePerAdSpend", "postPerformance", "searchPerformance"]) expect(prompt).toContain(tool);
     expect(prompt).toContain("Never put sales, revenue, ad or performance figures into a web search");

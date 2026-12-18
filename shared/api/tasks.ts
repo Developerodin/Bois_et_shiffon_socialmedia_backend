@@ -124,9 +124,10 @@ export type NotificationDto = {
   postDate?: { itemId: string; title: string; op: "set" | "clear" | "move"; from: string | null; to: string | null; timeZone: string } | null;
   /**
    * PUBLISH_PROBLEM notices (null or absent for the others): auto-publish couldn't book this approved post, and why.
+   * `cause` "disconnected": it was booked, and its account was disconnected; `message` is then the whole sentence.
    * Fixed when written. Optional: servers before this field don't send it.
    */
-  publishProblem?: { itemId: string; title: string; message: string } | null;
+  publishProblem?: { itemId: string; title: string; message: string; cause?: "disconnected" } | null;
   /**
    * CHANNEL_DISCONNECTED notices (null or absent for the others): the network (an IntegrationProvider) whose account
    * isn't connected, and how many future posts were planned for it when written.
@@ -136,7 +137,7 @@ export type NotificationDto = {
    * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
    * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
    * it" window (one this version may not know), `since` when it was first noticed. `attempt`: a connect this person
-   * tried that failed. `until` (meta-access-ending): when the access ends, ISO. `fixedAt`: it works again.
+   * tried that failed. `until` (meta-access-ending, access-ending): when the access ends, ISO. `fixedAt`: it works again.
    */
   problem?: { provider: string; cause: string; text: string; place: ProblemPlace; since: string; attempt: boolean; until: string | null; fixedAt: string | null } | null;
   /** Its category and its one action, from the stored kind and workflow event (notificationMeta); the bell shows these. */

@@ -1,16 +1,18 @@
 import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
-import type { ApprovalVerdict, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
+import type { ApprovalVerdict, ConnectionStatus, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
+import { publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
+import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
 import type { YouTubeAccess, YouTubeUpload } from "@/server/integrations/youtube";
 import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded } from "@/server/services/connections";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { approvedMedia, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, postedLength, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, writtenPostProblem, youtubeProblem, type WrittenPostChannel, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -25,7 +27,7 @@ import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
-import { getMediaRange, mediaExists, mediaSize, signedMediaUrl } from "@/server/storage/media";
+import { getMediaBytes, getMediaRange, mediaExists, mediaSize, signedMediaUrl } from "@/server/storage/media";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
@@ -63,8 +65,8 @@ export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null
   INSTAGRAM_CAROUSEL: "INSTAGRAM",
   INSTAGRAM_REEL: "INSTAGRAM",
   INSTAGRAM_STORY: "INSTAGRAM",
+  LINKEDIN_POST: "LINKEDIN", // by hand while the brand has no Page connected (byHandNow)
   // No publishing API yet: planned, then posted by hand (registerManualPost).
-  LINKEDIN_POST: null,
   X_POST: null,
   YOUTUBE_VIDEO: "YOUTUBE",
 };
@@ -87,9 +89,22 @@ function overCap(channel: ContentChannel, keys: readonly string[]) {
 export const LIVE_STATUSES = ["SCHEDULED", "PUBLISHING", "PUBLISHED", "PENDING_VERIFY", "PARTIAL"] as const;
 const LIVE: Prisma.EnumPublicationStatusFilter = { in: [...LIVE_STATUSES] };
 
-export function publishRequirements(channel: ContentChannel) {
+/** postsByHand on this server: an account behind a switch that is off counts as none. */
+export const byHandNow = (channel: ContentChannel, connections: readonly { provider: IntegrationProvider; status: ConnectionStatus }[]) =>
+  postsByHand(channel, connections.filter((c) => !publishingOff(c.provider)));
+/** byHandNow for a brand, its connections read once. */
+export async function handChannels(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma) {
+  const connections = await db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { provider: true, status: true } });
+  return (channel: ContentChannel) => byHandNow(channel, connections);
+}
+/** For one channel: nothing is read where the connections don't matter. */
+export const channelByHand = async (scope: { workspaceId: string; brandId: string }, channel: ContentChannel, db?: Prisma.TransactionClient) =>
+  CHANNEL_SPEC[channel].handWhenUnconnected ? (await handChannels(scope, db))(channel) : byHandNow(channel, []);
+
+/** `byHand` (channelByHand): the brand posts this channel by hand, so there is no provider to publish through. */
+export function publishRequirements(channel: ContentChannel, byHand = false) {
   const [minImages, maxImages] = IMAGES[channel];
-  const base = { provider: CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: channel === "INSTAGRAM_REEL", needsBoard: channel === "PINTEREST_PIN" };
+  const base = { provider: byHand ? null : CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: channel === "INSTAGRAM_REEL", needsBoard: channel === "PINTEREST_PIN" };
   return channel === "INSTAGRAM_STORY" ? { ...base, frames: [3, 5] as [number, number] } : base;
 }
 
@@ -1256,7 +1271,7 @@ export async function schedulePublication(input: {
     const refused = (await productGate(tx, input, { latest, approval, at: runAt })).find((i) => i.refuses);
     if (refused) throw new PublishingError(refused.message);
 
-    const req = publishRequirements(item.channel);
+    const req = publishRequirements(item.channel, await channelByHand(input, item.channel, tx));
     if (!req.provider) throw new PublishingError(REFUSE.manual, 400);
     const conn = await tx.integrationConnection.findFirst({
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
@@ -1463,6 +1478,10 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail(refusal, "APPROVED");
     return;
   }
+  if (publishingOff(a.provider)) {
+    await fail("Posting to this channel is switched off on this server. Nothing was posted. Post it by hand.", "APPROVED");
+    return;
+  }
   const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });
   const publisher = PUBLISHERS[a.provider];
   if (!conn?.encryptedCredentials || !publisher) {
@@ -1517,7 +1536,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube },
+      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube, ...(a.provider === "LINKEDIN" && { pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, MAX_PICTURE_BYTES)) }) },
       { id: conn.externalAccountId, token },
     );
   });
@@ -1939,7 +1958,7 @@ async function draftVideoUrl(scope: { workspaceId: string; brandId: string }, bo
  */
 /** `userId`: the person viewing, for approveRefusal (none: no refusal is worked out). `clientReviewer`: they review as the client, who isn't offered a blocked draft. */
 /** A platform as people name it (the approver's summary line: "on Instagram @account"). */
-const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube" };
+const PLATFORM_NAME: Partial<Record<IntegrationProvider, string>> & Record<"META" | "INSTAGRAM" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN", string> = { META: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", PINTEREST: "Pinterest", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" };
 
 export async function releaseState(scope: { workspaceId: string; brandId: string; clientReviewer?: boolean }, itemId: string, perms: ReadonlySet<string>, userId?: string) {
   const { item, latest } = await loadItem(scope, itemId);
@@ -2001,7 +2020,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const { issues: productIssues, linked, campaigns } = gated
     ? await gateWithLinks(prisma, scope, { latest, approval, at, item }, campaignIds, zone.timeZone)
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds, zone.timeZone)) };
-  const req = publishRequirements(item.channel);
+  const req = publishRequirements(item.channel, await channelByHand(scope, item.channel));
   const accounts = req.provider
     ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
     : [];
@@ -2132,8 +2151,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     // Whether this person can make an older version the main one now (makeMainVersion).
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
-    // (the planned one while active, else the first active one; null with none, or for a draft only copy beside others).
-    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor ? undefined : accounts[0]))?.displayName ?? null },
+    // (the planned one while active, else the first active one; null with none, for a draft only copy beside others, or
+    // where auto-publish waits for a person to choose one: autoPublishNeedsAccount).
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor || autoPublishNeedsAccount(item.channel) ? undefined : accounts[0]))?.displayName ?? null },
     ...(copyFor ? { copyFor } : {}),
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),

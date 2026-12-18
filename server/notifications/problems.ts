@@ -4,7 +4,9 @@ import { hashToken } from "@/server/auth/tokens";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
-import { causeOf, loginProblem } from "@/server/services/reconnect-needed";
+import { publishingOff } from "@/server/integrations/linkedin-api";
+import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/providers";
+import { causeOf, endingProblem, loginProblem } from "@/server/services/reconnect-needed";
 import { isAskCart } from "@/server/shopify/askcart";
 import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, problemText, SYNC_PROVIDER, type AccountProblemId, type CatalogSync, type ConnectFailureId, type DataSourceKind, type DataSyncResult, type NotificationDto, type ProblemPlace } from "@/shared";
 
@@ -61,16 +63,17 @@ type Account = {
  * its provider's general one. A cause counts only beside its own sentence (markedWith).
  */
 function connectionAccount(c: IntegrationConnection, noticed: AccountProblemId | undefined, now: Date): Account {
-  const ends = c.provider === "META_ADS" ? c.tokenExpiresAt?.getTime() : undefined;
+  const ends = noRefreshProviders().includes(c.provider as OAuthProvider) ? c.tokenExpiresAt?.getTime() : undefined;
+  const ending = endingProblem(c.provider);
   let cause: AccountProblemId | undefined;
   if (c.status !== "ACTIVE") {
     cause = causeOf(c) ?? noticed ?? (isAskCart(c) ? "askcart-access-ended" : loginProblem(c.provider));
-  } else if (ends && ends > now.getTime() && ends < now.getTime() + ENDING_MS) cause = "meta-access-ending";
+  } else if (ends && ends > now.getTime() && ends < now.getTime() + ENDING_MS) cause = ending;
   return {
     provider: c.provider,
-    now: cause && bellOf(cause) !== "never" ? { cause, at: now.toISOString(), place: "CONNECTIONS", ...(cause === "meta-access-ending" && { until: c.tokenExpiresAt!.toISOString() }) } : undefined,
+    now: cause && bellOf(cause) !== "never" ? { cause, at: now.toISOString(), place: "CONNECTIONS", ...(cause === ending && { until: c.tokenExpiresAt!.toISOString() }) } : undefined,
     // Ended but not marked yet (the next read marks it): not renewed, so not fixed.
-    past: (key) => (c.status !== "ACTIVE" ? "changed" : key.endsWith(":meta-access-ending") && ends && ends <= now.getTime() ? "unknown" : "fixed"),
+    past: (key) => (c.status !== "ACTIVE" ? "changed" : key === keyOf(c.provider, ending) && ends && ends <= now.getTime() ? "unknown" : "fixed"),
   };
 }
 
@@ -138,9 +141,10 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
     await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('problems:' || ${brandId}))`;
       const rows = await openRows(tx, scope);
-      // Switched off, nothing reads Google Ads and no page shows it: as if it weren't there.
+      // Switched off, nothing reads Google Ads and no page shows it: as if it weren't there. LinkedIn the same, left out
+      // after the read: a database without its enum value refuses a query that names it.
       const off = googleAdsEnabled() ? [] : (["GOOGLE_ADS"] as const);
-      const connections = await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } });
+      const connections = (await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } })).filter((c) => !publishingOff(c.provider));
       const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" }, kind: { notIn: [...off] } }, orderBy: { createdAt: "asc" } });
       const catalogue = (await tx.brandProfile.findFirst({ where: scope, select: { catalogSync: true } }))?.catalogSync as (CatalogSync & { connectionId?: string }) | null | undefined;
       const failingKey = `problems-failing:${brandId}`;
@@ -150,7 +154,7 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
       const accounts = new Map<string, Account>();
       const stillFailing: Record<string, string> = {};
       for (const c of connections) {
-        const noticed = rows.find((r) => r.data.place === "CONNECTIONS" && r.data.cause !== "meta-access-ending" && c.id in r.data.accounts)?.data.cause;
+        const noticed = rows.find((r) => r.data.place === "CONNECTIONS" && r.data.cause !== endingProblem(c.provider) && c.id in r.data.accounts)?.data.cause;
         accounts.set(c.id, connectionAccount(c, noticed, now));
       }
       const addSync = (id: string, provider: IntegrationProvider, place: ProblemPlace, last: Result, start: Date | null, connection?: IntegrationConnection) => {
@@ -275,7 +279,7 @@ export const catalogueSynced = (run: (payload: unknown) => Promise<void>) => asy
 export async function sweepProblems(now: Date): Promise<number> {
   const brands = await prisma.$queryRaw<Scope[]>`
     SELECT b.id AS "brandId", b."workspaceId" FROM "Brand" b WHERE b.status <> 'ARCHIVED' AND b.id IN (
-      SELECT "brandId" FROM "IntegrationConnection" WHERE status = 'ERROR' OR (provider = 'META_ADS' AND status = 'ACTIVE' AND "tokenExpiresAt" < ${new Date(now.getTime() + ENDING_MS).toISOString()}::timestamp(3))
+      SELECT "brandId" FROM "IntegrationConnection" WHERE status = 'ERROR' OR (provider::text = ANY(${noRefreshProviders()}::text[]) AND status = 'ACTIVE' AND "tokenExpiresAt" < ${new Date(now.getTime() + ENDING_MS).toISOString()}::timestamp(3))
       UNION SELECT "brandId" FROM "DataSource" WHERE status <> 'OFF' AND "lastResult"->>'reason' IS NOT NULL
       UNION SELECT "brandId" FROM "BrandProfile" WHERE "catalogSync"->>'source' = 'SHOPIFY' AND "catalogSync"->>'reason' IS NOT NULL
       UNION SELECT "brandId" FROM "Notification" WHERE kind = 'ACCOUNT_PROBLEM' AND NOT data ? 'fixedAt' AND NOT data ? 'attempt')`;

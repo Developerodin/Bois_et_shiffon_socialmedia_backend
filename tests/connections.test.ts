@@ -16,6 +16,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/crypto/credentials", () => ({ currentKeyVersion: () => 1, encryptCredentials: () => "sealed", decryptCredentials: () => ({ accessToken: "old", refreshToken: "r" }) }));
 vi.mock("@/server/integrations/providers", () => ({
   PROVIDERS: { INSTAGRAM: { refresh, label: "Instagram" }, THREADS: { refresh, label: "Threads" }, META_ADS: { noRefresh: true, label: "Meta Ads" } },
+  noRefreshProviders: () => ["META_ADS"],
   providerConfig: () => ({ clientId: "id", secret: "s" }),
   ProviderError: class extends Error {},
 }));
@@ -32,7 +33,7 @@ beforeEach(() => {
 
 describe("disconnect", () => {
   it("cancels a plain scheduled post and puts its item back to APPROVED", async () => {
-    db.publicationAttempt.findMany.mockResolvedValue([{ id: "a1", contentItemId: "i1", target: {} }]);
+    db.publicationAttempt.findMany.mockResolvedValue([{ id: "a1", contentItemId: "i1", target: {}, createdByUserId: "u2", item: { title: "Oak", channel: "INSTAGRAM_POST", ownerId: null } }]);
     await disconnect(input);
     expect(db.publicationAttempt.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["a1"] }, status: "SCHEDULED" }, data: expect.objectContaining({ status: "CANCELLED" }) });
     expect(db.contentItem.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["i1"] }, status: "SCHEDULED" }, data: { status: "APPROVED" } });
@@ -40,7 +41,7 @@ describe("disconnect", () => {
 
   it("puts a story's Post the rest back to PARTIAL, item still SCHEDULED, so frames already out aren't posted again", async () => {
     const target = { story: true, frames: 3, progress: [frame(0, "published"), frame(1, "published")] };
-    db.publicationAttempt.findMany.mockResolvedValue([{ id: "a2", contentItemId: "i2", target }]);
+    db.publicationAttempt.findMany.mockResolvedValue([{ id: "a2", contentItemId: "i2", target, createdByUserId: "u2", item: { title: "Story", channel: "INSTAGRAM_STORY", ownerId: null } }]);
     await disconnect(input);
     expect(db.publicationAttempt.updateMany).toHaveBeenCalledTimes(1);
     expect(db.publicationAttempt.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["a2"] }, status: "SCHEDULED" }, data: expect.objectContaining({ status: "PARTIAL" }) });
