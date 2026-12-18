@@ -532,13 +532,13 @@ describe("publishing", () => {
     expect([await status(id), await liveFaults()]).toEqual(["PUBLISHED", []]);
   });
 
-  it("X refusing a long post from an account with Premium: its reason, and nothing is concluded about the account", async () => {
+  it("X refusing a long post from an account with Premium: its reason with what may be behind it, and nothing is concluded about the account", async () => {
     const c = await account({ xTier: "Premium" });
     const id = await approved({ caption: "a".repeat(281) });
     await publish(id, c.id);
     tweeted = () => json({ type: "about:blank", detail: "not permitted" }, 403);
     await run(id);
-    expect([(await attempt(id)).error, (await row(c.id)).xTier]).toEqual(["Nothing was posted. X says: not permitted", "Premium"]);
+    expect([(await attempt(id)).error, (await row(c.id)).xTier]).toEqual(["Nothing was posted. X says: not permitted. Over 280 characters may need X Premium. Shorten it to 280 or less, or upgrade.", "Premium"]);
   });
 
   it("unsure: a person saying it didn't post gives the cost back, saying it did keeps it", async () => {
