@@ -68,7 +68,7 @@ export function loginProblem(provider: IntegrationProvider, refusal?: unknown): 
     case "GOOGLE": case "GOOGLE_BUSINESS": case "GOOGLE_ADS": case "YOUTUBE": return code === GOOGLE_POLICY ? "google-workspace-blocked" : "google-access-ended";
     case "SHOPIFY": return "shopify-token-refused";
     case "REDDIT": return "reddit-access-ended";
-    case "PINTEREST": case "LINKEDIN": return "access-ended";
+    case "PINTEREST": case "LINKEDIN": case "X": return "access-ended";
   }
 }
 

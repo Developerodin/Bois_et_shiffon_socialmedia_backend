@@ -1,4 +1,5 @@
 import type { IntegrationProvider } from "@prisma/client";
+import { xEnabled } from "@/server/integrations/x-api";
 
 /**
  * Where LinkedIn's calls go, which version they use, what a login asks for, and whether the feature is on.
@@ -16,7 +17,7 @@ export const linkedinHeaders = (token: string) => ({ authorization: `Bearer ${to
 
 export const linkedinEnabled = () => ["true", "force"].includes(process.env.LINKEDIN_ENABLED ?? "");
 /** A publishing provider behind a switch that is off: nothing is posted through it, and its connections count as not there. */
-export const publishingOff = (provider: IntegrationProvider | null) => provider === "LINKEDIN" && !linkedinEnabled();
+export const publishingOff = (provider: IntegrationProvider | null) => (provider === "LINKEDIN" && !linkedinEnabled()) || (provider === "X" && !xEnabled());
 
 /** The Page permissions: a login asks for these alone while LinkedIn refuses the other two (linkedin-open.ts). */
 export const LINKEDIN_PAGE_SCOPES = ["w_organization_social", "r_organization_social", "rw_organization_admin"];

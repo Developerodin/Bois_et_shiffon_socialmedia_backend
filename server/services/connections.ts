@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DataSource, IntegrationConnection, IntegrationProvider, Prisma } from "@prisma/client";
 import { requireBrandAccess } from "@/server/auth/access";
 import { AccessDeniedError } from "@/server/auth/errors";
@@ -13,8 +13,9 @@ import { enqueueSourceSync } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedin-api";
+import { xPremium } from "@/server/integrations/x-api";
 import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
-import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
+import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, revokeXToken, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
 import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
@@ -42,6 +43,8 @@ const REFRESH_AHEAD_MS = 3 * 86_400_000;
  * the count everyone shares but to no brand's or workspace's cap (google-ads-budget.ts), so this is what bounds them.
  */
 export const GOOGLE_ADS_CONNECTS_PER_DAY = 20;
+/** X logins one person may finish a day, failed ones included: each reads the account, which X charges our app for. */
+export const X_CONNECTS_PER_DAY = 20;
 
 /** Mark an account as needing reconnect (lives beside the credentials reader, which marks too: no import cycle). */
 export { markReconnect } from "@/server/services/stored-credentials";
@@ -68,10 +71,11 @@ export const temporary = (e: ProviderError) => e.status === 408 || e.status === 
  * `force` refreshes whatever the expiry (the platform refused a token before it was due); a refresh that fails as above
  * then still hands back a live old one, which the caller can tell apart.
  * `onFault` hears of a fault of ours while the old token still works (an expired one throws it): for the daily renewal.
- * ponytail: two refreshes at once both succeed and the last write wins; the platforms allow it.
+ * ponytail: two refreshes at once both succeed and the last write wins; the platforms allow it. X doesn't (xAccessToken).
  */
 export async function accessToken(conn: IntegrationConnection, opts: { force?: boolean; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
   if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+  if (conn.provider === "X") return xAccessToken(conn, opts);
   const creds = await storedCredentials<ConnectedAccount["credentials"]>(conn, conn.encryptedCredentials);
   const expiresAt = conn.tokenExpiresAt?.getTime();
   // Google access tokens live an hour: refresh just before, not 3 days ahead (that would refresh on every call). A
@@ -113,6 +117,93 @@ export async function accessToken(conn: IntegrationConnection, opts: { force?: b
       return creds.accessToken;
     }
     throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now", undefined, undefined, { problem: !(e instanceof ProviderError) ? problemOf(e) : temporary(e) && e.status !== 408 ? "provider-busy" : "provider-down" });
+  }
+}
+
+/** Long enough for a post with its pictures to go out on the access it starts with. */
+const X_REFRESH_AHEAD_MS = 10 * 60_000;
+
+/**
+ * An X account's access, renewed when it ends within 10 minutes. `refused`: the access X just refused (a 401): the one
+ * stored meanwhile is used, else it is renewed whatever its expiry; a renewal that fails then throws.
+ *
+ * X's refresh tokens work once, so renewals of one account run one at a time (an advisory lock) and read the row again
+ * under it: whoever waited uses the access just stored. The new pair is saved only over the very credentials it was
+ * made from, so a reconnect saved during the call wins. If this process dies between X's answer and the save, the stored
+ * refresh token is spent: the next renewal is refused once and the account asks to be reconnected; it never loops.
+ * ponytail: X is called inside the transaction, which holds one database connection for at most its 15 s timeout; fine at
+ * a renewal every two hours per account. Past a few hundred accounts posting at once, keep a claim on the row instead.
+ */
+export async function xAccessToken(conn: IntegrationConnection, opts: { refused?: string; force?: boolean; onFault?: (fault: FaultId) => void } = {}): Promise<string> {
+  type Creds = ConnectedAccount["credentials"];
+  const usable = (row: Pick<IntegrationConnection, "tokenExpiresAt">, creds: Creds) =>
+    opts.refused !== undefined ? creds.accessToken !== opts.refused && (row.tokenExpiresAt?.getTime() ?? 0) > Date.now()
+    : !opts.force && (row.tokenExpiresAt?.getTime() ?? 0) - Date.now() > X_REFRESH_AHEAD_MS;
+  if (conn.status !== "ACTIVE" || !conn.encryptedCredentials) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+  // After a refusal only the stored row counts: the caller's may be from before an earlier renewal of the same post.
+  if (opts.refused === undefined) {
+    const held = await storedCredentials<Creds>(conn, conn.encryptedCredentials);
+    if (usable(conn, held)) return held.accessToken;
+  }
+
+  type Lost = { failed: unknown; row: IntegrationConnection; creds: Creds };
+  // A failure comes back instead of being thrown: what follows it (the mark) is done once the lock is free.
+  const got = await prisma.$transaction(async (tx): Promise<string | Lost> => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`x-renew:${conn.id}`}))`;
+    const read = () => tx.integrationConnection.findFirst({ where: { id: conn.id, status: "ACTIVE", encryptedCredentials: { not: null } } });
+    const row = await read();
+    if (!row) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+    const creds = await storedCredentials<Creds>(row, row.encryptedCredentials!);
+    if (usable(row, creds)) return creds.accessToken;
+    const cfg = providerConfig("X");
+    let failed: unknown = cfg ? null : new CredentialsUnavailable("keys-missing:X");
+    if (cfg) {
+      try {
+        const next = await PROVIDERS.X.refresh!({ credentials: creds, ...cfg });
+        const keyVersion = currentKeyVersion();
+        const { count } = await tx.integrationConnection.updateMany({
+          where: { id: row.id, status: "ACTIVE", encryptedCredentials: row.encryptedCredentials },
+          data: { encryptedCredentials: encryptCredentials(next.credentials, keyVersion), credentialKeyVersion: keyVersion, tokenExpiresAt: next.tokenExpiresAt, lastError: null, problem: null },
+        });
+        if (count === 1) return next.credentials.accessToken;
+      } catch (e) {
+        failed = e;
+      }
+    }
+    // Reconnected (or disconnected) during the call: what is stored now counts, whatever X said about the old login.
+    const now = await read();
+    if (!now) throw new ReconnectNeeded(`${conn.displayName} isn't connected`);
+    if (now.encryptedCredentials !== row.encryptedCredentials) return (await storedCredentials<Creds>(now, now.encryptedCredentials!)).accessToken;
+    return { failed, row, creds };
+  }, { timeout: 45_000, maxWait: 45_000 });
+  if (typeof got === "string") return got;
+
+  const { failed, row, creds } = got;
+  const fault = renewalFault("X", failed);
+  if (!fault && failed instanceof ProviderError && (failed.status === 400 || failed.status === 401)) {
+    await markReconnect(conn.id, loginProblem("X", failed), row.encryptedCredentials!);
+    throw new ReconnectNeeded(`${conn.displayName}'s access expired`);
+  }
+  console.warn("[connections] access not renewed", conn.id, fault ?? (failed instanceof ProviderError ? (failed.status ?? null) : ((failed as Error)?.name ?? null)));
+  if (creds.accessToken !== opts.refused && (row.tokenExpiresAt?.getTime() ?? 0) > Date.now()) {
+    if (fault) opts.onFault?.(fault);
+    return creds.accessToken;
+  }
+  throw fault ? new CredentialsUnavailable(fault) : new ProviderError("The account's access couldn't be renewed just now", undefined, undefined, { problem: failed instanceof ProviderError && temporary(failed) && failed.status !== 408 ? "provider-busy" : "provider-down" });
+}
+
+/**
+ * Disconnect: X is asked to forget the login (its refresh token, then its access), after ours is dropped. Best effort, 5 s
+ * each: X being down never keeps an account connected here.
+ */
+export async function revokeX(conn: IntegrationConnection) {
+  const cfg = providerConfig("X");
+  if (!cfg || !conn.encryptedCredentials) return;
+  try {
+    const { refreshToken, accessToken: access } = decryptCredentials<ConnectedAccount["credentials"]>(conn.encryptedCredentials);
+    await Promise.all([refreshToken, access].map((t) => t && revokeXToken(t, cfg)));
+  } catch (e) {
+    console.warn("[connections] X login not ended at X", conn.id, e instanceof ProviderError ? (e.status ?? null) : ((e as Error)?.name ?? null));
   }
 }
 
@@ -159,7 +250,7 @@ export async function refreshExpiringTokens() {
   }
 }
 
-/** A provider behind its own switch (keys alone aren't enough): Google Ads (GOOGLE_ADS_ENABLED), LinkedIn (LINKEDIN_ENABLED). */
+/** A provider behind its own switch (keys alone aren't enough): Google Ads (GOOGLE_ADS_ENABLED), LinkedIn (LINKEDIN_ENABLED), X (X_ENABLED). */
 export const switchedOff = (p: OAuthProvider) => (p === "GOOGLE_ADS" && !googleAdsEnabled()) || publishingOff(p);
 const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on on this server.`;
 
@@ -203,6 +294,8 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   ...(c.provider === "SHOPIFY" && isShopifyMcp(c) && { via: "mcp" as const }),
   // One Meta login's ad accounts can share a name: the id tells them apart. Only managers are sent these rows.
   ...(c.provider === "META_ADS" && { accountId: c.externalAccountId }),
+  // Whether the account may post more than 280, as X said when it was connected (or since, by refusing a long post).
+  ...(c.provider === "X" && { xTier: c.xTier, premium: xPremium(c.xTier) }),
 });
 
 export const listConnections = async (workspaceId: string, brandId: string) =>
@@ -261,11 +354,14 @@ export async function startConnect(input: {
   // Asked again here: the page may have been open since before LinkedIn said otherwise.
   const scopes = input.provider === "LINKEDIN" ? await linkedinConnectScopes() : PROVIDERS[input.provider].scopes;
   if (!scopes) throw new ConnectionError(LINKEDIN_NOT_YET);
+  if (input.provider === "X" && input.client === "mobile") throw new ConnectionError("Connect X on the website, in Settings → Connections.");
+  const codeVerifier = PROVIDERS[input.provider].pkce ? randomBytes(32).toString("base64url") : undefined;
   return PROVIDERS[input.provider].authorizeUrl({
     clientId: cfg.clientId,
     redirectUri: cfg.redirectUri,
-    state: await createConnectState(input),
+    state: await createConnectState({ ...input, ...(codeVerifier && { codeVerifier }) }),
     scope: scopes.join(","),
+    ...(codeVerifier && { codeChallenge: createHash("sha256").update(codeVerifier).digest("base64url") }),
   });
 }
 
@@ -336,21 +432,31 @@ export async function completeConnect(input: {
     console.warn("[google-ads] daily connects used up by", input.userId, st.workspaceId, st.brandId);
     throw new ConnectionError("You've connected Google Ads too many times today. Try again tomorrow.", "connect-daily-limit");
   }
-  const accounts = await exchangeCode(input.provider, input.code);
+  if (input.provider === "X" && !(await hitRateLimit(`x:connect-day:${input.userId}`, X_CONNECTS_PER_DAY, 86_400_000)).allowed) {
+    throw new ConnectionError(CONNECT_PROBLEMS["connect-x-daily-limit"].text, "connect-x-daily-limit");
+  }
+  const accounts = await exchangeCode(input.provider, input.code, st.codeVerifier ?? undefined);
   if (input.provider === "META_ADS" && accounts.length > MAX_AD_ACCOUNTS) throw new ProviderError(tooManyAdAccounts(accounts.length), undefined, undefined, { connect: "connect-too-many-accounts" });
   if (input.provider === "LINKEDIN" && accounts.length > MAX_LINKEDIN_PAGES) throw new ProviderError(CONNECT_PROBLEMS["connect-too-many-pages"].text, undefined, undefined, { connect: "connect-too-many-pages" });
 
-  const saved = await saveConnections({ workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts, ...keepRule(input.provider) });
+  const saved = await saveConnections({ workspaceId: st.workspaceId, brandId: st.brandId, provider: input.provider, userId: input.userId, accounts, ...keepRule(input.provider), ...(input.provider === "X" && { guard: oneXAccount(st.brandId, accounts) }) });
   return { workspaceId: st.workspaceId, brandId: st.brandId, connections: saved };
 }
 
+/** One X account per business: another than the connected one is refused (the same one is a reconnect). Two at once wait here. */
+const oneXAccount = (brandId: string, accounts: ConnectedAccount[]) => async (tx: Prisma.TransactionClient) => {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`x-account:${brandId}`}))`;
+  const other = await tx.integrationConnection.findFirst({ where: { brandId, provider: "X", status: { not: "REVOKED" }, externalAccountId: { notIn: accounts.map((a) => a.externalAccountId) } }, select: { id: true } });
+  if (other) throw new ConnectionError(CONNECT_PROBLEMS["connect-x-one-account"].text, "connect-x-one-account");
+};
+
 /** A used state's code for the login's accounts. Also services/login-choice.ts. */
-export async function exchangeCode(provider: OAuthProvider, code: string) {
+export async function exchangeCode(provider: OAuthProvider, code: string, codeVerifier?: string) {
   // Switched off since the connect started: save nothing (the state is used up either way).
   if (switchedOff(provider)) throw new ConnectionError(offMessage(provider), "ours");
   const cfg = providerConfig(provider);
   if (!cfg) throw new ConnectionError("Provider keys were removed during connect", "ours");
-  return PROVIDERS[provider].exchange({ code, ...cfg });
+  return PROVIDERS[provider].exchange({ code, ...cfg, ...(codeVerifier && { codeVerifier }) });
 }
 
 /** A personal Meta Ads login never replaces a working system user token (saveConnections' `keep`). */
@@ -398,6 +504,7 @@ export async function saveConnections(input: {
         lastError: null,
         problem: null,
         connectedByUserId: input.userId,
+        ...(a.xTier !== undefined && { xTier: a.xTier }),
       };
       rows.push(
         await tx.integrationConnection.upsert({
@@ -528,7 +635,7 @@ async function replayedConnect(stateHash: string, input: { provider: Integration
  * Disconnect = forget the tokens. Posts scheduled to this account are cancelled now (back to
  * Approved, ready to schedule elsewhere) rather than failing silently at their time.
  * Returns null when there was nothing to disconnect, else how many scheduled posts were cancelled.
- * ponytail: no provider-side revoke call; the user can also remove the app in the platform's settings.
+ * ponytail: no provider-side revoke call but AskCart's and X's (the route, after this); the user can also remove the app in the platform's settings.
  */
 export async function disconnect(input: Disconnecting) {
   const done = await prisma.$transaction((tx) => disconnectIn(tx, input));

@@ -51,7 +51,7 @@ export const ACCOUNT_PROBLEMS = {
   "saved-access-unreadable": {
     text: "Our saved access can't be read any more.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
   },
-  /** Pinterest and LinkedIn. */
+  /** Pinterest, LinkedIn and X. */
   "access-ended": {
     text: "This account's access stopped working.", steps: [RECONNECT], buttons: ["reconnect"], bell: "now",
   },
@@ -262,6 +262,8 @@ export const CONNECT_PROBLEMS = {
   "connect-no-business-profile": { text: "This Google account doesn't manage a Business Profile. Sign in with the account that does.", bell: "once" },
   // Our own daily share of Google Ads, not the person's tries (connect-daily-limit).
   "connect-google-ads-allowance": { text: "Nothing was connected: we've asked Google Ads as much as we may today. Try again tomorrow.", bell: "once" },
+  "connect-x-one-account": { text: "This business already has an X account connected. Disconnect it first, then connect the other one.", bell: "once" },
+  "connect-x-daily-limit": { text: "You've connected X too many times today. Try again tomorrow.", bell: "once" },
   "connect-other-store": { text: "AskCart answered for a different store. Open the right store in Shopify, then connect again.", bell: "once" },
 } as const satisfies Record<string, { text: string; bell: "once" | "never" }>;
 /** LinkedIn while it can't be connected: it hasn't approved our app, or it is switched off. */

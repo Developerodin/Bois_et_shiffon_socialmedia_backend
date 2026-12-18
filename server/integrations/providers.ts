@@ -5,6 +5,7 @@ import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { LINKEDIN_NEEDS, LINKEDIN_PAGE_SCOPES, LINKEDIN_POSTING_ROLES, LINKEDIN_REST, LINKEDIN_SCOPES, linkedinHeaders } from "@/server/integrations/linkedin-api";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
+import { X_API, X_SCOPES } from "@/server/integrations/x-api";
 
 /**
  * OAuth adapters for the "Connect account" buttons. Each brand connects its own accounts;
@@ -16,6 +17,8 @@ export type ConnectedAccount = {
   credentials: { accessToken: string; refreshToken?: string };
   tokenExpiresAt: Date | null;
   scopes: string[];
+  /** X: the account's subscription as X names it, kept on the connection. */
+  xTier?: string | null;
   // Only to choose between a login's accounts (services/login-choice.ts); never saved on the connection.
   /** Tells same-named accounts apart: an address, a currency. */
   detail?: string;
@@ -30,8 +33,10 @@ type Adapter = {
   envId: string;
   envSecret: string;
   scopes: string[];
-  authorizeUrl: (p: { clientId: string; redirectUri: string; state: string; scope: string }) => string;
-  exchange: (p: { code: string; clientId: string; secret: string; redirectUri: string }) => Promise<ConnectedAccount[]>;
+  /** The login needs a PKCE pair (X): `codeChallenge` goes in the address, `codeVerifier` (kept with the state) redeems the code. */
+  pkce?: true;
+  authorizeUrl: (p: { clientId: string; redirectUri: string; state: string; scope: string; codeChallenge?: string }) => string;
+  exchange: (p: { code: string; clientId: string; secret: string; redirectUri: string; codeVerifier?: string }) => Promise<ConnectedAccount[]>;
   /** Swap a token that is about to expire for a fresh one. Absent = the token doesn't expire (Facebook Pages). */
   refresh?: (p: { credentials: ConnectedAccount["credentials"]; clientId: string; secret: string }) => Promise<Pick<ConnectedAccount, "credentials" | "tokenExpiresAt">>;
   /**
@@ -74,8 +79,8 @@ const REDDIT_UA = "web:ai-cmo-platform:0.1";
 const qs = (o: Record<string, string>) => new URLSearchParams(o).toString();
 const expiry = (seconds?: number) => (seconds ? new Date(Date.now() + seconds * 1000) : null);
 
-export async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+export async function call<T>(url: string, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   const body = (await res.json().catch(() => ({}))) as T & {
     error?: { message?: string; code?: unknown; error_subcode?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
     error_message?: string;
@@ -422,6 +427,64 @@ const linkedin: Adapter = {
   },
 };
 
+type XToken = { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
+const X_TOKEN_S = 2 * 3_600;
+
+/** X's token endpoints, as a confidential client: the app's keys ride in the Basic header, never in the body. */
+const xToken = (path: "token" | "revoke", keys: { clientId: string; secret: string }, body: Record<string, string>, timeoutMs?: number) =>
+  call<XToken>(`${X_API}/oauth2/${path}`, {
+    method: "POST",
+    headers: { authorization: `Basic ${Buffer.from(`${keys.clientId}:${keys.secret}`).toString("base64")}`, "content-type": "application/x-www-form-urlencoded" },
+    body: qs(body),
+  }, timeoutMs);
+
+/** Ends one of the account's tokens at X (its access or refresh token). */
+export const revokeXToken = (token: string, keys: { clientId: string; secret: string }) => xToken("revoke", keys, { token }, 5_000);
+
+/**
+ * An X account. The access lasts two hours and renews itself; each renewal may end the refresh token it used, so only one
+ * runs at a time (services/connections.ts). X_ENABLED gates connecting there, never here.
+ */
+const x: Adapter = {
+  label: "X",
+  envId: "X_CLIENT_ID",
+  envSecret: "X_CLIENT_SECRET",
+  scopes: X_SCOPES,
+  pkce: true,
+  authorizeUrl: ({ clientId, redirectUri, state, scope, codeChallenge }) =>
+    `https://x.com/i/oauth2/authorize?${qs({
+      response_type: "code", client_id: clientId, redirect_uri: redirectUri, state, scope: scope.replaceAll(",", " "),
+      code_challenge: codeChallenge ?? "", code_challenge_method: "S256",
+    })}`,
+  async exchange({ code, clientId, secret, redirectUri, codeVerifier }) {
+    if (!codeVerifier) throw cantConnect("connect-expired");
+    const tok = await xToken("token", { clientId, secret }, { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: codeVerifier });
+    if (!tok.access_token) throw cantConnect("connect-no-answer");
+    const scopes = tok.scope ? tok.scope.split(/[ ,]+/) : X_SCOPES;
+    // Without a refresh token the access would end two hours from now.
+    if (!tok.refresh_token || !scopes.includes("tweet.write")) throw cantConnect("connect-permission-missing");
+    const me = (await call<{ data?: { id?: string; username?: string; subscription_type?: string } }>(
+      `${X_API}/users/me?${qs({ "user.fields": "verified_type,subscription_type" })}`, { headers: { authorization: `Bearer ${tok.access_token}` } },
+    )).data;
+    if (!me?.id || !me.username) throw cantConnect("connect-no-answer");
+    return [{
+      externalAccountId: me.id,
+      displayName: `@${me.username}`,
+      credentials: { accessToken: tok.access_token, refreshToken: tok.refresh_token },
+      tokenExpiresAt: expiry(tok.expires_in || X_TOKEN_S),
+      scopes,
+      xTier: typeof me.subscription_type === "string" ? me.subscription_type.slice(0, 40) : null,
+    }];
+  },
+  async refresh({ credentials, clientId, secret }) {
+    if (!credentials.refreshToken) throw new ProviderError("400 No refresh token stored; reconnect the account", 400);
+    const tok = await xToken("token", { clientId, secret }, { grant_type: "refresh_token", refresh_token: credentials.refreshToken });
+    if (!tok.access_token) throw new ProviderError("X renewed the access without naming it");
+    // Answering without a new refresh token keeps the old one.
+    return { credentials: { accessToken: tok.access_token, refreshToken: tok.refresh_token ?? credentials.refreshToken }, tokenExpiresAt: expiry(tok.expires_in || X_TOKEN_S) };
+  },
+};
+
 export const PROVIDERS: Record<OAuthProvider, Adapter> = {
   PINTEREST: pinterest,
   META: {
@@ -611,6 +674,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
   YOUTUBE: youtube,
   GOOGLE_ADS: googleAds,
   LINKEDIN: linkedin,
+  X: x,
 };
 
 /** The providers whose logins can't renew themselves: people are warned before one ends, and reconnect. */
@@ -629,6 +693,7 @@ export const PROVIDER_SLUGS: Record<string, OAuthProvider> = {
   youtube: "YOUTUBE",
   google_ads: "GOOGLE_ADS",
   linkedin: "LINKEDIN",
+  x: "X",
 };
 export const providerSlug = (p: IntegrationProvider) => p.toLowerCase();
 
