@@ -47,7 +47,7 @@ describe("POST content, written post", () => {
     // The same request again: the same post.
     const again = await post({ channel: "PINTEREST_PIN", text: "Oiled oak, made to last", pinTitle: "Oak dining table", photoKeys: [`${ws}/${brand}/a.jpg`], requestId });
     expect(again.status).toBe(200);
-    expect(((await again.json()) as { id: string }).id).toBe(id);
+    expect(await again.json()).toEqual({ id, repeated: true });
     expect(await prisma.contentItem.count({ where: { brandId: brand } })).toBe(1);
     const listed = (await (await list(new Request(`${base()}/content`), params())).json()) as { items: { id: string; latest: { version: number } | null }[] };
     expect(listed.items.find((i) => i.id === id)?.latest?.version).toBe(1);

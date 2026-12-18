@@ -305,7 +305,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     if ("text" in parsed.data) {
       const { scheduledFor, ...written } = parsed.data;
       const { item, repeated } = await createWrittenPost({ ...scope, ...written, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
-      return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
+      return Response.json({ id: item.id, repeated }, { status: repeated ? 200 : 201 });
     }
     const { scheduledFor, ...post } = parsed.data;
     const { item, repeated } = await createPost({ ...scope, ...post, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
