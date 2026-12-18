@@ -308,7 +308,7 @@ describe("chat request and page notes", () => {
     const on = chatSystemPrompt({ name: "Oak & Co", website: null });
     vi.unstubAllEnvs();
     expect(on).toContain("(X is then posted by hand, and LinkedIn too unless a company Page is connected)");
-    expect(on).toContain("(Instagram, Facebook, Pinterest, Threads, LinkedIn).");
+    expect(on).toContain("(Instagram, Facebook, Pinterest, Threads, and LinkedIn once its row there has a Connect button).");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");
     for (const tool of ["adsSummary", "adCampaigns", "adBudgets", "revenuePerAdSpend", "postPerformance", "searchPerformance"]) expect(prompt).toContain(tool);
     expect(prompt).toContain("Never put sales, revenue, ad or performance figures into a web search");

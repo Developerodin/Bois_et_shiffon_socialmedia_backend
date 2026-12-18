@@ -55,9 +55,12 @@ let posted: () => Response;
 /** The answer to a picture's upload, and the Pages of the login. */
 let uploaded: () => Response | Promise<Response>;
 let pages: number[];
+/** Where the sign-in address leads without a login: LinkedIn's sign-in (connecting is open). */
+const signIn = () => new Response(null, { status: 303, headers: { location: "/uas/login?session_redirect=x" } });
 const linkedin = vi.fn(async (raw: string, init?: RequestInit) => {
   const url = new URL(raw);
   if (!/(^|\.)linkedin\.com$/.test(url.hostname)) throw new Error(`unexpected ${url.hostname}`);
+  if (url.pathname === "/oauth/v2/authorization") return signIn();
   if (url.pathname.endsWith("/accessToken")) return json({ access_token: "li-new", expires_in: 5_184_000, scope: "w_organization_social,rw_organization_admin" });
   if (url.pathname === "/rest/organizationAcls") return json({ elements: pages.map((id) => ({ role: "ADMINISTRATOR", state: "APPROVED", organization: `urn:li:organization:${id}` })) });
   if (url.pathname === "/rest/organizationsLookup") return json({ results: { 1: { localizedName: "Oak", vanityName: "oak" }, 2: { localizedName: "Elm" } } });
@@ -171,7 +174,7 @@ describe("connecting", () => {
     await arrive("error=user_cancelled_login");
     await callback(new Request("http://x/api/v1/integrations/linkedin/callback?state=made-up&error=unauthorized_scope_error"), { params: Promise.resolve({ provider: "linkedin" }) });
     expect(await ours()).toEqual([]);
-    await arrive("error=unauthorized_scope_error");
+    await arrive("error=invalid_scope_error");
     expect(await ours()).toEqual(["LinkedIn refuses to connect anyone: our app lacks a permission we ask for"]);
   });
 
@@ -405,8 +408,23 @@ describe("disconnecting", () => {
   });
 });
 
+describe("without a Page", () => {
+  it("says a Page can be connected only once LinkedIn lets us, and never asks LinkedIn for it", async () => {
+    await prisma.transientEntry.deleteMany();
+    const id = await approved();
+    const says = async () => (await state(id)).readiness.blockers.map((b) => b.message).join();
+    expect(await says()).toContain("can't be published automatically yet");
+    expect(linkedin).not.toHaveBeenCalled();
+    await connections(req(), params());
+    expect(await says()).toContain("Connect a Page in Connections to publish them from here.");
+    expect((await state(await approved({}, "X_POST"))).readiness.blockers[0]!.message).toContain("can't be published automatically yet");
+    vi.stubEnv("LINKEDIN_ENABLED", "");
+    expect(await says()).toContain("can't be published automatically yet");
+  });
+});
+
 describe("switched off", () => {
-  it("everything is by hand, the Page isn't shown, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
+  it("everything is by hand, the Page isn't shown and none can be connected, a booked post isn't sent and whoever booked or owns it is told, and nothing else rings", async () => {
     const c = await page({ tokenExpiresAt: soon(5) });
     const id = await approved({ connectionId: c });
     const booked = await approved({ ownerId: booker.id });
@@ -416,9 +434,9 @@ describe("switched off", () => {
     vi.stubEnv("LINKEDIN_ENABLED", "");
     const s = await state(id);
     expect([s.requirements.provider, s.accounts]).toEqual([null, []]);
-    const body = (await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string }[] };
+    const body = (await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string; configured: boolean }[] };
     expect(body.connections).toEqual([]);
-    expect(body.providers.map((p) => p.provider)).not.toContain("LINKEDIN");
+    expect(body.providers.find((p) => p.provider === "LINKEDIN")).toMatchObject({ configured: false });
     expect((await publish(id, c)).status).toBe(400);
     await prisma.contentItem.update({ where: { id }, data: { scheduledFor: soon() } });
     await autoPublish({ ...scope(), userId: owner.id }, id);
@@ -428,6 +446,14 @@ describe("switched off", () => {
     await executePublication({ attemptId: (await attempt(booked)).id });
     expect(await attempt(booked)).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
     expect(await status(booked)).toBe("APPROVED");
+    // Switched off isn't disconnected: the history keeps the Page's name.
+    const name = (await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c } })).displayName;
+    expect((await state(booked)).attempts[0]).toMatchObject({ status: "FAILED", account: name });
+    vi.stubEnv("LINKEDIN_ENABLED", "true");
+    await prisma.integrationConnection.update({ where: { id: c }, data: { status: "ERROR" } });
+    expect((await state(booked)).attempts[0]!.account).toBe(name);
+    await disconnect(req(), params({ connectionId: c }));
+    expect((await state(booked)).attempts[0]!.account).toBe("Disconnected account");
     const told = await prisma.notification.findMany();
     expect(told.map((t) => [t.userId, t.kind, (t.data as { itemId: string }).itemId]).sort()).toEqual([[owner.id, "PUBLISH_PROBLEM", booked], [booker.id, "PUBLISH_PROBLEM", booked]].sort());
     expect(JSON.stringify(await listNotifications(booker.id, ws))).toContain("was switched off, so this post didn't go out");

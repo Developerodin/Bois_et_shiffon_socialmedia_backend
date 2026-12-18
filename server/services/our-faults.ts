@@ -6,11 +6,12 @@ import { PROVIDERS, type OAuthProvider } from "@/server/integrations/providers";
  * Faults of ours that stop customers' accounts from being read: a setting missing on one of our servers, or a provider
  * refusing our own app. Work that meets one throws CredentialsUnavailable with the fault's id (reconnect-needed.ts), so
  * the account is never marked; the background job that catches it reports it here, and the console's Health shows it
- * (platform-health.ts). Not reported from page reads, which meet the same fault on every load: the next sync does it.
+ * (platform-health.ts). Not reported from page reads, which meet the same fault on every load: the next sync does it
+ * (but "linkedin-unclear" is: no sync meets it, and its check runs every 15 minutes at most).
  * Only our own words and settings' names, never a value, an address, a business or a provider's text.
  */
 export type FaultId =
-  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "google-app-internal" | "linkedin-permissions" | "mcp-profile" | "meta-app-paused" | "search-console-off"
+  | "askcart-setup" | "askcart-refused" | "credentials-key" | "google-ads-project" | "google-app-internal" | "linkedin-permissions" | "linkedin-unclear" | "mcp-profile" | "meta-app-paused" | "search-console-off"
   | `keys-missing:${OAuthProvider}` | `keys-refused:${OAuthProvider}`;
 
 /** `warn`: one server lacks it, so another may still do the work; `down`: a provider refuses us wherever we ask from. */
@@ -23,6 +24,7 @@ const FIXED = {
   "google-ads-project": { status: "down", text: "Google hasn't approved our project for live Google Ads accounts", settings: "the Google Cloud project" },
   "google-app-internal": { status: "down", text: "Google lets only our own organization's accounts use our app", settings: "the Google Cloud project" },
   "linkedin-permissions": { status: "down", text: "LinkedIn refuses to connect anyone: our app lacks a permission we ask for", settings: "the products on the LinkedIn app, LINKEDIN_SCOPES" },
+  "linkedin-unclear": { status: "warn", text: "We can't tell whether LinkedIn lets people connect, so connecting it stays closed", settings: "the \"[linkedin] can't tell\" line in the server log, the redirect URLs on the LinkedIn app, LINKEDIN_REDIRECT_URI" },
   "mcp-profile": { status: "warn", text: "Shopify MCP has no public profile address on one of our servers", settings: "UCP_PROFILE_URL" },
   "meta-app-paused": { status: "down", text: "Meta has paused our app", settings: "the Meta app" },
   "search-console-off": { status: "down", text: "The Search Console API is off in our Google project", settings: "the Google Cloud project" },

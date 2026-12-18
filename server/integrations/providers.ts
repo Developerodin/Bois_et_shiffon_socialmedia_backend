@@ -3,7 +3,7 @@ import type { IntegrationProvider } from "@prisma/client";
 import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
-import { LINKEDIN_NEEDS, LINKEDIN_POSTING_ROLES, LINKEDIN_REST, LINKEDIN_SCOPES, linkedinHeaders } from "@/server/integrations/linkedin-api";
+import { LINKEDIN_NEEDS, LINKEDIN_PAGE_SCOPES, LINKEDIN_POSTING_ROLES, LINKEDIN_REST, LINKEDIN_SCOPES, linkedinHeaders } from "@/server/integrations/linkedin-api";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 
 /**
@@ -397,7 +397,7 @@ const linkedin: Adapter = {
       "https://www.linkedin.com/oauth/v2/accessToken",
       form({ grant_type: "authorization_code", code, client_id: clientId, client_secret: secret, redirect_uri: redirectUri }),
     );
-    const scopes = tok.scope ? tok.scope.split(/[ ,]+/) : LINKEDIN_SCOPES;
+    const scopes = tok.scope ? tok.scope.split(/[ ,]+/) : LINKEDIN_PAGE_SCOPES; // not said: what every login asks for at least
     if (LINKEDIN_NEEDS.some((s) => !scopes.includes(s))) throw cantConnect("connect-permission-missing");
     const ids = await linkedinPageIds(tok.access_token);
     if (!ids.length) throw cantConnect("connect-no-linkedin-page");

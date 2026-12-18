@@ -19,6 +19,7 @@ export const REFUSE = {
   scheduled: "Already scheduled. Cancel it first to change the time or account.",
   approval: "Only an approved version can be published",
   manual: "This format can't be published automatically yet. Export it and post it in the app.",
+  connectPage: "LinkedIn posts are posted by hand while no company Page is connected. Connect a Page in Connections to publish them from here.",
   needsImage: "This channel needs an image",
   minImages: (n: number) => `A carousel needs at least ${n} images`,
   maxImages: (n: number) => (n === 0 ? "Reels take a video, not images" : `This channel takes at most ${n} image${n === 1 ? "" : "s"}`),
@@ -70,6 +71,8 @@ export type ReadinessFacts = {
   activeAccounts: number;
   /** The channel has an account; with none active, it needs reconnecting. */
   needsReconnect?: boolean;
+  /** By hand only because the brand has no LinkedIn Page, and one can be connected now. */
+  canConnectPage?: boolean;
   /** A story whose frames all have their rendered file. */
   framesReady: boolean;
   /** The posted text's length and the channel's limit (none: no limit). */
@@ -93,7 +96,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
   else if (!f.hasDraft || !f.approvalValid || f.status !== "APPROVED") add("approval", REFUSE.approval, "approve");
   for (const i of f.refusingIssues) add("product", i.message);
   if (!f.provider) {
-    add("manual", REFUSE.manual);
+    add("manual", f.canConnectPage ? REFUSE.connectPage : REFUSE.manual);
     return { ready: false, blockers };
   }
   if (f.activeAccounts === 0) add("connect", f.needsReconnect ? `Reconnect the ${f.providerName ?? "channel's"} account to publish this post.` : `Connect an account for ${f.providerName ?? "this channel"} to publish this post.`, "connect");

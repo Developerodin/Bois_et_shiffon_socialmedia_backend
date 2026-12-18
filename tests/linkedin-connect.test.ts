@@ -104,17 +104,18 @@ describe("LinkedIn login", () => {
 
   it("sent back: a cancel is a cancel, a scope our app lacks is ours", () => {
     for (const e of ["user_cancelled_login", "user_cancelled_authorize", "access_denied"]) expect(sentBackProblem(e)).toBe("connect-cancelled");
-    for (const e of ["unauthorized_scope_error", "invalid_scope"]) expect(sentBackProblem(e)).toBe("ours");
+    for (const e of ["invalid_scope_error", "unauthorized_scope_error", "invalid_scope"]) expect(sentBackProblem(e)).toBe("ours");
   });
 
-  it("off: not listed and can't be started; on: listed as any other", async () => {
+  it("always listed; connecting only when it is on and LinkedIn is open, and never started while off", async () => {
     vi.stubEnv("LINKEDIN_CLIENT_ID", "id");
     vi.stubEnv("LINKEDIN_CLIENT_SECRET", "s");
     vi.stubEnv("LINKEDIN_REDIRECT_URI", "https://app/cb");
-    const entry = () => listProviders().find((p) => p.provider === "LINKEDIN");
-    expect(entry()).toBeUndefined();
+    const entry = (open?: boolean) => listProviders(open).find((p) => p.provider === "LINKEDIN");
+    expect(entry(true)).toEqual({ provider: "LINKEDIN", label: "LinkedIn", configured: false, kind: "oauth" });
     await expect(startConnect({ workspaceId: "w", brandId: "b", userId: "u", provider: "LINKEDIN" })).rejects.toThrow("LinkedIn isn't switched on on this server.");
     vi.stubEnv("LINKEDIN_ENABLED", "true");
-    expect(entry()).toEqual({ provider: "LINKEDIN", label: "LinkedIn", configured: true, kind: "oauth" });
+    expect(entry()?.configured).toBe(false);
+    expect(entry(true)).toEqual({ provider: "LINKEDIN", label: "LinkedIn", configured: true, kind: "oauth" });
   });
 });
