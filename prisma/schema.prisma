@@ -798,6 +798,7 @@ enum IntegrationProvider {
   META_ADS // Meta ad accounts (ads_read only), its own login apart from META: one connection per ad account
   YOUTUBE // a YouTube channel (Google login, upload + read scopes only): one connection per channel
   GOOGLE_ADS // a Google login with the adwords scope: one connection per login; the ad account is chosen on the DataSource
+  LINKEDIN // a company Page: one connection per Page (its organization id), all of one login sharing the token
 }
 
 enum ConnectionStatus {
@@ -992,7 +993,7 @@ enum ContentChannel {
   FACEBOOK_POST
   PINTEREST_PIN
   THREADS_POST
-  LINKEDIN_POST // planned and posted by hand: no publishing API (Phase 1)
+  LINKEDIN_POST // posted from a connected company Page, or by hand without one
   X_POST // planned and posted by hand: no publishing API (Phase 1)
   YOUTUBE_VIDEO // a Short or a normal video, uploaded from our storage (body.youtube.short)
 }
