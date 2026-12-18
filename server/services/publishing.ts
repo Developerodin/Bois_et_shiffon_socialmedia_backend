@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
-import type { ApprovalVerdict, ConnectionStatus, ContentChannel, IntegrationProvider, Prisma } from "@prisma/client";
+import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
@@ -102,7 +102,14 @@ export async function handChannels(scope: { workspaceId: string; brandId: string
 export const channelByHand = async (scope: { workspaceId: string; brandId: string }, channel: ContentChannel, db?: Prisma.TransactionClient) =>
   CHANNEL_SPEC[channel].handWhenUnconnected ? (await handChannels(scope, db))(channel) : byHandNow(channel, []);
 
-/** `byHand` (channelByHand): the brand posts this channel by hand, so there is no provider to publish through. */
+/**
+ * By hand, for one post (`now`: channelByHand): on LinkedIn one that is booked or out keeps the way it went, whatever is
+ * connected or switched off since. `booked`: it has an attempt that is LIVE_STATUSES; out without one, a person posted it.
+ */
+export const postByHand = (post: { channel: ContentChannel; status: ContentStatus }, booked: boolean, now: boolean) =>
+  CHANNEL_SPEC[post.channel].handWhenUnconnected && (booked || post.status === "PUBLISHED" || post.status === "REVIEWED") ? !booked : now;
+
+/** `byHand` (channelByHand, postByHand): the brand posts this channel by hand, so there is no provider to publish through. */
 export function publishRequirements(channel: ContentChannel, byHand = false) {
   const [minImages, maxImages] = IMAGES[channel];
   const base = { provider: byHand ? null : CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: channel === "INSTAGRAM_REEL", needsBoard: channel === "PINTEREST_PIN" };
@@ -2046,10 +2053,12 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const { issues: productIssues, linked, campaigns } = gated
     ? await gateWithLinks(prisma, scope, { latest, approval, at, item }, campaignIds, zone.timeZone)
     : { issues: [], linked: [], ...(await campaignsById(prisma, scope, campaignIds, zone.timeZone)) };
-  const req = publishRequirements(item.channel, await channelByHand(scope, item.channel));
-  const accounts = req.provider
-    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true } })
+  const booked = attempts.some((a) => (LIVE_STATUSES as readonly string[]).includes(a.status));
+  const req = publishRequirements(item.channel, postByHand(item, booked, await channelByHand(scope, item.channel)));
+  const connected = req.provider
+    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, status: true } })
     : [];
+  const accounts = connected.filter((c) => c.status === "ACTIVE").map(({ id, displayName }) => ({ id, displayName }));
   // Of a workflow posting to several accounts on this network (the other accounts have their own copies): the account
   // this copy is for, null when draft only, and whether it works now.
   const targets = item.workflowId && req.provider
@@ -2105,6 +2114,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
     refusingIssues: productIssues.filter((i) => i.refuses),
     activeAccounts: accounts.length,
+    needsReconnect: connected.length > 0,
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],

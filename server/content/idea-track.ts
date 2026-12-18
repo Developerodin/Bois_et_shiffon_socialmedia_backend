@@ -5,7 +5,7 @@ import { dayStart } from "@/server/content/offer-checks";
 import { heldWorkflowIds } from "@/server/content/workflow-ideas";
 import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
-import { handChannels, LIVE_STATUSES } from "@/server/services/publishing";
+import { handChannels, LIVE_STATUSES, postByHand } from "@/server/services/publishing";
 import { IDEA_EXPIRABLE, POST_STEPS, postStep, publishIssueOf, STAGE_WAITING_STATUSES, STATUS_GROUPS, TRACK_PAGE_SIZE, TRACK_REST, TRACK_REST_MAX, type PostStep, type TrackGroup, type TrackIdea, type TrackPage, type TrackPost } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string };
@@ -97,6 +97,7 @@ const stageFields = (r: Row) => ({
 });
 
 const LIVE: readonly string[] = LIVE_STATUSES;
+const isLive = (p: Row) => !!p.attempt && LIVE.includes(p.attempt);
 const DONE: readonly string[] = [...STATUS_GROUPS.published, "REJECTED"];
 const at = (p: Row) => p.scheduledFor?.getTime() ?? Infinity;
 const byDate = (a: Row, b: Row) => (at(a) === at(b) ? 0 : at(a) - at(b)) || a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1);
@@ -179,11 +180,11 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
   const loose = q.idea ? [] : others.filter((p) => fits(p) && named(p.title)).sort((a, b) => past(a) - past(b) || (past(a) === 2 ? byDate(b, a) : byDate(a, b)));
   const looseShown = loose.slice(0, q.rest);
 
-  const accountOf = (p: Post) => (p.attempt && LIVE.includes(p.attempt) ? p.attemptConnectionId : null) ?? p.connectionId;
+  const accountOf = (p: Post) => (isLive(p) ? p.attemptConnectionId : null) ?? p.connectionId;
   const accountIds = can.accounts ? [...new Set([...shown.flatMap((r) => r.posts), ...looseShown].flatMap((p) => accountOf(p) ?? []))] : [];
   const names = new Map(accountIds.length ? (await prisma.integrationConnection.findMany({ where: { ...s, id: { in: accountIds } }, select: { id: true, displayName: true } })).map((c) => [c.id, c.displayName]) : []);
   const view = (p: Post): TrackPost => ({
-    id: p.id, title: p.title, channel: p.channel, step: p.step, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand, channelByHand: channelByHand(p.channel), publishIssue: p.publishIssue, ...stageFields(p),
+    id: p.id, title: p.title, channel: p.channel, step: p.step, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand, channelByHand: postByHand(p, isLive(p), channelByHand(p.channel)), publishIssue: p.publishIssue, ...stageFields(p),
     ...(can.accounts ? { account: names.get(accountOf(p) ?? "") ?? null } : {}),
   });
   const held = new Set(holding);

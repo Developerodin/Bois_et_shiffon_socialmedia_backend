@@ -4,8 +4,7 @@ import { mainChoices } from "@/server/content/draft-author";
 import { savedTypeChanges, typeChanges as changesOf } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { prisma } from "@/server/db/prisma";
-import { channelByHand, PublishingError } from "@/server/services/publishing";
-import { CHANNEL_SPEC } from "@/shared";
+import { channelByHand, postByHand, PublishingError } from "@/server/services/publishing";
 
 /**
  * A post's timeline (plan Phase 7): where it is on its way from idea to published, each step dated from the rows that
@@ -105,7 +104,7 @@ export function buildTimeline(rows: TimelineRows, withAgents: boolean): PostTime
   const postedAt = published?.publishedAt ?? last(rows.postedRows ?? [])?.createdAt;
   // "I posted it" with no attempt that published: it went out by hand, so it was never scheduled to post by itself.
   const byHandPosted = !published && !!handPosted && after(["PUBLISHED", "REVIEWED"]);
-  const byHand = CHANNEL_SPEC[item.channel].handWhenUnconnected && (attempt || byHandPosted) ? !attempt : rows.byHand;
+  const byHand = postByHand(item, !!attempt, rows.byHand);
   const drafted = !!firstVersion || after(["DRAFT_REVIEW", ...AT_OR_AFTER_APPROVAL_ASK]);
   // From the approval ask on, the post's status alone says how far it is: a post approved, then redrafted, is back
   // before approval, and one whose schedule was cancelled is back at Approved. Rows only date those steps.

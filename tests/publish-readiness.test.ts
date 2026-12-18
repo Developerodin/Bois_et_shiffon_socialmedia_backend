@@ -32,6 +32,9 @@ describe("publishReadiness", () => {
   it("no connected account asks to connect, not an error", () => {
     const r = publishReadiness({ ...carousel, activeAccounts: 0 });
     expect(r.blockers).toEqual([{ code: "connect", message: "Connect an account for Instagram to publish this post.", action: "connect" }]);
+    const broken = publishReadiness({ ...carousel, activeAccounts: 0, needsReconnect: true });
+    expect(broken.blockers).toEqual([{ code: "connect", message: "Reconnect the Instagram account to publish this post.", action: "connect" }]);
+    expect(publishReadiness({ ...carousel, needsReconnect: true }).blockers).toEqual(publishReadiness(carousel).blockers);
   });
   it("a Pin over its text limit says shorten", () => {
     expect(publishReadiness({ ...carousel, ...pin, textLength: 501 }).blockers).toEqual([

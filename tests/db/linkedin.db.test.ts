@@ -31,6 +31,7 @@ import { sweepProblems } from "@/server/notifications/problems";
 import { autoPublish } from "@/server/services/automations";
 import { completeConnect, createConnectState } from "@/server/services/connections";
 import { ideaPlanStart } from "@/server/services/idea-plan";
+import { unsavedPreview } from "@/server/services/post-preview";
 import { registerManualPost } from "@/server/services/manual-post";
 import { setPostDate } from "@/server/services/post-date";
 import { liveFaults } from "@/server/services/our-faults";
@@ -220,8 +221,35 @@ describe("by hand or through a Page", () => {
     await page({ status: "ERROR" });
     const id = await approved({ scheduledFor: soon() });
     const s = await state(id);
-    expect([s.requirements.provider, s.readiness.blockers.map((b) => b.code)]).toEqual(["LINKEDIN", ["connect"]]);
+    const reconnect = { code: "connect", message: "Reconnect the LinkedIn account to publish this post.", action: "connect" };
+    expect([s.requirements.provider, s.accounts, s.readiness.blockers]).toEqual(["LINKEDIN", [], [reconnect]]);
+    const unsaved = await unsavedPreview({ ...scope(), userId: owner.id }, id, perms, { caption: "Oak" });
+    expect(unsaved.unsaved.readiness.blockers).toContainEqual(reconnect);
     expect((await disconnectedPosts(new Date(), scope())).map((p) => p.id)).toEqual([id]);
+  });
+
+  it("how a post went out is said the same everywhere, whatever is connected or switched off since", async () => {
+    const said = async (id: string) => {
+      const track = await trackIdeas(scope(), parseTrackQuery(new URLSearchParams()) as TrackQuery, { decide: true, accounts: true, runs: false });
+      const seen = (await (await preview(new Request("http://x/"), params({ contentId: id }))).json()) as { byHand: boolean };
+      return [track.rest!.posts.find((p) => p.id === id)!.channelByHand, seen.byHand, (await state(id)).requirements.provider === null, (await stages(id)).includes("manual")];
+    };
+    const [hand, app] = [[true, true, true, true], [false, false, false, false]];
+    const byPerson = await approved();
+    await registerManualPost({ ...scope(), userId: owner.id }, byPerson, undefined);
+    const c = await page();
+    const through = await approved();
+    await publish(through, c);
+    await executePublication({ attemptId: (await attempt(through)).id });
+    const booked = await approved();
+    await publish(booked, c, soon());
+    const open = await approved();
+    expect([await said(byPerson), await said(through), await said(booked), await said(open)]).toEqual([hand, app, app, app]);
+    vi.stubEnv("LINKEDIN_ENABLED", "");
+    expect([await said(byPerson), await said(through), await said(booked), await said(open)]).toEqual([hand, app, app, hand]);
+    vi.stubEnv("LINKEDIN_ENABLED", "true");
+    await disconnect(req(), params({ connectionId: c }));
+    expect([await said(byPerson), await said(through), await said(booked), await said(open)]).toEqual([hand, app, hand, hand]);
   });
 
   it("a post already booked or posted by hand keeps its history whatever is connected later", async () => {
