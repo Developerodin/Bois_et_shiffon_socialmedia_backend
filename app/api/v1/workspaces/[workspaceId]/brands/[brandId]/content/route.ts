@@ -275,7 +275,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const again = "requestId" in parsed.data && parsed.data.requestId
       ? await itemForRequest(scope, parsed.data.requestId, { channel: parsed.data.channel === "INSTAGRAM_STORY" ? "INSTAGRAM_STORY" : [...NEW_POST_CHANNELS] })
       : null;
-    if (again) return Response.json({ id: again.id });
+    if (again) return Response.json({ id: again.id, repeated: true });
     // Only what the AI writes counts: words, a reel or a YouTube post of one's own start no AI run.
     const byAi = parsed.data.channel === "INSTAGRAM_STORY" || "goal" in parsed.data;
     if (byAi && !(await postAiAllowed(scope.workspaceId))) return problemResponse({ type: "https://api.brandpilot/errors/limit", title: "Too many posts written today. Try again tomorrow.", status: 429 });
