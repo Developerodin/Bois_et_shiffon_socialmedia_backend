@@ -97,6 +97,11 @@ describe("LinkedIn login", () => {
     await expect(exchange()).rejects.toBeInstanceOf(ProviderError);
   });
 
+  it("a refusal keeps LinkedIn's own reason for the log", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.includes("accessToken") ? json({ access_token: "li-secret" }) : json({ status: 403, code: "ACCESS_DENIED", message: "Not enough permissions to access: organizationAcls" }, 403))));
+    await expect(exchange()).rejects.toThrow("403 Not enough permissions to access: organizationAcls");
+  });
+
   it("sent back: a cancel is a cancel, a scope our app lacks is ours", () => {
     for (const e of ["user_cancelled_login", "user_cancelled_authorize", "access_denied"]) expect(sentBackProblem(e)).toBe("connect-cancelled");
     for (const e of ["unauthorized_scope_error", "invalid_scope"]) expect(sentBackProblem(e)).toBe("ours");

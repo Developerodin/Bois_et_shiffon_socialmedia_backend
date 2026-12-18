@@ -80,10 +80,11 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
     error?: { message?: string; code?: unknown; error_subcode?: unknown; errors?: { reason?: unknown }[]; details?: { reason?: unknown }[] } | string;
     error_message?: string;
     error_description?: string;
+    message?: string;
   };
   if (!res.ok) {
     const e = body.error;
-    const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e;
+    const msg = typeof e === "object" ? e?.message : body.error_description ?? body.error_message ?? e ?? (url.startsWith(LINKEDIN_REST) ? body.message : undefined); // LinkedIn's REST answers; the others' texts stay as they are
     const raw = typeof e === "object" ? e?.code : e;
     const name = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z_]{1,60}$/.test(v);
     // Google's ErrorInfo says more than the older list, which calls a missing scope and a missing role the same.

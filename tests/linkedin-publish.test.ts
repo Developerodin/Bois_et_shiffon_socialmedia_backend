@@ -2,6 +2,7 @@
 import sharp from "sharp";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { commentary, uploadAddress, WAIT } from "@/server/integrations/linkedin";
+import { MediaTooLarge } from "@/server/storage/media";
 import { PUBLISHERS, PublishRefused, refusalKind, type PostPayload } from "@/server/integrations/publishers";
 import { autoPublishNeedsAccount, hashtagSpans, postsByHand } from "@/shared";
 
@@ -54,7 +55,7 @@ const pics = (n: number) => Array.from({ length: n }, () => async () => jpg);
 let warn: ReturnType<typeof vi.spyOn>;
 const waits = { ...WAIT };
 beforeEach(() => {
-  Object.assign(WAIT, { firstMs: 0, nextMs: 0 });
+  Object.assign(WAIT, { firstMs: 0, maxMs: 0 });
   beforePublish.mockReset().mockResolvedValue(undefined);
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -130,7 +131,7 @@ describe("LinkedIn publisher", () => {
     linkedin();
     const webp = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#aaa" } }).webp().toBuffer();
     const huge = await sharp({ create: { width: 6100, height: 6000, channels: 3, background: "#aaa" } }).png().toBuffer();
-    for (const [bad, says] of [[async () => { throw new Error("NoSuchKey w/b/x.jpg"); }, "couldn't be read from storage"], [async () => webp, "isn't a picture LinkedIn takes"], [async () => huge, "too large for LinkedIn"]] as const) {
+    for (const [bad, says] of [[async () => { throw new Error("NoSuchKey w/b/x.jpg"); }, "couldn't be read from storage"], [async () => webp, "isn't a picture LinkedIn takes"], [async () => { throw new MediaTooLarge(); }, "too large (20 MB at most). Use a smaller one."], [async () => huge, "too large for LinkedIn"]] as const) {
       const e = await failed(publish([async () => jpg, bad]));
       expect(e).toBeInstanceOf(PublishRefused);
       expect(e.message).toContain("Nothing was posted: picture 2");
@@ -171,10 +172,12 @@ describe("LinkedIn publisher", () => {
   });
 
   it("pictures that are never ready: given up in time, nothing posted", async () => {
-    Object.assign(WAIT, { nextMs: 5, totalMs: 60 });
+    Object.assign(WAIT, { firstMs: 2, maxMs: 60, totalMs: 240 }); // the real waits, a thousand times shorter
     linkedin((c) => (c.step === "status" ? statusOf(c, "PROCESSING") : undefined));
     expect((await failed(publish(pics(1)))).message).toBe("Nothing was posted: LinkedIn took too long with the pictures. Try again.");
     expect(count("post")).toBe(0);
+    expect(count("status")).toBeGreaterThan(2);
+    expect(count("status")).toBeLessThanOrEqual(7);
   });
 
   it.each([

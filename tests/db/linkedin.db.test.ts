@@ -29,11 +29,12 @@ import { WAIT } from "@/server/integrations/linkedin";
 import { listNotifications } from "@/server/notifications/list";
 import { sweepProblems } from "@/server/notifications/problems";
 import { autoPublish } from "@/server/services/automations";
-import { createConnectState } from "@/server/services/connections";
+import { completeConnect, createConnectState } from "@/server/services/connections";
 import { ideaPlanStart } from "@/server/services/idea-plan";
 import { registerManualPost } from "@/server/services/manual-post";
 import { setPostDate } from "@/server/services/post-date";
-import { executePublication, packageHash, releaseState } from "@/server/services/publishing";
+import { liveFaults } from "@/server/services/our-faults";
+import { executePublication, onPublishJobLost, packageHash, releaseState } from "@/server/services/publishing";
 
 /** LinkedIn Pages against a real database, through the real routes; LinkedIn and storage are stubbed: nothing is sent. */
 const DAY = 86_400_000;
@@ -50,14 +51,17 @@ const req = (body?: object) => new Request("http://x/", body ? { method: "POST",
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
 /** Set by a test: the answer to POST /rest/posts. */
 let posted: () => Response;
+/** The answer to a picture's upload, and the Pages of the login. */
+let uploaded: () => Response | Promise<Response>;
+let pages: number[];
 const linkedin = vi.fn(async (raw: string, init?: RequestInit) => {
   const url = new URL(raw);
   if (!/(^|\.)linkedin\.com$/.test(url.hostname)) throw new Error(`unexpected ${url.hostname}`);
   if (url.pathname.endsWith("/accessToken")) return json({ access_token: "li-new", expires_in: 5_184_000, scope: "w_organization_social,rw_organization_admin" });
-  if (url.pathname === "/rest/organizationAcls") return json({ elements: [1, 2].map((id) => ({ role: "ADMINISTRATOR", state: "APPROVED", organization: `urn:li:organization:${id}` })) });
+  if (url.pathname === "/rest/organizationAcls") return json({ elements: pages.map((id) => ({ role: "ADMINISTRATOR", state: "APPROVED", organization: `urn:li:organization:${id}` })) });
   if (url.pathname === "/rest/organizationsLookup") return json({ results: { 1: { localizedName: "Oak", vanityName: "oak" }, 2: { localizedName: "Elm" } } });
   if (url.pathname === "/rest/posts") return posted();
-  if (init?.method === "PUT") return new Response(null, { status: 201 });
+  if (init?.method === "PUT") return uploaded();
   if (url.search.includes("initializeUpload")) return json({ value: { uploadUrl: "https://www.linkedin.com/up", image: "urn:li:image:A" } });
   return json({ results: { "urn:li:image:A": { status: "AVAILABLE" } } });
 });
@@ -88,7 +92,9 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", linkedin);
   linkedin.mockClear();
   posted = () => json({}, 201, { "x-restli-id": "urn:li:share:71" });
-  Object.assign(WAIT, { firstMs: 0, nextMs: 0 });
+  uploaded = () => new Response(null, { status: 201 });
+  pages = [1, 2];
+  Object.assign(WAIT, { firstMs: 0, maxMs: 0 });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   await prisma.notification.deleteMany();
   await prisma.contentItem.deleteMany({ where: { brandId: brand } });
@@ -150,8 +156,31 @@ describe("connecting", () => {
     expect(to.get("connectProblem")).toBe("ours");
     expect(to.get("connectError")).toContain("problem on our side");
     vi.mocked(console.warn).mockClear();
-    await arrive("error=unauthorized_scope_error", "mobile");
-    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).toContain("unauthorized_scope_error");
+    await arrive(`error=unauthorized_scope_error&error_description=${encodeURIComponent(`a\n[fake] line${"x".repeat(500)}`)}`, "mobile");
+    const [line] = vi.mocked(console.warn).mock.calls;
+    expect(line![1]).toBe("unauthorized_scope_error");
+    expect(line![2]).toMatch(/^a \[fake\] linex+$/);
+    expect(line![2]).toHaveLength(200);
+  });
+
+  it("a permission our app lacks is told to us, but not for a cancel or an address nobody started", async () => {
+    const ours = async () => (await liveFaults()).map((f) => f.text);
+    await prisma.transientEntry.deleteMany();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await arrive("error=user_cancelled_login");
+    await callback(new Request("http://x/api/v1/integrations/linkedin/callback?state=made-up&error=unauthorized_scope_error"), { params: Promise.resolve({ provider: "linkedin" }) });
+    expect(await ours()).toEqual([]);
+    await arrive("error=unauthorized_scope_error");
+    expect(await ours()).toEqual(["LinkedIn refuses to connect anyone: our app lacks a permission we ask for"]);
+  });
+
+  it("from the phone, a login with more than 50 Pages connects none and says so", async () => {
+    const complete = async () => completeConnect({ provider: "LINKEDIN", state: await createConnectState({ ...scope(), userId: owner.id, provider: "LINKEDIN", client: "mobile" }), code: "c", userId: owner.id });
+    pages = Array.from({ length: 51 }, (_, i) => i + 1);
+    await expect(complete()).rejects.toMatchObject({ connect: "connect-too-many-pages" });
+    expect(await prisma.integrationConnection.count({ where: scope() })).toBe(0);
+    pages.pop();
+    expect((await complete()).connections).toHaveLength(50);
   });
 });
 
@@ -237,6 +266,56 @@ describe("publishing", () => {
     expect([a.status, await status(id), (await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c } })).status]).toEqual([attemptStatus, itemStatus, accountStatus]);
     expect(a.error).not.toContain("raw words");
     expect(calls().filter((p) => p === "/rest/posts")).toHaveLength(1);
+  });
+
+  it.each([[401, "ERROR"], [403, "ACTIVE"]])("a %s to a picture's upload: nothing posted, account %s", async (code, accountStatus) => {
+    const c = await page();
+    const id = await approved();
+    await publish(id, c);
+    uploaded = () => json({}, code);
+    await executePublication({ attemptId: (await attempt(id)).id });
+    expect([(await attempt(id)).status, await status(id), (await prisma.integrationConnection.findUniqueOrThrow({ where: { id: c } })).status]).toEqual(["FAILED", "APPROVED", accountStatus]);
+    expect(calls()).not.toContain("/rest/posts");
+  });
+
+  it("two workers on one post: it goes out once", async () => {
+    const id = await approved();
+    await publish(id, await page());
+    const attemptId = (await attempt(id)).id;
+    await Promise.all([executePublication({ attemptId }), executePublication({ attemptId })]);
+    expect(calls().filter((p) => p === "/rest/posts")).toHaveLength(1);
+    expect((await attempt(id)).status).toBe("PUBLISHED");
+  });
+
+  it("posted, but our save fails: a person checks the Page, and it is never sent again", async () => {
+    const id = await approved();
+    await publish(id, await page());
+    const attemptId = (await attempt(id)).id;
+    posted = () => {
+      vi.spyOn(prisma, "$transaction").mockRejectedValueOnce(new Error("pool timeout"));
+      return json({}, 201, { "x-restli-id": "urn:li:share:72" });
+    };
+    await executePublication({ attemptId });
+    await executePublication({ attemptId });
+    expect([(await attempt(id)).status, await status(id)]).toEqual(["PENDING_VERIFY", "SCHEDULED"]);
+    expect(calls().filter((p) => p === "/rest/posts")).toHaveLength(1);
+  });
+
+  it("the worker is lost while a picture is sent: a person checks, and one still running posts nothing", async () => {
+    const id = await approved();
+    await publish(id, await page());
+    const attemptId = (await attempt(id)).id;
+    let go = () => {};
+    const sending = new Promise<void>((started) => {
+      uploaded = () => { started(); return new Promise((done) => { go = () => done(new Response(null, { status: 201 })); }); };
+    });
+    const run = executePublication({ attemptId });
+    await sending;
+    await onPublishJobLost({ attemptId });
+    go();
+    await run;
+    expect([(await attempt(id)).status, await status(id)]).toEqual(["PENDING_VERIFY", "SCHEDULED"]);
+    expect(calls()).not.toContain("/rest/posts");
   });
 
   it("auto-publish never chooses a Page, not even the only one, and says nothing; a post that names one goes out", async () => {

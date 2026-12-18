@@ -2,6 +2,7 @@ import sharp from "sharp";
 import { LINKEDIN_REST, linkedinHeaders } from "@/server/integrations/linkedin-api";
 import { ProviderError } from "@/server/integrations/providers";
 import { PublishRefused, type PostPayload, type Published } from "@/server/integrations/publishers"; // used only inside calls: the import cycle is safe
+import { MediaTooLarge } from "@/server/storage/media";
 import { hashtagSpans } from "@/shared";
 
 /**
@@ -12,9 +13,9 @@ import { hashtagSpans } from "@/shared";
  * nothing sure (408, 409, 5xx, no answer, no id) is a plain ProviderError: a person checks the Page, and it is never
  * sent again. LinkedIn's own words go to the log only.
  *
- * Calls for 10 pictures, besides the uploads themselves: 10 starts, about 2 status reads (one for all of them) and the
- * post, of the 100 a day LinkedIn gives one member in its Development tier. Asking about each picture alone would use
- * them up in a few posts.
+ * Calls for 10 pictures, besides the uploads themselves: 10 starts, 1 or 2 status reads (one for all of them) and the
+ * post, of the 100 a day LinkedIn gives one member in its Development tier. A picture that is never ready costs at most 7
+ * reads (WAIT): 17 calls and no post. Asking about each picture alone would use the day up in a few posts.
  */
 
 /** LinkedIn's "little text format" reserves these: each is sent with a backslash. */
@@ -47,10 +48,11 @@ export const MAX_PICTURE_BYTES = 20 * 1024 * 1024;
 const AT_ONCE = 3;
 const CALL_TIMEOUT_MS = 30_000;
 /**
+ * The wait before each status read doubles up to `maxMs`: 2, 4, 8, 16, 32, 60 and 60 seconds, so 7 reads in `totalMs`.
  * `totalMs`: the most everything before the post may take. It stays well under releaseState's 10 minutes (as
  * REEL_WAIT_MS) and the worker's stop_grace_period (docker-compose.yml). A field so the tests can zero the waits.
  */
-export const WAIT = { firstMs: 2_000, nextMs: 5_000, totalMs: 4 * 60_000 };
+export const WAIT = { firstMs: 2_000, maxMs: 60_000, totalMs: 4 * 60_000 };
 
 const UPLOAD_HOSTS = ["www.linkedin.com", "api.linkedin.com"];
 /** The upload address LinkedIn gave, only when it is LinkedIn's own: the login is sent with the picture. Never logged (it is signed). */
@@ -122,6 +124,7 @@ const until = <T>(signal: AbortSignal, work: Promise<T>) =>
 async function uploadPictures(pictures: (() => Promise<Uint8Array>)[], owner: string, token: string, signal: AbortSignal): Promise<string[]> {
   const read = (i: number) => until(signal, pictures[i]!()).catch((e) => {
     if (signal.aborted) throw e;
+    if (e instanceof MediaTooLarge) throw new PublishRefused(`Nothing was posted: picture ${i + 1} is too large (${MAX_PICTURE_BYTES / 1024 / 1024} MB at most). Use a smaller one.`);
     throw new PublishRefused(`Nothing was posted: picture ${i + 1} couldn't be read from storage. Try again.`);
   });
   // Every picture is checked before LinkedIn is asked anything, then read again for its upload, so at most three are held.
@@ -146,7 +149,7 @@ async function uploadPictures(pictures: (() => Promise<Uint8Array>)[], owner: st
     return image;
   });
 
-  for (let wait = WAIT.firstMs; ; wait = WAIT.nextMs) {
+  for (let wait = WAIT.firstMs; ; wait = Math.min(wait * 2, WAIT.maxMs)) {
     await until(signal, new Promise((r) => setTimeout(r, wait)));
     const got = await ask(`${LINKEDIN_REST}/images?ids=List(${ids.map(encodeURIComponent).join(",")})`, { headers: linkedinHeaders(token) }, signal);
     if (got.status >= 300) throw refusal("the pictures", got);
