@@ -89,6 +89,16 @@ export function hashtagCount(caption: string, hashtags: readonly string[] = []):
   return tags.size;
 }
 
+/** Where a text's hashtags are, as hashtagCount reads them: each from its # to its end. A # inside a word or a link isn't one. */
+export function hashtagSpans(text: string): [start: number, end: number][] {
+  // Links become as many plain letters, so every position stays the text's own.
+  const masked = text.replace(X_LINK, (link, before?: string, bare?: string) => (before ?? bare ?? "").padEnd(link.length, "a"));
+  return [...masked.matchAll(TAG_RUN)].flatMap((run) => {
+    let at = run.index + run[1]!.length;
+    return run[2]!.split("#").slice(1).map((tag): [number, number] => [at, (at += tag.length + 1)]);
+  });
+}
+
 /**
  * A draft's hashtags as its channel's limit (hashtagLimitFor) counts them: with the caption's where the limit is the
  * platform's own (Instagram) and the caption is posted; elsewhere the limit is advice on the list alone.
@@ -108,7 +118,7 @@ export function cleanPinLink(raw: string): string | null {
 
 /** New post drafts these with the Creator from a product photo (the server's NewPostInput), or takes the person's own words when they go to Facebook too (WrittenPostInput). */
 export const AI_POST_CHANNELS = ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"] as const;
-/** New post takes these as the person writes them (the server's WrittenPostInput). LinkedIn and X are posted by hand. */
+/** New post takes these as the person writes them (the server's WrittenPostInput). X is posted by hand, and LinkedIn while no Page is connected (postsByHand). */
 export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS_POST", "LINKEDIN_POST", "X_POST"] as const;
 /** An Instagram post or carousel can be the person's own words too: New post sends one with the same Facebook post. */
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number] | (typeof AI_POST_CHANNELS)[number];

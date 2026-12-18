@@ -68,9 +68,12 @@ export function loginProblem(provider: IntegrationProvider, refusal?: unknown): 
     case "GOOGLE": case "GOOGLE_BUSINESS": case "GOOGLE_ADS": case "YOUTUBE": return code === GOOGLE_POLICY ? "google-workspace-blocked" : "google-access-ended";
     case "SHOPIFY": return "shopify-token-refused";
     case "REDDIT": return "reddit-access-ended";
-    case "PINTEREST": return "access-ended";
+    case "PINTEREST": case "LINKEDIN": return "access-ended";
   }
 }
+
+/** What to say of a login that still works but ends soon and can't renew itself (noRefresh). */
+export const endingProblem = (provider: IntegrationProvider) => (provider === "META_ADS" ? "meta-access-ending" : "access-ending") satisfies AccountProblemId;
 
 /**
  * Why an account was marked, or undefined. A cause counts only beside its own sentence (markedWith, stored-credentials.ts): a server from before
