@@ -297,9 +297,9 @@ describe("chat request and page notes", () => {
     expect(prompt).toContain("Never put product, document or report content into a web search");
   });
 
-  it("knows where things are in the app and never invents posts (prompt version 12)", () => {
+  it("knows where things are in the app and never invents posts (prompt version 13)", () => {
     const prompt = chatSystemPrompt({ name: "Oak & Co", website: null });
-    expect(CHAT_PROMPT_VERSION).toBe("12");
+    expect(CHAT_PROMPT_VERSION).toBe("13");
     // LinkedIn can only be connected with its switch on: never offered before.
     expect(prompt).toContain("(LinkedIn and X are then posted by hand)");
     expect(prompt).toContain("(Instagram, Facebook, Pinterest, Threads).");
@@ -309,6 +309,11 @@ describe("chat request and page notes", () => {
     vi.unstubAllEnvs();
     expect(on).toContain("(X is then posted by hand, and LinkedIn too unless a company Page is connected)");
     expect(on).toContain("(Instagram, Facebook, Pinterest, Threads, and LinkedIn once its row there has a Connect button).");
+    vi.stubEnv("X_ENABLED", "true");
+    const x = chatSystemPrompt({ name: "Oak & Co", website: null });
+    vi.unstubAllEnvs();
+    expect(x).toContain("(LinkedIn is then posted by hand, and X too unless its account is connected)");
+    expect(x).toContain("(Instagram, Facebook, Pinterest, Threads, X).");
     expect(prompt).toContain("Facebook, Pinterest, Threads, LinkedIn and X posts are written by the person in New post");
     for (const tool of ["adsSummary", "adCampaigns", "adBudgets", "revenuePerAdSpend", "postPerformance", "searchPerformance"]) expect(prompt).toContain(tool);
     expect(prompt).toContain("Never put sales, revenue, ad or performance figures into a web search");

@@ -63,8 +63,8 @@ export type TimelineRows = {
   decisions: { createdAt: Date; verdict: ApprovalVerdict }[];
   attempts: { createdAt: Date; status: PublicationStatus; publishedAt: Date | null }[];
   /**
-   * The audit rows that say a post went out without a PUBLISHED attempt: "I posted it" (content.publish.manual, every
-   * X post, and any post posted by hand) and a part-posted story left as it is (content.publish.partial-done).
+   * The audit rows that say a post went out without a PUBLISHED attempt: "I posted it" (content.publish.manual,
+   * any post posted by hand) and a part-posted story left as it is (content.publish.partial-done).
    */
   postedRows?: { createdAt: Date; action: string }[];
   /** Agent events on the post, oldest first. */
@@ -85,7 +85,7 @@ const last = <T extends { createdAt: Date }>(rows: readonly T[]) => rows.reduce<
  * again), Scheduled (the latest attempt not cancelled or failed) and Published (its attempt's publishedAt, else the
  * audit row that says it went out: "I posted it" or a part-posted story left as it is).
  * A by-hand channel (channelByHand) shows "manual" (ready to post by hand) instead of "scheduled"; the other shows none.
- * On a channel that is by hand only without an account (LinkedIn), a post that was booked or posted keeps the way it went,
+ * On a channel that is by hand only without an account (LinkedIn, X), a post that was booked or posted keeps the way it went,
  * whatever is connected or disconnected later.
  * A post posted by hand ("I posted it") was never booked: its Scheduled stays unreached.
  * Steps a post never takes stay unreached: an idea-less post's Idea, a cancelled post's later steps.

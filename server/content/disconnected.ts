@@ -9,8 +9,8 @@ import { byHandNow, CHANNEL_PROVIDER } from "@/server/services/publishing";
  * people who can reconnect hear about it (a CHANNEL_DISCONNECTED notice) and /social marks that channel's row (the
  * content summary's `disconnected` count); a past date says nothing.
  *
- * Disconnected, for one post: its channel publishes through an API (not by hand: byHandNow, so LinkedIn never counts
- * while the brand has no Page), and
+ * Disconnected, for one post: its channel publishes through an API (not by hand: byHandNow, so LinkedIn and X never count
+ * while the brand has no account there), and
  *  - it is planned to an account (connectionId) that is no longer ACTIVE (needs reconnect, disconnected or gone), or
  *  - it names no account and the brand has no ACTIVE account for the channel's network.
  * A draft-only workflow target counts too: it was planned knowing, but it still can't go out until someone connects.

@@ -4,7 +4,7 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { postText } from "@/shared";
 
 type BrandScope = { workspaceId: string; brandId: string };
-/** The channels posted by hand from their approved text and pictures (X, and LinkedIn while no Page is connected; with one a person may still post by hand). */
+/** The channels posted by hand from their approved text and pictures (LinkedIn and X while no account is connected; with one a person may still post by hand). */
 const MANUAL = ["LINKEDIN_POST", "X_POST"];
 
 /**
