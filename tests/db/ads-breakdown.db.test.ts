@@ -28,7 +28,7 @@ beforeAll(async () => {
     workspaceId: auth.ws, brandId: "ab-a", provider: "META_ADS", externalAccountId: "act_111", displayName: "Shop", scopes: ["ads_read"], connectedByUserId: "u1",
     encryptedCredentials: encryptCredentials({ accessToken: "EAAB.test" }), credentialKeyVersion: 1, tokenExpiresAt: new Date(Date.now() + 365 * 86_400_000),
   } });
-  const source = { workspaceId: auth.ws, brandId: "ab-a", kind: "META_ADS" as const, connectionId: conn.id, syncedThrough: new Date("2026-12-31"), settings: { currency: "INR" } };
+  const source = { workspaceId: auth.ws, brandId: "ab-a", kind: "META_ADS" as const, connectionId: conn.id, syncedThrough: new Date("2026-12-31"), settings: { currency: "INR", backfill: { start: "2026-06-01", end: "2026-12-31", days: 30 } } };
   await prisma.dataSource.create({ data: { ...source, externalId: "act_111", label: "Shop" } });
   await prisma.dataSource.create({ data: { ...source, externalId: "act_222", label: "Old", status: "OFF" } });
 });
@@ -87,6 +87,20 @@ it("stops at the last synced day, as the daily figures do, and asks nothing befo
   }
   expect(asked).toEqual([]);
   await through(new Date("2026-12-31"));
+});
+
+it("starts where the account's stored days start, as the tiles do, and asks nothing for days before them", async () => {
+  const starts = (start: string) => prisma.dataSource.updateMany({ where: { externalId: "act_111" }, data: { settings: { currency: "INR", history: { through: start } } } });
+  const before = await prisma.dataSource.findFirstOrThrow({ where: { externalId: "act_111" } });
+  await starts("2026-12-02");
+  const { breakdown } = await (await read()).json();
+  expect(breakdown.held).toEqual({ from: "2026-12-02", to: "2026-12-02" });
+  expect(JSON.parse(new URL(asked[0]).searchParams.get("time_range")!)).toEqual({ since: "2026-12-02", until: "2026-12-02" });
+  asked = [];
+  await starts("2026-12-03");
+  expect(await (await read()).json()).toEqual({ breakdown: null });
+  expect(asked).toEqual([]);
+  await prisma.dataSource.update({ where: { id: before.id }, data: { settings: before.settings ?? {} } });
 });
 
 it("two readers at once share one read of Meta", async () => {
