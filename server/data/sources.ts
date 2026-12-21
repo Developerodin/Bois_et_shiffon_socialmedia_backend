@@ -308,8 +308,20 @@ export async function dropPendingBackfill(tx: Prisma.TransactionClient, id: stri
 }
 
 /** How far a source's older days are read (history.ts). */
-export type HistoryStamp = { through?: string; doneAt?: string };
+export type HistoryStamp = {
+  /** Every day from this one to the plan's start (or `start`) is read. */
+  through?: string;
+  /** Meta: the first day already held when it began; the read goes over those days again first. */
+  start?: string;
+  /** Nothing older is left. */
+  doneAt?: string;
+};
 export const historyOf = (settings: unknown) => (settings as { history?: HistoryStamp } | null)?.history;
+/** The first day an ad source with a history stamp holds in full; null without one (its plan and rows say, ads-read.ts). */
+export function historyFrom(settings: unknown): string | null {
+  const h = historyOf(settings);
+  return h?.through ? (h.start && h.start < h.through ? h.start : h.through) : null;
+}
 
 export function enqueueHistory(s: Pick<DataSource, "id" | "workspaceId" | "brandId">, key: string, runAt: Date) {
   return enqueueJob({
@@ -705,6 +717,8 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
 export type LiveSources = {
   externalIds: string[];
   syncedThrough: string | null;
+  /** The first day every live source holds in full, where a history stamp says (historyFrom). Older rows lie beyond a gap. */
+  from?: string;
   offCount: number;
   /**
    * The oldest last good sync among the live sources (an ISO time), whatever their status; null when one in ERROR
@@ -725,19 +739,21 @@ export async function liveSources(scope: { workspaceId: string; brandId: string 
 export async function liveAdSources<K extends DataSourceKind>(scope: { workspaceId: string; brandId: string }, kinds: readonly K[]): Promise<Record<K, LiveSources>> {
   const all = await prisma.dataSource.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...kinds] } },
-    select: { kind: true, status: true, externalId: true, syncedThrough: true, lastResult: true },
+    select: { kind: true, status: true, externalId: true, syncedThrough: true, lastResult: true, settings: true },
   });
   const out = {} as Record<K, LiveSources>;
   for (const kind of kinds) {
     const mine = all.filter((s) => s.kind === kind);
     const on = mine.filter((s) => s.status !== "OFF");
     const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
+    const from = on.flatMap((s) => historyFrom(s.settings) ?? []).sort().at(-1);
     const okAts = on.map((s) => ({ okAt: (s.lastResult as DataSyncResult | null)?.okAt ?? null, error: s.status === "ERROR" }));
     const known = okAts.flatMap((o) => (o.okAt ? [o.okAt] : []));
     const neverOk = okAts.some((o) => o.okAt === null && o.error);
     out[kind] = {
       externalIds: on.map((s) => s.externalId),
       syncedThrough,
+      ...(from && { from }),
       offCount: mine.length - on.length,
       ...(neverOk ? { oldestOkAt: null } : known.length ? { oldestOkAt: known.sort()[0] } : {}),
     };
@@ -773,15 +789,16 @@ export function askedAds(live: LiveAds, params: URLSearchParams): Partial<LiveAd
 
 /**
  * AdDay filters for live ad accounts: one OR branch per platform with accounts on, its accounts only, and with `clip`
- * no day past that platform's own syncedThrough (a platform with none yet gets no branch then), so a stalled platform
+ * no day past that platform's own syncedThrough (a platform with none yet gets no branch then) nor before its `from`, so
+ * figures add up the very days the pages say they cover, and a stalled platform
  * never cuts another's days. Empty when no branch is left: callers return nothing rather than query. Callers also put
  * `platform: { in: [...] }` naming the branches' platforms at the top, so Postgres uses the (brandId, platform, day) index.
  */
 export function liveAdBranches(live: Partial<LiveAds>, clip = false) {
-  const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { lte: Date } }[] = [];
+  const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { gte?: Date; lte: Date } }[] = [];
   for (const [platform, l] of Object.entries(live) as [AdBudgetPlatform, LiveSources | undefined][]) {
     if (!l?.externalIds.length || (clip && !l.syncedThrough)) continue;
-    branches.push({ platform, accountId: { in: l.externalIds }, ...(clip ? { day: { lte: dayDate(l.syncedThrough!) } } : {}) });
+    branches.push({ platform, accountId: { in: l.externalIds }, ...(clip ? { day: { ...(l.from && { gte: dayDate(l.from) }), lte: dayDate(l.syncedThrough!) } } : {}) });
   }
   return branches;
 }

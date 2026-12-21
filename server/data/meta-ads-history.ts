@@ -1,42 +1,65 @@
+import { prisma } from "@/server/db/prisma";
 import { adSettingsOf, replaceAdDays } from "./ad-sync";
 import { HISTORY_WINDOW_DAYS, type HistoryStep } from "./history";
-import { fetchAdWindow } from "./meta-ads";
-import type { RereadStamp } from "./meta-ads-reread";
-import { addDays, monthsBefore, planOf, zoneToday } from "./sources";
+import { fetchAdWindow, META_ATTRIBUTION_DAYS } from "./meta-ads";
+import { oldestMetaDay, rereadPrefix, type RereadStamp } from "./meta-ads-reread";
+import { addDays, DATA_SYNC_JOB, dayOf, planOf } from "./sources";
 
 /**
- * Meta's step of the history read (history.ts): the ad account's days before its first BACKFILL_DAYS, campaigns and ad
- * sets, archived and deleted ones included.
+ * Meta's step of the history read (history.ts): the ad account's days, campaigns and ad sets, back to the day it was
+ * created or the oldest Meta gives (oldestMetaDay).
  *
- * The end is a date, never an empty answer: an account can go months without spend. Meta refuses a start beyond 37
- * months ago (its error 3018); a day less keeps clear of the limit while a job waits.
+ * The days already held come first: the first sync used to leave out archived and deleted campaigns, so each held day
+ * is replaced whole by a full read. An account chosen since then starts below its first sync (saveAdSource's stamp).
+ *
+ * The end is a date, never an empty answer: an account can go months without spend. A refusal of the dates themselves
+ * before the first held day ends it too, or it would be asked again every day for ever.
  *
  * A window is one read: anything short of all its days is dropped and read again. Its days are written before the
  * stamp, so a crash in between only writes the same days again.
  *
- * Calls: 3 a window (account, campaigns, ad sets), more when an answer has several pages. About 135 jobs, 23 hours and
- * 400 calls for an account, once.
+ * Calls: 3 a window (account, campaigns, ad sets), more when an answer has several pages. About 160 jobs, 27 hours and
+ * 480 calls for an account, once.
  */
-export const META_HISTORY_MONTHS = 37;
-
-export const readMetaHistory: HistoryStep = async ({ source, token, through, now, mark }) => {
+export const readMetaHistory: HistoryStep = async ({ source, token, held, through, now, mark }) => {
   const settings = adSettingsOf(source);
-  // The funnel re-read (meta-ads-reread.ts) works out its days from the stored rows: it goes first.
-  const reread = (settings as { reread?: RereadStamp }).reread;
-  if (reread?.account !== source.externalId || !reread.doneAt) return { stored: 0, busy: true };
+  // The funnel re-read (meta-ads-reread.ts) works on the same days: it goes first while it has a job. One that ran out
+  // of tries has none, so it never holds this up for good.
+  if (!(settings as { reread?: RereadStamp }).reread?.doneAt) {
+    const reread = await prisma.job.findFirst({
+      where: { type: DATA_SYNC_JOB, status: { in: ["PENDING", "RUNNING"] }, brandId: source.brandId, idempotencyKey: { startsWith: rereadPrefix(source.id) } },
+      select: { id: true },
+    });
+    if (reread) return { stored: 0, busy: true };
+  }
 
-  const oldest = addDays(monthsBefore(zoneToday(settings.reportsIn ?? "UTC", now), META_HISTORY_MONTHS), 1);
-  // From the plan's start, not the first stored row: rows of an earlier choice can lie beyond a gap.
-  const to = addDays(through ?? planOf(settings)!.start, -1);
+  const plan = planOf(settings)!;
+  // Kept in the stamp from the first window on: the days held stay covered while they are read again.
+  let start = settings.history?.start;
+  if (!through) {
+    const first = await prisma.adDay.findFirst({
+      where: { workspaceId: source.workspaceId, brandId: source.brandId, platform: "META", accountId: source.externalId }, orderBy: { day: "asc" }, select: { day: true },
+    });
+    start = first && dayOf(first.day) < plan.start ? dayOf(first.day) : plan.start;
+  }
+
+  const oldest = oldestMetaDay(settings.reportsIn, now);
+  // The daily run reads the newest days itself; the two meet as the re-read's do (meta-ads-reread.ts).
+  const to = through ? addDays(through, -1) : addDays(held, 1 - META_ATTRIBUTION_DAYS);
   if (to < oldest) return { stored: 0, done: true };
   const week = addDays(to, 1 - HISTORY_WINDOW_DAYS);
   const from = week < oldest ? oldest : week;
 
-  const read = await fetchAdWindow(token, source.externalId, from, to, { withDeleted: true });
+  const read = await fetchAdWindow(token, source.externalId, from, to, { created: true });
+  if (read.refusedDates && to < (start ?? plan.start)) return { stored: 0, done: true };
   if (read.stoppedReason) return { stored: 0, stop: read.stoppedReason };
   // Not the account as it was chosen any more: the daily sync says so, this only waits.
   if (!read.currency || read.currency !== settings.currency || read.timeZone !== settings.reportsIn) return { stored: 0, stop: "permission" };
-  await replaceAdDays(source, "META", read.currency, read.days);
-  if (!(await mark(from))) return { stored: 0, ended: true };
+  if (read.days.length) {
+    await replaceAdDays(source, "META", read.currency, read.days);
+    if (!(await mark({ through: read.days[0].day, ...(start && { start }) }))) return { stored: 0, ended: true };
+  }
+  // Fewer days than asked for: the account was created after `from`.
+  if (read.days[0]?.day !== from) return { stored: read.days.length, done: true };
   return { stored: read.days.length, ...(read.busy && { busy: true as const }) };
 };

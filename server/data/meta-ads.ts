@@ -6,6 +6,7 @@ import { AD_CREATIVES_SHOWN, type AccountProblemId, type AdCreative } from "@/sh
 import type { AdsBreakdown, AdsPlace, AdsReach, AdsSlice, AdsStep, AdsTargetingGroup, AgeSpan, DateRange } from "@/shared";
 import { mergeGroups, openGroup, placesOf, platformText, type TargetingByCampaign } from "./ads-targeting";
 import type { AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
+import { zoneToday } from "./sources";
 
 export type { AdDayResult, AdSetDay, AdWindow, CampaignDay, CampaignRead, CampaignsRead, StopReason } from "./ad-window";
 
@@ -71,9 +72,8 @@ const ADSET_FIELDS = "campaign_id,adset_id,adset_name,spend,impressions,clicks,a
 /** Meta's ids are digit strings; anything else in an id we key a map or a row by stops the read (S-L2). */
 const META_ID = /^\d{1,30}$/;
 /**
- * Every effective_status of each level, ARCHIVED and DELETED included: the history re-read (meta-ads-reread.ts) asks
- * with these so the stats of objects deleted since come back (Meta leaves them out by default). Whether Meta accepts
- * every value on the insights `filtering` is for the live probe (scripts/probe-ads-targeting.ts report) to confirm.
+ * Every effective_status of each level, ARCHIVED and DELETED included: every insights read asks with these, so the money
+ * an archived or deleted campaign spent stays in the totals (Meta leaves them out by default, Ads Manager doesn't).
  */
 const ALL_STATUSES = {
   campaign: ["ACTIVE", "PAUSED", "DELETED", "ARCHIVED", "IN_PROCESS", "WITH_ISSUES"],
@@ -105,7 +105,7 @@ type Answer = { status: number; body: Record<string, unknown> | null; headers: H
 
 /** Internal stop signal; the reason is ours, never Meta's text. */
 class Stop extends Error {
-  constructor(readonly reason: StopReason | "reduce" | "disabled", readonly problem?: AccountProblemId) {
+  constructor(readonly reason: StopReason | "reduce" | "disabled", readonly problem?: AccountProblemId, readonly refusedDates?: true) {
     super(reason);
   }
 }
@@ -160,6 +160,15 @@ function problemIn(status: number, body: Record<string, unknown> | null, reason:
   return status === 0 || status >= 500 ? "provider-down" : undefined;
 }
 
+/**
+ * Meta refusing the days asked for: 3018 (its insights reference: a start beyond 37 months ago), or an invalid
+ * parameter (100) whose text names the time range. Not yet met on a real read.
+ */
+function datesRefused(body: Record<string, unknown> | null): boolean {
+  const e = body?.error as GraphError | undefined;
+  return e?.code === 3018 || (e?.code === 100 && /time.?range|start date|\bsince\b/i.test(e.message ?? ""));
+}
+
 /** What an account_status we don't read means. Names only in Meta's reference; 8 is "pending settlement". */
 export const STATUS_PROBLEMS: Record<number, AccountProblemId> = {
   2: "meta-account-disabled", 3: "meta-payment-due", 7: "meta-account-review", 8: "meta-payment-due", 100: "meta-account-closed", 101: "meta-account-closed",
@@ -205,7 +214,7 @@ async function graph(token: string, url: string, { retries = RETRIES, timeoutMs 
   if (reason) {
     // Only our reason and Meta's numeric code: no URL, no provider text.
     if (reason !== "reduce") console.error("[meta-ads]", reason, a.status, (a.body?.error as GraphError | undefined)?.code ?? null);
-    throw new Stop(reason, reason === "reduce" ? undefined : problemIn(a.status, a.body, reason));
+    throw new Stop(reason, reason === "reduce" ? undefined : problemIn(a.status, a.body, reason), reason === "failed" && datesRefused(a.body) ? true : undefined);
   }
   return a;
 }
@@ -281,9 +290,9 @@ export async function graphPages<T>(
 
 /**
  * Every page of one chunk at one level, buffered. Returns the rows and whether usage asked us to stop after it.
- * `withDeleted`: every status of the level, ARCHIVED and DELETED included (ALL_STATUSES).
+ * Asks for every status of the level, ARCHIVED and DELETED included (ALL_STATUSES).
  */
-async function readChunk(token: string, accountId: string, since: string, until: string, currency: string, level: "campaign" | "adset", withDeleted = false): Promise<{ rows: Row[]; busy: boolean }> {
+async function readChunk(token: string, accountId: string, since: string, until: string, currency: string, level: "campaign" | "adset"): Promise<{ rows: Row[]; busy: boolean }> {
   const rows: Row[] = [];
   const { busy } = await graphPages<Row>(token, `${accountPath(accountId)}/insights`, {
     level,
@@ -291,7 +300,7 @@ async function readChunk(token: string, accountId: string, since: string, until:
     time_range: JSON.stringify({ since, until }),
     fields: level === "campaign" ? FIELDS : ADSET_FIELDS,
     [PURCHASE_ATTRIBUTION.param]: "true",
-    ...(withDeleted ? { filtering: JSON.stringify([{ field: `${level}.effective_status`, operator: "IN", value: ALL_STATUSES[level] }]) } : {}),
+    filtering: JSON.stringify([{ field: `${level}.effective_status`, operator: "IN", value: ALL_STATUSES[level] }]),
   }, (page) => {
     for (const r of page) if (r.account_currency !== currency) throw new Stop("failed");
     rows.push(...page);
@@ -302,20 +311,27 @@ async function readChunk(token: string, accountId: string, since: string, until:
 /**
  * Spend, impressions, clicks, purchases, purchase value and the funnel (adds to cart, payment info) per campaign, and
  * the same figures per ad set, for each ad-account day in [from, to], all buffered before returning. See the module
- * comment for chunking, stops and halving. `withDeleted`: the history re-read's ARCHIVED/DELETED filter.
+ * comment for chunking, stops and halving. `created` (the history read): starts at the day the account
+ * was created when that is later, and has no days when it was created after `to`.
  */
-export async function fetchAdWindow(token: string, accountId: string, from: string, to: string, opts: { withDeleted?: boolean } = {}): Promise<AdWindow> {
-  const all = daysBetween(from, to);
+export async function fetchAdWindow(token: string, accountId: string, from: string, to: string, opts: { created?: boolean } = {}): Promise<AdWindow> {
+  let all = daysBetween(from, to);
   const out: AdWindow = { days: [], currency: null, timeZone: null };
   const started = Date.now();
   let status: unknown;
   try {
-    const acct = (await graph(token, `${accountPath(accountId)}?fields=currency,timezone_name,account_status`)).body!;
+    const acct = (await graph(token, `${accountPath(accountId)}?fields=currency,timezone_name,account_status${opts.created ? ",created_time" : ""}`)).body!;
     if (typeof acct.currency !== "string" || typeof acct.timezone_name !== "string") throw new Stop("failed");
     out.currency = acct.currency;
     out.timeZone = acct.timezone_name;
     status = acct.account_status;
     if (!readableAdAccount(status)) throw new Stop("disabled", STATUS_PROBLEMS[Number(status)]);
+
+    const created = opts.created && typeof acct.created_time === "string" ? new Date(acct.created_time) : null;
+    if (created && !Number.isNaN(created.getTime())) {
+      const first = zoneToday(acct.timezone_name, created);
+      all = all.filter((day) => day >= first);
+    }
 
     let size = CHUNK_DAYS;
     for (let i = 0; i < all.length; ) {
@@ -324,8 +340,8 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
       let read: { rows: Row[]; busy: boolean };
       let sets: { rows: Row[]; busy: boolean };
       try {
-        read = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "campaign", opts.withDeleted);
-        sets = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "adset", opts.withDeleted);
+        read = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "campaign");
+        sets = await readChunk(token, accountId, chunk[0], chunk[chunk.length - 1], out.currency, "adset");
       } catch (e) {
         if (e instanceof Stop && e.reason === "reduce") {
           if (size === 1) throw new Stop("failed");
@@ -377,7 +393,7 @@ export async function fetchAdWindow(token: string, accountId: string, from: stri
     if (e.reason === "reconnect") return { ...out, stoppedReason: "reconnect", refusal: e.problem };
     // Read in its grace period (9: a payment is due) and now refused: the payment is why.
     const problem = status === 9 && e.problem === "meta-permission" ? "meta-payment-due" : e.problem;
-    const why = { ...(problem && { problem }), ...(problem === "ours" && { fault: "meta-app-paused" as const }) };
+    const why = { ...(problem && { problem }), ...(problem === "ours" && { fault: "meta-app-paused" as const }), ...(e.refusedDates && { refusedDates: true as const }) };
     if (e.reason === "disabled") return { ...out, stoppedReason: "permission", disabled: true, ...why };
     return { ...out, stoppedReason: e.reason === "reduce" ? "failed" : e.reason, ...why };
   }

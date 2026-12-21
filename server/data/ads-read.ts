@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { addDays, dayDate, dayOf, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
+import { addDays, dayDate, dayOf, historyFrom, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
   type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
@@ -102,7 +102,7 @@ export function foldAdsDays(rows: AdsDayRow[]): AdsFigures[] {
   return [...by].sort(([a], [b]) => a.localeCompare(b)).map(([currency, t]) => figuresOf(currency, t));
 }
 
-/** AdDay filters for the live accounts, each platform clipped to its own synced day; null when there is no branch. */
+/** AdDay filters for the live accounts, each platform clipped to its own synced days; null when there is no branch. */
 function liveWhere(live: Partial<LiveAds>) {
   const branches = liveAdBranches(live, true);
   return branches.length ? { platform: { in: branches.map((b) => b.platform) }, OR: branches } : null;
@@ -151,10 +151,10 @@ function totalsOfRows(rows: AdsDayRow[]) {
   return { all: sumsToTotals(all), per: new Map([...per].map(([p, by]) => [p, sumsToTotals(by)])) };
 }
 
-/** The live branches as raw SQL over "AdDay" (adsCampaigns, the counts): each platform's accounts up to its synced day. */
+/** The live branches as raw SQL over "AdDay" (adsCampaigns, the counts): each platform's accounts on its synced days. */
 function liveSql(branches: ReturnType<typeof liveAdBranches>) {
   return Prisma.sql`AND (${Prisma.join(
-    branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date)`),
+    branches.map((b) => Prisma.sql`("platform" = ${b.platform}::"AdPlatform" AND "accountId" IN (${Prisma.join(b.accountId.in)}) AND "day" <= ${b.day!.lte}::date${b.day!.gte ? Prisma.sql` AND "day" >= ${b.day!.gte}::date` : Prisma.empty})`),
     " OR ",
   )})`;
 }
@@ -642,12 +642,10 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
 
 /**
  * Each live platform's synced window (`synced` in AdsDaysDto): null until its first sync has finished, else from its
- * history's first day through its syncedThrough. Per live source the first day is the earlier of its saved backfill
- * plan's start (`settings.backfill`) and its first AdDay row (a gap refill rewrites the plan's start; the first row still
- * shows how far back it reaches), or how far the history read has come (history.ts: days without spend have no row); with several accounts on a platform, the latest of those (every account has that day).
- * Ceiling (review L4): after a gap refill on an account with no spend in its early days, both can start later than
- * the real history, so days that were synced read partial and "before" is hidden: it errs towards hiding, never a
- * false zero.
+ * history's first day through its syncedThrough. That first day, per live source: what its history stamp says
+ * (sources.ts historyFrom), as days without spend have no row; without a stamp, the earlier of its saved plan's start
+ * (`settings.backfill`) and its first AdDay row. With several accounts on a platform, the latest of those (every
+ * account has that day). `historyRead`: the platform has nothing older.
  * A source with neither starts at its syncedThrough. `only`: just that platform (a campaign's panel).
  */
 export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?: AdBudgetPlatform): Promise<AdsDaysDto["synced"]> {
@@ -672,7 +670,7 @@ export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?:
     const through = live[p]!.syncedThrough!;
     const mine = sources.filter((s) => AD_PLATFORM_OF[s.kind as (typeof AD_SOURCE_KINDS)[number]] === p && live[p]!.externalIds.includes(s.externalId));
     const starts = mine.map((s) => {
-      const read = historyOf(s.settings)?.through;
+      const read = historyFrom(s.settings);
       if (read) return read;
       const plan = (s.settings as { backfill?: BackfillPlan } | null)?.backfill?.start;
       const first = firsts.find((f) => f.platform === p && f.accountId === s.externalId)?._min.day;

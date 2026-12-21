@@ -17,7 +17,7 @@ import { addDays, dayDate, monthsBefore, zoneToday } from "./sources";
  * Calls: a window is 2 plus 3 a day (1 a day past the queries' keep, 2 a day for queries alone). A site with 90 days:
  * about 58 jobs, 10 hours and 1,150 calls, once.
  */
-export const HISTORY_MONTHS = 16;
+const HISTORY_MONTHS = 16;
 /** The daily run reads the newest 3 days again, so they are its own. */
 const DAILY_DAYS = 3;
 
@@ -64,7 +64,7 @@ export const readSearchHistory: HistoryStep = async ({ source, token, held, thro
   for (const d of [...read.days].reverse()) {
     if (!d.complete) break;
     const written = await prisma.$transaction(async (tx) => {
-      if (!(await mark(d.day, tx))) return false;
+      if (!(await mark({ through: d.day }, tx))) return false;
       await replaceDays(tx, source, [d], { queriesOnly });
       return true;
     }, { timeout: 30_000 });

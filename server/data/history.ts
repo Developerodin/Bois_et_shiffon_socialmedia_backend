@@ -4,7 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import type { Lease } from "@/server/jobs/queue";
 import { accessToken } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
-import { DATA_SYNC_JOB, dayOf, enqueueHistory, historyOf, historyStepOf, planOf } from "./sources";
+import { DATA_SYNC_JOB, dayOf, enqueueHistory, historyOf, historyStepOf, planOf, type HistoryStamp } from "./sources";
 import type { SyncStop } from "./sync-stop";
 
 /**
@@ -13,7 +13,7 @@ import type { SyncStop } from "./sync-stop";
  * kind registers a `history` step, those connected before this existed included. The step reads and writes one window
  * (search-history.ts); this module owns the job, the stamp and the stops.
  *
- * `settings.history`: how far down every day is read (`through`), and `doneAt` once there is nothing left. Days are
+ * `settings.history` (HistoryStamp): how far down every day is read, and `doneAt` once there is nothing left. Days are
  * written newest first, so there is never a gap between them and the days already held, whenever it stops.
  *
  * Quiet and out of the way: its own job type, so the daily run, Sync now and the screens never see it, and it steps
@@ -39,18 +39,18 @@ export type HistoryContext = {
   through: string | undefined;
   now: Date;
   /**
-   * Records `day` as read. False (write nothing more) when the site or account was changed or another worker is
+   * Records the days down to `through` as read (Meta's first one its `start` too). False (write nothing more) when the site or account was changed or another worker is
    * already there or further down. In the days' own transaction, its row lock also keeps two workers off one day.
    */
-  mark: (day: string, tx?: Prisma.TransactionClient) => Promise<boolean>;
+  mark: (read: { through: string; start?: string }, tx?: Prisma.TransactionClient) => Promise<boolean>;
 };
 /** `done`: nothing older is left. `stop`: the provider's stop. `ended`: mark said no. `busy`: the provider is loaded, wait longer. */
 export type HistoryStep = (ctx: HistoryContext) => Promise<{ stored: number; done?: true; stop?: SyncStop; ended?: true; busy?: true }>;
 
 const Payload = z.object({ dataSourceId: z.string(), workspaceId: z.string(), brandId: z.string() });
 
-async function stamp(tx: Prisma.TransactionClient, source: DataSource, value: { through: string } | { doneAt: string }) {
-  const day = "through" in value ? value.through : null;
+async function stamp(tx: Prisma.TransactionClient, source: DataSource, value: HistoryStamp) {
+  const day = value.through ?? null;
   return (await tx.$executeRaw`
     UPDATE "DataSource" SET "settings" = jsonb_set("settings", '{history}', COALESCE("settings"->'history', '{}'::jsonb) || ${JSON.stringify(value)}::jsonb)
     WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "status" <> 'OFF'
@@ -93,7 +93,7 @@ export async function runHistory(payload: unknown, lease: Lease) {
     throw e;
   }
 
-  const out = await step({ source, token, held, through: historyOf(source.settings)?.through, now, mark: (day, tx = prisma) => stamp(tx, source, { through: day }) });
+  const out = await step({ source, token, held, through: historyOf(source.settings)?.through, now, mark: (read, tx = prisma) => stamp(tx, source, read) });
   if (out.ended) return quiet("changed, or another worker ahead");
   if (out.stop === "failed") throw new Error("history read failed");
   if (out.stop) {

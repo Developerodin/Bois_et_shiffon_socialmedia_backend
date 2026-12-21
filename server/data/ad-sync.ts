@@ -37,7 +37,7 @@ export type AdSettings = {
   currency?: string; reportsIn?: string; loginCustomerId?: string; backfill?: BackfillPlan; campaignsTriedAt?: string;
   /** Google: the products read's last attempt (throttle only) and last complete read (google-ads-products.ts). */
   productsTriedAt?: string; productsReadAt?: string;
-  /** Meta: how far back the days before the backfill are read (history.ts). */
+  /** How far back every day is read (history.ts). Google: only the new plan's start, when chosen (ad-sources.ts). */
   history?: HistoryStamp;
 };
 export const adSettingsOf = (s: Pick<DataSource, "settings">) => (s.settings ?? {}) as AdSettings;

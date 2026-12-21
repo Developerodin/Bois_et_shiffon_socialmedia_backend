@@ -107,7 +107,7 @@ describe("the payload", () => {
     const { source: on } = await stamp(s);
     meta.fetchAdWindow.mockResolvedValue(answer("2026-06-04", "2026-07-01"));
     await runDataSync(job.payload, lease(job.id));
-    expect(meta.fetchAdWindow).toHaveBeenCalledWith("EAAB-secret", "act_1", "2026-06-04", "2026-07-01", { withDeleted: true });
+    expect(meta.fetchAdWindow).toHaveBeenCalledWith("EAAB-secret", "act_1", "2026-06-04", "2026-07-01");
 
     for (const bad of [
       { from: "2026-02-30", to: "2026-03-01", end: "2026-11-23" },
@@ -150,6 +150,19 @@ describe("the sweep", () => {
     expect(jobs[0].payload).toMatchObject({ mode: "backfill", from: "2026-06-10", to: "2026-07-07", end: "2026-11-24", reread: st!.id });
     expect(jobs[0].runAt.getTime()).toBe(chainStart(s.id, NOW.getTime()).getTime());
     await expectQuiet(s);
+  });
+
+  it("never starts before the 37 months Meta gives, also from an older stamp", async () => {
+    const limit = "2023-11-02"; // 37 months before 1 Dec 2026, less a day
+    const s = await source("rr-a");
+    await days("rr-a", [["2023-06-01", "111", "5.00"], ["2026-06-10", "111", "5.00"]]);
+    await enqueueDailyDataSyncs(NOW);
+    expect(await stampOf(s.id)).toMatchObject({ start: limit });
+    expect((await rereadJobs(s.id))[0].payload).toMatchObject({ from: limit });
+    await prisma.job.deleteMany({});
+    await stamp(s, { start: "2023-06-01" });
+    await enqueueDailyDataSyncs(NOW);
+    expect((await rereadJobs(s.id))[0].payload).toMatchObject({ from: limit });
   });
 
   it("stamps it done without a job when nothing is unread, and asks nothing once done", async () => {

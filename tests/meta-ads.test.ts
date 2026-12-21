@@ -293,7 +293,6 @@ describe("fetchAdWindow: funnel and ad sets", () => {
     expect(a.searchParams.get("time_increment")).toBe("1");
     expect(a.searchParams.get("fields")).toBe("campaign_id,adset_id,adset_name,spend,impressions,clicks,actions,action_values,account_currency");
     expect(a.searchParams.get(PURCHASE_ATTRIBUTION.param)).toBe("true");
-    expect(a.searchParams.get("filtering")).toBeNull(); // the daily read keeps Meta's default
     for (const u of [...urls, ...adsetUrls]) expect(u).not.toContain(TOKEN);
     expect(methods.every((m) => m === "GET")).toBe(true);
   });
@@ -347,13 +346,34 @@ describe("fetchAdWindow: funnel and ad sets", () => {
     expect(w.days).toEqual([]);
   });
 
-  it("withDeleted asks both levels for every status, ARCHIVED and DELETED included", async () => {
+  it("asks both levels for every status, ARCHIVED and DELETED included", async () => {
     stub([ACCOUNT, page([])]);
-    await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02", { withDeleted: true });
+    await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
     const c = JSON.parse(param(urls[1], "filtering")!);
     const a = JSON.parse(param(adsetUrls[0], "filtering")!);
     expect(c).toEqual([{ field: "campaign.effective_status", operator: "IN", value: expect.arrayContaining(["ACTIVE", "PAUSED", "ARCHIVED", "DELETED"]) }]);
     expect(a).toEqual([{ field: "adset.effective_status", operator: "IN", value: expect.arrayContaining(["ACTIVE", "CAMPAIGN_PAUSED", "ARCHIVED", "DELETED"]) }]);
+  });
+
+  it("created: reads from the account's first day in its zone, nothing before it; an unreadable one changes nothing", async () => {
+    const born = (created_time: unknown): Reply => [200, { ...(ACCOUNT[1] as object), created_time }];
+    stub([born("2026-11-01T23:30:00+0000"), page([])]); // 2 Nov in Paris
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-10-30", "2026-11-03", { created: true });
+    expect(param(urls[0], "fields")).toContain("created_time");
+    expect(JSON.parse(param(urls[1], "time_range")!)).toEqual({ since: "2026-11-02", until: "2026-11-03" });
+    expect(w.days.map((d) => d.day)).toEqual(["2026-11-02", "2026-11-03"]);
+    stub([born("2026-11-20T10:00:00+0000")]);
+    expect(await fetchAdWindow(TOKEN, ACCT, "2026-10-30", "2026-11-03", { created: true })).toEqual({ days: [], currency: "EUR", timeZone: "Europe/Paris" });
+    stub([born("soon"), page([])]);
+    expect((await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02", { created: true })).days).toHaveLength(2);
+  });
+
+  it("names a refusal of the dates, and only that", async () => {
+    for (const [code, message, dates] of [[3018, "x", true], [100, "(#100) The time_range start is not valid", true], [100, "Invalid parameter", undefined], [1, "since", undefined]] as const) {
+      stub([ACCOUNT, graphError(400, code, message)]);
+      const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");
+      expect([w.stoppedReason, w.refusedDates]).toEqual(["failed", dates]);
+    }
   });
 });
 

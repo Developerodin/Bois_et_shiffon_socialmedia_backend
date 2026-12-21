@@ -84,7 +84,7 @@ export type AccountContext = {
   rates: { convert(amount: Prisma.Decimal.Value, from: string, to: string, day: string): Converted | null } | null;
   /** Days between S and the conversion rules' day: the platform's LAG_DAYS (Meta's when left out). */
   lagDays?: number;
-  /** Campaign ids whose objective is known not to be sales (notSalesObjective): NO_PURCHASES skips them. */
+  /** Campaign ids whose objective is known not to be sales (notSalesObjective), or that are archived or deleted: NO_PURCHASES skips them. */
   notSales?: ReadonlySet<string>;
 };
 
@@ -395,7 +395,7 @@ export async function runAdAlerts(payload: unknown) {
   // The read name where the campaign was read (ads-read.ts header), else the days' own.
   const names = await campaignNames(scope, [{ platform, accountId: source.externalId }]);
   const notSales = new Set((await prisma.adCampaign.findMany({
-    where: { ...scope, platform, accountId: source.externalId, objective: { in: [...NOT_SALES[platform]] } },
+    where: { ...scope, platform, accountId: source.externalId, OR: [{ objective: { in: [...NOT_SALES[platform]] } }, { status: "REMOVED" }] },
     select: { campaignId: true },
   })).map((c) => c.campaignId));
   const named = rows.map((r) => ({ ...r, campaignName: names.get(campaignKey({ platform, accountId: source.externalId, campaignId: r.campaignId })) ?? r.campaignName }));
