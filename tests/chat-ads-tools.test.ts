@@ -110,6 +110,17 @@ describe("ads tools: access", () => {
 });
 
 describe("adsSummary", () => {
+  it("names each platform whose history starts inside or after the period, with its first day", async () => {
+    data.liveAds.mockResolvedValue(ads(META1, { ...META1, externalIds: ["1"] }));
+    data.syncedWindows.mockResolvedValue({ META: { from: "2026-11-10", through: "2026-11-24" }, GOOGLE: { from: "2026-12-05", through: "2026-12-06" } });
+    expect((await run(chatTools(scope).adsSummary, range)).totalsNote).toEqual([
+      "Meta Ads: only the days from 2026-11-10 on are read, so its totals leave out the ones before.",
+      "Google Ads: no days of this period are read (its data starts 2026-12-05), so it isn't in the totals.",
+    ]);
+    data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" }, GOOGLE: null });
+    expect(await run(chatTools(scope).adsSummary, range)).not.toHaveProperty("totalsNote");
+  });
+
   it("never calls the Ads tab's reader, so the shop ratio can't leak in", async () => {
     perms.set = new Set(["ads.read", "crm.read"]);
     const out = await run(chatTools(scope).adsSummary, range);
