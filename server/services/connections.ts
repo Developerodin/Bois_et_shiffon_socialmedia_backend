@@ -20,7 +20,7 @@ import { channelsOff } from "@/server/services/x-allowed";
 import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
-import { CHANNEL_SPEC, CONNECT_PROBLEMS, LINKEDIN_NOT_YET, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
+import { CHANNEL_SPEC, CONNECT_PROBLEMS, DATA_SOURCE_KINDS, LINKEDIN_NOT_YET, type ConnectFailureId, type ConnectionProblem, type DataSourceKind } from "@/shared";
 import { isMetaProvider, META_APP_INACTIVE, scrubRefusal } from "@/shared/publish-refusal";
 
 const STATE_TTL_MS = 10 * 60_000; // DEC-017: ≤10 min
@@ -571,9 +571,10 @@ export async function saveConnections(input: {
 async function clearStops(tx: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string; provider: IntegrationProvider }, rows: IntegrationConnection[]) {
   // One source per brand that reads every account of these networks, so it names no connection.
   const brandWide: DataSourceKind[] = scope.provider === "SHOPIFY" ? ["SHOPIFY_QUOTES"] : ["INSTAGRAM", "META", "THREADS"].includes(scope.provider) ? ["POST_METRICS"] : [];
+  // Known kinds only: Prisma throws on reading a row of another, and the reconnect would fail with it.
   const cleared = await tx.$queryRaw<{ id: string }[]>`
     UPDATE "DataSource" SET "status" = 'ACTIVE'::"DataSourceStatus", "updatedAt" = now(), "lastResult" = ("lastResult" - 'cause') || '{"reason": null, "error": null}'::jsonb
-    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF'
+    WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND "status" <> 'OFF' AND "kind"::text = ANY(${[...DATA_SOURCE_KINDS]}::text[])
       AND ("connectionId" = ANY(${rows.map((r) => r.id)}::text[]) OR "kind"::text = ANY(${brandWide}::text[])) AND ("lastResult"->>'reason' IN ('reconnect', 'permission') OR "lastResult"->>'cause' = 'account-skipped')
     RETURNING "id"`;
   return cleared.length ? tx.dataSource.findMany({ where: { id: { in: cleared.map((c) => c.id) }, workspaceId: scope.workspaceId, brandId: scope.brandId } }) : [];

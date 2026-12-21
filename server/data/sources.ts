@@ -362,8 +362,11 @@ export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null
  * of jobs, add a text_pattern_ops index on the key, or store the source id in its own column.
  */
 export async function enqueueDailyDataSyncs(now = new Date()) {
+  const off = switchedOffKinds();
+  // Known kinds only: Prisma throws on a row of another (a later version's migration on the same database), and then no
+  // brand would sync.
   const sources = await prisma.dataSource.findMany({
-    where: { status: { not: "OFF" }, brand: { status: "ACTIVE" }, kind: { notIn: switchedOffKinds() } },
+    where: { status: { not: "OFF" }, brand: { status: "ACTIVE" }, kind: { in: DATA_SOURCE_KINDS.filter((k) => !off.includes(k)) } },
     select: { id: true, workspaceId: true, brandId: true, kind: true, updatedAt: true, syncedThrough: true, settings: true, externalId: true },
   });
   const day = now.toISOString().slice(0, 10);

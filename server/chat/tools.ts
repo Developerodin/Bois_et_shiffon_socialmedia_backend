@@ -73,7 +73,7 @@ const RATIO_WHY: Record<string, string> = {
 };
 const POST_METRICS = ["reach", "views", "likes", "comments", "shares", "saves", "interactions"] as const;
 const POST_NOTES = [
-  "Numbers are each post's latest read; posts under 30 days old can still grow (final: false).",
+  "Numbers are each post's latest read; posts are read about once a month after their first 30 days and can still grow until they are a year old.",
   "null: not known. The platform doesn't give us that number (Facebook: comments, saves and interactions).",
   "Story reach is the highest frame's reach.",
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
