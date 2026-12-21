@@ -33,6 +33,7 @@ import { prisma } from "@/server/db/prisma";
 import { ANALYTICS_DAYS_JOB, deleteSearchDays, enqueueSearchAiDays, runAnalyticsDays, savedSearchAi } from "@/server/data/analytics-days";
 import { SearchConsoleError, type SearchWindow } from "@/server/data/search-console";
 import * as client from "@/server/data/search-console";
+import "@/server/data/search-sync"; // registers the SEARCH_CONSOLE sync
 import { addDays, DATA_SYNC_JOB, runDataSync } from "@/server/data/sources";
 import { claimNextJob } from "@/server/jobs/queue";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";

@@ -5,8 +5,7 @@ import { enqueueJob, type Lease } from "@/server/jobs/queue";
 import { SEARCH_AI_SINCE, SEARCH_CONSOLE_ZONE, type DateRange, type SearchAiDto } from "@/shared";
 import { HISTORY_WINDOW_DAYS, NEXT_MS, quietToken, syncFirst } from "./history";
 import { alpha2 } from "./iso-country";
-import { fetchSearchAiDays, figures, MAX_PAGE_KEY, mostShown, SearchConsoleError, type SearchAiDay } from "./search-console";
-import { HISTORY_MONTHS } from "./search-history";
+import { fetchSearchAiDays, figures, HISTORY_MONTHS, MAX_PAGE_KEY, mostShown, SearchConsoleError, type SearchAiDay } from "./search-console";
 import { addDays, dayDate, dropPendingBackfill, monthsBefore, previousRange, SEARCH_LATE_DAYS, zoneToday } from "./sources";
 
 /**

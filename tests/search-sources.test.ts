@@ -37,6 +37,13 @@ describe("fetchSearchSources", () => {
     expect(asked.some((b) => b.dimensions)).toBe(false);
   });
 
+  it("says from which day the sources are counted when Google keeps nothing older", async () => {
+    google(usual);
+    expect((await fetchSearchSources("t", "s", { from: "2025-03-27", to: "2026-12-20" }, "2026-12-21")).from).toBe("2025-08-21");
+    expect(await fetchSearchSources("t", "s", { from: "2025-08-21", to: "2026-12-20" }, "2026-12-21")).not.toHaveProperty("from");
+    expect(await fetchSearchSources("t", "s", { from: "2025-03-27", to: "2025-04-30" }, "2026-12-21")).not.toHaveProperty("from");
+  });
+
   it("takes a refused split as none, and fails on anything else rather than answering half", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     google((b) => (b.dimensions ? Response.json({ error: { message: "not supported" } }, { status: 400 }) : usual(b)));
@@ -88,6 +95,14 @@ describe("fetchSearchAi", () => {
     expect(await fetchSearchAi("t", "s", { from: "2026-05-01", to: "2026-05-20" })).toMatchObject({ from: "2026-05-18", previous: null });
     expect(asked.every((b) => b.startDate === "2026-05-18")).toBe(true);
     expect(await fetchSearchAi("t", "s", { from: "2026-04-01", to: "2026-05-17" })).toBeNull();
+  });
+  it("leaves out the days Google no longer keeps instead of showing them as 0", async () => {
+    google(ai);
+    const r = await fetchSearchAi("t", "s", { from: "2026-05-18", to: "2027-12-20" }, "2027-12-21");
+    expect(r).toMatchObject({ from: "2026-08-21", previous: null });
+    expect(r!.days[0].day).toBe("2026-08-21");
+    // The days before aren't all kept either, so there is nothing whole to compare with.
+    expect((await fetchSearchAi("t", "s", { from: "2026-12-21", to: "2027-12-20" }, "2027-12-21"))!.previous).toBeNull();
   });
   it("a refused main query is an error, never 'no AI results'; a place Google doesn't offer counts as none", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});

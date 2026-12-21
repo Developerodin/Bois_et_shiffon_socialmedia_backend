@@ -2,7 +2,7 @@ import type { DataSource } from "@prisma/client";
 import { SEARCH_CONSOLE_ZONE } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { HISTORY_WINDOW_DAYS, type HistoryStep } from "./history";
-import { fetchSearchWindow, firstSearchDay, SearchConsoleError, type SearchWindow } from "./search-console";
+import { fetchSearchWindow, firstSearchDay, HISTORY_MONTHS, SearchConsoleError, type SearchWindow } from "./search-console";
 import { QUERY_RETENTION_DAYS, replaceDays } from "./search-sync";
 import { addDays, dayDate, monthsBefore, zoneToday } from "./sources";
 
@@ -17,7 +17,6 @@ import { addDays, dayDate, monthsBefore, zoneToday } from "./sources";
  * Calls: a window is 2 plus 3 a day (1 a day past the queries' keep, 2 a day for queries alone). A site with 90 days:
  * about 58 jobs, 10 hours and 1,150 calls, once.
  */
-export const HISTORY_MONTHS = 16;
 /** The daily run reads the newest 3 days again, so they are its own. */
 const DAILY_DAYS = 3;
 

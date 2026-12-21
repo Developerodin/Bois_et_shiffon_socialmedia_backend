@@ -1,7 +1,7 @@
 import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { alpha2 } from "@/server/data/iso-country";
-import { addDays, previousRange, SEARCH_LATE_DAYS, zoneToday } from "@/server/data/sources";
+import { addDays, monthsBefore, previousRange, SEARCH_LATE_DAYS, zoneToday } from "@/server/data/sources";
 import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
 
 /**
@@ -48,6 +48,8 @@ import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOUR
 const API = "https://www.googleapis.com/webmasters/v3";
 export const SEARCH_CONSOLE_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
 
+/** How far back Google keeps a site's days. */
+export const HISTORY_MONTHS = 16;
 /** Top pages kept per day, read in one request. Google orders rows by clicks, so this is the top 500 by clicks; page sums sit below the site total. */
 export const PAGES_PER_DAY = 500;
 const MAX_MS = 4 * 60_000;
@@ -230,14 +232,17 @@ export async function fetchSearchAiDays(token: string, siteUrl: string, range: D
  * support.google.com/webmasters/answer/16984139 on 2026-12-15): AI Overviews and AI Mode, data from SEARCH_AI_SINCE, no
  * position and no search terms. Seven calls; any failure throws, but for a 400 on one of the two extra places (Lens,
  * Discover), which counts as none: a refused main query must never read as "Google has no AI results".
+ * It starts no earlier than the days Google still keeps, whose missing rows would read as 0 too.
  * It ends on the last day Google has reported for web search (searchReportedThrough's rule, on the live rows), so a day
  * still to come isn't a 0, and the period before is as long.
  */
 export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE)): Promise<SearchAiDto["report"]> {
-  if (range.to < SEARCH_AI_SINCE) return null;
-  const now = { from: range.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : range.from, to: range.to };
+  const kept = monthsBefore(today, HISTORY_MONTHS);
+  const oldest = kept > SEARCH_AI_SINCE ? kept : SEARCH_AI_SINCE;
+  if (range.to < oldest) return null;
+  const now = { from: range.from < oldest ? oldest : range.from, to: range.to };
   const before = previousRange(range);
-  const compared = before.from >= SEARCH_AI_SINCE;
+  const compared = before.from >= oldest;
   const ai = (body: object, r: DateRange = now) => rangeRows(token, siteUrl, r, { scope: "generativeAi", ...body });
   const place = (type: string) => optionalRows(token, siteUrl, now, { scope: "generativeAi", type });
   const [dates, pages, countries, devices, all, lens, discover] = await Promise.all([
@@ -278,7 +283,7 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
  * A 400 is Google not offering that split for this site: it counts as none, and is logged. Any other failure throws, so
  * a half-read answer is never kept.
  */
-export async function fetchSearchSources(token: string, siteUrl: string, range: DateRange): Promise<Omit<SearchSourcesDto, "hasSite">> {
+export async function fetchSearchSources(token: string, siteUrl: string, range: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE)): Promise<Omit<SearchSourcesDto, "hasSite">> {
   const rows = (from: string, body: object) => optionalRows(token, siteUrl, { from, to: range.to }, body);
   const from = range.from < SEARCH_BRANDED_SINCE ? SEARCH_BRANDED_SINCE : range.from;
   const [split, ...types] = await Promise.all([
@@ -287,9 +292,11 @@ export async function fetchSearchSources(token: string, siteUrl: string, range: 
   ]);
   const of = (key: string) => split.find((r) => r.keys?.[0] === key)?.clicks ?? 0;
   const branded = { branded: of("BRANDED"), nonBranded: of("NON_BRANDED"), from };
+  const kept = monthsBefore(today, HISTORY_MONTHS);
   return {
     branded: branded.branded + branded.nonBranded ? branded : null,
     sources: types.filter((t) => t.clicks > 0).sort((a, b) => b.clicks - a.clicks),
+    ...(range.from < kept && kept <= range.to && { from: kept }),
   };
 }
 

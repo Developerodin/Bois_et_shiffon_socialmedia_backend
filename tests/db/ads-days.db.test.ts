@@ -272,7 +272,7 @@ describe("GET ads/days", () => {
     vi.stubEnv("GOOGLE_ADS_ENABLED", "");
     expect(await json(await days(req(`ads/days?from=2026-11-01&to=2026-11-02&platform=GOOGLE&accountId=${GOOGLE_ID}&campaignId=GOOGLE-c1`), { params }))).toEqual({ currencies: [], synced: {} });
     expect((await days(req("ads/days?from=2026-11-02&to=2026-11-01"), { params })).status).toBe(422);
-    expect((await days(req("ads/days?from=2025-01-01&to=2026-01-02"), { params })).status).toBe(422);
+    expect((await days(req("ads/days?from=2016-01-01&to=2026-01-08"), { params })).status).toBe(422);
     auth.perms = new Set(["brand.read"]);
     const res = await days(req("ads/days?from=2026-11-01&to=2026-11-02"), { params });
     expect(res.status).toBe(403);

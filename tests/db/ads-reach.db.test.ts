@@ -147,7 +147,7 @@ describe("GET ads/reach", () => {
   });
 
   it("bad ranges are 422", async () => {
-    for (const q of ["", "from=2026-12-02&to=2026-12-01", "from=2025-01-01&to=2026-12-31"]) expect((await read(q)).status, q).toBe(422);
+    for (const q of ["", "from=2026-12-02&to=2026-12-01", "from=2016-01-01&to=2026-12-31"]) expect((await read(q)).status, q).toBe(422);
   });
 });
 

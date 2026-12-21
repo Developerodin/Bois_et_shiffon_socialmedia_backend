@@ -272,12 +272,14 @@ export const SEARCH_BRANDED_SINCE = "2026-02-21";
  * GET search/sources?from&to (Google's days): clicks read live from Search Console, kept an hour on the server.
  * `hasSite` false: no site chosen yet. `branded`: web search clicks split by Google itself, from `from` (later than
  * asked when the range starts before SEARCH_BRANDED_SINCE); null when Google doesn't split this site's searches.
- * `sources`: those with clicks, most first.
+ * `sources`: those with clicks, most first. `from`: the first day they are counted on, only when the range starts before
+ * what Google keeps.
  */
 export type SearchSourcesDto = {
   hasSite: boolean;
   branded: { branded: number; nonBranded: number; from: string } | null;
   sources: { type: SearchSourceType; clicks: number }[];
+  from?: string;
 };
 
 /** A page counts as branded (or not) when at least this share of its Google clicks is, out of at least BRANDED_MIN_CLICKS. */
