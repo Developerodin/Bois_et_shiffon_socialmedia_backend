@@ -56,6 +56,8 @@ export type DigestSection =
        * platform with no figures this week.
        */
       was?: Partial<Record<AdBudgetPlatform, DigestAds[] | null>>;
+      /** Beside `was` for a platform synced only part of the week: how many days `was` covers, as many as this week's figures. */
+      previousDays?: Partial<Record<AdBudgetPlatform, number>>;
       alerts?: { kind: AdAlertKind; text: string; firstDay: string; lastDay: string }[];
       moreAlerts?: number;
     };

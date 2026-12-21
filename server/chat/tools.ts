@@ -50,6 +50,8 @@ const LINE_NOTE =
   "From order line items: units and revenue are net of refunds, revenue after every discount (order-level share included), and include VAT where the shop's prices do (unlike salesSummary's netExVat). Lines without a product (custom lines, deleted products) are 'Other / custom items'.";
 const DATA_LIMIT = { error: "Data tool limit reached for this message." };
 const GROUP_NAME: Record<ToolGroup, string> = { sales: "Sales", ads: "Ads", analytics: "Analytics" };
+/** One platform's figures end on its own last synced day; both together on the last day both have. */
+const ONE_PLATFORM = z.enum(AD_BUDGET_PLATFORMS).optional().describe("Only this platform; leave out for both");
 const NO_ADS = { note: "No ad account (Meta Ads or Google Ads) is connected or has finished its first sync." };
 const ADS_NOTES = {
   currencyNote: "Amounts are per ad account currency; never add currencies together.",
@@ -168,29 +170,50 @@ export function chatTools(scope: ChatScope) {
   let ads: Promise<LiveAds> | undefined;
   const adSources = () => (ads ??= liveAds(scope));
   // The platforms the ads tools read: each with a live account, except one whose source has been in ERROR for over
-  // 3 days (left out, with a note naming it). Each read clips a platform to its own synced day.
-  const adPlatforms = async () => {
+  // 3 days, and one in its first sync beside another that isn't: that one's last day is months back, and its spend a
+  // part (left out, with a note naming it). Each read clips a platform to its own synced day. `only`: the one asked about.
+  const adPlatforms = async (only?: AdBudgetPlatform) => {
     const all = await adSources();
+    const asked = AD_BUDGET_PLATFORMS.filter((p) => !only || p === only);
     const live: Partial<LiveAds> = {};
     const notes: string[] = [];
-    for (const p of AD_BUDGET_PLATFORMS) {
+    for (const p of asked) {
       if (!all[p].externalIds.length) continue;
       if (stalled(all[p])) notes.push(`${AD_PLATFORMS[p].label} has failed to sync for over 3 days (see Connections), so it is left out${all[p].syncedThrough ? `; it was synced through ${all[p].syncedThrough}` : ""}.`);
       else live[p] = all[p];
     }
+    const reading = asked.filter((p) => live[p] && (!live[p].syncedThrough || live[p].firstSync));
+    const others = Object.keys(live).length > reading.length;
+    const readingNote: string[] = [];
+    for (const p of reading) {
+      const [is, through] = [`${AD_PLATFORMS[p].label} is still being read for the first time`, live[p]!.syncedThrough];
+      if (others) {
+        notes.push(`${is}${through ? ` (through ${through} so far)` : ""}, so it is left out.`);
+        delete live[p];
+      } else if (through) readingNote.push(`${is}, through ${through} so far.`);
+    }
     const syncedThrough = Object.fromEntries(Object.entries(live).map(([p, l]) => [p, l.syncedThrough])) as Partial<Record<AdBudgetPlatform, string | null>>;
-    const offCount = Object.values(all).reduce((n, l) => n + l.offCount, 0);
-    return { live, notes, syncedThrough, offCount };
+    const offCount = asked.reduce((n, p) => n + all[p].offCount, 0);
+    return { live, notes, readingNote, syncedThrough, offCount };
   };
   // The ads tools' period: both days given, or the last 30, ending on the last day every platform has synced: its totals
   // add the platforms and are compared with as many days before, so a platform a day behind never reads as a fall.
-  // Either way, no platform that has finished its first sync gives the not-connected note, not empty figures.
-  const adsRange = async (input: { from?: string; to?: string }) => {
-    const { live, notes } = await adPlatforms();
-    const last = Object.values(live).map((l) => l.syncedThrough).filter((d): d is string => !!d).sort()[0];
-    if (!last) return notes.length ? { note: notes.join(" ") } : NO_ADS;
-    const range = await rangeOf(input, ADS_MAX_DAYS, async () => last);
-    return "from" in range ? endingBy(range, last) : range;
+  // `periodNote` names the platform that ends it. Either way, no platform that has finished its first sync gives the
+  // not-connected note, not empty figures.
+  const adsRange = async (input: { from?: string; to?: string; platform?: AdBudgetPlatform }) => {
+    const { live, notes } = await adPlatforms(input.platform);
+    const synced = AD_BUDGET_PLATFORMS.flatMap((p) => (live[p]?.syncedThrough ? [{ label: AD_PLATFORMS[p].label, through: live[p].syncedThrough }] : []));
+    const ends = synced.map((p) => p.through).sort();
+    const last = ends[0];
+    if (!last) return notes.length ? { note: notes.join(" ") } : input.platform ? { note: `${AD_PLATFORMS[input.platform].label} isn't connected or hasn't finished its first sync.` } : NO_ADS;
+    const asked = await rangeOf(input, ADS_MAX_DAYS, async () => last);
+    if (!("from" in asked)) return asked;
+    const range = endingBy(asked, last);
+    const cut = range.to < (input.from || input.to ? asked.to : ends.at(-1)!);
+    const periodNote = cut
+      ? synced.filter((p) => p.through === last).map((p) => `${p.label} is synced only through ${last}, so the period ends there${synced.length > 1 ? " for every platform" : ""}.`)
+      : synced.filter((p) => p.through < range.to).map((p) => `${p.label}: its data ends ${p.through}, so its later days aren't here.`);
+    return { range, periodNote };
   };
   // Per-product numbers miss lines of orders AskCart sent incomplete (re-read by the sync within a day). Counted once
   // per period in a message: a report makes several sales calls over one period, often in parallel, so the promise is
@@ -610,14 +633,15 @@ export function chatTools(scope: ChatScope) {
     // other, and clips each platform to its own synced day.
     adsSummary: tool({
       description:
-        "Meta and Google Ads totals per currency for a period (default the last 30 synced days): spend, impressions, clicks, CTR, cost per click, purchases, purchase value, ROAS, cost per purchase, with the same-length previous period, all platforms together and per platform; daily rows when the period is 31 days or less; and recent ads alerts. Start any ads question here.",
-      inputSchema: rangeInput("leave both out for the last 30 synced days"),
+        "Meta and Google Ads totals per currency for a period (default the last 30 synced days): spend, impressions, clicks, CTR, cost per click, purchases, purchase value, ROAS, cost per purchase, with the same-length previous period, all platforms together and per platform; daily rows when the period is 31 days or less; and recent ads alerts. Start any ads question here. For a question about one platform only, give platform.",
+      inputSchema: rangeInput("leave both out for the last 30 synced days").extend({ platform: ONE_PLATFORM }),
       execute: async (input) => {
         const refused = await gate("adsSummary");
         if (refused) return refused;
-        const range = await adsRange(input);
-        if (!("from" in range)) return range;
-        const { live, notes, syncedThrough, offCount } = await adPlatforms();
+        const period = await adsRange(input);
+        if (!("range" in period)) return period;
+        const { range, periodNote } = period;
+        const { live, notes, readingNote, syncedThrough, offCount } = await adPlatforms(input.platform);
         const prev = previousRange(range);
         // adsDays, not the Ads tab's adsSummary reader: that one adds shop revenue ÷ spend, a sales figure.
         const [now, before, recent, windows] = await Promise.all([
@@ -638,10 +662,8 @@ export function chatTools(scope: ChatScope) {
         const [gone, goneEver] = [gaps(range), gaps({ from: prev.from, to: range.to })];
         const outside = AD_BUDGET_PLATFORMS.some((p) => windows[p] && (windows[p].from > prev.from || !ends(p)));
         const partial = AD_BUDGET_PLATFORMS.flatMap((p) => {
-          const [from, through] = [windows[p]?.from, windows[p]?.through];
-          // Only when the whole period is after the last day every platform has (adsRange): it can't end earlier then.
-          if (through && through < range.to) return [`${AD_PLATFORMS[p].label}: its data ends ${through}, so its later days aren't in the totals.`];
-          if (!from || from <= range.from) return [];
+          const from = windows[p]?.from;
+          if (!from || from <= range.from || !ends(p)) return []; // ending before it: periodNote says so
           return [from > range.to
             ? `${AD_PLATFORMS[p].label}: no days of this period are read (its data starts ${from}), so it isn't in the totals.`
             : `${AD_PLATFORMS[p].label}: only the days from ${from} on are read, so its totals leave out the ones before.`];
@@ -651,6 +673,8 @@ export function chatTools(scope: ChatScope) {
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
           ...range,
+          ...(periodNote.length > 0 && { periodNote }),
+          ...(readingNote.length > 0 && { readingNote }),
           syncedThrough,
           totals: foldAds(now),
           ...(partial.length > 0 && { totalsNote: partial }),
@@ -690,18 +714,20 @@ export function chatTools(scope: ChatScope) {
     // per range, rank in SQL.
     adCampaigns: tool({
       description:
-        "Meta and Google Ads campaigns for a period (default the last 30 synced days), ranked by spend, purchases or ROAS: platform, spend, impressions, clicks, purchases, ROAS and cost per purchase per campaign, in its ad account's currency. Use for which campaigns work or waste money.",
+        "Meta and Google Ads campaigns for a period (default the last 30 synced days), ranked by spend, purchases or ROAS: platform, spend, impressions, clicks, purchases, ROAS and cost per purchase per campaign, in its ad account's currency. Use for which campaigns work or waste money. For a question about one platform only, give platform.",
       inputSchema: rangeInput("leave both out for the last 30 synced days").extend({
         // At most 25: its rows are the largest output the thread keeps.
         limit: z.number().int().min(1).max(25).default(20),
         rankBy: z.enum(["spend", "purchases", "roas"]).default("spend"),
+        platform: ONE_PLATFORM,
       }),
       execute: async ({ limit, rankBy, ...input }) => {
         const refused = await gate("adCampaigns");
         if (refused) return refused;
-        const range = await adsRange(input);
-        if (!("from" in range)) return range;
-        const { live, notes, offCount } = await adPlatforms();
+        const period = await adsRange(input);
+        if (!("range" in period)) return period;
+        const { range, periodNote } = period;
+        const { live, notes, readingNote, offCount } = await adPlatforms(input.platform);
         // The Ads tab's reader, given the live accounts: switched-off ones and days past a platform's sync drop out.
         const all = await adsCampaigns(scope, range, live);
         const key = (c: (typeof all)[number]) => (rankBy === "spend" ? Number(c.spend) : rankBy === "purchases" ? c.purchases : c.roas);
@@ -709,6 +735,8 @@ export function chatTools(scope: ChatScope) {
         const shown = all.slice(0, limit);
         return {
           ...range,
+          ...(periodNote.length > 0 && { periodNote }),
+          ...(readingNote.length > 0 && { readingNote }),
           rankBy,
           columns: ["campaign", "platform", "account", "currency", "spend", "impressions", "clicks", "purchases", "roas", "costPerPurchase"],
           rows: shown.map((c) => [cleanTitle(c.campaignName), c.platform, c.accountId, c.currency, c.spend, c.impressions, c.clicks, purchasesShown(c.purchases), c.roas, c.costPerPurchase]),
@@ -755,12 +783,15 @@ export function chatTools(scope: ChatScope) {
       execute: async (input) => {
         const refused = await gate("revenuePerAdSpend");
         if (refused) return refused;
-        const range = await adsRange(input);
-        if (!("from" in range)) return range;
-        const { live, notes: leftOut } = await adPlatforms();
+        const period = await adsRange(input);
+        if (!("range" in period)) return period;
+        const { range, periodNote } = period;
+        const { live, notes: leftOut, readingNote } = await adPlatforms();
         const { ratio, currency, why, staleRateFrom, days } = await shopRevenueOverSpend(scope, range, live);
         const { unreadNote: ordersMissing } = days ? await unreadNote(days) : {};
         const notes = [
+          ...periodNote,
+          ...readingNote,
           ...(days && days.from !== range.from ? [`Counted from ${days.from}, as every ad account's spend is held from that day on.`] : []),
           ...(ordersMissing && ratio !== null ? ["Orders may be missing for some of these days while their ad spend is counted, so no ratio is given."] : []),
           ...(currency ? [`Shop net sales without VAT ÷ ad spend converted to ${currency} at the ECB daily rates.`] : []),

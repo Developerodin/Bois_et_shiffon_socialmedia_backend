@@ -295,13 +295,18 @@ export function enqueueSourceSync(
 }
 
 /** A source's backfill, saved as `settings.backfill` when it starts so the sweep can restart a chain that died. */
-export type BackfillPlan = { start: string; end: string; days: number };
+export type BackfillPlan = { start: string; end: string; days: number; /** Reads a gap after the first sync was done, so it isn't a first sync (firstSyncPart). */ gap?: true };
 /** `total` provider days up to the day before `today`, read `windowDays` at a time. */
 export function backfillPlan(today: string, total: number, windowDays: number): BackfillPlan {
   const end = addDays(today, -1);
   return { start: addDays(end, -(total - 1)), end, days: windowDays };
 }
 export const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
+/** The first sync has read some days, oldest first, but not its last one: `held` then says little about how fresh the source is. */
+const firstSyncPart = (settings: unknown, held: string | null) => {
+  const plan = planOf(settings);
+  return held !== null && !!plan && !plan.gap && held < plan.end;
+};
 
 /** Drops the source's queued backfill and history windows (a running one finishes; its source is then OFF or restarted). */
 export async function dropPendingBackfill(tx: Prisma.TransactionClient, id: string) {
@@ -518,7 +523,7 @@ export async function runDataSync(payload: unknown, lease: Lease) {
   // pages, the alert rules), and the chain goes on from syncedThrough anyway. Any kind that reports its window (ads,
   // Search Console); a plan's window length.
   const gap = !window && outcome.complete && !outcome.stopChain && outcome.window && held !== null && outcome.window.from > addDays(held, 1)
-    ? { start: plan && plan.start <= held ? plan.start : addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
+    ? { start: plan && plan.start <= held ? plan.start : addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS, ...(!firstSyncPart(source.settings, held) && { gap: true as const }) } : null;
   const settings = halve && plan
     ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: { ...plan, days: halve } } }
     : gap ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: gap } } : outcome.settings;
@@ -673,6 +678,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       lastResult: last?.at ? { at: last.at, startedAt: last.startedAt ?? null, okAt: last.okAt ?? null, reason: last.reason ?? null, ...(last.reason && last.cause ? { cause: last.cause } : {}), count: last.count ?? 0, error: syncError(r.kind, last.reason, last.cause) } : null,
       sync: job ? { state: job.state, since: job.state === "running" ? (last?.runningSince ?? null) : job.runAt.toISOString(), backfill: job.backfill } : null,
       syncedThrough: dayOf(r.syncedThrough),
+      ...(r.status !== "OFF" && firstSyncPart(r.settings, dayOf(r.syncedThrough)) ? { firstSync: true as const } : {}),
       reportsInZone: typeof zone === "string" ? zone : null,
       ...(r === site ? { reportedThrough } : {}),
       ...(r.kind === "SHOPIFY_ORDERS" ? { history: orderHistory(r) } : {}),
@@ -744,6 +750,8 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
 export type LiveSources = {
   externalIds: string[];
   syncedThrough: string | null;
+  /** One of them is part-way its first sync (firstSyncPart). */
+  firstSync?: true;
   /** The first day every live source holds in full, where a history stamp says (historyFrom). Older rows lie beyond a gap. */
   from?: string;
   offCount: number;
@@ -780,6 +788,7 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
     out[kind] = {
       externalIds: on.map((s) => s.externalId),
       syncedThrough,
+      ...(on.some((s) => firstSyncPart(s.settings, dayOf(s.syncedThrough))) && { firstSync: true as const }),
       ...(from && { from }),
       offCount: mine.length - on.length,
       ...(neverOk ? { oldestOkAt: null } : known.length ? { oldestOkAt: known.sort()[0] } : {}),

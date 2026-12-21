@@ -94,6 +94,8 @@ export type DataSourceDto = {
   sync: DataSyncRun;
   /** "YYYY-MM-DD", the last provider day held contiguously */
   syncedThrough: string | null;
+  /** Its first sync has read some days but not all yet: `syncedThrough` is still in the past. Never a later gap being read. */
+  firstSync?: true;
   /** SEARCH_CONSOLE's chosen site only: the last of those days Google has reported (it is 2 to 3 days late), where its report ranges end. */
   reportedThrough?: string | null;
   /** The zone the provider's days are in (Google: Pacific; Meta Ads: the account's), when it says */

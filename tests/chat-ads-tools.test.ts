@@ -322,6 +322,7 @@ describe("revenuePerAdSpend", () => {
     expect(data.shopRevenueOverSpend).toHaveBeenCalledWith(scope, held, { META: META1 });
     expect(data.liveAds).toHaveBeenCalledTimes(1);
     expect(out.notes).toEqual([
+      "Meta Ads is synced only through 2026-11-24, so the period ends there.",
       "Shop net sales without VAT ÷ ad spend converted to EUR at the ECB daily rates.",
       "Shopify days and ad account days may differ by a few hours.",
       "Uses a rate from 2026-11-02.",
@@ -376,7 +377,49 @@ describe("Meta and Google Ads together", () => {
     data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" }, GOOGLE: { from: "2026-06-01", through: "2026-11-20" } });
     expect(await run(chatTools(scope).adsSummary, { from: "2026-11-15", to: "2026-11-30" })).toMatchObject({ from: "2026-11-15", to: "2026-11-20", previousRange: { from: "2026-11-09", to: "2026-11-14" } });
     const late = await run(chatTools(scope).adsSummary, { from: "2026-11-23", to: "2026-11-23" });
-    expect(late).toMatchObject({ from: "2026-11-23", previous: null, totalsNote: ["Google Ads: its data ends 2026-11-20, so its later days aren't in the totals."] });
+    expect(late).toMatchObject({ from: "2026-11-23", previous: null, periodNote: ["Google Ads: its data ends 2026-11-20, so its later days aren't here."] });
+  });
+
+  it("a period cut short names the platform and day in all three tools; asked about one platform, the other doesn't cut it", async () => {
+    perms.set = new Set(["ads.read", "crm.read"]);
+    data.liveAds.mockResolvedValue(ads(META1, G));
+    const t = chatTools(scope);
+    const cut = "Google Ads is synced only through 2026-11-20, so the period ends there for every platform.";
+    for (const asked of [{ from: "2026-11-15", to: "2026-11-24" }, {}]) {
+      expect(await run(t.adsSummary, asked)).toMatchObject({ to: "2026-11-20", periodNote: [cut] });
+      expect(await run(t.adCampaigns, asked)).toMatchObject({ to: "2026-11-20", periodNote: [cut] });
+      expect((await run(chatTools(scope).revenuePerAdSpend, asked)).notes).toContain(cut);
+    }
+    expect(await run(t.adsSummary, { from: "2026-11-15", to: "2026-11-20" })).not.toHaveProperty("periodNote");
+    data.adsDays.mockClear();
+    const meta = await run(t.adsSummary, { from: "2026-11-15", to: "2026-11-24", platform: "META" });
+    expect(meta).toMatchObject({ to: "2026-11-24", syncedThrough: { META: "2026-11-24" } });
+    expect(meta).not.toHaveProperty("periodNote");
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-11-15", to: "2026-11-24" }, { META: META1 });
+    await run(t.adCampaigns, { from: "2026-11-15", to: "2026-11-30", platform: "META" });
+    expect(data.adsCampaigns).toHaveBeenLastCalledWith(scope, { from: "2026-11-15", to: "2026-11-24" }, { META: META1 });
+    data.liveAds.mockResolvedValue(ads());
+    expect(await run(chatTools(scope).adCampaigns, { platform: "GOOGLE" })).toEqual({ note: "Google Ads isn't connected or hasn't finished its first sync." });
+  });
+
+  it("a platform in its first sync is left out and named, before and after its first days are read; alone, it stays", async () => {
+    perms.set = new Set(["ads.read", "crm.read"]);
+    for (const [google, note] of [
+      [{ ...G, syncedThrough: null }, "Google Ads is still being read for the first time, so it is left out."],
+      [{ ...G, syncedThrough: "2026-07-20", firstSync: true }, "Google Ads is still being read for the first time (through 2026-07-20 so far), so it is left out."],
+    ] as const) {
+      data.liveAds.mockResolvedValue(ads(META1, google));
+      data.adsDays.mockClear();
+      const t = chatTools(scope);
+      expect(await run(t.adsSummary, {})).toMatchObject({ to: "2026-11-24", syncedThrough: { META: "2026-11-24" }, leftOut: [note] });
+      expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1 });
+      expect(await run(t.adCampaigns, {})).toMatchObject({ to: "2026-11-24", leftOut: [note] });
+      const ratio = await run(t.revenuePerAdSpend, {});
+      expect(data.shopRevenueOverSpend).toHaveBeenLastCalledWith(scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1 });
+      expect(ratio.notes).toContain(note);
+    }
+    data.liveAds.mockResolvedValue(ads(NONE, { ...G, syncedThrough: "2026-07-20", firstSync: true }));
+    expect(await run(chatTools(scope).adsSummary, {})).toMatchObject({ to: "2026-07-20", readingNote: ["Google Ads is still being read for the first time, through 2026-07-20 so far."] });
   });
 
   it("Google failing for over 3 days: left out with a note naming it; Meta's last synced day is in the range", async () => {
