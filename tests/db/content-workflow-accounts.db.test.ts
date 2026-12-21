@@ -13,7 +13,7 @@ import { POST as start } from "@/app/api/v1/workspaces/[workspaceId]/brands/[bra
 import { PATCH as patch } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content-workflows/[workflowId]/route";
 import { plannerAgent } from "@/server/agents/definitions/planner";
 import { autoPublish } from "@/server/services/automations";
-import { releaseState } from "@/server/services/publishing";
+import { releaseState, renamePost } from "@/server/services/publishing";
 
 /**
  * One workflow posting to several accounts of one channel (MULTI_ACCOUNT_WORKFLOWS_ENABLED): the start's checks with
@@ -200,6 +200,24 @@ describe("changing the plan", () => {
     expect((await move(wf.id, posts[0]!.id, pageB)).status).toBe(422);
     await act(wf.id, { action: "remove-post", postId: posts[1]!.id });
     expect((await move(wf.id, posts[0]!.id, pageB)).status).toBe(200);
+  });
+
+  it("a campaign's post renamed since is still told apart by the title it was planned with", async () => {
+    const campaignId = (await prisma.campaign.create({ data: { workspaceId: ws, brandId: brand, name: "Oak week", startsAt: new Date(), endsAt: new Date(Date.now() + 20 * 86_400_000) } })).id;
+    const wf = await started(await post([fb(pageA), fb(pageB), fb(pageC)], { campaignId, ideaIds: undefined }));
+    const about = (title: string) => ({ opportunityId: "", campaignId, title, channel: "FACEBOOK_POST", pillar: "p", angle: "a" });
+    const [a, b, c, otherA, otherB] = await plan(wf.id, [about("One"), about("Two")]);
+    const rename = (p: { id: string; title: string }, to: string) => renamePost({ workspaceId: ws, brandId: brand, userId: who.userId }, p.id, p.title, to);
+    await rename(a!, "Three");
+    await rename({ ...a!, title: "Three" }, "Four");
+    expect((await move(wf.id, a!.id, pageB)).status).toBe(422); // the one moved was renamed
+    expect((await move(wf.id, b!.id, pageA)).status).toBe(422); // the one already there was
+    // Another post given that title doesn't become its copy.
+    await act(wf.id, { action: "remove-post", postId: c!.id });
+    await act(wf.id, { action: "remove-post", postId: b!.id });
+    await rename(otherB!, "One");
+    expect((await move(wf.id, a!.id, pageB)).status).toBe(200);
+    expect((await move(wf.id, otherA!.id, pageB)).status).toBe(422);
   });
 
   it("a one-account workflow moves to any active account with the switch off, only to its own (or draft only) with it on", async () => {

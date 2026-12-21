@@ -12,7 +12,7 @@ import { personDrafts, sentBack } from "@/server/content/draft-author";
 import { zoneToday } from "@/server/data/sources";
 import { notifyWorkflowCancelled, notifyWorkflowSettled, notifyWorkflowStarted } from "@/server/notifications/workflow";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
-import { CHANNEL_PROVIDER, postAiAllowed } from "@/server/services/publishing";
+import { CHANNEL_PROVIDER, plannedTitles, postAiAllowed } from "@/server/services/publishing";
 import {
   IDEA_PLANNABLE, MAX_IDEA_PRODUCTS, MAX_WORKFLOW_IDEAS, MAX_WORKFLOW_POSTS, MAX_WORKFLOW_PRODUCTS, MAX_WORKFLOW_START_DAYS, MAX_WORKFLOW_TARGETS,
   WORKFLOW_PRODUCT_MODES, WORKFLOW_SOURCES, WORKFLOW_STAGES, type ApprovedIdea, type PlanPostEdit, type WorkflowGate, type WorkflowIdeaView,
@@ -791,13 +791,16 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
         if (edit.connectionId && !targets.some((t) => t.connectionId === edit.connectionId)) {
           throw new WorkflowError("That account isn't one this workflow was started with: choose one of those, or draft only", 422);
         }
-        const twin = await tx.contentItem.findFirst({
+        const there = await tx.contentItem.findMany({
           where: {
             id: { not: edit.postId }, workflowId, brandId: scope.brandId, channel: post.channel, connectionId: edit.connectionId, status: { not: "CANCELLED" },
-            opportunityId: post.opportunityId, ...(post.opportunityId ? {} : { title: post.title }),
+            opportunityId: post.opportunityId,
           },
-          select: { id: true },
+          select: { id: true, title: true },
         });
+        // Without an idea, copies are the posts planned with one title; a person may have renamed either since.
+        const titles = post.opportunityId ? null : await plannedTitles(tx, [{ id: edit.postId, title: post.title }, ...there]);
+        const twin = there.some((p) => !titles || titles.get(p.id) === titles.get(edit.postId));
         if (twin) throw new WorkflowError(edit.connectionId ? "That account already has its copy of this post" : "This post already has a draft only copy", 422);
       }
       if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;

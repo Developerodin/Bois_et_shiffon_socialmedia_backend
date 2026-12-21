@@ -763,6 +763,12 @@ export async function renamePost(scope: { workspaceId: string; brandId: string; 
   }, TX);
 }
 
+/** The titles posts were planned with, by id: what the first rename of each replaced (its audit row), else the one it has. */
+export async function plannedTitles(tx: Prisma.TransactionClient, posts: readonly { id: string; title: string }[]): Promise<Map<string, string>> {
+  const renames = await tx.auditEvent.findMany({ where: { entityType: "ContentItem", entityId: { in: posts.map((p) => p.id) }, action: "content.rename" }, orderBy: { createdAt: "desc" }, select: { entityId: true, metadata: true } });
+  return new Map([...posts.map((p) => [p.id, p.title] as const), ...renames.map((r) => [r.entityId, (r.metadata as { from: string }).from] as const)]);
+}
+
 /**
  * Plan (or clear, null) the board a Pinterest Pin goes to, ahead of scheduling. Anyone who can edit the post can; the
  * board comes from the boards the post view lists (GET content/[id]). Its name is stored as given, so cards never call
