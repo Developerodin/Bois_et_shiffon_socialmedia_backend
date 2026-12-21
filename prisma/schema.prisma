@@ -1940,7 +1940,8 @@ model DataSource {
 }
 
 /// A published post's numbers as read on one brand-local day (server/data/post-metric-sync.ts). Read on a decaying
-/// schedule for 30 days; after that only the final row is kept. A null metric is one the platform didn't give.
+/// schedule for 30 days, then about monthly until the post is a year old; every row is kept. A null metric is
+/// one the platform didn't give.
 model PostMetric {
   id                   String   @id @default(cuid())
   workspaceId          String

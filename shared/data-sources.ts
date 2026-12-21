@@ -150,7 +150,7 @@ export type PostInsightDto = {
   metrics: PostMetricsDto | null;
   /** ISO instant of the latest read ("Updated 3 h ago"), or null */
   readAt: string | null;
-  /** Past day 30: these numbers are the last read and won't change */
+  /** Past day 365 (a story: once read): these numbers are the last read and won't change */
   final: boolean;
 };
 export type PostInsightsDto = { posts: PostInsightDto[] };

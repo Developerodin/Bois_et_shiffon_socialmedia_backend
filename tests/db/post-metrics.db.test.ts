@@ -15,11 +15,12 @@ vi.mock("@/server/data/post-metrics", async (orig) => ({ ...(await orig<object>(
 vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "tok") }));
 
 import { prisma } from "@/server/db/prisma";
-import { duePosts, ensurePostMetricSources, pruneFinal, syncPostMetrics, upsertMetrics } from "@/server/data/post-metric-sync";
+import { duePosts, ensurePostMetricSources, syncPostMetrics, upsertMetrics } from "@/server/data/post-metric-sync";
 import type { ConnectionToRead } from "@/server/data/post-metrics";
+import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/insights/posts/route";
 
-/** Post metrics against Postgres: the due-post decay, the per-day upsert, the day-30 prune and the read route. */
+/** Post metrics against Postgres: the due-post decay, the per-day upsert, the monthly reads to a year and the read route. */
 let ws: string;
 let user: string;
 const DAY = 86_400_000;
@@ -79,7 +80,7 @@ describe("duePosts", () => {
     await read(day20Read6DaysAgo, ago(6)); // weekly: not yet
     const day20Read7DaysAgo = await post("pm-a", ago(21));
     await read(day20Read7DaysAgo, ago(7));
-    await post("pm-a", ago(30.1)); // past day 30, never read: never
+    await post("pm-a", ago(33.1)); // past the first 3 days of its 30-day step: not until day 60
     await post("pm-a", ago(1), { channel: "INSTAGRAM_STORY" });
     await post("pm-a", ago(1), { provider: "META", externalId: "123" });
     const fbPost = await post("pm-a", ago(1), { provider: "META", externalId: "1_2" });
@@ -128,16 +129,82 @@ describe("syncPostMetrics", () => {
   });
 });
 
-describe("pruneFinal", () => {
-  it("past day 30 keeps only the final row; younger posts keep every row", async () => {
-    const old = await post("pm-a", ago(40));
-    for (const d of [39, 30, 15]) await read(old, ago(d));
+describe("past day 30", () => {
+  const scope = () => ({ workspaceId: ws, brandId: "pm-a" });
+  const due = async (at = now) => (await duePosts(scope(), at)).map((d) => d.id);
+  const source = () => ({ source: scope() as never });
+  /** Every post reads fine, but those of `refused`. */
+  const answer = (refused: string[] = [], reason = "permission") =>
+    client.read.mockImplementation(async (conns: ConnectionToRead[]) =>
+      conns.map((c) => ({ connectionId: c.connectionId, provider: c.provider, unread: [], posts: c.posts.map((p) => (refused.includes(p.attemptId) ? { attemptId: p.attemptId, ok: false, reason, code: null } : { attemptId: p.attemptId, ok: true, metrics: metrics(5) })) })));
+  /** The days (of the post's age) a daily run reads it, from day 0.5 to day 399.5. */
+  async function year(id: string, ok: boolean) {
+    const days: number[] = [];
+    for (let d = 0; d < 400; d++) {
+      const at = new Date(now.getTime() + (d + 0.5) * DAY);
+      if (!(await due(at)).includes(id)) continue;
+      days.push(d);
+      if (ok) await read(id, at);
+    }
+    return days;
+  }
+
+  it("a post is read once in each 30-day step until it is a year old", async () => {
+    expect(await year(await post("pm-a", now), true)).toEqual([0, 1, 2, 3, 4, 5, 6, 9, 12, 19, 26, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360]);
+  });
+
+  it("one whose reads always fail is tried on the first 3 days of each step only", async () => {
+    const days = (await year(await post("pm-a", now), false)).filter((d) => d >= 30);
+    expect(days).toEqual([30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360].flatMap((d) => [d, d + 1, d + 2]));
+  });
+
+  it("a read that came late in one step doesn't put off the next", async () => {
+    const id = await post("pm-a", ago(90.5));
+    await read(id, ago(28)); // day 62.5
+    expect(await due()).toEqual([id]);
+  });
+
+  it("younger posts come first, also before an older one never read, and are read before any account's old ones", async () => {
+    const old = await post("pm-a", ago(60.5));
     const young = await post("pm-a", ago(20));
-    for (const d of [19, 12]) await read(young, ago(d));
-    await pruneFinal({ workspaceId: ws, brandId: "pm-a" }, now);
-    const left = await prisma.postMetric.findMany({ orderBy: { day: "asc" } });
-    expect(left.filter((r) => r.publicationAttemptId === old).map((r) => r.readAt)).toEqual([ago(15)]);
-    expect(left.filter((r) => r.publicationAttemptId === young)).toHaveLength(2);
+    await read(young, ago(8));
+    expect(await due()).toEqual([young, old]);
+    expect((await duePosts(scope(), now, 1)).map((d) => d.id)).toEqual([young]);
+    answer();
+    expect(await syncPostMetrics(source(), now)).toEqual({ count: 2, reason: null });
+    expect(client.read.mock.calls.map(([conns]) => (conns as ConnectionToRead[]).flatMap((c) => c.posts.map((p) => p.attemptId)))).toEqual([[young], [old]]);
+  });
+
+  it("an account that stopped on its young posts isn't asked for its old ones", async () => {
+    await post("pm-a", ago(60.5));
+    const young = await post("pm-a", ago(2));
+    client.read.mockResolvedValue([{ connectionId: "pm-a-ig", provider: "INSTAGRAM", stoppedReason: "rate_limited", unread: [young], posts: [] }]);
+    expect(await syncPostMetrics(source(), now)).toEqual({ count: 0, reason: "rate_limited" });
+    expect(client.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused old post isn't the run's problem; a refused young one is", async () => {
+    const old = await post("pm-a", ago(60.5));
+    answer([old]);
+    expect(await syncPostMetrics(source(), now)).toEqual({ count: 0, reason: null });
+    // The whole account refused, with only old posts to read.
+    client.read.mockResolvedValue([{ connectionId: "pm-a-ig", provider: "INSTAGRAM", stoppedReason: "permission", unread: [old], posts: [] }]);
+    expect(await syncPostMetrics(source(), now)).toEqual({ count: 0, reason: null });
+    const young = await post("pm-a", ago(2));
+    answer([old, young]);
+    expect(await syncPostMetrics(source(), now)).toEqual({ count: 0, reason: "permission", cause: "meta-permission" });
+  });
+
+  it("every row is kept, and the post still counts once, with its latest numbers", async () => {
+    const id = await post("pm-a", ago(60.5));
+    for (const d of [59, 45, 31]) await read(id, ago(d), 100 - d);
+    answer();
+    await syncPostMetrics(source(), now);
+    expect(await prisma.postMetric.count({ where: { publicationAttemptId: id } })).toBe(4);
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    const range = { from: day(ago(70)), to: day(now) };
+    expect(await postsWithMetrics(scope(), range, now)).toMatchObject([{ attemptId: id, metrics: { reach: 5 }, final: false }]);
+    expect(await postsWithMetrics(scope(), range, new Date(now.getTime() + 310 * DAY))).toMatchObject([{ attemptId: id, final: true }]);
   });
 });
 
@@ -177,7 +244,7 @@ describe("GET insights/posts", () => {
     const unread = await post("pm-a", new Date("2026-11-20T10:00:00Z"));
     await post("pm-a", new Date("2026-10-01T10:00:00Z")); // out of range
     await post("pm-b", new Date("2026-11-15T10:00:00Z"));
-    // The route reads the clock for `final` (30 days after publishing), so it is held at this file's `now`.
+    // The route reads the clock for `final` (a year after publishing), so it is held at this file's `now`.
     vi.useFakeTimers({ toFake: ["Date"], now });
     const res = await get("from=2026-11-01&to=2026-11-23").finally(() => vi.useRealTimers());
     expect(res.status).toBe(200);

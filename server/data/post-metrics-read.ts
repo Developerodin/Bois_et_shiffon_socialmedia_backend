@@ -9,6 +9,8 @@ import { prisma } from "@/server/db/prisma";
 export const POSTS_MAX_DAYS = 366;
 /** ponytail: posts returned per request; a brand publishing more than this in the range sees its top ones by reach. */
 export const MAX_POSTS = 500;
+/** Posts are read until this age (post-metric-sync.ts): past it, their numbers are final. */
+export const POST_READ_DAYS = 365;
 type Row = {
   attemptId: string; contentItemId: string; title: string; channel: PostChannel; publishedAt: Date; final: boolean;
   readAt: Date | null; views: number | null; reach: number | null; likes: number | null; comments: number | null;
@@ -27,7 +29,7 @@ export async function postsWithMetrics(scope: { workspaceId: string; brandId: st
   const rows = await prisma.$queryRaw<Row[]>`
     WITH bp AS (SELECT ${timeZone}::text AS tz)
     SELECT a.id AS "attemptId", a."contentItemId", c.title, c.channel::text AS channel, a."publishedAt",
-      (a."publishedAt" < (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC') - interval '30 days' OR (c.channel = 'INSTAGRAM_STORY' AND m."readAt" IS NOT NULL)) AS final,
+      (a."publishedAt" < (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC') - make_interval(days => ${POST_READ_DAYS}::int) OR (c.channel = 'INSTAGRAM_STORY' AND m."readAt" IS NOT NULL)) AS final,
       m."readAt", m.views, m.reach, m.likes, m.comments, m.shares, m.saves, m.interactions, m.navigation
     FROM "PublicationAttempt" a
     CROSS JOIN bp
