@@ -326,14 +326,17 @@ export function htmlText(html: string) {
     .trim();
 }
 
+/** The longest page address followed or stored: addresses go into prompts, reports and tasks. */
+export const MAX_URL = 2_000;
+
 // A theme placeholder left in an href ({{ … }}, ${…}, {% … %}), raw or percent-encoded: never a real link.
 const TEMPLATED = /\{\{|\}\}|\$\{|\{%|%7B%7B|%7D%7D|\$%7B|%7B%25/i;
 
 /**
  * The http(s) `<a href>` links of a page that `keep` accepts, de-duplicated, fragment and query dropped (a query names
  * the same page). Skipped as never real: links inside `<script>` and `<template>` (code, client-side templates;
- * `<noscript>` links are real and kept), templated hrefs and Cloudflare's /cdn-cgi/ (hidden e-mail addresses). Links
- * that only exist after JavaScript runs aren't seen.
+ * `<noscript>` links are real and kept), templated hrefs and Cloudflare's /cdn-cgi/ (hidden e-mail addresses). Also skipped:
+ * addresses over MAX_URL. Links that only exist after JavaScript runs aren't seen.
  * `opts.scriptQuery`: keep the query of a script address ("/product.php?id=3"), which is another page without it.
  * shortcut: told by the file extension; "/item?id=3" still loses its query. Keeping every query would check each filter
  * and variant address of a shop as its own page and pass the link check's limits.
@@ -347,7 +350,8 @@ export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean, op
       if ((u.protocol !== "http:" && u.protocol !== "https:") || u.pathname.startsWith("/cdn-cgi/") || !keep(u)) continue;
       u.hash = "";
       if (!opts.scriptQuery || !/\.(php|aspx?|jsp|cfm)$/i.test(u.pathname)) u.search = "";
-      links.add(u.toString());
+      const url = u.toString();
+      if (url.length <= MAX_URL) links.add(url);
     } catch {
       // ignore malformed hrefs
     }
@@ -433,7 +437,7 @@ export function socialLinks(hrefs: string[]) {
     if (u.protocol !== "https:" && u.protocol !== "http:") continue;
     if (/\/(sharer|share|intent|pin\/create|dialog)\b/i.test(u.pathname) || u.pathname.length < 2) continue;
     const platform = SOCIAL_HOSTS.find(([, re]) => re.test(u.hostname))?.[0];
-    if (platform && !found.has(platform)) found.set(platform, `${u.origin}${u.pathname}`.replace(/\/$/, ""));
+    if (platform && !found.has(platform) && u.pathname.length <= MAX_URL) found.set(platform, `${u.origin}${u.pathname}`.replace(/\/$/, ""));
   }
   return [...found].map(([platform, url]) => ({ platform, url }));
 }
@@ -444,6 +448,8 @@ const VALUED_RULE = /^(max-snippet|max-image-preview|max-video-preview|unavailab
 /**
  * The X-Robots-Tag rules that apply to Google: those that name no crawler, or name googlebot ("otherbot: noindex" is
  * someone else's). A name holds for the rules after it, as several headers arrive joined by commas.
+ * ponytail: so a separate "noindex" header sent after "bingbot: noarchive" reads as bingbot's and is missed; the joined
+ * text can't tell the two apart.
  */
 function googleRobotsHeader(header: string) {
   let forUs = true;
@@ -456,7 +462,8 @@ function googleRobotsHeader(header: string) {
 }
 
 const SCHEMA_ORG = /^https?:\/\/schema\.org\//i;
-const ldTypes = (n: LdNode) => [n["@type"]].flat().map((t) => String(t).replace(SCHEMA_ORG, ""));
+/** A JSON-LD node's types, written "Product" or "https://schema.org/Product". */
+export const ldTypes = (n: LdNode) => [n["@type"]].flat().map((t) => String(t).replace(SCHEMA_ORG, ""));
 
 /**
  * What the page's Product JSON-LD lacks of name, image and an offer with price, currency and availability (an
@@ -816,6 +823,7 @@ export const ROBOTS_REFUSED = "disallowed by robots.txt";
 export async function readPage(raw: string, signal?: AbortSignal): Promise<{ page: CrawledPage; url: URL; links: string[] }> {
   const res = await safeFetch(raw, "text/html", signal, PAGE_BYTES);
   if (res.status !== 200 || !res.contentType.includes("html")) throw new CrawlError(`HTTP ${res.status} ${res.contentType}`);
+  if (res.url.href.length > MAX_URL) throw new CrawlError("Address too long");
   const { links, ...page } = extractPage(res.body, res.url, res.headers.get("x-robots-tag"));
   return { page: { url: res.url.toString(), ...page, ...(res.truncated && { truncated: true as const }) }, url: res.url, links };
 }
@@ -848,6 +856,8 @@ export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => P
       if (read.has(page.url)) continue;
       // The first page read decides the site (the address typed may have moved); a link that leaves it isn't the brand's page.
       if (pages.length && !sameSite(url.hostname, new URL(pages[0].url).hostname)) throw new CrawlError("Redirected to another site");
+      // An allowed link can redirect to a page that isn't.
+      if (pages.length && !allowed(page.url)) throw new CrawlError(ROBOTS_REFUSED);
       read.add(page.url);
       seen.add(page.url);
       pages.push(page);

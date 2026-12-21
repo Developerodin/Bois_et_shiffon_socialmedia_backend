@@ -1,6 +1,6 @@
 import { httpUrl, parsePrice, str, syncedRow, variantTitle, type SyncedRow } from "@/server/catalog/sync";
 import { amountOf } from "@/server/content/product-checks";
-import { htmlText, jsonLdNodes, sameSite, type LdNode } from "@/server/research/crawl";
+import { htmlText, jsonLdNodes, ldTypes, sameSite, type LdNode } from "@/server/research/crawl";
 
 /** At most this many rows from one page (a page listing more is cut, not refused). */
 export const MAX_PAGE_ROWS = 200;
@@ -14,7 +14,6 @@ const OWN_KEYS = ["@graph", "mainEntity", "hasVariant"];
 // Orderable counts as in stock, as Shopify's `available` does for a product sold on backorder.
 const AVAILABILITY: Record<string, boolean> = { InStock: true, PreOrder: true, BackOrder: true, OutOfStock: false };
 
-const types = (n: LdNode) => [n["@type"]].flat().map(String);
 const isObject = (v: unknown): v is LdNode => !!v && typeof v === "object" && !Array.isArray(v);
 const objects = (v: unknown) => [v].flat(Infinity).filter(isObject);
 /** "12345" or 12345 (sku, gtin13, mpn) → "12345". */
@@ -71,14 +70,14 @@ export function pageProducts(html: string, pageUrl: string): SyncedRow[] {
   nodes.filter((n) => !nested.has(n)).forEach(visit);
 
   const groupOf = new Map<LdNode, { group: LdNode; n: number }>();
-  for (const node of mine) if (types(node).includes("ProductGroup")) objects(node.hasVariant).forEach((v, n) => groupOf.set(v, { group: node, n }));
-  const crumbs = nodes.find((n) => types(n).includes("BreadcrumbList"))?.itemListElement;
+  for (const node of mine) if (ldTypes(node).includes("ProductGroup")) objects(node.hasVariant).forEach((v, n) => groupOf.set(v, { group: node, n }));
+  const crumbs = nodes.find((n) => ldTypes(n).includes("BreadcrumbList"))?.itemListElement;
   const crumbNames = (Array.isArray(crumbs) ? crumbs : []).map((c) => text(isObject(c) ? (c.name ?? (isObject(c.item) ? c.item.name : null)) : null, 120));
 
   const found: { row: SyncedRow; n?: number; ownLink: boolean }[] = [];
   for (const node of mine) {
     if (found.length >= MAX_PAGE_ROWS) break;
-    if (!types(node).includes("Product")) continue;
+    if (!ldTypes(node).includes("Product")) continue;
     const { group, n } = groupOf.get(node) ?? {};
     const field = (k: string) => node[k] ?? group?.[k];
     const name = text(field("name"), 200);

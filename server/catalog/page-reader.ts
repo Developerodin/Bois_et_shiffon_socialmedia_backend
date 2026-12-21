@@ -38,7 +38,6 @@ export const RUN_MS = 240_000;
 const BATCH = 25;
 const BRAND_PAGES_PER_DAY = 1000;
 export const HOST_PAGES_PER_DAY = 1500;
-export { PAGE_BYTES };
 export const PAGE_TIMEOUT_MS = 30_000;
 const REFRESH_MS = 7 * 86_400_000;
 export const DAY_MS = 86_400_000;

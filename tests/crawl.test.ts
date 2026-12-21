@@ -210,6 +210,35 @@ describe("crawlSite limits", () => {
     expect(asked.at(-1)).toMatch(/^\/bad/); // nothing asked for after the limit
   });
 
+  it("doesn't use a page robots.txt forbids that an allowed link redirects to", async () => {
+    m.fetch = async (raw) => {
+      const { pathname } = new URL(String(raw));
+      if (pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /products/");
+      if (pathname === "/collections/a") return new Response(null, { status: 302, headers: { location: "/products/secret" } });
+      return new Response(`<title>${pathname}</title><a href="/collections/a">a</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://shop.example/"]);
+    expect(res.failures).toEqual([{ url: "https://shop.example/collections/a", error: "disallowed by robots.txt" }]);
+  });
+
+  it("follows and reports no address over 2,000 characters", async () => {
+    const long = `/collections/${"a".repeat(3_000)}`;
+    m.fetch = async (raw) => {
+      const { pathname } = new URL(String(raw));
+      if (pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (pathname === "/moved") return new Response(null, { status: 302, headers: { location: long } });
+      return new Response(`<title>x</title><a href="${long}">a</a><a href="/moved">b</a><a href="/ok?${"q".repeat(3_000)}">c</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://shop.example/", "https://shop.example/ok"]);
+    expect(res.failures).toEqual([{ url: "https://shop.example/moved", error: "Address too long" }]);
+    expect(res.links.every((l) => l.length <= 2_000)).toBe(true);
+    const social = extractPage(`<a href="https://instagram.com/${"a".repeat(3_000)}">i</a><a href="https://instagram.com/shop">i</a>`, new URL("https://shop.example/"));
+    expect(JSON.stringify(social)).toContain("instagram.com/shop");
+    expect(JSON.stringify(social).length).toBeLessThan(2_000);
+  });
+
   it("reads a redirecting home page once, and never another site's page", async () => {
     m.fetch = async (raw) => {
       const url = new URL(String(raw));

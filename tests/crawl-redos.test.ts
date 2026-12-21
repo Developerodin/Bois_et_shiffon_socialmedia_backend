@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractPage, pageAssets, seoSignals } from "@/server/research/crawl";
 import { aiCrawlerAccess } from "@/server/seo/checks";
+import { crawlableLinks } from "@/server/seo/site-crawl";
 
 /**
  * M2: a hostile page of thousands of unclosed openings must parse in linear time. The lazy `[\s\S]*?` regexes these
@@ -91,6 +92,11 @@ describe("hostile input costs time in proportion to its size", () => {
       const nulls = Array(n).fill(null);
       const html = ld({ "@type": "ProductGroup", name: nulls, image: nulls, offers: nulls, hasVariant: Array(n).fill({ "@type": "Product" }) });
       return () => extractPage(html, base);
+    }],
+    ["one page's links against every robots rule", 5_000, (n) => {
+      const page = Array.from({ length: n }, (_, i) => `<a href="/p${i}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">x</a>`).join("");
+      const rules = { allow: [], disallow: Array.from({ length: 1000 }, (_, i) => `/*a*a*a*a*a*a*a*b${i}`), crawlDelay: null };
+      return () => crawlableLinks(page, base, "example.com", rules);
     }],
     ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
   ];

@@ -2,13 +2,13 @@ import { Prisma, type SiteCrawl } from "@prisma/client";
 import { z } from "zod";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import {
-  BUSY, DAY_MS, onHost, PAGE_BYTES, PAGE_TIMEOUT_MS, robotsFor, RUN_MS, siteHost, spacingMs,
+  BUSY, DAY_MS, onHost, PAGE_TIMEOUT_MS, robotsFor, RUN_MS, siteHost, spacingMs,
 } from "@/server/catalog/page-reader";
 import { discoverSiteUrls } from "@/server/catalog/sitemap";
 import { prisma } from "@/server/db/prisma";
 import { getTransient, putTransient } from "@/server/db/transient";
 import { enqueueJob } from "@/server/jobs/queue";
-import { pageLinks, ROBOTS_AGENT, robotsAllows, robotsRules, safeFetchBytes, sameSite, type RobotsGroup } from "@/server/research/crawl";
+import { MAX_URL, PAGE_BYTES, pageLinks, ROBOTS_AGENT, robotsAllows, robotsRules, safeFetchBytes, sameSite, type RobotsGroup } from "@/server/research/crawl";
 import { classifyLink, type LinkCheck, type LinkRow } from "@/server/seo/links";
 
 /**
@@ -42,7 +42,8 @@ export const CYCLE_MAX_DAYS = 6;           // a cycle not complete by then ends 
 export const LINKS_FRESH_DAYS = 14;        // the audit reports a finished cycle at most this old
 export const TARGET_TIMEOUT_MS = 10_000;
 const FOLLOW_DEPTH = 3;
-const MAX_URL = 2_000;
+// Links taken from one page: each is checked against every robots rule (up to 1,000), in one go. More count as unchecked.
+const PAGE_LINKS_MAX = 5_000;
 // A cycle whose last write is older than this (and isn't paused) lost its chain: startSiteCrawl queues it again.
 const STALE_MS = DAY_MS;
 // The pause between runs that stopped for time or a busy host (the reader's pacing).
@@ -335,6 +336,13 @@ async function fetchRow(row: Row, signal: AbortSignal): Promise<Fetched> {
   }
 }
 
+/** A page's links on the site that robots.txt allows, and how many past PAGE_LINKS_MAX were left out. */
+export function crawlableLinks(html: string, base: URL, siteHostname: string, rules: RobotsGroup) {
+  const all = pageLinks(html, base, (u) => sameSite(u.hostname, siteHostname), { scriptQuery: true });
+  const links = all.slice(0, PAGE_LINKS_MAX).filter((l) => robotsAllows(rules, new URL(l).pathname + new URL(l).search));
+  return { links, left: Math.max(0, all.length - PAGE_LINKS_MAX) };
+}
+
 /** One row's answer, and for a page that answered HTML, its links as rows, in the host-lock transaction. */
 async function saveRow(
   tx: Prisma.TransactionClient, crawl: SiteCrawl, row: Row, fetched: Fetched, outcome: Exclude<ReturnType<typeof classifyLink>, "wait">,
@@ -345,9 +353,9 @@ async function saveRow(
   await tx.siteCrawlUrl.update({ where: { id: row.id }, data: { checkedAt: at, status, redirects, outcome } });
   const counts = { pages: 0, targets: 0, overflow: 0 };
   if (fetched.html && fetched.finalUrl && (outcome === "ok" || outcome === "chain")) {
-    const links = pageLinks(fetched.html, fetched.finalUrl, (u) => sameSite(u.hostname, siteHostname), { scriptQuery: true })
-      .filter((l) => l.length <= MAX_URL && robotsAllows(rules, new URL(l).pathname + new URL(l).search));
+    const { links, left } = crawlableLinks(fetched.html, fetched.finalUrl, siteHostname, rules);
     Object.assign(counts, await addLinks(tx, crawl, row, links));
+    counts.overflow += left;
   }
   await tx.siteCrawl.update({
     where: { id: crawl.id },
