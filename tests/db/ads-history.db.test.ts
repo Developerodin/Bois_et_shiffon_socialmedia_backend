@@ -1,0 +1,182 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
+const meta = vi.hoisted(() => ({ fetchAdWindow: vi.fn() }));
+vi.mock("@/server/data/meta-ads", async (orig) => ({ ...(await orig<object>()), fetchAdWindow: meta.fetchAdWindow }));
+vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "EAAB-secret") }));
+
+import type { DataSource, Job, Prisma } from "@prisma/client";
+import { encryptCredentials } from "@/server/crypto/credentials";
+import { prisma } from "@/server/db/prisma";
+import { saveAdSource } from "@/server/data/ad-sources";
+import type { AdDayResult, AdWindow } from "@/server/data/ad-window";
+import { syncedWindows } from "@/server/data/ads-read";
+import { runHistory } from "@/server/data/history";
+import { addDays, DATA_HISTORY_JOB, enqueueDailyDataSyncs, historyOf, liveAds } from "@/server/data/sources";
+import "@/server/data/meta-ads-sync";
+
+/** The quiet read of a Meta ad account's days before its first 180 (server/data/meta-ads-history.ts) against Postgres. Meta is faked. */
+const NOW = new Date("2026-12-21T10:00:00Z");
+const PLAN = { start: "2026-06-24", end: "2026-12-20", days: 7 };
+/** 37 months before today, less a day: Meta refuses anything older. */
+const OLDEST = "2023-11-22";
+const LAST = { at: "2026-12-21T05:00:00.000Z", okAt: "2026-12-21T05:00:00.000Z", reason: null, count: 12, error: null };
+const BRAND = "ah-a";
+let ws: string;
+let conn: string;
+const scope = () => ({ workspaceId: ws, brandId: BRAND });
+const at = (d: string) => new Date(`${d}T00:00:00Z`);
+const reread = { id: "run00001", account: "act_1", start: PLAN.start, end: "2026-12-14", through: "2026-12-14", doneAt: "2026-12-15T00:00:00.000Z" };
+
+async function source(settings: Record<string, unknown> = {}, over: Partial<Prisma.DataSourceUncheckedCreateInput> = {}) {
+  return prisma.dataSource.create({
+    data: {
+      ...scope(), kind: "META_ADS", connectionId: conn, externalId: "act_1", label: "Acct", syncedThrough: at("2026-12-20"), lastResult: LAST,
+      settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: PLAN, reread, ...settings } as Prisma.InputJsonValue, ...over,
+    },
+  });
+}
+const row = (day: string, over: Partial<Prisma.AdDayCreateManyInput> = {}): Prisma.AdDayCreateManyInput => ({
+  ...scope(), platform: "META", accountId: "act_1", campaignId: "111", campaignName: "C", day: at(day), currency: "EUR", spend: "5.00", impressions: 1, clicks: 1, purchases: "0", purchaseValue: "0", addsToCart: 0, paymentInfo: 0, ...over,
+});
+/** Meta's answer: every day read, campaign 111 and one ad set on the days `spends` says. */
+const answer = (from: string, to: string, spends: (day: string) => boolean = () => true): AdWindow => {
+  const days: AdDayResult[] = [];
+  for (let day = from; day <= to; day = addDays(day, 1)) {
+    const f = { spend: "2.00", impressions: 10, clicks: 1, purchases: "1", purchaseValue: "9.00" };
+    days.push(spends(day) ? { day, campaigns: [{ campaignId: "111", name: "C", ...f, addsToCart: 3, paymentInfo: 1 }], adSets: [{ campaignId: "111", adSetId: "222", name: "S", ...f }] } : { day, campaigns: [], adSets: [] });
+  }
+  return { days, currency: "EUR", timeZone: "Europe/Paris" };
+};
+const jobs = () => prisma.job.findMany({ where: { type: DATA_HISTORY_JOB }, orderBy: { createdAt: "asc" } });
+const run = (job: Job) => runHistory(job.payload, { jobId: job.id, leasedBy: "w1" });
+const fresh = (s: DataSource) => prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
+/** The sweep's job, then every window it queues, until none is left. */
+async function drain(max = 200) {
+  for (let i = 0; i < max; i++) {
+    const [next] = await prisma.job.findMany({ where: { type: DATA_HISTORY_JOB, status: "PENDING" }, take: 1 });
+    if (!next) return i;
+    await run(next);
+    await prisma.job.update({ where: { id: next.id }, data: { status: "COMPLETED" } });
+  }
+  throw new Error("never ends");
+}
+const quiet = (s: DataSource) => ({ status: s.status, lastResult: s.lastResult, syncedThrough: s.syncedThrough, updatedAt: s.updatedAt, backfill: (s.settings as { backfill: unknown }).backfill });
+
+beforeAll(async () => {
+  ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-ads-history" } })).id;
+  await prisma.brand.create({ data: { id: BRAND, workspaceId: ws, slug: BRAND, displayName: BRAND } });
+  conn = (await prisma.integrationConnection.create({
+    data: { ...scope(), provider: "META_ADS", externalAccountId: "act_1", displayName: "Acct", scopes: ["ads_read"], encryptedCredentials: encryptCredentials({ accessToken: "EAAB-secret" }, 1), credentialKeyVersion: 1, connectedByUserId: "u1" },
+  })).id;
+});
+beforeEach(async () => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  meta.fetchAdWindow.mockReset().mockImplementation(async (_t: string, _a: string, from: string, to: string) => answer(from, to));
+  await prisma.adDay.deleteMany({});
+  await prisma.adSetDay.deleteMany({});
+  await prisma.job.deleteMany({});
+  await prisma.dataSource.deleteMany({});
+});
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+describe("a Meta ad account's older days", () => {
+  it("the sweep starts it; it reads newest to oldest, a week a job, to 37 months back, both levels, once, and quietly", async () => {
+    // Spends for two months, then never: the end is the date, not a quiet stretch.
+    meta.fetchAdWindow.mockImplementation(async (_t: string, _a: string, from: string, to: string) => answer(from, to, (d) => d >= "2026-05-01"));
+    const s = await source();
+    await prisma.adDay.createMany({ data: [row("2026-06-30")] });
+    await enqueueDailyDataSyncs(NOW);
+    expect(await jobs()).toHaveLength(1);
+    await prisma.job.updateMany({ where: { type: { not: DATA_HISTORY_JOB } }, data: { status: "COMPLETED" } });
+    expect(await drain()).toBe(136); // 135 windows, then the one that finds nothing left
+    const calls = meta.fetchAdWindow.mock.calls;
+    expect(calls[0].slice(2)).toEqual(["2026-06-17", "2026-06-23", { withDeleted: true }]);
+    expect(calls[1].slice(2, 4)).toEqual(["2026-06-10", "2026-06-16"]);
+    expect(calls.at(-1)![2]).toBe(OLDEST);
+    expect(await prisma.adDay.count()).toBe(1 + 54);
+    expect(await prisma.adSetDay.count()).toBe(54);
+    expect(await prisma.adDay.findFirst({ where: { day: at("2026-05-01") } })).toMatchObject({ addsToCart: 3, paymentInfo: 1 });
+    const after = await fresh(s);
+    expect(quiet(after)).toEqual(quiet(s));
+    expect(historyOf(after.settings)).toEqual({ through: OLDEST, doneAt: NOW.toISOString() });
+    await prisma.job.deleteMany({});
+    await enqueueDailyDataSyncs(NOW);
+    expect(await jobs()).toHaveLength(0);
+    // Days before the first spend are known zeros, so they count as covered.
+    expect((await syncedWindows(scope(), await liveAds(scope()))).META).toEqual({ from: OLDEST, through: "2026-12-20", historyRead: true });
+  });
+
+  it("while it fills, the history starts at the last window read, not at the first stored row", async () => {
+    await source({ history: { through: "2026-06-10" } });
+    await prisma.adDay.createMany({ data: [row("2026-06-15")] });
+    expect((await syncedWindows(scope(), await liveAds(scope()))).META).toEqual({ from: "2026-06-10", through: "2026-12-20" });
+  });
+
+  it("waits for the funnel re-read to finish first", async () => {
+    const s = await source({ reread: { ...reread, doneAt: undefined } });
+    await runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "j", leasedBy: "w" });
+    expect(meta.fetchAdWindow).not.toHaveBeenCalled();
+    expect((await jobs())[0].runAt).toEqual(new Date(NOW.getTime() + 3_600_000));
+  });
+
+  it("a stopped window writes nothing and leaves the stamp; the sweep reads the same window again", async () => {
+    const s = await source();
+    for (const stop of ["rate_limited", "capped", "permission", "reconnect"] as const) {
+      meta.fetchAdWindow.mockImplementationOnce(async (_t: string, _a: string, from: string) => ({ ...answer(from, addDays(from, 2)), stoppedReason: stop }));
+      await runHistory({ dataSourceId: s.id, ...scope() }, { jobId: stop, leasedBy: "w" });
+    }
+    meta.fetchAdWindow.mockImplementationOnce(async () => ({ days: [], currency: null, timeZone: null, stoppedReason: "failed" }));
+    await expect(runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "f", leasedBy: "w" })).rejects.toThrow();
+    // Its currency changed at Meta: nothing of it belongs with the stored days (the daily sync says so).
+    meta.fetchAdWindow.mockImplementationOnce(async (_t: string, _a: string, from: string, to: string) => ({ ...answer(from, to), currency: "USD" }));
+    await runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "c", leasedBy: "w" });
+    expect(await prisma.adDay.count()).toBe(0);
+    expect(await jobs()).toHaveLength(0);
+    expect(await fresh(s)).toEqual(s);
+    expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
+    await enqueueDailyDataSyncs(NOW);
+    expect(await jobs()).toHaveLength(1);
+  });
+
+  it("Meta nearly at its limit: the next window waits an hour; run twice, a job queues one and rewrites the same days", async () => {
+    const s = await source();
+    meta.fetchAdWindow.mockImplementation(async (_t: string, _a: string, from: string, to: string) => ({ ...answer(from, to), busy: true }));
+    await Promise.all([1, 2].map(() => runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "same", leasedBy: "w" })));
+    expect((await jobs()).map((j) => j.runAt)).toEqual([new Date(NOW.getTime() + 3_600_000)]);
+    expect(await prisma.adDay.count()).toBe(7);
+    expect(historyOf((await fresh(s)).settings)).toEqual({ through: "2026-06-17" });
+  });
+});
+
+describe("the account chosen again", () => {
+  const plan = { start: "2026-07-01", end: "2026-12-27", days: 7 };
+  const again = (settings: Record<string, unknown> = {}) => saveAdSource({ ...scope(), userId: "u1" }, { kind: "META_ADS", externalId: "act_1", connectionId: conn, label: "Acct", settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: plan, ...settings } });
+  const history = { through: OLDEST, doneAt: "2026-12-20T00:00:00.000Z" };
+  const off = { status: "OFF" as const };
+
+  it("keeps what was read when the new first sync reaches back to it", async () => {
+    const s = await source({ history }, off);
+    await again();
+    expect(historyOf((await fresh(s)).settings)).toEqual(history);
+  });
+
+  it("reads it again when days in between are missing, or the currency is another", async () => {
+    const s = await source({ history }, { ...off, syncedThrough: at("2026-06-29") });
+    await again();
+    expect(historyOf((await fresh(s)).settings)).toEqual({ through: plan.start });
+    await prisma.dataSource.update({ where: { id: s.id }, data: { ...off, syncedThrough: at("2026-12-20"), settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: PLAN, history } } });
+    await again({ currency: "USD" });
+    expect(historyOf((await fresh(s)).settings)).toEqual({ through: plan.start });
+  });
+
+  it("another account: the old one's waiting history jobs go, the new one starts its own", async () => {
+    await source();
+    await enqueueDailyDataSyncs(NOW);
+    expect(await jobs()).toHaveLength(1);
+    const id = await saveAdSource({ ...scope(), userId: "u1" }, { kind: "META_ADS", externalId: "act_2", connectionId: conn, label: "B", settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: plan } });
+    expect(await jobs()).toHaveLength(0);
+    expect(historyOf((await prisma.dataSource.findUniqueOrThrow({ where: { id } })).settings)).toBeUndefined();
+  });
+});

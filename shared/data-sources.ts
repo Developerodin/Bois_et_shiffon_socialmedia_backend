@@ -601,8 +601,8 @@ export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPla
 /** A Monday week (`day` is the Monday): `days` of it inside the range (under 7 for a cut first or last week). */
 export type AdsGridWeek = AdsGridDay & { days: number };
 
-/** The days each connected platform has read in full: from its history's first day through its syncedThrough. */
-export type AdsSyncedWindow = { from: string; through: string };
+/** The days each connected platform has read in full: from its history's first day through its syncedThrough. `historyRead`: the platform gives nothing older. */
+export type AdsSyncedWindow = { from: string; through: string; historyRead?: true };
 
 /**
  * GET ads/days. `currencies`: one entry per currency with rows, most spend first (the chart's default). `totals` the

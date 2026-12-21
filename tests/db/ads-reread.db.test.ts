@@ -153,7 +153,7 @@ describe("the sweep", () => {
   });
 
   it("stamps it done without a job when nothing is unread, and asks nothing once done", async () => {
-    const s = await source("rr-a");
+    const s = await source("rr-a", { settings: { history: { doneAt: "2026-11-30T00:00:00.000Z" } } });
     await days("rr-a", [["2026-06-10", "111", "5.00"]]);
     await prisma.adDay.updateMany({ data: { addsToCart: 0, paymentInfo: 0 } });
     await enqueueDailyDataSyncs(NOW);

@@ -631,6 +631,7 @@ export function chatTools(scope: ChatScope) {
           ...range,
           syncedThrough,
           totals: foldAds(now),
+          ...(Object.values(windows).some((w) => w && w.from > range.from) && { totalsNote: "The synced ads history starts inside this period, so the totals cover only the days from then on." }),
           previousRange: prev,
           previous: all ? foldAds(before) : null,
           ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),

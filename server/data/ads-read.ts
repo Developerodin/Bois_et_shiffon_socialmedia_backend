@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { addDays, dayDate, dayOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
+import { addDays, dayDate, dayOf, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
   type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
@@ -644,7 +644,7 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
  * Each live platform's synced window (`synced` in AdsDaysDto): null until its first sync has finished, else from its
  * history's first day through its syncedThrough. Per live source the first day is the earlier of its saved backfill
  * plan's start (`settings.backfill`) and its first AdDay row (a gap refill rewrites the plan's start; the first row still
- * shows how far back it reaches); with several accounts on a platform, the latest of those (every account has that day).
+ * shows how far back it reaches), or how far the history read has come (history.ts: days without spend have no row); with several accounts on a platform, the latest of those (every account has that day).
  * Ceiling (review L4): after a gap refill on an account with no spend in its early days, both can start later than
  * the real history, so days that were synced read partial and "before" is hidden: it errs towards hiding, never a
  * false zero.
@@ -670,16 +670,18 @@ export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?:
   ]);
   for (const p of synced) {
     const through = live[p]!.syncedThrough!;
-    const starts = sources
-      .filter((s) => AD_PLATFORM_OF[s.kind as (typeof AD_SOURCE_KINDS)[number]] === p && live[p]!.externalIds.includes(s.externalId))
-      .map((s) => {
-        const plan = (s.settings as { backfill?: BackfillPlan } | null)?.backfill?.start;
-        const first = firsts.find((f) => f.platform === p && f.accountId === s.externalId)?._min.day;
-        const known = [plan, first ? dayOf(first) : undefined].filter((d): d is string => !!d).sort();
-        return known[0] ?? through;
-      });
+    const mine = sources.filter((s) => AD_PLATFORM_OF[s.kind as (typeof AD_SOURCE_KINDS)[number]] === p && live[p]!.externalIds.includes(s.externalId));
+    const starts = mine.map((s) => {
+      const read = historyOf(s.settings)?.through;
+      if (read) return read;
+      const plan = (s.settings as { backfill?: BackfillPlan } | null)?.backfill?.start;
+      const first = firsts.find((f) => f.platform === p && f.accountId === s.externalId)?._min.day;
+      const known = [plan, first ? dayOf(first) : undefined].filter((d): d is string => !!d).sort();
+      return known[0] ?? through;
+    });
     const from = starts.sort().at(-1) ?? through;
-    out[p] = { from: from < through ? from : through, through };
+    const done = mine.length > 0 && mine.every((s) => historyOf(s.settings)?.doneAt);
+    out[p] = { from: from < through ? from : through, through, ...(done && { historyRead: true as const }) };
   }
   return out;
 }

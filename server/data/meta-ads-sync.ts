@@ -5,6 +5,7 @@ import { accessToken } from "@/server/services/connections";
 import { refreshCampaigns } from "./ad-campaigns";
 import { adSettingsOf, adSyncRunner } from "./ad-sync";
 import { CHUNK_DAYS, fetchAdWindow, fetchMetaCampaigns, META_ATTRIBUTION_DAYS } from "./meta-ads";
+import { readMetaHistory } from "./meta-ads-history";
 import { registerSync, type SyncOutcome } from "./sources";
 
 /**
@@ -43,5 +44,5 @@ registerSync(
       return read.stoppedReason === "reconnect" ? { ...read, refusedToken: token } : read;
     },
   }),
-  { afterRun },
+  { afterRun, history: (ctx) => readMetaHistory(ctx) },
 );

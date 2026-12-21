@@ -21,8 +21,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BYTES = 1_000_000;
 const TIMEOUT_MS = 15_000;
 export const STALE_DAYS = 7;
-/** How far back a currency's rates are ever fetched. */
-const BACKFILL_YEARS = 3;
+/** How far back a currency's rates are ever fetched: past the 37 months of ad days Meta keeps. */
+const BACKFILL_DAYS = 37 * 31;
 /** A forward read starts this many days before the newest rate held, so a corrected publication is picked up. */
 const OVERLAP_DAYS = 7;
 /** Days of a currency with no rate held yet that the forward read covers; older ones come through the back-fill. */
@@ -134,13 +134,13 @@ async function oldestUse(currency: string, brandIds: Iterable<string>) {
 
 /**
  * fx.sync: for each currency in use, reads forward from (newest rate held − 7 days) to today; and back-fills when
- * some brand has spend or orders older than the oldest rate held (at most BACKFILL_YEARS back), for one currency per
+ * some brand has spend or orders older than the oldest rate held (at most BACKFILL_DAYS back), for one currency per
  * run so a day's job stays short (the next run takes the next). One currency failing is logged and skips only it.
  * ponytail: one request per currency per day (~30 at most), sequential.
  */
 export async function syncFxRates(now = new Date(), fetchFn: typeof fetch = fetch) {
   const today = dayOf(now);
-  const floor = addDays(today, -365 * BACKFILL_YEARS);
+  const floor = addDays(today, -BACKFILL_DAYS);
   const use = await currenciesInUse(now);
   let backfilled = false;
   for (const [currency, brands] of [...use].sort(([a], [b]) => a.localeCompare(b))) {

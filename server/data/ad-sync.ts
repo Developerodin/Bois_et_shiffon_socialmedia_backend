@@ -4,7 +4,7 @@ import { markReconnect } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
 import { KnownFailure, loginProblem } from "@/server/services/reconnect-needed";
 import type { AdDayResult, AdWindow } from "./ad-window";
-import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type SyncContext, type SyncRunner } from "./sources";
+import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type HistoryStamp, type SyncContext, type SyncRunner } from "./sources";
 
 /**
  * The ad-platform sync, shared by META_ADS (meta-ads-sync.ts) and GOOGLE_ADS (google-ads-sync.ts). Each platform
@@ -37,6 +37,8 @@ export type AdSettings = {
   currency?: string; reportsIn?: string; loginCustomerId?: string; backfill?: BackfillPlan; campaignsTriedAt?: string;
   /** Google: the products read's last attempt (throttle only) and last complete read (google-ads-products.ts). */
   productsTriedAt?: string; productsReadAt?: string;
+  /** Meta: how far back the days before the backfill are read (history.ts). */
+  history?: HistoryStamp;
 };
 export const adSettingsOf = (s: Pick<DataSource, "settings">) => (s.settings ?? {}) as AdSettings;
 
