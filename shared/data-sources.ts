@@ -302,12 +302,16 @@ export const SEARCH_AI_SINCE = "2026-05-18";
 export type SearchAiFigures = { clicks: number; impressions: number; ctr: number | null };
 export type SearchAiRow = SearchAiFigures & { name: string };
 /**
- * GET search/ai?from&to (Google's days): how the chosen site does in Google's generative AI results, read live from Search
+ * GET search/ai?from&to&saved (Google's days): how the chosen site does in Google's generative AI results, read live from Search
  * Console and kept an hour. `hasSite` false: no site chosen. `report` null: the range ends before SEARCH_AI_SINCE.
  * Everything but `places` is AI Overviews and AI Mode in web search. Google reports no search terms for them.
+ * `stored` (only when asked with saved=1): Google couldn't be read, so `report` is of the days we saved, from its own
+ * `from` to its `to`, without a comparison. `why`: "no-answer" Google is down or busy, "login" disconnected or refused,
+ * "permission" the login can't read the site, "other" (ours, or a refused request); `cause` when known.
  */
 export type SearchAiDto = {
   hasSite: boolean;
+  stored?: { why: "no-answer" | "login" | "permission" | "other"; cause?: AccountProblemId };
   report: {
     /** The first day counted: later than asked when the range starts before SEARCH_AI_SINCE. */
     from: string;
