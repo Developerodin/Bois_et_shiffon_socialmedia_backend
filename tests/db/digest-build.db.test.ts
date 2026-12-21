@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import { ensureSystemRoles } from "@/server/auth/permissions";
 import { buildDigest, clearSectionMemo, readableDigest, readerAccess, sweepAt } from "@/server/digest/build";
@@ -89,6 +89,19 @@ describe("buildDigest", () => {
     await prisma.workspaceMember.create({ data: { workspaceId: quiet, userId: user.viewer!, roleId: admin.id } });
     expect(await buildDigest(user.viewer!, quiet, NOW)).toBeNull();
     expect(await buildDigest(user.client!, quiet, NOW)).toBeNull();
+  });
+
+  it("only Google Ads figures are something to say", async () => {
+    vi.stubEnv("GOOGLE_ADS_ENABLED", "true");
+    const w = (await prisma.workspace.create({ data: { name: "G", slug: "w-digest-google" } })).id;
+    const b = (await prisma.brand.create({ data: { workspaceId: w, slug: "g", displayName: "G" } })).id;
+    await ensureSystemRoles(w);
+    const admin = await prisma.role.findFirstOrThrow({ where: { workspaceId: w, slug: "admin" } });
+    await prisma.workspaceMember.create({ data: { workspaceId: w, userId: user.admin!, roleId: admin.id } });
+    await prisma.dataSource.create({ data: { workspaceId: w, brandId: b, kind: "GOOGLE_ADS", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z") } });
+    await prisma.adDay.create({ data: { workspaceId: w, brandId: b, platform: "GOOGLE", accountId: "123", campaignId: "c", campaignName: "C", day: new Date("2026-11-18T00:00:00Z"), currency: "EUR", spend: "5.00", impressions: 1, clicks: 1, purchases: 0, purchaseValue: "0" } });
+    expect((await buildDigest(user.admin!, w, NOW))?.brands[0]?.sections.find((s) => s.kind === "ads")).toMatchObject({ google: [{ spend: "5.00" }] });
+    vi.unstubAllEnvs();
   });
 
   it("another workspace's brands are never included", async () => {

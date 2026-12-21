@@ -255,7 +255,7 @@ function hasNews(s: DigestSection) {
     case "seo": return (!!s.data && s.data.totals.impressions + (s.data.previous?.impressions ?? 0) > 0) || !!s.declines?.count;
     case "posts": return s.published > 0;
     case "sales": return !!s.data?.length;
-    case "ads": return !!s.data?.length || !!s.alerts?.length;
+    case "ads": return !!s.data?.length || !!s.google?.length || !!s.alerts?.length;
   }
 }
 
