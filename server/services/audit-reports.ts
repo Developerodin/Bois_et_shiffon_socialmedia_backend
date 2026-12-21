@@ -4,6 +4,13 @@ import { enqueueJob } from "@/server/jobs/queue";
 import type { Finding } from "@/server/seo/checks";
 import { FINDING_CLEAR_JOB, FINDING_TASKS_JOB } from "@/server/seo/finding-tasks";
 
+/**
+ * How scores are worked out, on every new report. Raise it when a change moves scores with no change to the site: a trend
+ * across two versions means nothing. Reports from before it was stored are version 1.
+ */
+export const SCORING_VERSION = 2;
+export const scoringVersion = (metrics: Prisma.JsonValue) => (metrics as { scoringVersion?: number } | null)?.scoringVersion ?? 1;
+
 export async function saveAuditReport(input: {
   workspaceId: string;
   brandId: string;
@@ -11,14 +18,18 @@ export async function saveAuditReport(input: {
   score: number;
   summary: string;
   findings: Finding[];
-  metrics: Prisma.InputJsonValue;
+  metrics: Prisma.InputJsonObject;
   agentRunId: string;
 }) {
   // A report queues the jobs that close the tasks of findings it no longer lists and make tasks of the new ones, in the
   // same transaction (so a saved report always gets its jobs); the agent run never waits for them.
   return prisma.$transaction(async (tx) => {
+    const previous = await tx.auditReport.findFirst({
+      where: { workspaceId: input.workspaceId, brandId: input.brandId, kind: input.kind }, orderBy: { createdAt: "desc" }, select: { metrics: true },
+    });
+    const metrics = { ...input.metrics, scoringVersion: SCORING_VERSION, ...(previous && scoringVersion(previous.metrics) !== SCORING_VERSION && { scoringChanged: true }) };
     const report = await tx.auditReport.create({
-      data: { ...input, score: Math.round(Math.min(100, Math.max(0, input.score))), findings: input.findings as Prisma.InputJsonValue },
+      data: { ...input, metrics, score: Math.round(Math.min(100, Math.max(0, input.score))), findings: input.findings as Prisma.InputJsonValue },
     });
     const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
     const payload = { ...scope, reportId: report.id };

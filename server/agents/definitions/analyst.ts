@@ -5,6 +5,7 @@ import type { AgentDefinition } from "@/server/agents/types";
 import { wallTime } from "@/server/content/offer-checks";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
+import { scoringVersion } from "@/server/services/audit-reports";
 
 const Note = z.object({ title: z.string(), body: z.string(), tests: z.array(z.object({ idea: z.string(), measure: z.string() })) });
 
@@ -22,7 +23,7 @@ export const analystAgent: AgentDefinition = {
     const { brand } = ctx;
     const where = { workspaceId: brand.workspaceId, brandId: brand.brandId };
     const [reports, byStatus, opps, checks, published, timeZone] = await Promise.all([
-      prisma.auditReport.findMany({ where, orderBy: { createdAt: "desc" }, take: 6, select: { kind: true, score: true, createdAt: true } }),
+      prisma.auditReport.findMany({ where, orderBy: { createdAt: "desc" }, take: 6, select: { kind: true, score: true, createdAt: true, metrics: true } }),
       prisma.contentItem.groupBy({ by: ["status"], where, _count: true }),
       prisma.opportunity.groupBy({ by: ["decision", "status"], where, _count: true }),
       prisma.qualityCheck.findMany({ where: { version: { item: where } }, orderBy: { createdAt: "desc" }, take: 40, select: { overall: true, results: true } }),
@@ -30,12 +31,17 @@ export const analystAgent: AgentDefinition = {
       // Days are the brand's (its zone, else UTC).
       brandTimeZone(where),
     ]);
+    // Only scores worked out the way each audit's latest one was: a change of method reads as a change of the site. A
+    // report that robots.txt kept from reading the site has no score to compare.
+    const latest = new Map<string, number>();
+    for (const r of reports) if (!latest.has(r.kind)) latest.set(r.kind, scoringVersion(r.metrics));
+    const comparable = reports.filter((r) => scoringVersion(r.metrics) === latest.get(r.kind) && (r.metrics as { robotsBlocked?: boolean } | null)?.robotsBlocked !== true);
     const problemCounts = new Map<string, number>();
     for (const c of checks)
       for (const r of c.results as { check: string; status: string }[]) if (r.status !== "pass") problemCounts.set(r.check, (problemCounts.get(r.check) ?? 0) + 1);
     const evidence = {
       publishedPosts: published,
-      siteReports: reports.map((r) => ({ kind: r.kind, score: r.score, at: wallTime(r.createdAt, timeZone).slice(0, 10) })),
+      siteReports: comparable.map((r) => ({ kind: r.kind, score: r.score, at: wallTime(r.createdAt, timeZone).slice(0, 10) })),
       pipeline: Object.fromEntries(byStatus.map((s) => [s.status, s._count])),
       opportunities: opps.map((o) => ({ decision: o.decision, status: o.status, count: o._count })),
       qualityChecks: { total: checks.length, blockers: checks.filter((c) => c.overall === "BLOCKER").length, commonIssues: [...problemCounts].sort((a, b) => b[1] - a[1]).slice(0, 5) },
