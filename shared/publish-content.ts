@@ -8,6 +8,7 @@
  */
 import { CHANNEL_SPEC, type SpecChannel } from "./channel-spec";
 import { cleanPinLink, youtubeDescription } from "./content-limits";
+import { EDITABLE_STATUSES } from "./content-status";
 import { postText, type PostTextBody } from "./post-text";
 import { safeHttpUrl } from "./website";
 
@@ -25,6 +26,19 @@ export function approvedMedia(channel: string, body: unknown): string[] {
 
 /** A Pin's posted title: its pin title, else its hook, else the post's title (scheduling holds it to CHANNEL_SPEC). */
 export const pinTitleOf = (body: { pinTitle?: string; hook?: string }, title: string) => body.pinTitle || body.hook || title;
+
+/** The longest name a person can give a post, as a new post's product name and a Scout idea's title. */
+export const POST_NAME_MAX = 200;
+
+/**
+ * Why a post's name (its title in the app) can't be changed, or null. The name goes out in one case: a pin with neither
+ * a pin title nor a hook posts it (pinTitleOf). It isn't part of the version or its approval, so there a new name would
+ * change what was approved, booked or posted.
+ */
+export function renameRefusal(item: { channel: string; status: string }, body: unknown): string | null {
+  if (item.channel !== "PINTEREST_PIN" || !body || pinTitleOf(body, "")) return null;
+  return `This pin has no title of its own, so its name is the title people see on Pinterest. ${EDITABLE_STATUSES.includes(item.status) ? "Give the pin a title and save it first, then change the name." : "The name can't change once the pin is scheduled or posted."}`;
+}
 
 /** Where a pin leads: its own link (re-checked, since the body is JSON anyone with edit rights could have shaped), else the brand's website. */
 export function pinDestination(pinLink: unknown, websiteUrl: string | null | undefined): string | null {

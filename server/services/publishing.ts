@@ -21,7 +21,7 @@ import { channelsOff } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -738,6 +738,30 @@ export async function setOwner(scope: { workspaceId: string; brandId: string; us
 }
 
 /**
+ * Change a post's name (its title in the app), at any status: no new version, no other status, no agent; an approval
+ * holds. Refused where the name itself goes out (renameRefusal). `from`: the name the person saw (compare-and-set); a
+ * retry of a change that was saved is no change.
+ */
+export async function renamePost(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, from: string, to: string) {
+  const title = to.replace(/\s+/g, " ").trim();
+  if (!title) throw new PublishingError("Give the post a name.", 400, "name.invalid");
+  if (title.length > POST_NAME_MAX) throw new PublishingError(`The name takes ${POST_NAME_MAX} characters at most.`, 400, "name.invalid");
+  await prisma.$transaction(async (tx) => {
+    await lock(tx, itemId);
+    const { item, latest } = await loadItem(scope, itemId, tx);
+    if (item.title === title) return;
+    if (item.title !== from) throw new PublishingError(`The name was changed to “${item.title}” meanwhile. Save again to replace it.`, 409, "name.stale", { name: item.title });
+    const refusal = renameRefusal(item, latest?.body);
+    if (refusal) throw new PublishingError(refusal, 409, "name.public");
+    await tx.contentItem.update({ where: { id: item.id }, data: { title } });
+    await tx.auditEvent.create({
+      data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.rename", entityType: "ContentItem", entityId: item.id, metadata: { from: item.title, to: title } },
+    });
+  }, TX);
+  return title;
+}
+
+/**
  * Plan (or clear, null) the board a Pinterest Pin goes to, ahead of scheduling. Anyone who can edit the post can; the
  * board comes from the boards the post view lists (GET content/[id]). Its name is stored as given, so cards never call
  * Pinterest: the server can't check it without a Pinterest call, and a stale or wrong name only labels the card (the
@@ -1018,7 +1042,7 @@ export function mainVersionRefusal(item: { status: string; channel: string; stud
  * decision on this content is that approval and nobody sent the post back or rejected it since, whatever the version;
  * the planned date is still the one approved (none recorded, as on older decisions or an undated post: not kept); its
  * media is still stored; and nothing about its products and offer, held to what was recorded for `from`, or the
- * channel's limits refuses it. Never for an X post with pictures (its label). Otherwise it waits for approval (or its check).
+ * channel's limits refuses it. Never for an X post with pictures (its label) or a pin that posts its name (renamePost). Otherwise it waits for approval (or its check).
  * Nothing is scheduled: the person does that.
  *
  * The post becomes the type `from` was saved as again (typeOfVersion), and all of the above is judged as that type: the
@@ -1060,8 +1084,10 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     // X's "Made with AI" label isn't part of the draft, so it may not be what that approval saw any more: an X post with
     // pictures is approved again.
     const labelled = item.channel === "X_POST" && approvedMedia(item.channel, from.body).length > 0;
+    // Nor is the name, which a pin without a title posts: it may have changed too.
+    const named = renameRefusal(item, from.body) !== null;
     const holds =
-      !labelled && !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
+      !labelled && !named && !!last && !!approvedOn && !turnedDown && last.packageHash === packageHash(item, approvedOn) && last.scheduledFor !== null && sameInstant(last.scheduledFor, item.scheduledFor) && mediaThere &&
       !textRefusal(item.channel, from.body as Body, item.title) && overCap(item.channel, approvedMedia(item.channel, from.body)) === null &&
       !(await productGate(tx, input, { latest: approvedOn, approval: last, at: new Date(Math.max(Date.now(), item.scheduledFor?.getTime() ?? 0)) })).some((i) => i.refuses);
 
