@@ -83,7 +83,7 @@ export async function searchSummary(scope: Scope, asked: DateRange, opts: { mana
   ]);
   // Days left from before a gap are out: the totals are then of the days from `dataFrom` on, as the page says.
   const days = stored.filter((d) => (!dataFrom || d.day >= asDate(dataFrom)) && (!through || d.day <= asDate(through)));
-  // The range's totals are the sum of its days (at most 366 rows), so they never disagree with the chart.
+  // The range's totals are the sum of its days (one row a day), so they never disagree with the chart.
   const sum = days.reduce((t, d) => ({ clicks: t.clicks + d.clicks, impressions: t.impressions + d.impressions, positionSum: t.positionSum + d.positionSum }), { clicks: 0, impressions: 0, positionSum: 0 });
   return {
     hasSite: true,
@@ -122,7 +122,7 @@ export const QUERY_CURSOR = "q-";
 
 /**
  * Pages summed over the range, by the sort, SEARCH_PAGES_LIMIT a call.
- * ponytail: grouped per request with an offset over ≤ 366 days × 500 pages (≤ 183k index-only rows; the chat runs three such reads at once). Precompute per
+ * ponytail: grouped per request with an offset over 500 pages a day (183k index-only rows a year; the chat runs three such reads at once). Precompute per
  * sync if it gets slow.
  */
 export async function searchPages(scope: Scope, range: DateRange, q: { sort: SearchPageSort; offset: number }): Promise<SearchPagesDto> {
@@ -184,7 +184,7 @@ const ratio = (part: number, whole: number | null) => (whole ? part / whole : nu
  * page is one of its stored spellings (urlVariants). The caller checks the page is on the brand's site first.
  * Coverage divides by the site's SITE rows (or the page's PAGE rows) over the days that have query rows, so days
  * before queries were synced don't count against it.
- * ponytail: grouped per request with an offset over ≤ 366 days × 500 rows (≤ 183k), as searchPages.
+ * ponytail: grouped per request with an offset over 500 rows a day (183k a year), as searchPages.
  */
 export async function searchQueries(scope: Scope, range: DateRange, q: { sort: SearchPageSort; offset: number; page?: string }): Promise<SearchQueriesDto> {
   const none = { queries: [], nextCursor: null, coverage: { clicks: null, impressions: null }, since: null };

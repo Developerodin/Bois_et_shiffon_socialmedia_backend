@@ -134,7 +134,7 @@ export const ADSET_EXPORT_COLUMNS: XlsxColumn[] = [
  * The ad set export: one row per ad set day of the live Meta accounts, numbers as numbers (empty where a ratio has no
  * divisor), in euros at the day's admin rate with its effective day in "Rate from"; a row with no rate stays in its
  * own currency, "Rate from" empty (R2's export rule). The campaign's name is its read name (AdCampaign), else its latest AdDay name.
- * ponytail: built in memory like adsExportRows; ~50 ad sets × 366 days is ~18k rows per account.
+ * ponytail: built in memory like adsExportRows; ~50 ad sets × a year is ~18k rows per account.
  */
 export async function adSetExportRows(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Record<string, string | number | null>[]> {
   const meta = liveAdBranches(live, true).find((b) => b.platform === "META");

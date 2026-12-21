@@ -3,16 +3,16 @@ import { tool } from "ai";
 import { z } from "zod";
 import { ProductPageQuery, productPageWhere, STOCK_UNKNOWN } from "@/server/catalog/products";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, isOverdue, OPEN_STATUSES, purchasesShown, OVERDUE_STATUSES, parseRange, SCHEDULED_GRACE_MS, SEARCH_PAGE_SORTS, SEARCH_RANGE_MAX_DAYS, STATUS_GROUPS, stockLabel, type AdBudgetPlatform, type CatalogSync, type DateRange, type PostInsightDto,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, isOverdue, OPEN_STATUSES, purchasesShown, OVERDUE_STATUSES, parseRange, SCHEDULED_GRACE_MS, SEARCH_PAGE_SORTS, STATUS_GROUPS, stockLabel, type AdBudgetPlatform, type CatalogSync, type DateRange, type PostInsightDto,
 } from "@/shared";
 import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
-import { MAX_SALES_DAYS, missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
+import { missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
 import { addDays, badRangeDetail, brandTimeZone, endingBy, liveAds, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
-import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
+import { adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
-import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
+import { MAX_POSTS, postsWithMetrics } from "@/server/data/post-metrics-read";
 import { searchPages, searchQueries, searchSummary, searchThrough } from "@/server/data/search-read";
 import { listSeoAlerts } from "@/server/seo/declines";
 import { CHAT_DATA_TOOLS, hiddenFor, MAX_DATA_CALLS, MAX_GROUP_CALLS, type ToolGroup } from "@/server/chat/turn";
@@ -25,6 +25,9 @@ import { latestAuditReports, reportScore } from "@/server/services/audit-reports
 import { CONTEXT_DOC_KINDS, listContextDocs } from "@/server/services/context-docs";
 import { cleanTitle } from "@/server/text";
 import { LAG_DAYS, listAlerts } from "@/server/ads/alerts";
+
+/** The longest period a data tool reads: a year, leap years included. Not the reports' REPORT_MAX_DAYS: longer ones mean longer prompts. */
+const CHAT_MAX_DAYS = 366;
 
 export type ChatScope = { workspaceId: string; brandId: string; userId: string };
 
@@ -152,15 +155,14 @@ export function chatTools(scope: ChatScope) {
     dataCalls++;
     return null;
   };
-  // A data tool's period: both days given (validated like the matching tab's, up to the tool's own maximum), or
+  // A data tool's period: both days given (validated like the matching tab's, up to CHAT_MAX_DAYS), or
   // `defaultDays` days ending at `defaultEnd` (default: brand-local today). A defaultEnd without a day gives its note.
   const rangeOf = async (
     { from, to }: { from?: string; to?: string },
-    maxDays: number,
     defaultEnd?: () => Promise<string | { note: string }>,
     defaultDays = 30,
   ): Promise<DateRange | { error: string } | { note: string }> => {
-    if (from || to) return parseRange(from, to, maxDays) ?? { error: badRangeDetail(maxDays) };
+    if (from || to) return parseRange(from, to, CHAT_MAX_DAYS) ?? { error: badRangeDetail(CHAT_MAX_DAYS) };
     let end: string | { note: string };
     if (defaultEnd) end = await defaultEnd();
     else end = zoneToday(await brandTimeZone(scope)); // an unknown stored zone resolves to UTC (brandZone)
@@ -206,7 +208,7 @@ export function chatTools(scope: ChatScope) {
     const ends = synced.map((p) => p.through).sort();
     const last = ends[0];
     if (!last) return notes.length ? { note: notes.join(" ") } : input.platform ? { note: `${AD_PLATFORMS[input.platform].label} isn't connected or hasn't finished its first sync.` } : NO_ADS;
-    const asked = await rangeOf(input, ADS_MAX_DAYS, async () => last);
+    const asked = await rangeOf(input, async () => last);
     if (!("from" in asked)) return asked;
     const range = endingBy(asked, last);
     const cut = range.to < (input.from || input.to ? asked.to : ends.at(-1)!);
@@ -476,7 +478,7 @@ export function chatTools(scope: ChatScope) {
       execute: async (input) => {
         const refused = await gate("salesSummary");
         if (refused) return refused;
-        const range = await rangeOf(input, MAX_SALES_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const stores = orderStores(scope); // one read for both
         const unread = await unreadNote(range, stores);
@@ -512,7 +514,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ by, limit, ...input }) => {
         const refused = await gate("salesBreakdown");
         if (refused) return refused;
-        const range = await rangeOf(input, MAX_SALES_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const lineBased = by === "collection" || by === "vendor";
         const unread = await unreadNote(range);
@@ -542,7 +544,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ rankBy, group, limit, ...input }) => {
         const refused = await gate("topProducts");
         if (refused) return refused;
-        const range = await rangeOf(input, MAX_SALES_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const unread = await unreadNote(range);
         const [{ rows, moreGroups }, truncated] = await Promise.all([topProducts(scope, range, rankBy, group, limit), truncatedNote(range)]);
@@ -566,7 +568,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ q, ...input }) => {
         const refused = await gate("productSales");
         if (refused) return refused;
-        const range = await rangeOf(input, MAX_SALES_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const unread = await unreadNote(range);
         const [{ variants, weeks }, truncated] = await Promise.all([productSales(scope, range, q.trim()), truncatedNote(range)]);
@@ -598,7 +600,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ limit, ...input }) => {
         const refused = await gate("stockRisk");
         if (refused) return refused;
-        const range = await rangeOf(input, MAX_SALES_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const unread = await unreadNote(range);
         const [{ sellers, slow }, truncated] = await Promise.all([stockRisk(scope, range, limit), truncatedNote(range)]);
@@ -819,7 +821,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ rankBy, channel, limit, ...input }) => {
         const refused = await gate("postPerformance");
         if (refused) return refused;
-        const range = await rangeOf(input, POSTS_MAX_DAYS);
+        const range = await rangeOf(input);
         if (!("from" in range)) return range;
         const read = await postsWithMetrics(scope, range, new Date(), { stories: true });
         const all = channel ? read.filter((p) => p.channel === channel) : read;
@@ -873,7 +875,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ pageSort, pages, queries, ...input }) => {
         const refused = await gate("searchPerformance");
         if (refused) return refused;
-        const range = await rangeOf(input, SEARCH_RANGE_MAX_DAYS, async () => (await searchThrough(scope)) ?? NO_SEARCH, 28);
+        const range = await rangeOf(input, async () => (await searchThrough(scope)) ?? NO_SEARCH, 28);
         if (!("from" in range)) return range;
         // manage: false, so the site's URL never reaches the model (only integrations.manage sees it on screen).
         const [summary, top, topQueries, declines] = await Promise.all([

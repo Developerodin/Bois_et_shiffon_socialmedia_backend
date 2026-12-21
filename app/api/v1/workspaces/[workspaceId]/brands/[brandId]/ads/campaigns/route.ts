@@ -1,9 +1,9 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { ADS_MAX_DAYS, adsCampaigns } from "@/server/data/ads-read";
+import { adsCampaigns } from "@/server/data/ads-read";
 import { adsAdSets, withAdSets } from "@/server/data/ads-adsets";
 import { askedAds, badRange, liveAds, parseDayRange } from "@/server/data/sources";
-import { AD_CAMPAIGN_FILTERS, type AdCampaignFilter } from "@/shared";
+import { AD_CAMPAIGN_FILTERS, REPORT_MAX_DAYS, type AdCampaignFilter } from "@/shared";
 
 /**
  * Each campaign's numbers over `?from&to`, highest spend first, one row per currency; connected ad accounts only;
@@ -16,8 +16,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "ads.read");
     if (scope instanceof Response) return scope;
     const q = new URL(request.url).searchParams;
-    const range = parseDayRange(q, ADS_MAX_DAYS);
-    if (!range) return badRange(ADS_MAX_DAYS);
+    const range = parseDayRange(q, REPORT_MAX_DAYS);
+    if (!range) return badRange(REPORT_MAX_DAYS);
     const status = q.get("status");
     if (status !== null && !(AD_CAMPAIGN_FILTERS as readonly string[]).includes(status)) {
       return problemResponse({ type: "https://api.brandpilot/errors/invalid-query", title: "Invalid query", status: 422, detail: "status must be active or all." });

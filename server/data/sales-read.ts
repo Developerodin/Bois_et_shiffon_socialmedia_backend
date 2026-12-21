@@ -5,8 +5,6 @@ import { prisma } from "@/server/db/prisma";
 import type { OrdersRead } from "./shopify-orders-sync";
 import { addDays, dayOf, planOf, previousRange, rangeDays, zoneToday } from "./sources";
 
-/** Longest range a summary reads (and the previous period is as long again). */
-export const MAX_SALES_DAYS = 366;
 type Row = {
   period: "cur" | "prev";
   currency: string;

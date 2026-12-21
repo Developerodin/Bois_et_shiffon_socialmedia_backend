@@ -2,11 +2,6 @@ import type { DateRange, PostChannel, PostInsightDto } from "@/shared";
 import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 
-/**
- * The longest `?from&to` insights/posts accepts: a year, leap years included (the Performance page's long ranges,
- * owner 2026-12-08). Stored rows only, one query on the brand's published attempts, no upstream call.
- */
-export const POSTS_MAX_DAYS = 366;
 /** ponytail: posts returned per request; a brand publishing more than this in the range sees its top ones by reach. */
 export const MAX_POSTS = 500;
 /** Posts are read until this age (post-metric-sync.ts): past it, their numbers are final. */

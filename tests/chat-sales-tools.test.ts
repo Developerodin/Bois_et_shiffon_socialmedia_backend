@@ -21,7 +21,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: data.missedDays, orderStores: data.orderStores, salesSummary: data.salesSummary }));
+vi.mock("@/server/data/sales-read", () => ({ missedDays: data.missedDays, orderStores: data.orderStores, salesSummary: data.salesSummary }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), brandTimeZone: data.brandTimeZone }));
 vi.mock("@/server/data/sales-analysis", async (orig) => ({
   ...(await orig<object>()),

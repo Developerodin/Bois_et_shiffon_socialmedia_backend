@@ -208,7 +208,7 @@ const LIVE = Prisma.sql`l.p_id IS NOT NULL AND l.p_archived_at IS NULL`;
 /**
  * "How is X selling": the variants whose sold title, variant title or SKU contains `q` (all when empty), with net units,
  * net revenue and current price and stock (the live catalogue row, matched by variant id), and their weekly units and
- * revenue together. Weeks start on Monday, in the brand's zone; a 366-day range is at most 53 weeks.
+ * revenue together. Weeks start on Monday, in the brand's zone; the chat's 366-day range is at most 53 weeks.
  */
 export async function productSales(scope: Scope, range: DateRange, q: string) {
   const { timeZone } = await brandZone(scope);

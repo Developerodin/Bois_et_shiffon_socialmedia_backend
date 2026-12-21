@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { metrics, parsePagesQuery, QUERY_CURSOR } from "@/server/data/search-read";
 import { parseDayRange, previousRange } from "@/server/data/sources";
-import { SEARCH_RANGE_MAX_DAYS } from "@/shared";
+import { REPORT_MAX_DAYS } from "@/shared";
 
 const q = (s: string) => new URLSearchParams(s);
 
 describe("parseDayRange", () => {
-  it("accepts up to 366 inclusive days (the Performance page's 12 months)", () => {
-    expect(SEARCH_RANGE_MAX_DAYS).toBe(366);
-    expect(parseDayRange(q("from=2025-11-01&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toEqual({ from: "2025-11-01", to: "2026-11-01" });
-    expect(parseDayRange(q("from=2026-11-01&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toEqual({ from: "2026-11-01", to: "2026-11-01" });
+  it("accepts every day a source holds, up to ten years of them", () => {
+    expect(REPORT_MAX_DAYS).toBe(3660);
+    expect(parseDayRange(q("from=2025-03-27&to=2026-12-20"), REPORT_MAX_DAYS)).toEqual({ from: "2025-03-27", to: "2026-12-20" });
+    expect(parseDayRange(q("from=2016-10-26&to=2026-11-02"), REPORT_MAX_DAYS)).toEqual({ from: "2016-10-26", to: "2026-11-02" });
+    expect(parseDayRange(q("from=2026-11-01&to=2026-11-01"), REPORT_MAX_DAYS)).toEqual({ from: "2026-11-01", to: "2026-11-01" });
   });
-  it("refuses 367 days, a reversed range, a missing or impossible day", () => {
-    expect(parseDayRange(q("from=2025-10-31&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
-    expect(parseDayRange(q("from=2026-11-02&to=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
-    expect(parseDayRange(q("from=2026-11-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
-    expect(parseDayRange(q("from=2026-02-30&to=2026-03-01"), SEARCH_RANGE_MAX_DAYS)).toBeNull();
+  it("refuses more than that, a reversed range, a missing or impossible day", () => {
+    expect(parseDayRange(q("from=2016-10-25&to=2026-11-02"), REPORT_MAX_DAYS)).toBeNull();
+    expect(parseDayRange(q("from=2026-11-02&to=2026-11-01"), REPORT_MAX_DAYS)).toBeNull();
+    expect(parseDayRange(q("from=2026-11-01"), REPORT_MAX_DAYS)).toBeNull();
+    expect(parseDayRange(q("from=2026-02-30&to=2026-03-01"), REPORT_MAX_DAYS)).toBeNull();
   });
 });
 

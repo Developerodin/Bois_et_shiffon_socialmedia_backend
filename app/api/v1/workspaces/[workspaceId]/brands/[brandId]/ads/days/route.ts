@@ -1,7 +1,8 @@
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { ADS_MAX_DAYS, adsDaysView, type AdsCampaignRef } from "@/server/data/ads-read";
+import { adsDaysView, type AdsCampaignRef } from "@/server/data/ads-read";
 import { askedAds, badRange, campaignRefOf, liveAds, parseDayRange } from "@/server/data/sources";
+import { REPORT_MAX_DAYS } from "@/shared";
 
 /**
  * GET ads/days?from&to[&platform&accountId&campaignId]: the range's day grid per currency, Meta and Google added, with
@@ -13,8 +14,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "ads.read");
     if (scope instanceof Response) return scope;
     const q = new URL(request.url).searchParams;
-    const range = parseDayRange(q, ADS_MAX_DAYS);
-    if (!range) return badRange(ADS_MAX_DAYS);
+    const range = parseDayRange(q, REPORT_MAX_DAYS);
+    if (!range) return badRange(REPORT_MAX_DAYS);
     let campaign: AdsCampaignRef | undefined;
     if (q.get("accountId") !== null || q.get("campaignId") !== null) {
       const ref = campaignRefOf(q);

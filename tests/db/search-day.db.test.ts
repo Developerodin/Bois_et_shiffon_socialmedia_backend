@@ -419,11 +419,11 @@ describe("search reads", () => {
     expect((await pages(`from=2026-11-08&to=2026-11-14&sort=impressions&cursor=${first.nextCursor}`)).status).toBe(422);
   });
 
-  it("366 days is fine, 367 is 422; without analytics.read is 403", async () => {
-    expect((await summary("from=2025-11-14&to=2026-11-14")).status).toBe(200);
-    expect((await pages("from=2025-11-14&to=2026-11-14&sort=clicks")).status).toBe(200);
-    expect((await summary("from=2025-11-13&to=2026-11-14")).status).toBe(422);
-    expect((await pages("from=2025-11-13&to=2026-11-14&sort=clicks")).status).toBe(422);
+  it("3,660 days is fine, 3,661 is 422; without analytics.read is 403", async () => {
+    expect((await summary("from=2016-11-07&to=2026-11-14")).status).toBe(200);
+    expect((await pages("from=2016-11-07&to=2026-11-14&sort=clicks")).status).toBe(200);
+    expect((await summary("from=2016-11-06&to=2026-11-14")).status).toBe(422);
+    expect((await pages("from=2016-11-06&to=2026-11-14&sort=clicks")).status).toBe(422);
     auth.perms = new Set(["brand.read", "integrations.manage"]);
     expect((await summary("from=2026-11-08&to=2026-11-14")).status).toBe(403);
     expect((await pages("from=2026-11-08&to=2026-11-14")).status).toBe(403);

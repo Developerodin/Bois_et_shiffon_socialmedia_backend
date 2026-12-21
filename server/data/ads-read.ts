@@ -29,9 +29,6 @@ import { campaignKey, campaignNames } from "./ad-campaigns";
  */
 type Scope = { workspaceId: string; brandId: string };
 
-/** Longest `?from&to` the ads routes accept: a year, both ends counted, leap years included. */
-export const ADS_MAX_DAYS = 366;
-
 export const D = (v: Prisma.Decimal | string | number | null | undefined) => new Prisma.Decimal(v ?? 0);
 
 /** A purchases sum as the DTOs carry it: a number, whole when whole, else 2 places (Google's are fractional). */
@@ -358,7 +355,7 @@ export type EurEntry = { currency: string; day: string; perEur: string; rateDay:
 /**
  * The rate of every (currency, day) of `span`: the admin rate with the latest effectiveFrom on or before the day, from
  * one CurrencyRate read. EUR is always in it at 1, so a euro account's rows always convert. A day before a currency's
- * first rate, or a currency with none, has no entry. At most 366 days × 2 periods × currencies entries.
+ * first rate, or a currency with none, has no entry. At most REPORT_MAX_DAYS × 2 periods × currencies entries.
  */
 export async function eurList(currencies: Iterable<string>, span: DateRange): Promise<EurEntry[]> {
   const wanted = [...new Set([REPORT_CURRENCY, ...currencies])];
@@ -618,7 +615,7 @@ const figureCells = (f: AdsFigures) => ({
  * empty where it has no divisor); the day as "YYYY-MM-DD" (toXlsx writes it as a date). Amounts in euros at the
  * row's day's admin rate, its effective day in "Rate from"; a row with no rate stays in its own currency (owner N2:
  * the currency in its own column) with "Rate from" empty.
- * ponytail: built in memory; ~100 campaigns × 366 days is ~37k rows per platform, ~74k with Meta and Google both.
+ * ponytail: built in memory; ~100 campaigns × a year is ~37k rows per platform, ~74k with Meta and Google both, and as many again for each year more.
  * Stream it if accounts get far bigger.
  */
 export async function adsExportRows(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Record<string, string | number | null>[]> {

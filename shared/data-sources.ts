@@ -198,8 +198,8 @@ export type SalesSummaryDto = {
 
 /** Google reports Search Console days in Pacific time; SearchDay keeps them as Google's days. */
 export const SEARCH_CONSOLE_ZONE = "America/Los_Angeles";
-/** The longest from..to a search read accepts, in days. */
-export const SEARCH_RANGE_MAX_DAYS = 366;
+/** The longest from..to the Growth reports and Ads reads accept, in days: ten years, more than any source holds. Only a bound on what a request can ask for. */
+export const REPORT_MAX_DAYS = 3_660;
 
 /** GET google/sites?connectionId: the Google account's verified sites, and the brand's chosen one while a working login reads it (this or another). */
 export type SearchSiteDto = { siteUrl: string; permissionLevel: string };

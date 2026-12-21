@@ -1,7 +1,8 @@
 import { fromAccessError } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
-import { ADS_MAX_DAYS, adsSummary } from "@/server/data/ads-read";
+import { adsSummary } from "@/server/data/ads-read";
 import { askedAds, badRange, liveAds, parseDayRange } from "@/server/data/sources";
+import { REPORT_MAX_DAYS } from "@/shared";
 
 /**
  * Ad spend, purchases, purchase value, ROAS and cost per purchase per currency for `?from&to`, and the period before;
@@ -13,8 +14,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "ads.read");
     if (scope instanceof Response) return scope;
     const q = new URL(request.url).searchParams;
-    const range = parseDayRange(q, ADS_MAX_DAYS);
-    if (!range) return badRange(ADS_MAX_DAYS);
+    const range = parseDayRange(q, REPORT_MAX_DAYS);
+    if (!range) return badRange(REPORT_MAX_DAYS);
     const all = await liveAds(scope);
     return Response.json(await adsSummary(scope, range, { crmRead: scope.perms.has("crm.read"), live: askedAds(all, q), ratioLive: all, report: true }), { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

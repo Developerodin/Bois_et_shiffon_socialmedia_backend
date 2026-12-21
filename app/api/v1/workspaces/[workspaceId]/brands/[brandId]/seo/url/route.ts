@@ -3,7 +3,7 @@ import { pageNotOnSite, toSearchProblem } from "@/server/data/search-problem";
 import { pageOnBrandSite } from "@/server/data/search-read";
 import { badRange, parseDayRange } from "@/server/data/sources";
 import { urlHistory, urlHistoryRange } from "@/server/seo/url-history";
-import { SEARCH_RANGE_MAX_DAYS, type DateRange } from "@/shared";
+import { REPORT_MAX_DAYS, type DateRange } from "@/shared";
 
 /**
  * One URL's SEO story (search numbers, findings, tasks, articles). analytics.read, as the Search tab; tasks need
@@ -20,8 +20,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (!u || u.length > 2_000 || !(await pageOnBrandSite(scope, u))) return pageNotOnSite();
     let asked: DateRange | null = null;
     if (params.has("from") || params.has("to")) {
-      asked = parseDayRange(params, SEARCH_RANGE_MAX_DAYS);
-      if (!asked) return badRange(SEARCH_RANGE_MAX_DAYS);
+      asked = parseDayRange(params, REPORT_MAX_DAYS);
+      if (!asked) return badRange(REPORT_MAX_DAYS);
     }
     return Response.json(await urlHistory(scope, u, await urlHistoryRange(scope, asked)));
   } catch (error) {
