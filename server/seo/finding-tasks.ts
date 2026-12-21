@@ -10,18 +10,23 @@ import { taskAudit } from "@/server/tasks/audit";
 import { taskStatusInSql } from "@/server/tasks/sql";
 import { isUniqueViolation, TaskError } from "@/server/tasks/errors";
 import { getTask, type TaskScope } from "@/server/tasks/service";
-import { OPEN_TASK_STATUSES, safeHttpUrl, type TaskDto } from "@/shared";
+import { OPEN_TASK_STATUSES, safeHttpUrl, urlKey, type TaskDto } from "@/shared";
 
 /**
  * Findings a report may not have measured, whose absence says nothing: PageSpeed's (`pagespeed-*`) when PageSpeed
- * didn't run (metrics.pageSpeed null), GEO's "not-recommended" when no real AI answered unbranded questions
+ * didn't run (metrics.pageSpeed null) or gave no number for that category, GEO's "not-recommended" when no real AI answered unbranded questions
  * (metrics.visibilityMeasured not true; reports from before it was stored count as not measured), and the link check's
  * (`links-*`) unless the report read a complete, fresh link-check cycle of the current site (metrics.links.complete
- * true; a PARTIAL cycle's findings are reported but clear nothing).
+ * true; a PARTIAL cycle's findings are reported but clear nothing). Also any check the run says it couldn't make
+ * (metrics.notMeasured, a list of ids), and all of them when robots.txt kept the audit off the site (robotsBlocked).
  */
 function notMeasured(metrics: Prisma.JsonValue, findingId: string) {
-  const m = metrics as { pageSpeed?: unknown; visibilityMeasured?: unknown; links?: { complete?: unknown } | null } | null;
-  return (findingId.startsWith("pagespeed-") && m?.pageSpeed == null)
+  const m = metrics as {
+    pageSpeed?: Record<string, unknown> | null; visibilityMeasured?: unknown; links?: { complete?: unknown } | null; robotsBlocked?: unknown; notMeasured?: unknown;
+  } | null;
+  return m?.robotsBlocked === true
+    || (Array.isArray(m?.notMeasured) && m.notMeasured.includes(findingId))
+    || (findingId.startsWith("pagespeed-") && (m?.pageSpeed == null || m.pageSpeed[findingId.slice("pagespeed-".length)] === null))
     || (findingId === "not-recommended" && m?.visibilityMeasured !== true)
     || (isLinkFinding(findingId) && m?.links?.complete !== true);
 }
@@ -29,9 +34,21 @@ function notMeasured(metrics: Prisma.JsonValue, findingId: string) {
 /** The link check's findings (server/seo/links.ts): their urls are link targets, never in pagesChecked. */
 const isLinkFinding = (id: string) => id.startsWith("links-");
 
+/**
+ * The pages (by urlKey) a report says something about for this finding: those it read, and those that are gone (404 or
+ * 410), but not the ones whose on-page checks it left out (metrics.pagesSkipped), except for noindex itself.
+ */
+export function checkedPages(metrics: unknown, findingId: string): Set<string> {
+  const m = (metrics ?? {}) as Record<string, unknown>;
+  const keys = (list: unknown) => (Array.isArray(list) ? list : []).flatMap((u) => (typeof u === "string" ? [pageKey(u)] : []));
+  const skipped = new Set(findingId.startsWith("noindex") ? [] : keys(m.pagesSkipped));
+  return new Set([...keys(m.pagesChecked), ...keys(m.pagesGone)].filter((k) => !skipped.has(k)));
+}
+const pageKey = (u: string) => urlKey(u) ?? u;
+
 /** Runs after each SEO or GEO report is saved: closes the tasks of findings that audit no longer reports. */
 export const FINDING_CLEAR_JOB = "tasks.clear-findings";
-/** Runs after each SEO or GEO report is saved: a task for each finding that hasn't got one (tasksFromReport). */
+/** Runs after each SEO or GEO report is saved: a task for each finding a check made that hasn't got one (tasksFromReport). */
 export const FINDING_TASKS_JOB = "tasks.from-report";
 
 /**
@@ -40,11 +57,14 @@ export const FINDING_TASKS_JOB = "tasks.from-report";
  */
 export const isPositionalFindingId = (id: string) => /^content-\d+$/.test(id);
 
+/** The AI content review's findings (GEO "Content (AI review)"): worded by the AI from page text nobody checked. */
+const isAiWorded = (id: string) => id.startsWith("content-");
+
 /**
  * May a later audit close this finding's task by not reporting it? Not the AI content review's (`content-*`): the AI
  * words its findings differently from run to run, so a missing title doesn't mean the issue is fixed.
  */
-export const isAutoClearable = (id: string) => !id.startsWith("content-");
+export const isAutoClearable = (id: string) => !isAiWorded(id);
 
 const OPEN = [...OPEN_TASK_STATUSES];
 /** What the audit may close by itself: to do or in progress, never in review (a reviewer decides). */
@@ -126,33 +146,39 @@ export async function taskFromFinding(scope: TaskScope, v: TaskViewer, reportId:
   }
 }
 
+const newerReport = (r: { workspaceId: string; brandId: string; kind: AuditKind; createdAt: Date }) =>
+  prisma.auditReport.findFirst({ where: { workspaceId: r.workspaceId, brandId: r.brandId, kind: r.kind, createdAt: { gt: r.createdAt } }, select: { id: true } });
+
 const ReportPayload = z.object({ workspaceId: z.string().min(1), brandId: z.string().min(1), reportId: z.string().min(1) });
 
 /**
  * FINDING_CLEAR_JOB: open tasks of the report's kind whose finding (one isAutoClearable) the report no longer lists, and whose
- * pages it re-read (all of `findingUrls` in metrics.pagesChecked; a site-wide or links-* finding needs none), move to DONE with a
+ * pages it re-read or found gone (all of `findingUrls` in checkedPages; a site-wide or links-* finding needs none), move to DONE with a
  * SYSTEM comment and an audit event, in one transaction. Each task is locked (the lock runTaskAction and patchTask
  * take, in id order) and its status and reviewer read again under the lock, so a task moved to review since the first
  * read is left alone and told the right thing. Tasks in review, and tasks with a reviewer, get the comment only: a
  * reviewed task finishes only by approval (a client approval may be pending).
- * A finding that comes back later reopens nothing.
+ * A finding that comes back later reopens nothing. A report with a newer one of its kind does nothing: a late or
+ * retried job must not close what the newer report still lists.
  * ponytail: a task in review or with a reviewer is told again by every later audit that still misses its finding; dedupe if that's noisy.
  */
 export async function clearFindings(payload: unknown): Promise<void> {
   const { workspaceId, brandId, reportId } = ReportPayload.parse(payload);
   const report = await prisma.auditReport.findFirst({ where: { id: reportId, workspaceId, brandId } });
-  if (!report) return;
+  if (!report || (await newerReport(report))) return;
   const present = new Set(findingsOf(report.findings).map((f) => f.id));
-  const checked = (report.metrics as { pagesChecked?: unknown } | null)?.pagesChecked;
-  const pages = new Set(Array.isArray(checked) ? checked.filter((u): u is string => typeof u === "string") : []);
   const open = await prisma.task.findMany({
     where: { workspaceId, brandId, findingKind: report.kind, findingId: { not: null }, status: { in: OPEN } },
     select: { id: true, title: true, status: true, reviewerId: true, findingId: true, findingUrls: true },
   });
+  const onPages = (findingId: string, urls: string[]) => {
+    const pages = checkedPages(report.metrics, findingId);
+    return urls.every((u) => pages.has(pageKey(u)));
+  };
   // A measured links-* finding clears without the pages rule: its findingUrls are link targets, which the whole-site
   // link check covered, not pages the audit read.
   const cleared = open.filter((t) => isAutoClearable(t.findingId!) && !notMeasured(report.metrics, t.findingId!) && !present.has(t.findingId!)
-    && (isLinkFinding(t.findingId!) || t.findingUrls.every((u) => pages.has(u))));
+    && (isLinkFinding(t.findingId!) || onPages(t.findingId!, t.findingUrls)));
   if (!cleared.length) return;
   const day = report.createdAt.toISOString().slice(0, 10);
   const titleOf = new Map(cleared.map((t) => [t.id, t.title]));
@@ -189,7 +215,8 @@ const TASKS_PER_REPORT = 50;
 
 /**
  * FINDING_TASKS_JOB: a task for each finding of the report, made by the system (no creator, owner, reviewer or due day;
- * the audit event names the run and who started it). Skipped: a finding with an open task; one whose latest task was
+ * the audit event names the run and who started it). Skipped: the AI content review's findings, which wait for a person
+ * to make them tasks (text on a page can talk the AI into one); a finding with an open task; one whose latest task was
  * cancelled (a person decided not to fix it); one whose latest task was finished since the run started, or waits for a
  * re-check. A finding whose task was done before the run but which the audit still reports gets a new task.
  * Each task in its own transaction; a "Make a task" click that wins the race is skipped, so running twice is harmless.
@@ -201,15 +228,14 @@ export async function tasksFromReport(payload: unknown): Promise<void> {
 
 /**
  * The work of tasksFromReport, and "Make all tasks" on the reports page (tasks.manage) with the person's `userId`: their
- * tasks are theirs (creator, audit actor), like "Make a task", so a later GEO review never replaces them.
+ * tasks are theirs (creator, audit actor), like "Make a task", and include the AI content review's findings.
  * Returns how many tasks it made; null when the report isn't found or a newer one of its kind exists.
  */
 export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userId: string | null): Promise<number | null> {
   const report = await prisma.auditReport.findFirst({ where: { id: ids.reportId, workspaceId: ids.workspaceId, brandId: ids.brandId } });
   if (!report) return null;
   const { workspaceId, brandId, kind } = report;
-  const newer = await prisma.auditReport.findFirst({ where: { workspaceId, brandId, kind, createdAt: { gt: report.createdAt } }, select: { id: true } });
-  if (newer) return null;
+  if (await newerReport(report)) return null;
   const run = report.agentRunId
     ? await prisma.agentRun.findFirst({ where: { id: report.agentRunId, workspaceId, brandId }, select: { id: true, triggeredByUserId: true, createdAt: true } })
     : null;
@@ -220,7 +246,8 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
     orderBy: { createdAt: "desc" },
     select: { id: true, findingId: true, status: true, completedAt: true, recheckOn: true },
   });
-  // Cancelled by replaceReviewTasks, not by a person: that is no decision against the finding.
+  // Cancelled by an earlier version of this job, when a newer GEO review reworded its findings: not a person's decision
+  // against the finding.
   const cancelledIds = history.filter((t) => t.status === "CANCELLED").map((t) => t.id);
   const replaced = new Set(
     cancelledIds.length
@@ -241,7 +268,7 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
   const metadata = userId ? { source: "report-page" } : { source: "audit", agentRunId: run?.id ?? null, triggeredByUserId: run?.triggeredByUserId ?? null };
   let made = 0;
   // The cap counts only findings that get a task, so findings already handled don't hold back the ones after them.
-  for (const finding of findings.filter((f) => !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
+  for (const finding of findings.filter((f) => (userId !== null || !isAiWorded(f.id)) && !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
     try {
       await prisma.$transaction((tx) => createFindingTask(tx, scope, report, finding, metadata), TX);
       made++;
@@ -249,45 +276,5 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
       if (!isUniqueViolation(e)) throw e;
     }
   }
-  if (kind === "GEO") await replaceReviewTasks(report, new Set(findings.map((f) => f.id)));
   return made;
-}
-
-/**
- * The AI content review words its findings anew each run, so last week's review tasks would pile up beside this week's.
- * Its open tasks that this report no longer lists, that an audit made and nobody has taken up (to do, no owner or
- * owning role, no reviewer), are cancelled with a SYSTEM comment. Re-checked under each task's lock, as clearFindings does.
- * ponytail: a person who only edited, commented on or dated such a task doesn't keep it; set an owner to keep one.
- */
-async function replaceReviewTasks(report: { id: string; workspaceId: string; brandId: string; createdAt: Date }, present: Set<string>) {
-  const { workspaceId, brandId } = report;
-  const candidates = await prisma.task.findMany({
-    where: { workspaceId, brandId, findingKind: "GEO", findingId: { startsWith: "content-", notIn: [...present] }, status: "TODO", ownerId: null, ownerRoleId: null, reviewerId: null, createdById: null },
-    select: { id: true, title: true },
-  });
-  if (!candidates.length) return;
-  const byAudit = await prisma.auditEvent.findMany({
-    where: { workspaceId, brandId, entityType: "Task", entityId: { in: candidates.map((t) => t.id) }, action: "task.create", metadata: { path: ["source"], equals: "audit" } },
-    select: { entityId: true },
-  });
-  const auto = new Set(byAudit.map((e) => e.entityId));
-  const replace = candidates.filter((t) => auto.has(t.id));
-  if (!replace.length) return;
-  const day = report.createdAt.toISOString().slice(0, 10);
-  const titleOf = new Map(replace.map((t) => [t.id, t.title]));
-  const now = new Date();
-  await prisma.$transaction(async (tx) => {
-    const lockIds = replace.map((t) => t.id).sort();
-    for (const id of lockIds) await lockRow(tx, "task", id);
-    // The same fields the cancel action writes (status, block cleared).
-    const cancelled = await tx.$queryRaw<{ id: string }[]>`UPDATE "Task" t SET status = 'CANCELLED', "blockedReason" = NULL, "blockedOnId" = NULL, "updatedAt" = ${now} WHERE t.id = ANY(${lockIds}) AND t.status = 'TODO' AND t."ownerId" IS NULL AND t."ownerRoleId" IS NULL AND t."reviewerId" IS NULL RETURNING t.id`;
-    const ids = cancelled.map((r) => r.id);
-    if (!ids.length) return;
-    await tx.taskComment.createMany({
-      data: ids.map((taskId) => ({ workspaceId, brandId, taskId, authorId: null, kind: "SYSTEM" as const, body: `Replaced by the ${day} GEO review`, byClient: false, internal: false })),
-    });
-    await tx.auditEvent.createMany({
-      data: ids.map((id) => ({ workspaceId, brandId, actorUserId: null, action: "task.replaced-by-audit", entityType: "Task", entityId: id, metadata: { title: titleOf.get(id), auditReportId: report.id } })),
-    });
-  }, TX);
 }

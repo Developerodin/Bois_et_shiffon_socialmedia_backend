@@ -145,23 +145,26 @@ describe("tasks from a report", () => {
     expect((await tasksOf("e")).map((t) => t.createdById)).toEqual([scope.userId]);
   });
 
-  it("a newer GEO review replaces the untouched tasks of the last one, never one a person took up", async () => {
+  it("AI content findings become tasks only by a person's click, and a newer review cancels none", async () => {
     const review = (title: string) => f(`content-${title}`, { category: "Content (AI review)", title });
-    await run(await save("GEO", [review("old-a"), review("old-b"), review("kept")]));
-    const [taken] = await tasksOf("content-old-b");
-    await prisma.task.update({ where: { id: taken!.id }, data: { ownerId: scope.userId } });
-    const byHand = await prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "h", findingKind: "GEO", findingId: "content-by-hand", createdById: scope.userId } });
-    await run(await save("GEO", [review("kept"), review("new")]));
+    const older = await save("GEO", [review("old-a")]);
+    await run(older);
+    expect(await tasksOf("content-old-a")).toHaveLength(0);
+    // One an earlier version filed by itself, and one a person makes with "Make all tasks".
+    const byAudit = await prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "f", findingKind: "GEO", findingId: "content-filed-before" } });
+    await prisma.auditEvent.create({ data: { workspaceId: scope.workspaceId, brandId, action: "task.create", entityType: "Task", entityId: byAudit.id, metadata: { source: "audit" } } });
+    expect(await fileFindingTasks({ workspaceId: scope.workspaceId, brandId, reportId: older }, scope.userId)).toBe(1);
+    await run(await save("GEO", [review("new")]));
     const open = await prisma.task.findMany({ where: { brandId, findingId: { startsWith: "content-" }, status: "TODO" }, select: { findingId: true } });
-    expect(open.map((t) => t.findingId).sort()).toEqual(["content-by-hand", "content-kept", "content-new", "content-old-b"]);
-    const [replaced] = await tasksOf("content-old-a");
-    expect(replaced!.status).toBe("CANCELLED");
-    expect(await prisma.taskComment.findMany({ where: { taskId: replaced!.id }, select: { kind: true, body: true } })).toEqual([{ kind: "SYSTEM", body: expect.stringMatching(/^Replaced by the \d{4}-\d{2}-\d{2} GEO review$/) }]);
-    expect((await prisma.task.findUniqueOrThrow({ where: { id: byHand.id } })).status).toBe("TODO");
+    expect(open.map((t) => t.findingId).sort()).toEqual(["content-filed-before", "content-old-a"]);
   });
 
-  it("a review task the system replaced comes back when a later review names it again", async () => {
-    await run(await save("GEO", [f("content-old-a", { category: "Content (AI review)", title: "old-a" })]));
+  it("a review task the system replaced earlier can be made again by a person", async () => {
+    const [task] = await tasksOf("content-old-a");
+    await prisma.task.update({ where: { id: task!.id }, data: { status: "CANCELLED" } });
+    await prisma.auditEvent.create({ data: { workspaceId: scope.workspaceId, brandId, action: "task.replaced-by-audit", entityType: "Task", entityId: task!.id } });
+    const reportId = await save("GEO", [f("content-old-a", { category: "Content (AI review)", title: "old-a" })]);
+    expect(await fileFindingTasks({ workspaceId: scope.workspaceId, brandId, reportId }, scope.userId)).toBe(1);
     expect((await tasksOf("content-old-a")).map((t) => t.status)).toEqual(["CANCELLED", "TODO"]);
   });
 

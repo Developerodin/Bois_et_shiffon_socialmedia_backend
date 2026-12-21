@@ -28,9 +28,10 @@ vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize })
 import { AccessDeniedError } from "@/server/auth/errors";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { taskViewer } from "@/server/tasks/access";
-import { clearFindings, FINDING_CLEAR_JOB, FINDING_TASKS_JOB, isAutoClearable, isPositionalFindingId, taskFromFinding } from "@/server/seo/finding-tasks";
+import { clearFindings, FINDING_CLEAR_JOB, FINDING_TASKS_JOB, isAutoClearable, isPositionalFindingId, taskFromFinding, tasksFromReport } from "@/server/seo/finding-tasks";
 import { saveAuditReport } from "@/server/services/audit-reports";
 import { POST as makeTask } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/audit-reports/[reportId]/findings/[findingId]/task/route";
+import { POST as makeAll } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/audit-reports/[reportId]/tasks/route";
 
 const MANAGER: PermissionKey[] = ["brand.read", "tasks.read", "tasks.manage"];
 let scope = { workspaceId: "w1", brandId: "b1", userId: "u1", perms: new Set<PermissionKey>(MANAGER), clientReviewer: false };
@@ -55,10 +56,14 @@ const updateIds = () => {
 };
 const comments = () => db.taskComment.createMany.mock.calls.flatMap((c) => c[0].data as { taskId: string; kind: string; body: string }[]);
 
+/** The report read by id; `newer`: a later one of its kind exists. */
+const reportIs = (r: unknown, newer = false) =>
+  db.auditReport.findFirst.mockImplementation(async ({ where }: { where: { createdAt?: unknown } }) => (where.createdAt ? (newer ? { id: "r2" } : null) : r));
+
 beforeEach(() => {
   vi.clearAllMocks();
   scope = { workspaceId: "w1", brandId: "b1", userId: "u1", perms: new Set<PermissionKey>(MANAGER), clientReviewer: false };
-  db.auditReport.findFirst.mockResolvedValue(report());
+  reportIs(report());
   db.task.findFirst.mockResolvedValue(null);
   db.task.findMany.mockResolvedValue([]);
   db.task.create.mockImplementation(async ({ data }: { data: object }) => ({ id: "t1", ...data }));
@@ -91,7 +96,7 @@ describe("taskFromFinding", () => {
   });
 
   it("a site-wide finding is SEO only, with no pages", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ findings: [finding({ id: "sitemap-missing" })] }));
+    reportIs(report({ findings: [finding({ id: "sitemap-missing" })] }));
     await taskFromFinding(scope, v(), "r1", "sitemap-missing");
     expect(db.task.create.mock.calls[0]![0].data).toMatchObject({ areas: ["SEO"], findingUrls: [], url: null, findingKind: "SEO", findingId: "sitemap-missing" });
   });
@@ -115,7 +120,7 @@ describe("taskFromFinding", () => {
   });
 
   it("a positional finding only reuses an open task made from the same report", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ kind: "GEO", findings: [finding({ id: "content-1" })] }));
+    reportIs(report({ kind: "GEO", findings: [finding({ id: "content-1" })] }));
     await taskFromFinding(scope, v(), "r1", "content-1");
     expect(db.task.findFirst.mock.calls[0]![0].where).toMatchObject({ findingKind: "GEO", findingId: "content-1", auditReportId: "r1" });
     expect(db.task.create).toHaveBeenCalled();
@@ -127,14 +132,14 @@ describe("taskFromFinding", () => {
   });
 
   it("a positional finding held by an older report's open task → 409", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ kind: "GEO", findings: [finding({ id: "content-1" })] }));
+    reportIs(report({ kind: "GEO", findings: [finding({ id: "content-1" })] }));
     db.task.create.mockRejectedValue(new Prisma.PrismaClientKnownRequestError("Unique", { code: "P2002", clientVersion: "x" }));
     const err = await taskFromFinding(scope, v(), "r1", "content-1").catch((e) => e);
     expect(err).toMatchObject({ status: 409 });
   });
 
   it("another brand's report → 404", async () => {
-    db.auditReport.findFirst.mockResolvedValue(null);
+    reportIs(null);
     const err = await taskFromFinding(scope, v(), "r9", "title-missing").catch((e) => e);
     expect(err).toMatchObject({ status: 404 });
     expect(db.auditReport.findFirst.mock.calls[0]![0].where).toEqual({ id: "r9", workspaceId: "w1", brandId: "b1" });
@@ -255,7 +260,7 @@ describe("clearFindings", () => {
   });
 
   it("a GEO AI-review task (title id) is never cleared", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"], visibilityMeasured: true } }));
+    reportIs(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"], visibilityMeasured: true } }));
     db.task.findMany.mockResolvedValue([candidate({ findingId: "content-missing-faq" })]);
     await clearFindings(payload);
     expect(updateIds()).toBeUndefined();
@@ -263,14 +268,14 @@ describe("clearFindings", () => {
   });
 
   it("keeps GEO's not-recommended task when visibility wasn't measured", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"] } }));
+    reportIs(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"] } }));
     db.task.findMany.mockResolvedValue([candidate({ findingId: "not-recommended" })]);
     await clearFindings(payload);
     expect(updateIds()).toBeUndefined();
   });
 
   it("closes GEO's not-recommended task once a measured report no longer finds it", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"], visibilityMeasured: true } }));
+    reportIs(report({ kind: "GEO", findings: [], metrics: { pagesChecked: ["https://x.com/"], visibilityMeasured: true } }));
     db.task.findMany.mockResolvedValue([candidate({ findingId: "not-recommended" })]);
     await clearFindings(payload);
     expect(updateIds()).toEqual(["t1"]);
@@ -284,7 +289,7 @@ describe("clearFindings", () => {
   });
 
   it("keeps PageSpeed tasks when PageSpeed didn't run", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ findings: [], metrics: { pagesChecked: ["https://x.com/"], pageSpeed: null, pageSpeedError: "quota" } }));
+    reportIs(report({ findings: [], metrics: { pagesChecked: ["https://x.com/"], pageSpeed: null, pageSpeedError: "quota" } }));
     const t2 = candidate({ id: "t2", findingId: "sitemap-missing" });
     // The second read (under the locks) is of the tasks to clear only.
     db.task.findMany.mockResolvedValueOnce([candidate({ findingId: "pagespeed-performance" }), t2]).mockResolvedValueOnce([t2]);
@@ -294,20 +299,94 @@ describe("clearFindings", () => {
   });
 
   it("closes PageSpeed tasks when PageSpeed ran and no longer finds them", async () => {
-    db.auditReport.findFirst.mockResolvedValue(report({ findings: [], metrics: { pagesChecked: ["https://x.com/"], pageSpeed: { performance: 95, seo: 100 } } }));
+    reportIs(report({ findings: [], metrics: { pagesChecked: ["https://x.com/"], pageSpeed: { performance: 95, seo: 100 } } }));
     db.task.findMany.mockResolvedValue([candidate({ findingId: "pagespeed-performance" })]);
     await clearFindings(payload);
     expect(updateIds()).toEqual(["t1"]);
   });
 
+  it("keeps a PageSpeed task whose category got no number", async () => {
+    reportIs(report({ findings: [], metrics: { pagesChecked: ["https://x.com/"], pageSpeed: { performance: null, accessibility: 95 } } }));
+    const access = candidate({ id: "t2", findingId: "pagespeed-accessibility" });
+    db.task.findMany.mockResolvedValueOnce([candidate({ findingId: "pagespeed-performance" }), access]).mockResolvedValueOnce([access]);
+    await clearFindings(payload);
+    expect(updateIds()).toEqual(["t2"]);
+  });
+
+  it("keeps the tasks of checks the report says it couldn't make, and every task when robots.txt blocked the audit", async () => {
+    db.task.findMany.mockResolvedValue([candidate({ findingId: "sitemap-missing" })]);
+    reportIs(report({ findings: [], metrics: { pagesChecked: [], notMeasured: ["sitemap-missing"] } }));
+    await clearFindings(payload);
+    reportIs(report({ findings: [finding({ id: "robots-blocks-all" })], metrics: { pagesChecked: [], robotsBlocked: true } }));
+    await clearFindings(payload);
+    expect(updateIds()).toBeUndefined();
+  });
+
+  it("matches pages by address whatever their spelling, and counts a deleted page as checked", async () => {
+    reportIs(report({ findings: [], metrics: { pagesChecked: ["https://www.x.com/a/"], pagesGone: ["https://x.com/old"] } }));
+    db.task.findMany.mockResolvedValue([candidate({ findingUrls: ["http://x.com/a", "https://x.com/old"] })]);
+    await clearFindings(payload);
+    expect(updateIds()).toEqual(["t1"]);
+  });
+
+  it("keeps on-page tasks of a page whose checks were left out, but clears its noindex task", async () => {
+    reportIs(report({ findings: [], metrics: { pagesChecked: ["https://x.com/a"], pagesSkipped: ["https://x.com/a"] } }));
+    const noindex = candidate({ id: "t2", findingId: "noindex", findingUrls: ["https://x.com/a"] });
+    db.task.findMany.mockResolvedValueOnce([candidate({ findingId: "title-missing", findingUrls: ["https://x.com/a"] }), noindex]).mockResolvedValueOnce([noindex]);
+    await clearFindings(payload);
+    expect(updateIds()).toEqual(["t2"]);
+  });
+
+  it("does nothing once a newer report of its kind exists", async () => {
+    reportIs(report({ findings: [] }), true);
+    db.task.findMany.mockResolvedValue([candidate()]);
+    await clearFindings(payload);
+    expect(updateIds()).toBeUndefined();
+  });
+
   it("a report that is gone does nothing", async () => {
-    db.auditReport.findFirst.mockResolvedValue(null);
+    reportIs(null);
     await clearFindings(payload);
     expect(db.task.findMany).not.toHaveBeenCalled();
   });
 });
 
+describe("AI content findings", () => {
+  const review = [finding({ id: "content-no-faq", category: "Content (AI review)" }), finding({ id: "js-rendered" })];
+  const made = () => db.task.create.mock.calls.map((c) => c[0].data.findingId);
+  const routeContext = { params: Promise.resolve({ workspaceId: "w1", brandId: "b1", reportId: "r1" }) };
+
+  it("wait for a person: the job after a report files only the checks' findings, and cancels nothing", async () => {
+    reportIs(report({ kind: "GEO", findings: review }));
+    await tasksFromReport({ workspaceId: "w1", brandId: "b1", reportId: "r1" });
+    expect(made()).toEqual(["js-rendered"]);
+    expect(updateIds()).toBeUndefined();
+  });
+
+  it("the make-all route files those without a task too, as the person's", async () => {
+    reportIs(report({ kind: "GEO", findings: [...review, finding({ id: "content-has-task", category: "Content (AI review)" })] }));
+    db.task.findMany.mockResolvedValue([{ id: "t9", findingId: "content-has-task", status: "TODO", completedAt: null, recheckOn: null }]);
+    const res = await makeAll(new Request("http://x/api", { method: "POST" }), routeContext);
+    expect(await res.json()).toEqual({ made: 2 });
+    expect(made()).toEqual(["content-no-faq", "js-rendered"]);
+    expect(db.task.create.mock.calls[0]![0].data).toMatchObject({ createdById: "u1" });
+  });
+});
+
 describe("saveAuditReport", () => {
+  it.each([
+    ["no earlier report", null, undefined],
+    ["an earlier one scored the old way", { metrics: { score: 1 } }, true],
+    ["an earlier one scored the same way", { metrics: { scoringVersion: 2 } }, undefined],
+  ])("marks the scoring version, and a change of it: %s", async (_label, previous, changed) => {
+    db.auditReport.findFirst.mockResolvedValue(previous);
+    db.auditReport.create.mockResolvedValue({ id: "r1" });
+    await saveAuditReport(input("SEO"));
+    expect(db.auditReport.findFirst.mock.calls[0]![0].where).toEqual({ workspaceId: "w1", brandId: "b1", kind: "SEO" });
+    const { metrics } = db.auditReport.create.mock.calls[0]![0].data;
+    expect([metrics.scoringVersion, metrics.scoringChanged]).toEqual([2, changed]);
+  });
+
   const input = (kind: "SEO" | "GEO") => ({ workspaceId: "w1", brandId: "b1", kind, score: 80, summary: "s", findings: [], metrics: {}, agentRunId: "run1" });
 
   it.each(["SEO", "GEO"] as const)("a %s report queues the clear job and the make-tasks job", async (kind) => {
