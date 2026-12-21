@@ -171,10 +171,59 @@ export async function fetchBrandedPages(token: string, siteUrl: string, range: D
 /** Rows kept per AI list, and how many Google is asked for: it sorts by clicks, which AI results often have none of, and the lists are by impressions. */
 const AI_ROWS = 25;
 const AI_ASKED = 5_000;
-const figures = (rows: readonly Row[]): SearchAiFigures => {
+export const figures = (rows: readonly Row[]): SearchAiFigures => {
   const [clicks, impressions] = [rows.reduce((n, r) => n + (r.clicks ?? 0), 0), rows.reduce((n, r) => n + (r.impressions ?? 0), 0)];
   return { clicks, impressions, ctr: impressions ? clicks / impressions : null };
 };
+
+/** The AI_ROWS shown most, of one row a name. */
+export const mostShown = (rows: readonly Row[], name: (key: string) => string = (k) => k): SearchAiRow[] =>
+  rows.map((r) => ({ name: name(r.keys?.[0] ?? ""), ...figures([r]) })).filter((r) => r.name && r.impressions > 0).sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks).slice(0, AI_ROWS);
+
+/** [clicks, impressions] */
+type Counts = [number, number];
+/** One Google day of AI results. A place Google refuses for the site is left out; lists hold Google's own names, with their counts. */
+export type SearchAiDay = {
+  total: { web: Counts; webMultimodal?: Counts; discover?: Counts };
+  devices: [string, ...Counts][];
+  countries: [string, ...Counts][];
+  pages: [string, ...Counts][];
+};
+/** The most rows Google gives one call. */
+const MAX_ROWS = 25_000;
+
+/**
+ * Every day of `range` in Google's AI results, one for one (none: Google has no row, so zeros), in six calls. Pages add up
+ * to more than the total (one result can show several): never derive a total from them. Any failure throws, but for a 400 on Lens
+ * or Discover.
+ * `cut`: a list was as long as Google sends. By date it sends the oldest day first, so the newest days may be missing: read
+ * the days one by one. A single day that is cut is all we can get of it.
+ */
+export async function fetchSearchAiDays(token: string, siteUrl: string, range: DateRange): Promise<{ days: { day: string; data: SearchAiDay }[]; cut: boolean }> {
+  const ai = (body: { dimensions: string[]; type?: string }) => rangeRows(token, siteUrl, range, { scope: "generativeAi", rowLimit: MAX_ROWS, ...body });
+  const place = (type: string) => ai({ dimensions: ["date"], type }).catch((e: unknown) => {
+    if (e instanceof SearchConsoleError && e.refused) return null;
+    throw e;
+  });
+  const [web, devices, countries, pages, webMultimodal, discover] = await Promise.all([
+    ai({ dimensions: ["date"] }), ai({ dimensions: ["date", "device"] }), ai({ dimensions: ["date", "country"] }), ai({ dimensions: ["date", "page"] }),
+    place("webMultimodal"), place("discover"),
+  ]);
+  const byDay = (rows: Row[]) => Map.groupBy(rows, (r) => r.keys?.[0]);
+  const by = { web: byDay(web), lens: webMultimodal && byDay(webMultimodal), discover: discover && byDay(discover), devices: byDay(devices), countries: byDay(countries), pages: byDay(pages) };
+  const counts = (rows: Row[] = []): Counts => [figures(rows).clicks, figures(rows).impressions];
+  const list = (rows: Row[] = []) => rows.flatMap((r): [string, ...Counts][] => (r.keys?.[1] ? [[r.keys[1], r.clicks ?? 0, r.impressions ?? 0]] : []));
+  return {
+    cut: [devices, countries, pages].some((rows) => rows.length >= MAX_ROWS),
+    days: daysBetween(range.from, range.to).map((day) => ({
+      day,
+      data: {
+        total: { web: counts(by.web.get(day)), ...(by.lens && { webMultimodal: counts(by.lens.get(day)) }), ...(by.discover && { discover: counts(by.discover.get(day)) }) },
+        devices: list(by.devices.get(day)), countries: list(by.countries.get(day)), pages: list(by.pages.get(day)),
+      },
+    })),
+  };
+}
 
 /**
  * The site in Google's generative AI results (`scope: "generativeAi"`, read in the query reference and
@@ -206,8 +255,6 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
   const counted = { from: now.from, to: through < now.to && through >= now.from ? through : now.to };
   const prev = previousRange({ from: range.from, to: counted.to });
   const byDay = new Map(dates.map((r) => [r.keys?.[0], r]));
-  const listed = (rows: Row[], name: (key: string) => string = (k) => k): SearchAiRow[] =>
-    rows.map((r) => ({ name: name(r.keys?.[0] ?? ""), ...figures([r]) })).filter((r) => r.name && r.impressions > 0).sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks).slice(0, AI_ROWS);
   const current = dates.filter((r) => (r.keys?.[0] ?? "") >= now.from);
   const totals = figures(current);
   return {
@@ -217,9 +264,9 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
     previousRange: prev,
     allClicks: figures(all).clicks,
     days: daysBetween(counted.from, counted.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
-    pages: listed(pages),
-    countries: listed(countries, alpha2),
-    devices: listed(devices),
+    pages: mostShown(pages),
+    countries: mostShown(countries, alpha2),
+    devices: mostShown(devices),
     places: [{ name: "web", ...totals }, { name: "webMultimodal", ...figures(lens) }, { name: "discover", ...figures(discover) }].filter((p) => p.impressions > 0),
   };
 }

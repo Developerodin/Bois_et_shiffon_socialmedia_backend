@@ -13,6 +13,7 @@ import { AiProviderError } from "@/server/ai/provider";
 import { runCatalogPages } from "@/server/catalog/page-reader";
 import { CATALOG_PAGES_JOB, CATALOG_SYNC_JOB, enqueueDailyCatalogSyncs, runCatalogSync } from "@/server/catalog/sync";
 import { ADS_ALERTS_JOB, runAdAlerts } from "@/server/ads/alerts";
+import { ANALYTICS_DAYS_JOB, runAnalyticsDays } from "@/server/data/analytics-days";
 import { DATA_HISTORY_JOB, DATA_SYNC_JOB, enqueueDailyDataSyncs, runDataSync } from "@/server/data/sources";
 import { DIGEST_JOB, enqueueWeeklyDigests, runDigest } from "@/server/digest/job";
 import { enqueueFxSync, FX_SYNC_JOB, runFxSync } from "@/server/data/fx";
@@ -72,6 +73,7 @@ const push = pushKeys();
 const HANDLERS: Record<string, Handler> = {
   [ADS_ALERTS_JOB]: { run: runAdAlerts },
   [AGENT_RUN_JOB]: { run: executeAgentRun, onFailure: onAgentRunFailure },
+  [ANALYTICS_DAYS_JOB]: { run: runAnalyticsDays },
   [AUDIT_ALL_JOB]: { run: runAuditAllJob },
   [CATALOG_PAGES_JOB]: { run: runCatalogPages },
   [CATALOG_SYNC_JOB]: { run: catalogueSynced(runCatalogSync) },

@@ -55,7 +55,7 @@ export const DATA_RUNNING_MAX = 2;
 export const PAGES_RUNNING_MAX = 1;
 /** The weekly digests (digest.build, server/digest/job.ts) run one at a time, outside both pools. Same unlocked count. */
 export const DIGEST_RUNNING_MAX = 1;
-/** The one-time reads of older days (data.history, server/data/history.ts), all brands together: the other data.% runner stays with the syncs. Same unlocked count. */
+/** The reads of older days (data.history, server/data/history.ts, and data.days, server/data/analytics-days.ts), all brands together: the other data.% runner stays with the syncs. Same unlocked count. */
 export const HISTORY_RUNNING_MAX = 1;
 
 // Which jobs each limit covers. `type` is the Job row nearest the fragment: the one to claim, or the ones running.
@@ -64,7 +64,7 @@ export const HISTORY_RUNNING_MAX = 1;
 const DATA_JOBS = Prisma.sql`(type LIKE 'data.%')`;
 const PAGES_JOBS = Prisma.sql`(type IN ('catalog.pages', 'seo.links'))`;
 const DIGEST_JOBS = Prisma.sql`(type LIKE 'digest.%')`;
-const HISTORY_JOBS = Prisma.sql`(type = 'data.history')`; // DATA_HISTORY_JOB (server/data/sources.ts)
+const HISTORY_JOBS = Prisma.sql`(type IN ('data.history', 'data.days'))`; // DATA_HISTORY_JOB (server/data/sources.ts), ANALYTICS_DAYS_JOB (server/data/analytics-days.ts)
 /** Jobs that may be due and rightly wait, because their kind already has its share of runners (Health tells them apart). */
 export const LIMITED_JOBS = Prisma.sql`(${DATA_JOBS} OR ${PAGES_JOBS} OR ${DIGEST_JOBS})`;
 
