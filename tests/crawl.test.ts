@@ -301,6 +301,12 @@ describe("pageLinks", () => {
     expect(pageLinks(html, base, site)).toEqual(["https://www.shop.example/x", "https://shop.example/a/rel"]);
   });
 
+  it("sees unquoted links, skips /cdn-cgi/, and keeps a script address's query only when asked", () => {
+    const html = '<a class=x href=/products/a>a</a><a href="/cdn-cgi/l/email-protection#ab">m</a><a href="/product.php?id=3&amp;b=1#z">p</a><a href="/c?sort=price">c</a>';
+    expect(pageLinks(html, base, site)).toEqual(["https://shop.example/products/a", "https://shop.example/product.php", "https://shop.example/c"]);
+    expect(pageLinks(html, base, site, { scriptQuery: true })).toEqual(["https://shop.example/products/a", "https://shop.example/product.php?id=3&b=1", "https://shop.example/c"]);
+  });
+
   it("stays fast on a page of unclosed <a tags", () => {
     const t = Date.now();
     expect(pageLinks("<a ".repeat(1_000_000), base, site)).toEqual([]);

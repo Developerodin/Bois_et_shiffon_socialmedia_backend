@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { isIP, type LookupFunction } from "node:net";
 import { Agent, fetch } from "undici";
+import { cleanText } from "@/server/text";
 
 /**
  * Website reader for Research, the SEO and GEO agents, competitor audits and the catalogue.
@@ -254,8 +255,13 @@ export function robotsSitemaps(txt: string) {
   return readRobots(txt).sitemaps;
 }
 
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", cedil: "\u0327" };
+const NAMED: Record<string, string> = { ndash: "–", mdash: "—", hellip: "…", laquo: "«", raquo: "»", oelig: "œ", OElig: "Œ" };
+
 const decode = (s: string) =>
-  s.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+  s.replace(/&([a-z])(acute|grave|circ|uml|cedil);/gi, (_, letter: string, accent: string) => (letter + ACCENTS[accent.toLowerCase()]).normalize("NFC"))
+    .replace(/&(ndash|mdash|hellip|laquo|raquo|oelig|OElig);/g, (_, n: string) => NAMED[n]!)
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"').replace(/&#39;|&rsquo;/g, "'")
     // Numeric entities, decimal or hex; out-of-range code points (a crafted page) are dropped, never thrown on.
     .replace(/&#(\d{1,10}|x[0-9a-f]{1,8});/gi, (_, n: string) => {
@@ -266,7 +272,7 @@ const decode = (s: string) =>
 /**
  * `<script>…</script>` (and style, noscript, svg, template; or only the `names` given) blocks replaced by a space, in one pass: once a tag name
  * has no closing tag ahead, its later openings are left alone without searching again (a lazy regex would rescan to
- * the end for each, quadratic on thousands of unclosed "<script").
+ * the end for each, quadratic on thousands of unclosed "<script"). The name "!--" is a comment, ending at "-->".
  */
 function withoutBlocks(html: string, names = "script|style|noscript|svg|template") {
   const open = new RegExp(`<(${names})`, "gi");
@@ -276,7 +282,7 @@ function withoutBlocks(html: string, names = "script|style|noscript|svg|template
   for (let m; (m = open.exec(html)); ) {
     const name = m[1]!.toLowerCase();
     if (unclosed.has(name)) continue;
-    const close = new RegExp(`</${name}>`, "gi");
+    const close = new RegExp(name === "!--" ? "-->" : `</${name}>`, "gi");
     close.lastIndex = open.lastIndex;
     const end = close.exec(html);
     if (!end) {
@@ -326,18 +332,21 @@ const TEMPLATED = /\{\{|\}\}|\$\{|\{%|%7B%7B|%7D%7D|\$%7B|%7B%25/i;
 /**
  * The http(s) `<a href>` links of a page that `keep` accepts, de-duplicated, fragment and query dropped (a query names
  * the same page). Skipped as never real: links inside `<script>` and `<template>` (code, client-side templates;
- * `<noscript>` links are real and kept) and templated hrefs. Links that only exist after JavaScript runs aren't seen.
+ * `<noscript>` links are real and kept), templated hrefs and Cloudflare's /cdn-cgi/ (hidden e-mail addresses). Links
+ * that only exist after JavaScript runs aren't seen.
+ * `opts.scriptQuery`: keep the query of a script address ("/product.php?id=3"), which is another page without it.
+ * shortcut: told by the file extension; "/item?id=3" still loses its query. Keeping every query would check each filter
+ * and variant address of a shop as its own page and pass the link check's limits.
  */
-export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean): string[] {
+export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean, opts: { scriptQuery?: boolean } = {}): string[] {
   const links = new Set<string>();
-  // A tag can't contain "<": a run of unclosed "<a" (hostile HTML) costs one step each, not a scan to the end.
-  for (const m of withoutBlocks(html, "script|template").matchAll(/<a[^<>]+href=["']([^"'#]+)/gi)) {
-    if (TEMPLATED.test(m[1])) continue;
+  for (const { href } of tagAttrs(withoutBlocks(html, "script|template"), "a")) {
+    if (!href || href.startsWith("#") || TEMPLATED.test(href)) continue;
     try {
-      const u = new URL(m[1], base);
-      if ((u.protocol !== "http:" && u.protocol !== "https:") || !keep(u)) continue;
+      const u = new URL(href, base);
+      if ((u.protocol !== "http:" && u.protocol !== "https:") || u.pathname.startsWith("/cdn-cgi/") || !keep(u)) continue;
       u.hash = "";
-      u.search = "";
+      if (!opts.scriptQuery || !/\.(php|aspx?|jsp|cfm)$/i.test(u.pathname)) u.search = "";
       links.add(u.toString());
     } catch {
       // ignore malformed hrefs
@@ -346,20 +355,54 @@ export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean): s
   return [...links];
 }
 
-export function extractPage(html: string, base: URL) {
-  const title = decode(tagBlocks(html, "title").next().value?.inner.trim() ?? "") || null;
-  const description = tagAttrs(html, "meta").find((m) => m.name?.toLowerCase() === "description")?.content || null;
+/** A page's own text as one short line, null when empty: it goes into prompts, logs and the database. */
+const line = (s: string | undefined, max: number) => cleanText((s ?? "").replace(/\s+/g, " "), max).toWellFormed() || null;
+
+/** What a browser would show: no scripts, styles, templates, <noscript> or comments. */
+const visibleHtml = (html: string) => withoutBlocks(html, "!--|script|style|template|noscript");
+
+/** `robotsHeader`: the answer's X-Robots-Tag, if any. */
+export function extractPage(html: string, base: URL, robotsHeader?: string | null) {
+  const visible = visibleHtml(html);
+  const title = line(decode(tagBlocks(visible, "title").next().value?.inner ?? ""), 300);
+  const description = line(tagAttrs(visible, "meta").find((m) => m.name?.toLowerCase() === "description")?.content, 1_000);
   const text = htmlText(html).slice(0, MAX_TEXT);
   const links = pageLinks(html, base, (u) => u.origin === base.origin && !/\.(jpe?g|png|gif|webp|svg|pdf|zip|mp4)$/i.test(u.pathname));
-  return { title, description, text, links, seo: seoSignals(html), assets: pageAssets(html, base) };
+  return { title, description, text, links, seo: seoSignals(html, robotsHeader), assets: pageAssets(html, base) };
+}
+
+/** The quote of a value left open in a piece of a tag (`content="a`), or undefined. */
+const openQuote = (part: string) => /=\s*(["'])/.exec(part.replace(/=\s*(?:"[^"]*"|'[^']*')/g, ""))?.[1];
+
+/**
+ * The attribute text of every `<tag …>`. A ">" inside a quoted value doesn't end the tag ("Meubles > Tables").
+ * One pass: a tag stops at the next "<" outside such a value, and what it covered is never read again.
+ */
+function openTags(html: string, tag: string): string[] {
+  const open = new RegExp(`<${tag}\\b([^<>]*)>`, "gi");
+  const rest = /[^<>]*/y;
+  const out: string[] = [];
+  for (let m; (m = open.exec(html)); ) {
+    let end = open.lastIndex - 1;
+    for (let part = m[1]!, quote; (quote = openQuote(part)); ) {
+      const close = html.indexOf(quote, end);
+      if (close < 0) break;
+      rest.lastIndex = close + 1;
+      part = rest.exec(html)![0];
+      end = rest.lastIndex;
+      if (html[end] !== ">") break;
+    }
+    out.push(html.slice(m.index + 1 + tag.length, end));
+    open.lastIndex = end;
+  }
+  return out;
 }
 
 /** Attributes of every `<tag …>` in any order, quoted or not (keys lower-cased, values decoded). */
 export function tagAttrs(html: string, tag: string): Record<string, string>[] {
-  // [^<>]: an unterminated tag stops at the next "<" instead of scanning to the end of the page (quadratic on hostile pages).
-  return [...html.matchAll(new RegExp(`<${tag}\\b([^<>]*)>`, "gi"))].map((m) => {
+  return openTags(html, tag).map((text) => {
     const attrs: Record<string, string> = {};
-    for (const a of m[1].matchAll(/([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
+    for (const a of text.matchAll(/([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
       attrs[a[1].toLowerCase()] = decode((a[2] ?? a[3] ?? a[4] ?? "").trim());
     }
     return attrs;
@@ -395,40 +438,103 @@ export function socialLinks(hrefs: string[]) {
   return [...found].map(([platform, url]) => ({ platform, url }));
 }
 
+// X-Robots-Tag rules that take a value: "max-snippet: 20" names no crawler.
+const VALUED_RULE = /^(max-snippet|max-image-preview|max-video-preview|unavailable_after)$/i;
+
+/**
+ * The X-Robots-Tag rules that apply to Google: those that name no crawler, or name googlebot ("otherbot: noindex" is
+ * someone else's). A name holds for the rules after it, as several headers arrive joined by commas.
+ */
+function googleRobotsHeader(header: string) {
+  let forUs = true;
+  return header.split(",").flatMap((part) => {
+    const named = /^\s*([\w-]+)\s*:(.*)$/.exec(part);
+    if (!named || VALUED_RULE.test(named[1]!)) return forUs ? [part.trim()] : [];
+    forUs = named[1]!.toLowerCase() === "googlebot";
+    return forUs ? [named[2]!.trim()] : [];
+  });
+}
+
+const SCHEMA_ORG = /^https?:\/\/schema\.org\//i;
+const ldTypes = (n: LdNode) => [n["@type"]].flat().map((t) => String(t).replace(SCHEMA_ORG, ""));
+
+/**
+ * What the page's Product JSON-LD lacks of name, image and an offer with price, currency and availability (an
+ * AggregateOffer's lowPrice and currency are enough); [] when a product has it all, null when the page has none. The
+ * most complete product counts: related products and reviews often name one in part. A variant takes what it lacks from
+ * its ProductGroup, and `{"@id": …}` is looked up on the page.
+ */
+function productGaps(html: string): string[] | null {
+  const nodes = jsonLdNodes(html);
+  // Capped (50 of a list, 200 products): lists shared between thousands of products must not multiply.
+  const byId = new Map(nodes.filter((n) => typeof n["@id"] === "string" && Object.keys(n).length > 1).map((n) => [n["@id"], n]));
+  const objects = (v: unknown) => [v].flat().slice(0, 50).flatMap((x) => (x && typeof x === "object" ? [byId.get((x as LdNode)["@id"]) ?? (x as LdNode)] : []));
+  const has = (v: unknown) => [v].flat().some((x) => x !== undefined && x !== null && x !== "");
+  const groupOf = new Map(nodes.filter((n) => ldTypes(n).includes("ProductGroup")).flatMap((g) => objects(g.hasVariant).map((v) => [v, g] as const)));
+  let best: string[] | null = null;
+  for (const n of nodes.filter((n) => ldTypes(n).includes("Product")).slice(0, 200)) {
+    const field = (k: string) => (has(n[k]) ? n[k] : groupOf.get(n)?.[k]);
+    const offers = objects(field("offers")).flatMap((o) => [o, ...objects(o.offers)]);
+    const complete = offers.some((o) => {
+      const prices = [o, ...objects(o.priceSpecification)];
+      const given = (...keys: string[]) => prices.some((p) => keys.some((k) => has(p[k])));
+      return given("priceCurrency") && (given("lowPrice") || (given("price") && has(o.availability)));
+    });
+    const gaps = [...["name", "image"].filter((k) => !has(field(k))), ...(complete ? [] : ["offer"])];
+    if (!best || gaps.length < best.length) best = gaps;
+  }
+  return best;
+}
+
 /** On-page SEO signals from the raw (server-rendered) HTML — what crawlers without JS see. */
-export function seoSignals(html: string) {
-  const metas = tagAttrs(html, "meta");
-  const links = tagAttrs(html, "link");
+export function seoSignals(html: string, robotsHeader?: string | null) {
+  const visible = visibleHtml(html);
+  const metas = tagAttrs(visible, "meta");
+  const links = tagAttrs(visible, "link");
   const meta = (key: "name" | "property", value: string) =>
     metas.find((m) => m[key]?.toLowerCase() === value)?.content || null;
   const rel = (l: Record<string, string>, value: string) => (l.rel ?? "").toLowerCase().split(/\s+/).includes(value);
-  const images = tagAttrs(html, "img");
+  const images = tagAttrs(visible, "img");
   const jsonLdTypes = new Set<string>();
+  // Bounded: a page's list of types goes into the prompt.
+  const addType = (t: string) => {
+    const type = cleanText(t.replace(/"/g, "").trim().replace(SCHEMA_ORG, ""), 100);
+    if (type && jsonLdTypes.size < 50) jsonLdTypes.add(type);
+  };
   for (const block of tagBlocks(html, "script")) {
     if (!/application\/ld\+json/i.test(block.attrs)) continue;
     // Bounded: an unclosed `[` scans at most 500 characters, not to the end of the block for every "@type".
     for (const t of block.inner.matchAll(/"@type"\s*:\s*(?:"([^"]{1,500})"|\[([^\]]{1,500})\])/g)) {
-      (t[1] ?? t[2]).split(",").forEach((x) => jsonLdTypes.add(x.replace(/"/g, "").trim()));
+      (t[1] ?? t[2]).split(",").forEach(addType);
     }
   }
+  // The same types written as microdata (itemtype="https://schema.org/Product").
+  for (const t of visible.matchAll(/\bitemtype\s*=\s*["']?(https?:\/\/schema\.org\/\w{1,100})/gi)) addType(t[1]!);
+  const robots = [
+    ...metas.filter((m) => /^(robots|googlebot)$/i.test(m.name ?? "") && m.content).map((m) => m.content!),
+    ...googleRobotsHeader(robotsHeader ?? ""),
+  ].filter(Boolean);
   // [^<>] (not [^>]): linear on hostile pages. A stray "<" before a tag now stays as a word instead of taking the
   // text up to the next ">" with it, so wordCount can differ by a word on such pages; htmlText already does this.
   const bodyText = withoutBlocks(html).replace(/<[^<>]+>/g, " ");
   return {
-    lang: tagAttrs(html, "html")[0]?.lang || null,
+    lang: tagAttrs(visible, "html")[0]?.lang || null,
     canonical: links.find((l) => rel(l, "canonical"))?.href || null,
-    robots: meta("name", "robots"),
+    /** Every robots rule that applies to Google, joined by commas: all robots/googlebot tags and the X-Robots-Tag header. */
+    robots: robots.join(", ") || null,
     viewport: meta("name", "viewport") !== null,
     ogImage: meta("property", "og:image") !== null,
-    h1Count: (html.match(/<h1\b/gi) ?? []).length,
-    h2Count: (html.match(/<h2\b/gi) ?? []).length,
+    h1Count: (visible.match(/<h1\b/gi) ?? []).length,
+    h2Count: (visible.match(/<h2\b/gi) ?? []).length,
     hreflang: links.filter((l) => l.hreflang).map((l) => l.hreflang),
+    /** schema.org types, from JSON-LD and microdata. */
     jsonLdTypes: [...jsonLdTypes],
+    productGaps: productGaps(html),
     imageCount: images.length,
     // alt="" is the correct markup for decorative images, so only a missing attribute counts.
     imagesMissingAlt: images.filter((i) => !("alt" in i)).length,
     wordCount: bodyText.split(/\s+/).filter(Boolean).length,
-    socials: socialLinks(tagAttrs(html, "a").map((a) => a.href ?? "")),
+    socials: socialLinks(tagAttrs(visible, "a").map((a) => a.href ?? "")),
   };
 }
 export type PageSeo = ReturnType<typeof seoSignals>;
@@ -594,7 +700,7 @@ export function pageAssets(html: string, base: URL) {
 
   return {
     logos: [...new Set(logos)],
-    icons: [...new Set(icons)].filter((u) => !logos.includes(u)),
+    icons: [...new Set(icons).difference(new Set(logos))],
     /** Logos drawn as inline SVG in the page (no image file), only ones safe to render. */
     inlineLogos: inlineSvgLogos(html, base),
     products,
@@ -698,7 +804,7 @@ export const ROBOTS_REFUSED = "disallowed by robots.txt";
 export async function readPage(raw: string, signal?: AbortSignal): Promise<{ page: CrawledPage; url: URL; links: string[] }> {
   const res = await safeFetch(raw, "text/html", signal, PAGE_BYTES);
   if (res.status !== 200 || !res.contentType.includes("html")) throw new CrawlError(`HTTP ${res.status} ${res.contentType}`);
-  const { links, ...page } = extractPage(res.body, res.url);
+  const { links, ...page } = extractPage(res.body, res.url, res.headers.get("x-robots-tag"));
   return { page: { url: res.url.toString(), ...page, ...(res.truncated && { truncated: true as const }) }, url: res.url, links };
 }
 

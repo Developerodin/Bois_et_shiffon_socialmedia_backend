@@ -345,8 +345,8 @@ async function saveRow(
   await tx.siteCrawlUrl.update({ where: { id: row.id }, data: { checkedAt: at, status, redirects, outcome } });
   const counts = { pages: 0, targets: 0, overflow: 0 };
   if (fetched.html && fetched.finalUrl && (outcome === "ok" || outcome === "chain")) {
-    const links = pageLinks(fetched.html, fetched.finalUrl, (u) => sameSite(u.hostname, siteHostname))
-      .filter((l) => l.length <= MAX_URL && robotsAllows(rules, new URL(l).pathname));
+    const links = pageLinks(fetched.html, fetched.finalUrl, (u) => sameSite(u.hostname, siteHostname), { scriptQuery: true })
+      .filter((l) => l.length <= MAX_URL && robotsAllows(rules, new URL(l).pathname + new URL(l).search));
     Object.assign(counts, await addLinks(tx, crawl, row, links));
   }
   await tx.siteCrawl.update({

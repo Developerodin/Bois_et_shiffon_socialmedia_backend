@@ -74,6 +74,7 @@ describe("hostile input costs time in proportion to its size", () => {
     ["tags with an unclosed quoted value", 200_000, (n) => { const html = times(`<meta content=">`, n); return () => extractPage(html, base); }],
     ["one tag with many > in its values", 200_000, (n) => { const html = `<meta ${times(`a=">" `, n)}>`; return () => extractPage(html, base); }],
     ["one tag that never ends", 200_000, (n) => { const html = `<meta ${times(` ="`, n)}`; return () => extractPage(html, base); }],
+    ["products sharing one list of offers", 4_000, (n) => { const html = `<script type="application/ld+json">${JSON.stringify([{ "@id": "#o", offers: Array(n).fill({}) }, ...Array(n).fill({ "@type": "Product", offers: { "@id": "#o" } })])}</script>`; return () => extractPage(html, base); }],
     ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
   ];
   it.each(inputs)("%s", (_label, n, make) => {

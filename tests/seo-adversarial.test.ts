@@ -30,6 +30,69 @@ describe("seoSignals — attribute order and quoting", () => {
   });
 });
 
+describe("seoSignals: only what a browser shows and Google obeys", () => {
+  const robots = (html: string, header?: string) => seoSignals(html, header).robots;
+
+  it("joins every robots and googlebot tag, and the header rules meant for Google", () => {
+    expect(robots(`<meta name="robots" content="index"><meta name="googlebot" content="noindex"><meta name="otherbot" content="none">`)).toBe("index, noindex");
+    expect(robots("", "noindex, nofollow")).toBe("noindex, nofollow");
+    expect(robots("", "googlebot: noindex")).toBe("noindex");
+    expect(robots("", "otherbot: noindex, nofollow")).toBeNull();
+    expect(robots("", "max-image-preview: none, otherbot: noindex, googlebot: nofollow")).toBe("max-image-preview: none, nofollow");
+  });
+
+  it("ignores tags in comments, noscript, templates and scripts, but reads their JSON-LD", () => {
+    const s = seoSignals(`<!-- <meta name="robots" content="noindex"><h1>old</h1><img src=a> --><h1>One</h1><img src=b alt=b>
+      <noscript><img src=pixel></noscript><template><h1>t</h1><img src=c></template><script>var x = '<h1>s</h1><img src=d>';</script>
+      <script type="application/ld+json">{"@type":"Organization"}</script>`);
+    expect(s).toMatchObject({ robots: null, h1Count: 1, imagesMissingAlt: 0, imageCount: 1, jsonLdTypes: ["Organization"] });
+  });
+
+  it("reads types written as a full address or as microdata", () => {
+    const s = seoSignals(`<script type="application/ld+json">{"@type":"https://schema.org/Product"}</script><div itemscope itemtype="http://schema.org/FurnitureStore"></div>`);
+    expect(s.jsonLdTypes).toEqual(["Product", "FurnitureStore"]);
+  });
+
+  it("caps the type list, the title and the description, and drops control characters", () => {
+    const p = extractPage(`<title>a\u0000b\u202e${"x".repeat(5000)}</title><meta name="description" content="${"y".repeat(5000)}">
+      <script type="application/ld+json">[${Array.from({ length: 80 }, (_, i) => `{"@type":"T${i}${"z".repeat(200)}"}`).join()}]</script>`, new URL("https://shop.test/"));
+    expect([p.title!.length, p.description!.length, p.seo.jsonLdTypes.length, p.seo.jsonLdTypes[0]!.length]).toEqual([300, 1000, 50, 100]);
+    expect(p.title).toMatch(/^a b x/);
+  });
+
+  it("reads a title over several lines with named entities, and a value holding >", () => {
+    const p = extractPage(`<title>\n  Table en ch&ecirc;ne\n  &ndash; Bois &amp; Chiffons </title><meta name="description" content="Meubles > Tables en bois"><h1>x</h1>`, new URL("https://shop.test/"));
+    expect(p.title).toBe("Table en chêne – Bois & Chiffons");
+    expect(p.description).toBe("Meubles > Tables en bois");
+    expect(p.seo.h1Count).toBe(1);
+  });
+});
+
+describe("Product data a page lacks", () => {
+  const gaps = (data: unknown) => seoSignals(`<script type="application/ld+json">${JSON.stringify(data)}</script>`).productGaps;
+  const offer = { "@type": "Offer", price: 10, priceCurrency: "EUR", availability: "https://schema.org/InStock" };
+  const full = { "@type": "Product", name: "Table", image: "/t.jpg", offers: offer };
+
+  it("null without a Product, [] when it is complete, else what is missing", () => {
+    expect(gaps({ "@type": "Organization" })).toBeNull();
+    expect(gaps(full)).toEqual([]);
+    expect(gaps({ "@type": "Product", name: "Table" })).toEqual(["image", "offer"]);
+    expect(gaps({ ...full, offers: { ...offer, availability: undefined } })).toEqual(["offer"]);
+    expect(gaps({ ...full, offers: { ...offer, price: 0 } })).toEqual([]);
+  });
+
+  it("takes an AggregateOffer's lowPrice, a price specification, a referenced offer and a variant's group", () => {
+    expect(gaps({ ...full, offers: { "@type": "AggregateOffer", lowPrice: 5, priceCurrency: "EUR" } })).toEqual([]);
+    expect(gaps({ ...full, offers: { availability: "InStock", priceSpecification: [{ price: "5", priceCurrency: "EUR" }] } })).toEqual([]);
+    expect(gaps({ "@graph": [{ ...full, offers: { "@id": "#o" } }, { ...offer, "@id": "#o" }] })).toEqual([]);
+    expect(gaps({ "@type": "ProductGroup", name: "Sofa", image: "/s.jpg", hasVariant: [{ "@type": "Product", offers: offer }] })).toEqual([]);
+  });
+
+  it("a complete product beside a part-named related one is complete", () => {
+    expect(gaps([full, { "@type": "Product", name: "Chair" }])).toEqual([]);
+  });
+});
+
 describe("robots.txt edge cases", () => {
   it("handles CRLF, a BOM and mixed-case directives", () => {
     const g = robotsGroups("﻿User-Agent: GPTBot\r\nDISALLOW: /\r\n");
