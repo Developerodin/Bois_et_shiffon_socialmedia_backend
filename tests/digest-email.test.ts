@@ -47,6 +47,10 @@ describe("digest email: ads alerts", () => {
     const google = [{ currency: "EUR", spend: "30.00", purchases: 2, purchaseValue: "90.00", roas: 3 }];
     const text = digestText(body({ kind: "ads", key: "ads.read", data, google, was: { META: [{ currency: "EUR", spend: "100.00", purchases: 3, purchaseValue: "250.00", roas: 2.5 }], GOOGLE: null } }), "https://u");
     expect(text).toContain("Meta Ads: 120.00 EUR spent, 4 purchases (was 100.00 EUR spent, 3 purchases)\nGoogle Ads: 30.00 EUR spent, 2 purchases\n  - no comparison: the week before is before the synced ad history");
+    // Synced for part of the week only: compared with as many days, not a week.
+    const part = digestText(body({ kind: "ads", key: "ads.read", data, google, through: { META: "2026-11-20", GOOGLE: "2026-11-20" }, previousDays: { META: 5, GOOGLE: 5 }, was: { META: [{ currency: "EUR", spend: "100.00", purchases: 3, purchaseValue: "250.00", roas: 2.5 }], GOOGLE: null } }), "https://u");
+    expect(part).toContain("(was 100.00 EUR spent, 3 purchases in the 5 days before)");
+    expect(part).toContain("no comparison: the 5 days before are before the synced ad history");
     const m = (clicks: number) => ({ clicks, impressions: 1000, ctr: 0.05, position: 3 });
     const range = { from: "2026-11-14", to: "2026-11-20" };
     expect(digestText(body({ kind: "seo", key: "analytics.read", data: { range, totals: m(50), previous: m(40), previousCovered: true } }), "https://u")).toContain("50 clicks, 1,000 impressions, CTR 5.0% (was 40 clicks, 1,000 impressions, CTR 5.0%)");
