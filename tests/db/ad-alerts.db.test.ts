@@ -189,7 +189,7 @@ describe("runAdAlerts", () => {
 });
 
 describe("runAdAlerts: NO_PURCHASES on Meta by AdCampaign.objective", () => {
-  it("OUTCOME_SALES and legacy CONVERSIONS raise; OUTCOME_TRAFFIC and OUTCOME_AWARENESS don't; a new objective name and an unread campaign still raise; an archived one doesn't", async () => {
+  it("OUTCOME_SALES and legacy CONVERSIONS raise; OUTCOME_TRAFFIC and OUTCOME_AWARENESS don't; a new objective name still raises; an archived one doesn't, nor one that was never in the list", async () => {
     const s = await adSource(A, "act_1");
     // Meta: S − 3 = 11-22; no purchases 11-20..11-22 after one on 11-10.
     const objectives: Record<string, string> = { sales: "OUTCOME_SALES", legacy: "CONVERSIONS", traffic: "OUTCOME_TRAFFIC", awareness: "OUTCOME_AWARENESS", newname: "OUTCOME_FUTURE", archived: "OUTCOME_SALES" };
@@ -207,7 +207,23 @@ describe("runAdAlerts: NO_PURCHASES on Meta by AdCampaign.objective", () => {
     await run(s);
     await prisma.adCampaign.deleteMany({});
     const raised = (await alerts()).filter((a) => a.kind === "NO_PURCHASES").map((a) => a.campaignId).sort();
-    expect(raised).toEqual(["legacy", "newname", "sales", "unread"]);
+    expect(raised).toEqual(["legacy", "newname", "sales"]);
+  });
+
+  it("a campaign without a row still raises while the account's campaigns weren't read lately", async () => {
+    const s = await adSource(A, "act_1");
+    await prisma.adDay.createMany({
+      data: ([["2026-11-10", 1], ["2026-11-20", 0], ["2026-11-21", 0], ["2026-11-22", 0]] as const).map(([day, purchases]) => ({
+        workspaceId: ws, brandId: A, platform: "META" as const, accountId: "act_1", campaignId: "unread", campaignName: "unread", day: new Date(day),
+        currency: "EUR", spend: "30", impressions: 100, clicks: 5, purchases: String(purchases), purchaseValue: String(purchases * 50),
+      })),
+    });
+    await prisma.adCampaign.create({
+      data: { workspaceId: ws, brandId: A, platform: "META", accountId: "act_1", campaignId: "old", name: "old", status: "ACTIVE", platformStatus: "ACTIVE", readAt: new Date(Date.now() - 4 * 86_400_000) },
+    });
+    await run(s);
+    await prisma.adCampaign.deleteMany({});
+    expect((await alerts()).filter((a) => a.kind === "NO_PURCHASES").map((a) => a.campaignId)).toEqual(["unread"]);
   });
 });
 

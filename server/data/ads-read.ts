@@ -423,7 +423,7 @@ type CampaignRow = {
  * A status, delivery or budget the campaign read hasn't confirmed for STATUS_KEPT_MS is given as not known (null), as
  * before the first read: the days can keep syncing while every campaign read fails ("[ads] campaign read stopped").
  */
-const STATUS_KEPT_MS = 3 * 86_400_000;
+export const STATUS_KEPT_MS = 3 * 86_400_000;
 export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date(), opts: { report?: boolean } = {}): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
