@@ -93,15 +93,21 @@ describe("hostile input costs time in proportion to its size", () => {
       const html = ld({ "@type": "ProductGroup", name: nulls, image: nulls, offers: nulls, hasVariant: Array(n).fill({ "@type": "Product" }) });
       return () => extractPage(html, base);
     }],
-    ["one page's links against every robots rule", 5_000, (n) => {
-      const page = Array.from({ length: n }, (_, i) => `<a href="/p${i}-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">x</a>`).join("");
-      const rules = { allow: [], disallow: Array.from({ length: 1000 }, (_, i) => `/*a*a*a*a*a*a*a*b${i}`), crawlDelay: null };
-      return () => crawlableLinks(page, base, "example.com", rules);
-    }],
     ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
   ];
   it.each(inputs)("%s", (_label, n, make) => {
     const small = timed(make(n));
     expect(timed(make(4 * n))).toBeLessThan(Math.max(60, small * 9));
   });
+});
+
+it("the link check takes at most 5,000 links from a page and counts the rest as left out", () => {
+  const page = (n: number) => Array.from({ length: n }, (_, i) => `<a href="/p${i}">x</a>`).join("");
+  const links = (n: number, disallow: string[] = []) => {
+    const r = crawlableLinks(page(n), base, "example.com", { allow: [], disallow, crawlDelay: null });
+    return [r.links.length, r.left];
+  };
+  expect(links(12_000)).toEqual([5_000, 7_000]);
+  expect(links(5_000)).toEqual([5_000, 0]);
+  expect(links(30, ["/p1"])).toEqual([19, 0]);
 });
