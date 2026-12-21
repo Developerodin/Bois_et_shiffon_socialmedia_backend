@@ -85,13 +85,16 @@ const looksLikeName = (word: string) => /[^\p{Ll}\p{M}]/u.test(word);
  * Whether running text names the brand: its domain; its name of several words, word for word in any case; or one word,
  * or neighbouring words joined ("Bois et Chiffons" → boisetchiffons), that make one of its spellings. Ordinary words can
  * do that too ("table en bois massif" for BoisMassif), so those need capitals ("et", "and", "&" aside), except a single
- * word of 12 letters or more. Joined words need 8 letters: "Mon De" is not "Monde".
+ * word of 12 letters or more, or a one-word name written exactly as saved ("tikamoon"). Joined words need 8 letters:
+ * "Mon De" is not "Monde".
  */
 function namesBrand(text: string, brandName: string, domain: string) {
   if (domain && text.toLowerCase().split(/[^\p{L}\p{N}.-]+/u).some((t) => [domain, `${domain}.`].some((d) => t === d || t.endsWith(`.${d}`)))) return true;
   const all = tokens(text);
   const name = written(words(withoutBrackets(brandName)), "&");
   if (name.length > 1 && ` ${written(all.map((w) => w.toLowerCase()), "&").join(" ")} `.includes(` ${name.join(" ")} `)) return true;
+  const saved = tokens(withoutBrackets(brandName));
+  if (saved.length === 1 && all.includes(saved[0]!)) return true;
   const keys = brandKeys(brandName, domain);
   const longest = Math.max(0, ...[...keys].map((k) => k.length));
   return CONJUNCTIONS.some((c) => {
@@ -114,8 +117,9 @@ function namesBrand(text: string, brandName: string, domain: string) {
 /**
  * Brand counts as mentioned when an answer names it (exact brand, not a substring of another
  * brand) or cites a page on its domain.
- * ponytail: a generic name can still match prose: one word with a capital ("Made in France" for made.com), or several
- * words exactly as saved ("bois massif" for a brand saved "Bois Massif"). Fine for distinctive names.
+ * ponytail: a generic name can still match prose: one word with a capital ("Made in France" for made.com), words
+ * exactly as saved ("bois massif" for a brand saved "Bois Massif"), or a heading in capitals or title case ("TABLE EN
+ * BOIS MASSIF" for BoisMassif, "Best Solid Wood Furniture Brands" for woodfurniture.com). Fine for distinctive names.
  */
 export function mentionsBrand(a: z.infer<typeof Answer>, brandName: string, domain: string) {
   const host = (u: string) => {

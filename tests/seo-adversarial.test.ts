@@ -150,6 +150,12 @@ describe("GEO brand matching", () => {
 
   it("lists œ and oe as one name", () => expect(mentionsBrand(ans("", ["Coeur de Lin"]), "Cœur de Lin", "cdl.fr")).toBe(true));
 
+  it("a one-word name written exactly as saved is the brand, in lower case too", () => {
+    expect([mentionsBrand(ans("essayez tikamoon"), "tikamoon", "tkm.fr"), isBrandedQuestion("tikamoon ou ikea ?", "tikamoon", "tkm.fr")]).toEqual([true, true]);
+    // Still missed: another spelling than the saved one, in lower case.
+    expect(mentionsBrand(ans("essayez tikamoon"), "Tikamoon", "tikamoon.com")).toBe(false);
+  });
+
   it("doesn't join short words into a brand", () => {
     expect(mentionsBrand(ans("Voici mon de quoi, un habit at home."), "Monde", "monde.fr")).toBe(false);
   });
