@@ -20,5 +20,7 @@ it("finds this brand's latest full list for the same site, name, languages and p
   expect(await ask(a!.id)).toEqual(five("latest").map((q) => q.question));
   expect(await ask(a!.id, "changed")).toBeNull();
   await save(b!.id, 6, { questionsFor: key, questions: five("short").slice(0, 3) });
+  expect(await ask(b!.id)).toHaveLength(3);
+  await save(b!.id, 7, { questionsFor: key, questions: five("too short").slice(0, 2) });
   expect(await ask(b!.id)).toBeNull();
 });

@@ -58,10 +58,14 @@ export const seoAgent: AgentDefinition = {
     if (!brand.websiteUrl) throw new Error("Brand has no website URL — add one in Context settings");
 
     await ctx.log("INFO", `Auditing ${brand.websiteUrl}`);
-    const [{ facts, failures }, ps] = await Promise.all([
-      collectSiteFacts(brand.websiteUrl, (url, title) => ctx.log("INFO", `Checked ${title ?? url}`, undefined, { url })),
-      runPageSpeed(brand.websiteUrl),
-    ]);
+    // PageSpeed runs beside the crawl, from the home page's answer on: it tests the address that answered (a redirect
+    // counts in its load time). It never rejects.
+    let speedRun: ReturnType<typeof runPageSpeed> | undefined;
+    const { facts, failures } = await collectSiteFacts(brand.websiteUrl, (url, title) => {
+      speedRun ??= runPageSpeed(url);
+      return ctx.log("INFO", `Checked ${title ?? url}`, undefined, { url });
+    });
+    const ps = await (speedRun ?? runPageSpeed(brand.websiteUrl));
     for (const f of failures.slice(0, 5)) await ctx.log("WARN", `Skipped ${f.url}: ${f.error}`);
     const save = (report: { score: number; summary: string; findings: Finding[]; metrics: Prisma.InputJsonObject }) =>
       saveAuditReport({ workspaceId: brand.workspaceId, brandId: brand.brandId, kind: "SEO", agentRunId: ctx.runId, ...report });

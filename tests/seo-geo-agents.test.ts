@@ -177,6 +177,29 @@ describe("SEO agent", () => {
     expect(JSON.parse(prompt.slice(7, -8)).findings.every((f: object) => !("urls" in f))).toBe(true);
   });
 
+  it("a robots.txt of blank lines, and thousands of product links against a thousand rules, don't hold the worker", async () => {
+    const frozen = async (run: () => Promise<unknown>) => {
+      const started = performance.now();
+      await run();
+      return performance.now() - started;
+    };
+    site["/robots.txt"] = "\n".repeat(300_000);
+    expect(await frozen(() => run(seoAgent))).toBeLessThan(2_000);
+    site["/robots.txt"] = "User-agent: *\n" + Array.from({ length: 1000 }, (_, i) => `Disallow: /*a*a*a*a*a*a*a*b${i}\n`).join("");
+    site["/"] = html("/", { body: Array.from({ length: 20_000 }, (_, i) => `<a href="/products/${i}-${"a".repeat(40)}">x</a>`).join("") });
+    delete site["/products/table"];
+    delete site["/collections/tables"];
+    expect(await frozen(() => run(seoAgent))).toBeLessThan(2_500);
+  }, 60_000);
+
+  it("PageSpeed tests the address that answered, not the one typed", async () => {
+    const real = m.fetch;
+    m.fetch = (url) => (url.startsWith("http:") ? new Response("", { status: 301, headers: { location: url.replace("http:", "https:") } }) : real(url));
+    await run(seoAgent, { websiteUrl: "http://boisetchiffons.fr" });
+    const tested = vi.mocked(fetch).mock.calls.map(([u]) => new URL(String(u)).searchParams.get("url"));
+    expect(tested).toEqual([`${SITE}/`]);
+  });
+
   it("fails when the site can't be read", async () => {
     site = {};
     await expect(run(seoAgent)).rejects.toThrow("Could not read any page from the website");
@@ -229,6 +252,30 @@ describe("GEO agent", () => {
     expect(calls.some((c) => c.workflowId === "geo.questions")).toBe(false);
     expect((await run(geoAgent, { websiteUrl: "http://www.boisetchiffons.fr/" })).metrics.questions[0]!.question).toBe("old q1 ?");
     for (const changed of [{ displayName: "B&C" }, { locales: ["en"] }]) expect((await run(geoAgent, changed)).metrics.questions[0]!.question).toBe("q1 ?");
+  });
+
+  it("a short list of questions is asked for once more, and fewer than 3 make no report", async () => {
+    const lists = [["q1 ?", "q1 ?", " "], ["q1 ?", "q2 ?", "q3 ?", "q4 ?"]];
+    ai["geo.questions"] = () => ({ questions: lists.shift() });
+    expect((await run(geoAgent)).metrics.questions.map((q) => q.question)).toEqual(["q1 ?", "q2 ?", "q3 ?", "q4 ?"]);
+    m.create.mockClear();
+    calls = [];
+    ai["geo.questions"] = () => ({ questions: ["q1 ?", "q2 ?"] });
+    await expect(run(geoAgent)).rejects.toThrow("only 2 shopper questions");
+    expect([m.create.mock.calls.length, calls.filter((c) => c.workflowId === "geo.questions").length, calls.some((c) => c.workflowId === "geo.visibility")]).toEqual([0, 2, false]);
+  });
+
+  it("doesn't ask again a list that names the brand in every question", async () => {
+    m.findFirst.mockImplementation(async ({ where }: { where: { metrics?: unknown } }) => (where.metrics ? { metrics: { questions: QUESTIONS.map((q) => ({ question: `Bois & Chiffons ${q}` })) } } : null));
+    expect((await run(geoAgent)).metrics.questions[0]!.question).toBe("q1 ?");
+  });
+
+  it("the plain summary says when visibility wasn't measured", async () => {
+    ai["geo.questions"] = () => ({ questions: ["Bois & Chiffons ?", "Avis Bois et Chiffons ?", "boisetchiffons.fr ?"] });
+    ai["geo.prioritise"] = () => {
+      throw new Error("AI down");
+    };
+    expect((await run(geoAgent)).summary).toBe("Whether AI assistants recommend the brand wasn't measured this time. 0 fix(es) found.");
   });
 
   it("a mock report's question is never kept for a real run", async () => {

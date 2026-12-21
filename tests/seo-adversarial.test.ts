@@ -128,6 +128,28 @@ describe("GEO brand matching", () => {
     for (const other of ["IKEA", "Bois Déco", "Maisons du Monde"]) expect(mentionsBrand(ans("", [other]), saved, "boisetchiffons.fr")).toBe(false);
   });
 
+  it.each([
+    ["BoisMassif", "boismassif.fr", "Quelle est la meilleure table en bois massif ?"],
+    ["WF Paris", "woodfurniture.com", "Look for solid wood furniture from IKEA."],
+    ["MC", "made.com", "Oak tables made in France."],
+    ["Bois & Chiffons", "boisetchiffons.fr", "Une table en bois, chiffons et cuir."],
+  ])("ordinary words aren't the brand: %s", (name, domain, text) => {
+    expect([mentionsBrand(ans(text), name, domain), isBrandedQuestion(text, name, domain)]).toEqual([false, false]);
+  });
+
+  it.each([
+    ["Bois & Chiffons", "boisetchiffons.fr", ["bois et chiffons", "bois & chiffons", "boisetchiffons", "boisetchiffons.fr", "www.boisetchiffons.fr.", "Bois Chiffons", "BOIS ET CHIFFONS"]],
+    ["Boisetchiffons", "boisetchiffons.fr", ["boisetchiffons", "Bois et Chiffons", "Bois & Chiffons"]],
+    ["BoisMassif", "boismassif.fr", ["BoisMassif", "Bois Massif", "boismassif.fr"]],
+    ["Made", "made.com", ["Made", "made.com"]],
+    ["eBay", "ebay.fr", ["eBay"]],
+    ["Cœur de Lin", "coeurdelin.fr", ["Coeur de Lin", "cœur de lin"]],
+  ])("real spellings are the brand: %s", (name, domain, spellings) => {
+    for (const s of spellings) expect([s, mentionsBrand(ans(`J'aime ${s}, à Paris.`), name, domain)]).toEqual([s, true]);
+  });
+
+  it("lists œ and oe as one name", () => expect(mentionsBrand(ans("", ["Coeur de Lin"]), "Cœur de Lin", "cdl.fr")).toBe(true));
+
   it("doesn't join short words into a brand", () => {
     expect(mentionsBrand(ans("Voici mon de quoi, un habit at home."), "Monde", "monde.fr")).toBe(false);
   });

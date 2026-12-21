@@ -43,8 +43,11 @@ const Answer = z.object({ answer: z.string(), brandsMentioned: z.array(z.string(
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
 const CONJUNCTION = /^(&|et|and|und|y)$/;
-/** Lower-case words without accents or punctuation, in any script; "&" is a word. */
-const words = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " & ").split(/[^\p{L}\p{M}\p{N}&]+/u).filter(Boolean);
+/** Words without accents or punctuation, in any script; "&" is a word, "œ" is "oe". */
+const tokens = (s: string) =>
+  s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/œ/g, "oe").replace(/Œ/g, "Oe").replace(/æ/g, "ae").replace(/Æ/g, "Ae")
+    .replace(/&/g, " & ").split(/[^\p{L}\p{M}\p{N}&]+/u).filter(Boolean);
+const words = (s: string) => tokens(s).map((w) => w.toLowerCase());
 /** The words with every "&" / "et" / "and" left out, or written one way. */
 const written = (ws: string[], conjunction: string) => ws.map((w) => (CONJUNCTION.test(w) ? conjunction : w)).filter(Boolean);
 const CONJUNCTIONS = ["", "et", "and"];
@@ -75,23 +78,33 @@ function domainLabel(domain: string) {
 const brandKeys = (brandName: string, domain: string) =>
   new Set([...nameKeys(brandName), domainLabel(domain), words(domain).join("")].filter(Boolean));
 
+/** "Bois", "eBay", "2024", or a word in a script without capitals; not "bois". */
+const looksLikeName = (word: string) => /[^\p{Ll}\p{M}]/u.test(word);
+
 /**
- * Whether running text names the brand: its name word for word, or neighbouring words that join up to one of its
- * spellings ("Bois et Chiffons" → boisetchiffons). Joined words need 8 letters: "mon de" is not "Monde".
+ * Whether running text names the brand: its domain; its name of several words, word for word in any case; or one word,
+ * or neighbouring words joined ("Bois et Chiffons" → boisetchiffons), that make one of its spellings. Ordinary words can
+ * do that too ("table en bois massif" for BoisMassif), so those need capitals ("et", "and", "&" aside), except a single
+ * word of 12 letters or more. Joined words need 8 letters: "Mon De" is not "Monde".
  */
 function namesBrand(text: string, brandName: string, domain: string) {
-  const ws = words(text);
-  const phrase = written(words(withoutBrackets(brandName)), "").join(" ");
-  if (phrase && ` ${written(ws, "").join(" ")} `.includes(` ${phrase} `)) return true;
+  if (domain && text.toLowerCase().split(/[^\p{L}\p{N}.-]+/u).some((t) => [domain, `${domain}.`].some((d) => t === d || t.endsWith(`.${d}`)))) return true;
+  const all = tokens(text);
+  const name = written(words(withoutBrackets(brandName)), "&");
+  if (name.length > 1 && ` ${written(all.map((w) => w.toLowerCase()), "&").join(" ")} `.includes(` ${name.join(" ")} `)) return true;
   const keys = brandKeys(brandName, domain);
   const longest = Math.max(0, ...[...keys].map((k) => k.length));
   return CONJUNCTIONS.some((c) => {
-    const run = written(ws, c);
-    return run.some((_, i) => {
+    const run = all.flatMap((w) => {
+      const word = w.toLowerCase();
+      return CONJUNCTION.test(word) ? (c ? [{ word: c, named: true }] : []) : [{ word, named: looksLikeName(w) }];
+    });
+    return run.some((first, i) => {
+      if (keys.has(first.word) && (first.named || first.word.length >= 12)) return true;
       let joined = "";
-      for (let j = i; j < run.length && joined.length < longest; j++) {
-        joined += run[j];
-        if (keys.has(joined) && (j === i || joined.length >= 8)) return true;
+      for (let j = i; j < run.length && run[j]!.named && joined.length < longest; j++) {
+        joined += run[j]!.word;
+        if (j > i && joined.length >= 8 && keys.has(joined)) return true;
       }
       return false;
     });
@@ -101,7 +114,8 @@ function namesBrand(text: string, brandName: string, domain: string) {
 /**
  * Brand counts as mentioned when an answer names it (exact brand, not a substring of another
  * brand) or cites a page on its domain.
- * ponytail: a one-word generic brand name ("Monde") can still match prose; fine for distinctive names.
+ * ponytail: a generic name can still match prose: one word with a capital ("Made in France" for made.com), or several
+ * words exactly as saved ("bois massif" for a brand saved "Bois Massif"). Fine for distinctive names.
  */
 export function mentionsBrand(a: z.infer<typeof Answer>, brandName: string, domain: string) {
   const host = (u: string) => {
@@ -148,7 +162,7 @@ export async function lastQuestions(scope: { workspaceId: string; brandId: strin
     select: { metrics: true },
   });
   const stored = (report?.metrics as { questions?: { question: string }[] } | null)?.questions?.map((q) => q.question) ?? [];
-  return stored.length === QUESTION_COUNT ? stored : null;
+  return stored.length >= MIN_ANSWERS ? stored : null;
 }
 
 type Result = { question: string; branded: boolean; mentioned: boolean; brands: string[]; sources: string[]; failed?: true };
@@ -206,9 +220,11 @@ export const geoAgent: AgentDefinition = {
     // The same questions every week, so the score moves only when the answers do.
     const questionsFor = JSON.stringify([urlKey(brand.websiteUrl) ?? brand.websiteUrl, brand.displayName, brand.locales ?? [], PROMPT_VERSION]);
     let questions = real ? await lastQuestions(brand, questionsFor) : null;
+    // A list that names the brand in every question measures nothing, week after week.
+    if (questions?.every((q) => isBrandedQuestion(q, brand.displayName, domain))) questions = null;
     if (!questions) {
       const context = await latestContext(brand.workspaceId, brand.brandId);
-      const q = await ctx.ai.generateObject({
+      const write = () => ctx.ai.generateObject({
         workflowId: "geo.questions",
         promptVersion: PROMPT_VERSION,
         schema: Questions,
@@ -217,7 +233,11 @@ export const geoAgent: AgentDefinition = {
         prompt: `Brand: ${brand.displayName}\nWebsite: ${brand.websiteUrl}\nLocales: ${JSON.stringify(brand.locales ?? [])}\nWrite exactly ${QUESTION_COUNT} questions.\n\nProduct information:\n${dataBlock(context["product-information"] ?? facts.pages.map((p) => p.text.slice(0, 1500)).join("\n").slice(0, 6000))}`,
         mock: { questions: [`Best solid wood furniture brands?`] },
       });
-      questions = [...new Set(q.questions.map((x) => cleanText(x, 300)).filter(Boolean))].slice(0, QUESTION_COUNT);
+      const usable = (list: string[]) => [...new Set(list.map((x) => cleanText(x, 300)).filter(Boolean))].slice(0, QUESTION_COUNT);
+      questions = usable((await write()).questions);
+      // Repeated or empty ones leave a short list: ask once more. The mock writes one on purpose.
+      if (real && questions.length < QUESTION_COUNT) questions = usable([...questions, ...(await write()).questions]);
+      if (real && questions.length < MIN_ANSWERS) throw new Error(`The AI wrote only ${questions.length} shopper questions; the report needs ${MIN_ANSWERS}`);
     }
 
     // ponytail: all questions in parallel (~1 min total instead of ~1 min each). A failed answer stays in the list as
@@ -298,7 +318,7 @@ export const geoAgent: AgentDefinition = {
       kind: "geo",
       system: GEO_SUMMARY_SYSTEM,
       data: { brand: brand.displayName, score, visibility: results, competitors, crawlers, citability: cited },
-      plain: `AI assistants named the brand in ${found} of ${unbranded.length} answers to questions that don't mention it. ${findings.length} fix(es) found.`,
+      plain: `${unbranded.length ? `AI assistants named the brand in ${found} of ${unbranded.length} answers to questions that don't mention it.` : "Whether AI assistants recommend the brand wasn't measured this time."} ${findings.length} fix(es) found.`,
     });
 
     const report = await save({
