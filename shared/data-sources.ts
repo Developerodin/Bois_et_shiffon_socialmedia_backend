@@ -94,6 +94,8 @@ export type DataSourceDto = {
   sync: DataSyncRun;
   /** "YYYY-MM-DD", the last provider day held contiguously */
   syncedThrough: string | null;
+  /** SEARCH_CONSOLE's chosen site only: the last of those days Google has reported (it is 2 to 3 days late), where its report ranges end. */
+  reportedThrough?: string | null;
   /** The zone the provider's days are in (Google: Pacific; Meta Ads: the account's), when it says */
   reportsInZone: string | null;
   /** SHOPIFY_ORDERS only (null when there is nothing to say). */
@@ -160,7 +162,8 @@ export type TurnOnShopifyOrdersBody = { connectionId: string };
 
 /**
  * Order totals over a range, excluding test and cancelled orders. Money is a decimal string in the entry's currency
- * (never added across currencies). gross = netSales + discounts; netSales is after discounts, refunds and edits;
+ * (never added across currencies). gross = netSales + discounts, so sales before discounts but after refunds (lower than
+ * Shopify's own "gross sales" when orders were refunded); netSales is after discounts, refunds and edits;
  * refunded is display only (already in netSales and total). Unadjusted: VAT is not taken out.
  */
 export type SalesTotals = { orders: number; gross: string; discounts: string; netSales: string; total: string; refunded: string };
@@ -214,7 +217,8 @@ export const SEARCH_PAGES_LIMIT = 50;
 /**
  * GET search/summary?from&to (inclusive "YYYY-MM-DD", Google's days). `hasSite` false: no site chosen yet (all zero).
  * `siteUrl` only for people with integrations.manage (else absent).
- * `previous`: the equal-length range just before. `days`: the SITE rows held in the range (a day not synced yet is
+ * `range`: the one asked for, ending at the last day Google has reported when that is earlier (it is 2 to 3 days late).
+ * `previous`: the equal-length range just before it. `days`: the SITE rows held in the range (a day not synced yet is
  * missing).
  */
 export type SearchSummaryDto = {
@@ -230,7 +234,7 @@ export type SearchSummaryDto = {
   dataFrom: string | null;
   /** All the days Google still has are read: nothing older will come. False while they are being read in the background. */
   historyRead: boolean;
-  /** False when the previous period starts before dataFrom: its "was" figures would compare against missing days, so they are hidden (owner). */
+  /** False when the previous period starts before dataFrom, or Google has reported no day of the range: its "was" figures would compare against missing days, so they are hidden (owner). */
   previousCovered: boolean;
 };
 
@@ -305,13 +309,15 @@ export type SearchAiDto = {
   report: {
     /** The first day counted: later than asked when the range starts before SEARCH_AI_SINCE. */
     from: string;
+    /** The last one: earlier than asked when Google hasn't reported the last days yet. */
     to: string;
     totals: SearchAiFigures;
     /** The equal-length range just before; null when Google has no AI data for all of it. */
     previous: SearchAiFigures | null;
+    previousRange: DateRange;
     /** All web search clicks of the same days, AI results included. */
     allClicks: number;
-    /** Every day from `from` to `to`, 0 where Google has no row (its last 2 to 3 days come late). */
+    /** Every day from `from` to `to`, 0 where Google has no row. */
     days: (SearchAiFigures & { day: string })[];
     /** Most shown first. Pages are URLs; countries ISO alpha-2 (or Google's own code when unknown); devices "MOBILE" etc. */
     pages: SearchAiRow[];
@@ -403,15 +409,17 @@ export const purchasesShown = (n: number) => Math.round(n * 10) / 10;
 /**
  * Shop revenue (net, without VAT) ÷ ad spend over the same days, the spend converted to the shop's currency through
  * the ECB rates. `ratio` null when nothing was spent, the shop has orders in several currencies, the ex-VAT revenue
- * doesn't cover the range, or a rate is missing (`why` says which). `staleRateFrom`: the oldest rate used when it is
+ * doesn't cover the range, a rate is missing or the ad accounts hold none of the days (`why` says which). `staleRateFrom`: the oldest rate used when it is
  * more than a week older than its day. Shopify days and ad account days may differ by a few hours.
  */
 export type ShopRevenueOverSpend = {
   ratio: number | null;
   currency: string | null;
   /** vat_missing: some orders' VAT couldn't be read, so the revenue would read low. */
-  why: "no_spend" | "currencies" | "no_revenue" | "no_rate" | "vat_missing" | null;
+  why: "no_spend" | "currencies" | "no_revenue" | "no_rate" | "vat_missing" | "not_synced" | null;
   staleRateFrom: string | null;
+  /** The days both sides count: the range's that every connected ad account holds; null when there are none. */
+  days: DateRange | null;
 };
 
 /**
@@ -697,13 +705,17 @@ export type ChannelAnalyticsDto = {
  */
 export type SiteFigures = { users: number; newUsers: number; sessions: number; engagementRate: number | null; purchases: number | null; revenue: number | null };
 export type SiteRow = { name: string; sessions: number; purchases: number | null; revenue: number | null };
-export type SiteDay = { day: string; sessions: number; purchases: number | null; revenue: number | null };
+/** `engaged`: the visits that did something (Google's engaged sessions); absent on an answer from before it was read. */
+export type SiteDay = { day: string; sessions: number; engaged?: number; purchases: number | null; revenue: number | null };
 export type SiteStep = "view_item" | "add_to_cart" | "begin_checkout" | "purchase";
 export type SiteAnalytics = {
   currency: string;
   timeZone: string;
+  /** The one asked for, ending yesterday in the property's zone when it asked for later days: today isn't over there. */
   range: DateRange;
   previousRange: DateRange;
+  /** The first day the property has any visit; null or absent: not known (that read failed, or no visit yet). */
+  firstDay?: string | null;
   totals: SiteFigures;
   previous: SiteFigures;
   days: SiteDay[];

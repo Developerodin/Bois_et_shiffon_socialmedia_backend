@@ -9,11 +9,11 @@ import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
-import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
+import { addDays, badRangeDetail, brandTimeZone, endingBy, liveAds, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
 import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
-import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
+import { searchPages, searchQueries, searchSummary, searchThrough } from "@/server/data/search-read";
 import { listSeoAlerts } from "@/server/seo/declines";
 import { CHAT_DATA_TOOLS, hiddenFor, MAX_DATA_CALLS, MAX_GROUP_CALLS, type ToolGroup } from "@/server/chat/turn";
 import { AGENTS } from "@/server/agents/registry";
@@ -70,16 +70,18 @@ const RATIO_WHY: Record<string, string> = {
   no_revenue: "Shop net sales without VAT aren't known for this whole period, so there is no ratio.",
   no_rate: "An exchange rate is missing to convert the ad spend, so there is no ratio.",
   vat_missing: "Some orders' VAT couldn't be read, so revenue would read low; no ratio given.",
+  not_synced: "The ad accounts don't all have their spend for these days, so there is no ratio.",
 };
 const POST_METRICS = ["reach", "views", "likes", "comments", "shares", "saves", "interactions"] as const;
 const POST_NOTES = [
   "Numbers are each post's latest read; posts are read about once a month after their first 30 days and can still grow until they are a year old.",
   "null: not known. The platform doesn't give us that number (Facebook: comments, saves and interactions).",
   "Story reach is the highest frame's reach.",
+  "Never add up the reach of several posts or stories: the same people can see more than one.",
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
 ];
 const SEARCH_NOTES = [
-  "Days are Google's (Pacific time) and lag 2–3 days.",
+  "Days are Google's (Pacific time) and lag 2–3 days: the figures end on the last day Google has reported (`to`), and the period before is as long.",
   "Only site totals, the top 500 pages and the top 500 queries per day are stored. Page sums sit below the site total.",
   "Queries come from Search Console, the top 500 a day; Google also hides rare queries for privacy, so query sums are below the site total (queryCoverage). Queries are stored from queriesSince on.",
   "decliningPages: pages found losing search traffic (open alerts, newest first): CLICKS_DOWN compares clicks, POSITION_DOWN average position, over the 28 days ending 3 days before the last synced day vs the 28 before; SITE_DOWN means the whole site fell, not one page.",
@@ -180,13 +182,15 @@ export function chatTools(scope: ChatScope) {
     const offCount = Object.values(all).reduce((n, l) => n + l.offCount, 0);
     return { live, notes, syncedThrough, offCount };
   };
-  // The ads tools' period: both days given, or the 30 days ending at the latest day a platform has synced through.
+  // The ads tools' period: both days given, or the last 30, ending on the last day every platform has synced: its totals
+  // add the platforms and are compared with as many days before, so a platform a day behind never reads as a fall.
   // Either way, no platform that has finished its first sync gives the not-connected note, not empty figures.
   const adsRange = async (input: { from?: string; to?: string }) => {
     const { live, notes } = await adPlatforms();
-    const latest = Object.values(live).map((l) => l.syncedThrough).filter((d): d is string => !!d).sort().at(-1);
-    if (!latest) return notes.length ? { note: notes.join(" ") } : NO_ADS;
-    return rangeOf(input, ADS_MAX_DAYS, async () => latest);
+    const last = Object.values(live).map((l) => l.syncedThrough).filter((d): d is string => !!d).sort()[0];
+    if (!last) return notes.length ? { note: notes.join(" ") } : NO_ADS;
+    const range = await rangeOf(input, ADS_MAX_DAYS, async () => last);
+    return "from" in range ? endingBy(range, last) : range;
   };
   // Per-product numbers miss lines of orders AskCart sent incomplete (re-read by the sync within a day). Counted once
   // per period in a message: a report makes several sales calls over one period, often in parallel, so the promise is
@@ -444,7 +448,7 @@ export function chatTools(scope: ChatScope) {
     // cell from the shop (titles, SKUs, codes, channels, collections, vendors) goes through cleanTitle.
     salesSummary: tool({
       description:
-        "Shop sales totals for a period (brand-local days, default the last 30 days): orders, gross, discounts, net sales, total, refunded per currency, with the same-length previous period to compare; daily rows when the period is 31 days or less. Start any sales question or report here. netExVat: net sales without VAT, from exVatFrom when set (null: not known yet); exVatMissing orders are left out of it. The other totals include VAT where the shop's prices do.",
+        "Shop sales totals for a period (brand-local days, default the last 30 days): orders, gross, discounts, net sales, total, refunded per currency (gross is before discounts but after refunds, so it can be lower than Shopify's gross sales), with the same-length previous period to compare; daily rows when the period is 31 days or less. Start any sales question or report here. netExVat: net sales without VAT, from exVatFrom when set (null: not known yet); exVatMissing orders are left out of it. The other totals include VAT where the shop's prices do.",
       inputSchema: SalesRange,
       execute: async (input) => {
         const refused = await gate("salesSummary");
@@ -477,7 +481,7 @@ export function chatTools(scope: ChatScope) {
 
     salesBreakdown: tool({
       description:
-        "Shop sales split by one dimension for a period: day, week, month or weekday (trends, best days), channel (sales channel), fulfillmentStatus, financialStatus (paid, refunded…), discountCode (which codes drive orders; codes used on fewer than 2 orders are grouped as '(other codes)' because one-time codes can be personal), collection or vendor (from line items and the catalogue). Per currency: orders, gross, discounts, net sales, total, refunded, average order value (collection/vendor: orders, net units, net revenue). Amounts include VAT where the shop's prices do (salesSummary's netExVat doesn't). At most 60 rows; use week or month for long periods.",
+        "Shop sales split by one dimension for a period: day, week, month or weekday (trends, best days), channel (sales channel), fulfillmentStatus, financialStatus (paid, refunded…), discountCode (which codes drive orders; codes used on fewer than 2 orders are grouped as '(other codes)' because one-time codes can be personal), collection or vendor (from line items and the catalogue). Per currency: orders, gross (before discounts, after refunds), discounts, net sales, total, refunded, average order value (collection/vendor: orders, net units, net revenue). Amounts include VAT where the shop's prices do (salesSummary's netExVat doesn't). At most 60 rows; use week or month for long periods.",
       inputSchema: SalesRange.extend({
         by: z.enum(BREAKDOWNS),
         limit: z.number().int().min(1).max(MAX_ANALYSIS_ROWS).default(MAX_ANALYSIS_ROWS),
@@ -624,14 +628,25 @@ export function chatTools(scope: ChatScope) {
         ]);
         // No previous figures where the period before lies outside the synced history (owner 2026-12-08), else the
         // model reads days that were never synced as zeros ("spend up from 0").
-        const { covers, all } = previousCoverage(windows, prev);
+        const compared = previousCoverage(windows, prev);
+        const ends = (p: AdBudgetPlatform) => !(windows[p] && windows[p].through < range.to);
+        const covers = (p: AdBudgetPlatform) => compared.covers(p) && ends(p);
+        const all = compared.all && AD_BUDGET_PLATFORMS.every(ends);
+        // Weeks Meta never gave (`skipped`; Google Ads has none): previousCoverage compares nothing over them.
+        const gaps = (r: DateRange) => (windows.META?.skipped ?? []).filter((s) => s.from <= r.to && s.to >= r.from)
+          .map((s) => `${s.from > r.from ? s.from : r.from} to ${s.to < r.to ? s.to : r.to}`);
+        const [gone, goneEver] = [gaps(range), gaps({ from: prev.from, to: range.to })];
+        const outside = AD_BUDGET_PLATFORMS.some((p) => windows[p] && (windows[p].from > prev.from || !ends(p)));
         const partial = AD_BUDGET_PLATFORMS.flatMap((p) => {
-          const from = windows[p]?.from;
+          const [from, through] = [windows[p]?.from, windows[p]?.through];
+          // Only when the whole period is after the last day every platform has (adsRange): it can't end earlier then.
+          if (through && through < range.to) return [`${AD_PLATFORMS[p].label}: its data ends ${through}, so its later days aren't in the totals.`];
           if (!from || from <= range.from) return [];
           return [from > range.to
             ? `${AD_PLATFORMS[p].label}: no days of this period are read (its data starts ${from}), so it isn't in the totals.`
             : `${AD_PLATFORMS[p].label}: only the days from ${from} on are read, so its totals leave out the ones before.`];
         });
+        if (gone.length) partial.push(`Meta Ads: Meta gave no numbers for ${gone.join(", ")}, so its totals leave them out.`);
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
@@ -641,7 +656,11 @@ export function chatTools(scope: ChatScope) {
           ...(partial.length > 0 && { totalsNote: partial }),
           previousRange: prev,
           previous: all ? foldAds(before) : null,
-          ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),
+          ...(!all && {
+            previousNote: goneEver.length && !outside
+              ? "Meta gave no numbers for some of these days or the ones before, so they aren't compared."
+              : "These days or the ones before aren't all in the synced ads history, so they aren't compared.",
+          }),
           // Per platform only when there are two: one platform's split would repeat the totals.
           ...(platforms.length > 1 && {
             byPlatform: platforms.map((platform) => ({
@@ -739,15 +758,18 @@ export function chatTools(scope: ChatScope) {
         const range = await adsRange(input);
         if (!("from" in range)) return range;
         const { live, notes: leftOut } = await adPlatforms();
-        const { ratio, currency, why, staleRateFrom } = await shopRevenueOverSpend(scope, range, live);
+        const { ratio, currency, why, staleRateFrom, days } = await shopRevenueOverSpend(scope, range, live);
+        const { unreadNote: ordersMissing } = days ? await unreadNote(days) : {};
         const notes = [
+          ...(days && days.from !== range.from ? [`Counted from ${days.from}, as every ad account's spend is held from that day on.`] : []),
+          ...(ordersMissing && ratio !== null ? ["Orders may be missing for some of these days while their ad spend is counted, so no ratio is given."] : []),
           ...(currency ? [`Shop net sales without VAT ÷ ad spend converted to ${currency} at the ECB daily rates.`] : []),
           "Shopify days and ad account days may differ by a few hours.",
           ...(staleRateFrom ? [`Uses a rate from ${staleRateFrom}.`] : []),
           ...(why ? [RATIO_WHY[why]] : []),
           ...leftOut,
         ];
-        return { ...range, ratio, currency, why, staleRateFrom, notes };
+        return { ...(days ?? range), ratio: ordersMissing ? null : ratio, currency, why, staleRateFrom, notes };
       },
     }),
 
@@ -757,7 +779,7 @@ export function chatTools(scope: ChatScope) {
     // gets a note, and its totals cover those 500.
     postPerformance: tool({
       description:
-        "How the brand's Instagram, Facebook and Threads posts and Instagram stories did in a period (brand-local days, default the last 30): per-channel totals, then the top posts and the top stories ranked by one metric (reach, views, likes, comments, shares, saves or interactions).",
+        "How the brand's Instagram, Facebook and Threads posts and Instagram stories did in a period (brand-local days, default the last 30): per-channel totals (without reach: each post's reach counts its own people), then the top posts and the top stories ranked by one metric (reach, views, likes, comments, shares, saves or interactions).",
       inputSchema: rangeInput("leave both out for the last 30 days").extend({
         rankBy: z.enum(POST_METRICS).default("reach"),
         channel: z.nativeEnum(ContentChannel).optional(),
@@ -771,13 +793,15 @@ export function chatTools(scope: ChatScope) {
         const read = await postsWithMetrics(scope, range, new Date(), { stories: true });
         const all = channel ? read.filter((p) => p.channel === channel) : read;
         // Totals from every row read, before any cap; null while no post gave that number, so unknown never reads as 0.
-        const totals = new Map<string, { posts: number; read: number } & Record<(typeof POST_METRICS)[number], number | null>>();
+        // No reach: the same people see several posts, so posts' reach never adds up to people reached.
+        const summed = POST_METRICS.filter((m) => m !== "reach");
+        const totals = new Map<string, { posts: number; read: number } & Record<(typeof summed)[number], number | null>>();
         for (const p of all) {
-          const t = totals.get(p.channel) ?? { posts: 0, read: 0, reach: null, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null };
+          const t = totals.get(p.channel) ?? { posts: 0, read: 0, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null };
           t.posts++;
           if (p.metrics) {
             t.read++;
-            for (const m of POST_METRICS) {
+            for (const m of summed) {
               const v = p.metrics[m];
               if (v != null) t[m] = (t[m] ?? 0) + v;
             }
@@ -818,7 +842,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ pageSort, pages, queries, ...input }) => {
         const refused = await gate("searchPerformance");
         if (refused) return refused;
-        const range = await rangeOf(input, SEARCH_RANGE_MAX_DAYS, async () => (await liveSources(scope, "SEARCH_CONSOLE")).syncedThrough ?? NO_SEARCH, 28);
+        const range = await rangeOf(input, SEARCH_RANGE_MAX_DAYS, async () => (await searchThrough(scope)) ?? NO_SEARCH, 28);
         if (!("from" in range)) return range;
         // manage: false, so the site's URL never reaches the model (only integrations.manage sees it on screen).
         const [summary, top, topQueries, declines] = await Promise.all([
@@ -829,7 +853,7 @@ export function chatTools(scope: ChatScope) {
         ]);
         if (!summary.hasSite) return { ...range, hasSite: false, ...NO_SEARCH };
         return {
-          ...range,
+          ...summary.range, // ends on the last day Google has reported
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,

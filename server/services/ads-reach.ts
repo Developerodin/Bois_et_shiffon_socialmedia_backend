@@ -1,4 +1,6 @@
+import { syncedWindows } from "@/server/data/ads-read";
 import { fetchAdReach, MetaReadError } from "@/server/data/meta-ads";
+import { liveAds } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient } from "@/server/db/transient";
@@ -18,7 +20,7 @@ type KeptReach = { readAt: string; campaigns: Record<string, AdsReach>; adSets: 
 /** The reach cache key, per brand, account and held days (the ad set export peeks at it: ads-adsets.ts). */
 export const reachKey = (brandId: string, accountId: string, held: DateRange) => `read:ads-reach:${brandId}:${accountId}:${held.from}:${held.to}`;
 
-/** The brand's live Meta source and the days of the range it holds; null before its first synced day. */
+/** The brand's live Meta source and the days of the range the tiles count (syncedWindows: from its first held day to its last synced one); null when there are none. */
 export async function reachSource(scope: Scope, range: DateRange) {
   // One per brand: choosing an ad account switches the brand's others off (saveAdSource).
   const source = await prisma.dataSource.findFirst({
@@ -28,7 +30,9 @@ export async function reachSource(scope: Scope, range: DateRange) {
   });
   const synced = source?.syncedThrough?.toISOString().slice(0, 10);
   if (!source || !synced || synced < range.from) return null;
-  return { source, held: { from: range.from, to: synced < range.to ? synced : range.to } };
+  const first = (await syncedWindows(scope, await liveAds(scope), "META")).META?.from ?? range.from;
+  const held = { from: first > range.from ? first : range.from, to: synced < range.to ? synced : range.to };
+  return held.from <= held.to ? { source, held } : null;
 }
 
 /**

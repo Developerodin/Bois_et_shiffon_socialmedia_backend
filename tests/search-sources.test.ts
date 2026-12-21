@@ -50,7 +50,7 @@ describe("fetchSearchSources", () => {
 describe("fetchSearchAi", () => {
   const ai = (b: Body) => {
     const rows = (list: [string, number, number][]) => Response.json({ rows: list.map(([key, clicks, impressions]) => ({ keys: [key], clicks, impressions })) });
-    if (!b.scope) return Response.json({ rows: [{ clicks: 100, impressions: 5000 }] });
+    if (!b.scope) return rows([["2026-12-01", 60, 3000], ["2026-12-03", 40, 2000]]);
     if (b.dimensions?.[0] === "date") return rows([["2026-11-28", 1, 100], ["2026-12-01", 4, 200], ["2026-12-02", 6, 300]]);
     if (b.dimensions?.[0] === "page") return rows([["https://x.fr/a", 5, 50], ["https://x.fr/b", 0, 400]]);
     if (b.dimensions?.[0] === "country") return rows([["fra", 9, 450], ["zzz", 1, 50]]);
@@ -62,7 +62,7 @@ describe("fetchSearchAi", () => {
     expect(await fetchSearchAi("t", "s", { from: "2026-12-01", to: "2026-12-03" })).toEqual({
       from: "2026-12-01", to: "2026-12-03", allClicks: 100,
       totals: { clicks: 10, impressions: 500, ctr: 0.02 },
-      previous: { clicks: 1, impressions: 100, ctr: 0.01 },
+      previous: { clicks: 1, impressions: 100, ctr: 0.01 }, previousRange: { from: "2026-11-28", to: "2026-11-30" },
       days: [{ day: "2026-12-01", clicks: 4, impressions: 200, ctr: 0.02 }, { day: "2026-12-02", clicks: 6, impressions: 300, ctr: 0.02 }, { day: "2026-12-03", clicks: 0, impressions: 0, ctr: null }],
       pages: [{ name: "https://x.fr/b", clicks: 0, impressions: 400, ctr: 0 }, { name: "https://x.fr/a", clicks: 5, impressions: 50, ctr: 0.1 }],
       countries: [{ name: "FR", clicks: 9, impressions: 450, ctr: 0.02 }, { name: "ZZZ", clicks: 1, impressions: 50, ctr: 0.02 }],
@@ -71,6 +71,17 @@ describe("fetchSearchAi", () => {
     });
     expect(asked.find((b) => b.dimensions?.[0] === "date")?.startDate).toBe("2026-11-28");
     expect(asked.filter((b) => !b.scope)).toHaveLength(1);
+  });
+  it("ends on the last day Google has reported for web search, and compares as many days", async () => {
+    const late = (b: Body) => (b.scope ? ai(b) : Response.json({ rows: [{ keys: ["2026-12-02"], clicks: 100, impressions: 5000 }] }));
+    google(late);
+    const week = { from: "2026-12-01", to: "2026-12-03" };
+    // The 3rd is still to come; the day compared away is 28 Nov.
+    expect(await fetchSearchAi("t", "s", week, "2026-12-04")).toMatchObject({ to: "2026-12-02", totals: { clicks: 10 }, previous: { clicks: 0 }, previousRange: { from: "2026-11-29", to: "2026-11-30" }, days: [{}, {}] });
+    // Weeks later the same missing row is a real 0.
+    expect((await fetchSearchAi("t", "s", week, "2026-12-20"))!.days).toHaveLength(3);
+    // No day of the range reported yet: no fall to 0 to show.
+    expect(await fetchSearchAi("t", "s", { from: "2026-12-03", to: "2026-12-03" }, "2026-12-04")).toMatchObject({ to: "2026-12-03", previous: null });
   });
   it("starts on the first day Google counts AI results, without a comparison it can't make", async () => {
     google(ai);

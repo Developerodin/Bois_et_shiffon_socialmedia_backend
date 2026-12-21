@@ -11,6 +11,7 @@ const data = vi.hoisted(() => ({
   adsSummary: vi.fn(),
   syncedWindows: vi.fn(),
   shopRevenueOverSpend: vi.fn(),
+  missedDays: vi.fn(),
   listBudgets: vi.fn(),
   listAlerts: vi.fn(),
   salesSummary: vi.fn(async () => ({ currencies: [] })),
@@ -20,7 +21,7 @@ vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: async () => [], orderStores: async () => ({}), salesSummary: data.salesSummary }));
+vi.mock("@/server/data/sales-read", () => ({ MAX_SALES_DAYS: 366, missedDays: data.missedDays, orderStores: async () => ({}), salesSummary: data.salesSummary }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveAds: data.liveAds, brandTimeZone: async () => "Europe/Paris" }));
 vi.mock("@/server/data/ads-read", async (orig) => ({
   ...(await orig<object>()),
@@ -43,6 +44,8 @@ const run = (t: AnyTool, input: object) =>
 const parse = (t: AnyTool, input: object) => (t.inputSchema as { safeParse: (v: unknown) => { success: boolean } }).safeParse(input).success;
 const d = (v: string) => new Prisma.Decimal(v);
 const range = { from: "2026-11-01", to: "2026-11-30" };
+/** `range` as the ads tools read it: ending on META1's last synced day. */
+const held = { from: "2026-11-01", to: "2026-11-24" };
 const ADS = ["adsSummary", "adCampaigns", "adBudgets"] as const;
 const day = (day: string, currency: string, spend: string, extra: Partial<{ impressions: number; clicks: number; purchases: number; purchaseValue: string; platform: string }> = {}) => ({
   platform: extra.platform ?? "META", day, currency, spend: d(spend), impressions: extra.impressions ?? 100, clicks: extra.clicks ?? 10, purchases: d(String(extra.purchases ?? 1)), purchaseValue: d(extra.purchaseValue ?? "50"),
@@ -63,7 +66,8 @@ beforeEach(() => {
   data.adsCampaigns.mockResolvedValue([]);
   data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" } });
   data.listBudgets.mockResolvedValue({ month: "2026-11", budgets: [], pacing: [], defaultCurrency: "EUR", platforms: ["META"] });
-  data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null });
+  data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null, days: { from: "2026-11-01", to: "2026-11-24" } });
+  data.missedDays.mockResolvedValue([]);
   data.listAlerts.mockResolvedValue({ alerts: [], more: 0 });
 });
 
@@ -121,6 +125,18 @@ describe("adsSummary", () => {
     expect(await run(chatTools(scope).adsSummary, range)).not.toHaveProperty("totalsNote");
   });
 
+  it("a week Meta never gave: named in the totals it is missing from, and as why nothing is compared", async () => {
+    const note = (o: Record<string, unknown>) => [o.totalsNote, o.previous, o.previousNote];
+    const gone = "Meta gave no numbers for some of these days or the ones before, so they aren't compared.";
+    const w = (from: string, to: string) => ({ META: { from: "2026-06-01", through: "2026-11-24", skipped: [{ from, to }] } });
+    data.syncedWindows.mockResolvedValue(w("2026-10-29", "2026-11-04"));
+    expect(note(await run(chatTools(scope).adsSummary, range))).toEqual([["Meta Ads: Meta gave no numbers for 2026-11-01 to 2026-11-04, so its totals leave them out."], null, gone]);
+    data.syncedWindows.mockResolvedValue(w("2026-10-12", "2026-10-18"));
+    expect(note(await run(chatTools(scope).adsSummary, range))).toEqual([undefined, null, gone]);
+    data.syncedWindows.mockResolvedValue(w("2026-07-01", "2026-07-07"));
+    expect((await run(chatTools(scope).adsSummary, range)).previousNote).toBeUndefined();
+  });
+
   it("never calls the Ads tab's reader, so the shop ratio can't leak in", async () => {
     perms.set = new Set(["ads.read", "crm.read"]);
     const out = await run(chatTools(scope).adsSummary, range);
@@ -134,8 +150,8 @@ describe("adsSummary", () => {
       .mockResolvedValueOnce([day("2026-11-01", "EUR", "10.00", { purchases: 1, purchaseValue: "40" }), day("2026-11-01", "INR", "900.00"), day("2026-11-02", "EUR", "30.00", { purchases: 2, purchaseValue: "80" })])
       .mockResolvedValueOnce([day("2026-10-05", "EUR", "20.00")]);
     const out = await run(chatTools(scope).adsSummary, range);
-    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, range, { META: META1 });
-    expect(data.adsDays).toHaveBeenNthCalledWith(2, scope, { from: "2026-10-02", to: "2026-10-31" }, { META: META1 });
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, held, { META: META1 });
+    expect(data.adsDays).toHaveBeenNthCalledWith(2, scope, { from: "2026-10-08", to: "2026-10-31" }, { META: META1 });
     expect(out.totals).toEqual([
       { currency: "EUR", spend: "40.00", purchases: 3, purchaseValue: "120.00", roas: 3, costPerPurchase: "13.33", impressions: 200, clicks: 20, ctr: 0.1, cpc: "2.00" },
       { currency: "INR", spend: "900.00", purchases: 1, purchaseValue: "50.00", roas: 0.06, costPerPurchase: "900.00", impressions: 100, clicks: 10, ctr: 0.1, cpc: "90.00" },
@@ -152,7 +168,7 @@ describe("adsSummary", () => {
     data.adsDays.mockResolvedValueOnce([day("2026-11-01", "EUR", "10.00")]).mockResolvedValueOnce([day("2026-10-05", "EUR", "20.00")]);
     const out = await run(chatTools(scope).adsSummary, range);
     expect(out.previous).toBeNull();
-    expect(out.previousNote).toMatch(/isn't compared/);
+    expect(out.previousNote).toMatch(/aren't compared/);
     const by = out.byPlatform as { platform: string; previous: unknown }[];
     expect(by.find((b) => b.platform === "META")!.previous).toEqual([expect.objectContaining({ currency: "EUR", spend: "20.00" })]);
     expect(by.find((b) => b.platform === "GOOGLE")!.previous).toBeNull();
@@ -184,9 +200,9 @@ describe("adsSummary", () => {
 
   it("lists days only up to 31 days", async () => {
     data.adsDays.mockResolvedValue([day("2026-11-01", "EUR", "10.00")]);
-    const month = await run(chatTools(scope).adsSummary, { from: "2026-11-01", to: "2026-12-01" });
+    const month = await run(chatTools(scope).adsSummary, { from: "2026-10-25", to: "2026-12-01" });
     expect(month.days).toEqual({ columns: ["day", "platform", "currency", "spend", "impressions", "clicks", "purchases", "roas"], rows: [["2026-11-01", "META", "EUR", "10.00", 100, 10, 1, 5]] });
-    expect(await run(chatTools(scope).adsSummary, { from: "2026-11-01", to: "2026-12-02" })).not.toHaveProperty("days");
+    expect(await run(chatTools(scope).adsSummary, { from: "2026-10-24", to: "2026-12-02" })).not.toHaveProperty("days");
   });
 
   it("names the ads maximum (366 days) in a bad-period refusal", async () => {
@@ -229,7 +245,7 @@ describe("adCampaigns", () => {
     data.liveAds.mockResolvedValue(ads(live));
     data.adsCampaigns.mockResolvedValue([campaign("c1", "act_1", "10.00", 1, 2)]);
     const out = await run(chatTools(scope).adCampaigns, range);
-    expect(data.adsCampaigns).toHaveBeenCalledWith(scope, range, { META: live });
+    expect(data.adsCampaigns).toHaveBeenCalledWith(scope, held, { META: live });
     expect(out.columns).toEqual(["campaign", "platform", "account", "currency", "spend", "impressions", "clicks", "purchases", "roas", "costPerPurchase"]);
     expect(out.rows).toEqual([["Campaign c1", "META", "act_1", "EUR", "10.00", 10, 1, 1, 2, null]]);
     expect(out.offNote).toBe("Switched-off ad accounts are left out.");
@@ -301,9 +317,9 @@ describe("revenuePerAdSpend", () => {
   });
 
   it("explains a missing ratio and a stale rate", async () => {
-    data.shopRevenueOverSpend.mockResolvedValue({ ratio: null, currency: "EUR", why: "vat_missing", staleRateFrom: "2026-11-02" });
+    data.shopRevenueOverSpend.mockResolvedValue({ ratio: null, currency: "EUR", why: "vat_missing", staleRateFrom: "2026-11-02", days: range });
     const out = await run(chatTools(scope).revenuePerAdSpend, range);
-    expect(data.shopRevenueOverSpend).toHaveBeenCalledWith(scope, range, { META: META1 });
+    expect(data.shopRevenueOverSpend).toHaveBeenCalledWith(scope, held, { META: META1 });
     expect(data.liveAds).toHaveBeenCalledTimes(1);
     expect(out.notes).toEqual([
       "Shop net sales without VAT ÷ ad spend converted to EUR at the ECB daily rates.",
@@ -311,6 +327,17 @@ describe("revenuePerAdSpend", () => {
       "Uses a rate from 2026-11-02.",
       "Some orders' VAT couldn't be read, so revenue would read low; no ratio given.",
     ]);
+  });
+
+  it("says the days both sides count, and gives no ratio when some of their orders may be missing", async () => {
+    data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null, days: { from: "2026-11-10", to: "2026-11-24" } });
+    const out = await run(chatTools(scope).revenuePerAdSpend, range);
+    expect(out).toMatchObject({ from: "2026-11-10", to: "2026-11-24", ratio: 4.2 });
+    expect(out.notes).toContain("Counted from 2026-11-10, as every ad account's spend is held from that day on.");
+    data.missedDays.mockResolvedValue(["2026-11-12"]);
+    const missing = await run(chatTools(scope).revenuePerAdSpend, range);
+    expect(missing).toMatchObject({ ratio: null });
+    expect(String(missing.notes)).toMatch(/Orders may be missing/);
   });
 });
 
@@ -327,14 +354,14 @@ describe("Meta and Google Ads together", () => {
     expect(out.attributionNote).toMatch(/Google Ads for up to 30/);
   });
 
-  it("both: per-platform rows beside the per-currency totals, two currencies never added; the range ends at the later synced day", async () => {
+  it("both: per-platform rows beside the per-currency totals, two currencies never added; the range ends on the last day both have synced", async () => {
     data.liveAds.mockResolvedValue(ads(META1, G));
     data.adsDays
       .mockResolvedValueOnce([day("2026-11-20", "EUR", "10.00"), day("2026-11-20", "EUR", "5.00", { platform: "GOOGLE" }), day("2026-11-20", "USD", "7.00", { platform: "GOOGLE" })])
       .mockResolvedValueOnce([]);
     const out = await run(chatTools(scope).adsSummary, {});
-    expect(out).toMatchObject({ from: "2026-10-26", to: "2026-11-24", syncedThrough: { META: "2026-11-24", GOOGLE: "2026-11-20" } });
-    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-26", to: "2026-11-24" }, { META: META1, GOOGLE: G });
+    expect(out).toMatchObject({ from: "2026-10-22", to: "2026-11-20", syncedThrough: { META: "2026-11-24", GOOGLE: "2026-11-20" } });
+    expect(data.adsDays).toHaveBeenNthCalledWith(1, scope, { from: "2026-10-22", to: "2026-11-20" }, { META: META1, GOOGLE: G });
     expect((out.totals as { currency: string; spend: string }[]).map((t) => [t.currency, t.spend])).toEqual([["EUR", "15.00"], ["USD", "7.00"]]);
     const by = out.byPlatform as { platform: string; totals: { currency: string; spend: string }[] }[];
     expect(by.map((b) => [b.platform, b.totals.map((t) => [t.currency, t.spend])])).toEqual([
@@ -342,6 +369,14 @@ describe("Meta and Google Ads together", () => {
       ["GOOGLE", [["EUR", "5.00"], ["USD", "7.00"]]],
     ]);
     expect((out.days as { rows: unknown[][] }).rows.map((r) => r[1])).toEqual(["META", "GOOGLE", "GOOGLE"]);
+  });
+
+  it("a period past the last synced day ends there; one after it is as asked, not compared, and says so", async () => {
+    data.liveAds.mockResolvedValue(ads(META1, G));
+    data.syncedWindows.mockResolvedValue({ META: { from: "2026-06-01", through: "2026-11-24" }, GOOGLE: { from: "2026-06-01", through: "2026-11-20" } });
+    expect(await run(chatTools(scope).adsSummary, { from: "2026-11-15", to: "2026-11-30" })).toMatchObject({ from: "2026-11-15", to: "2026-11-20", previousRange: { from: "2026-11-09", to: "2026-11-14" } });
+    const late = await run(chatTools(scope).adsSummary, { from: "2026-11-23", to: "2026-11-23" });
+    expect(late).toMatchObject({ from: "2026-11-23", previous: null, totalsNote: ["Google Ads: its data ends 2026-11-20, so its later days aren't in the totals."] });
   });
 
   it("Google failing for over 3 days: left out with a note naming it; Meta's last synced day is in the range", async () => {

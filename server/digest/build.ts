@@ -10,7 +10,7 @@ import { cleanText } from "@/server/text";
 import { adsSummary } from "@/server/data/ads-read";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { salesSummary } from "@/server/data/sales-read";
-import { searchSummary } from "@/server/data/search-read";
+import { searchSummary, searchThrough } from "@/server/data/search-read";
 import { addDays, brandTimeZone, liveAds, zoneToday } from "@/server/data/sources";
 import { handlesCustomers, memberAccess, taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { openTaskSql } from "@/server/tasks/sql";
@@ -77,22 +77,22 @@ async function contentSection(scope: Scope, week: DateRange, zone: string, now: 
 }
 
 /**
- * The latest 7 synced Search Console days, and the decline alerts RAISED in the digest's week (the same cutoff as the
+ * The latest 7 Search Console days Google has reported, and the decline alerts RAISED in the digest's week (the same cutoff as the
  * ads alerts, so each lands in exactly one digest): their count and up to 3 page paths, cleaned (no host, no query
  * text: people's search words never reach the email).
  */
 async function seoSection(scope: Scope, weekAt: Date): Promise<DigestSection> {
   const cutoff = weekAt.getTime() + AFTER_SWEEP_MS;
-  const [s, raised] = await Promise.all([
-    synced(scope, "SEARCH_CONSOLE"),
+  const [through, raised] = await Promise.all([
+    searchThrough(scope),
     listSeoAlerts(scope, { createdFrom: new Date(cutoff - 7 * 86_400_000), createdBefore: new Date(cutoff) }, 20),
   ]);
   const count = raised.alerts.length + raised.more;
   const pages = raised.alerts.flatMap((a) => (a.path ? [cleanText(a.path, 120)] : [])).filter((p, i, all) => all.indexOf(p) === i).slice(0, 3);
   const declines = count ? { declines: { count, pages } } : {};
-  if (!s?.syncedThrough) return { kind: "seo", key: "analytics.read", data: null, ...declines };
-  // syncedThrough is the last complete day held: the 7 days ending there (Google lags 2-3 days behind the week).
-  const range = { from: addDays(s.syncedThrough, -6), to: s.syncedThrough };
+  if (!through) return { kind: "seo", key: "analytics.read", data: null, ...declines };
+  // The 7 days ending on the last one Google has reported (it lags 2-3 days behind the week).
+  const range = { from: addDays(through, -6), to: through };
   const sum = await searchSummary(scope, range, { manage: false });
   // The week before only when stored history covers it (owner 2026-12-08): never a comparison against days before the data.
   const data = sum.hasSite
@@ -148,19 +148,21 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
   const extra = alerts.length ? { alerts, ...(raised.more ? { moreAlerts: raised.more } : {}) } : {};
   const has = AD_BUDGET_PLATFORMS.filter((p) => live[p].externalIds.length);
   const synced = has.filter((p) => live[p].syncedThrough);
-  const sum = synced.length ? await adsSummary(scope, week, { live }) : null;
+  // One read per platform: a block that ends early is compared with as many days before it (adsSummary ends the week there).
+  const sums = await Promise.all(synced.map(async (p) => [p, (await adsSummary(scope, week, { live: { [p]: live[p] } })).byPlatform.find((b) => b.platform === p)] as const));
+  const figures = new Map(sums);
   // A platform whose sync stopped before the week holds nothing for it: "no data yet" (with its `through` day), never
   // "no spend" (review D1).
   const block = (platform: AdBudgetPlatform) =>
-    sum && synced.includes(platform) && live[platform].syncedThrough! >= week.from
-      ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? [])
+    figures.has(platform) && live[platform].syncedThrough! >= week.from
+      ? digestAds(figures.get(platform)?.totals ?? [])
       : null;
   const through = Object.fromEntries(synced.flatMap((p) => (live[p].syncedThrough! < week.to ? [[p, live[p].syncedThrough!]] : [])));
   // The week before beside each block with figures: only when that platform's synced history covers it (owner
   // 2026-12-08), else null so the digest says why.
   const was = Object.fromEntries(
     AD_BUDGET_PLATFORMS.flatMap((p) => {
-      const b = sum?.byPlatform.find((x) => x.platform === p);
+      const b = figures.get(p);
       return block(p) && b ? [[p, b.previousCovered ? digestAds(b.previous) : null]] : [];
     }),
   );
@@ -253,7 +255,7 @@ function hasNews(s: DigestSection) {
     case "seo": return (!!s.data && s.data.totals.impressions + (s.data.previous?.impressions ?? 0) > 0) || !!s.declines?.count;
     case "posts": return s.published > 0;
     case "sales": return !!s.data?.length;
-    case "ads": return !!s.data?.length || !!s.alerts?.length;
+    case "ads": return !!s.data?.length || !!s.google?.length || !!s.alerts?.length;
   }
 }
 

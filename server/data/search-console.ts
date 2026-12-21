@@ -1,8 +1,8 @@
 import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { alpha2 } from "@/server/data/iso-country";
-import { previousRange } from "@/server/data/sources";
-import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
+import { addDays, previousRange, SEARCH_LATE_DAYS, zoneToday } from "@/server/data/sources";
+import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
 
 /**
  * Search Console API client (webmasters v3). Pure: it takes an access token (from `accessToken(conn)`) and returns
@@ -181,8 +181,10 @@ const figures = (rows: readonly Row[]): SearchAiFigures => {
  * support.google.com/webmasters/answer/16984139 on 2026-12-15): AI Overviews and AI Mode, data from SEARCH_AI_SINCE, no
  * position and no search terms. Seven calls; any failure throws, but for a 400 on one of the two extra places (Lens,
  * Discover), which counts as none: a refused main query must never read as "Google has no AI results".
+ * It ends on the last day Google has reported for web search (searchReportedThrough's rule, on the live rows), so a day
+ * still to come isn't a 0, and the period before is as long.
  */
-export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange): Promise<SearchAiDto["report"]> {
+export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE)): Promise<SearchAiDto["report"]> {
   if (range.to < SEARCH_AI_SINCE) return null;
   const now = { from: range.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : range.from, to: range.to };
   const before = previousRange(range);
@@ -194,21 +196,27 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
     ai({ dimensions: ["page"], rowLimit: AI_ASKED }),
     ai({ dimensions: ["country"], rowLimit: 300 }),
     ai({ dimensions: ["device"] }),
-    rangeRows(token, siteUrl, now, {}),
+    rangeRows(token, siteUrl, now, { dimensions: ["date"], rowLimit: 1_000 }),
     place("webMultimodal"),
     place("discover"),
   ]);
+  const shown = all.filter((r) => r.impressions).map((r) => r.keys?.[0] ?? "").sort().at(-1) ?? "";
+  const settled = addDays(today, -1 - SEARCH_LATE_DAYS);
+  const through = shown > settled ? shown : settled;
+  const counted = { from: now.from, to: through < now.to && through >= now.from ? through : now.to };
+  const prev = previousRange({ from: range.from, to: counted.to });
   const byDay = new Map(dates.map((r) => [r.keys?.[0], r]));
   const listed = (rows: Row[], name: (key: string) => string = (k) => k): SearchAiRow[] =>
     rows.map((r) => ({ name: name(r.keys?.[0] ?? ""), ...figures([r]) })).filter((r) => r.name && r.impressions > 0).sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks).slice(0, AI_ROWS);
   const current = dates.filter((r) => (r.keys?.[0] ?? "") >= now.from);
   const totals = figures(current);
   return {
-    ...now,
+    ...counted,
     totals,
-    previous: compared ? figures(dates.filter((r) => (r.keys?.[0] ?? "") < now.from)) : null,
+    previous: compared && through >= now.from ? figures(dates.filter((r) => (r.keys?.[0] ?? "") >= prev.from && (r.keys?.[0] ?? "") < now.from)) : null,
+    previousRange: prev,
     allClicks: figures(all).clicks,
-    days: daysBetween(now.from, now.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
+    days: daysBetween(counted.from, counted.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
     pages: listed(pages),
     countries: listed(countries, alpha2),
     devices: listed(devices),

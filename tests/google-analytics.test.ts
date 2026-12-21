@@ -1,6 +1,6 @@
 // Shapes recorded 2026-12-11, Analytics Data API v1beta / Admin API v1beta (numbers changed)
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listProperties, readSiteAnalytics } from "@/server/data/google-analytics";
+import { listProperties, readSiteAnalytics, readSiteStart } from "@/server/data/google-analytics";
 import { withoutSales } from "@/server/services/site-analytics";
 
 const TOKEN = "ya29-secret";
@@ -10,7 +10,7 @@ const metadata = { currencyCode: "EUR", timeZone: "Europe/Paris" };
 const first = { reports: [
   { rows: [row([], 900, 700, 1200, 0.64486, 4, "199.99999999999997")], metadata },
   { metadata },
-  { rows: [row(["20261202"], 700, 3, "150.5"), row(["20261201"], 500, 1, "49.5")], metadata },
+  { rows: [row(["20261202"], 700, 3, "150.5", 400), row(["20261201"], 500, 1, "49.5", 300)], metadata },
   { rows: [row(["Unassigned"], 800, 1, 50), row(["Organic Search"], 400, 3, 150)], metadata },
 ] };
 const second = { reports: [
@@ -35,9 +35,9 @@ describe("readSiteAnalytics", () => {
     expect(r.totals).toEqual({ users: 900, newUsers: 700, sessions: 1200, engagementRate: 0.64486, purchases: 4, revenue: 200 });
     expect(r.previous).toEqual({ users: 0, newUsers: 0, sessions: 0, engagementRate: null, purchases: 0, revenue: 0 });
     expect(r.days).toEqual([
-      { day: "2026-12-01", sessions: 500, purchases: 1, revenue: 49.5 },
-      { day: "2026-12-02", sessions: 700, purchases: 3, revenue: 150.5 },
-      { day: "2026-12-03", sessions: 0, purchases: 0, revenue: 0 },
+      { day: "2026-12-01", sessions: 500, engaged: 300, purchases: 1, revenue: 49.5 },
+      { day: "2026-12-02", sessions: 700, engaged: 400, purchases: 3, revenue: 150.5 },
+      { day: "2026-12-03", sessions: 0, engaged: 0, purchases: 0, revenue: 0 },
     ]);
     expect(r.channels.map((c) => c.name)).toEqual(["Unassigned", "Organic Search"]);
     expect(r.pages[1].name).toBe("(not set)");
@@ -88,6 +88,14 @@ describe("readSiteAnalytics", () => {
     expect(all.every((x) => x.purchases === null && x.revenue === null)).toBe(true);
     expect(r.totals.sessions).toBe(1200);
   });
+});
+
+it("readSiteStart asks for the property's oldest day with a visit; none yet is null", async () => {
+  const f = stub(json(200, { rows: [row(["20250327"], 12)], metadata }), json(200, { metadata }));
+  expect(await readSiteStart(TOKEN, "properties/1")).toEqual({ firstDay: "2025-03-27", timeZone: "Europe/Paris" });
+  expect(f.mock.calls[0][0]).toBe("https://analyticsdata.googleapis.com/v1beta/properties/1:runReport");
+  expect(JSON.parse(String(f.mock.calls[0][1]!.body))).toMatchObject({ dateRanges: [{ startDate: "2015-08-14", endDate: "today" }], limit: "1", orderBys: [{ dimension: { dimensionName: "date" } }] });
+  expect((await readSiteStart(TOKEN, "properties/1")).firstDay).toBeNull();
 });
 
 it("listProperties follows the page token and names the account", async () => {

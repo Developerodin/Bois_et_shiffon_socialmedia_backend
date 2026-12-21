@@ -4,6 +4,7 @@ import { fetchAdBreakdown, MetaReadError } from "@/server/data/meta-ads";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { adsLiveLimit, adsPickerLimit, brandReadLimit, metaReadError, refusedLogin } from "@/server/integrations/ads-picker";
+import { reachSource } from "@/server/services/ads-reach";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
 import { REPORT_CURRENCY, type AdsBreakdown, type AdsBreakdownDto, type AdsSlice, type DateRange } from "@/shared";
 
@@ -16,22 +17,16 @@ export const breakdownKey = (brandId: string, accountId: string, held: DateRange
 /**
  * The chosen Meta ad account's results by placement, age and gender, and country, read live and cached 15 minutes per
  * account and range. Nothing is stored, so this needs the Meta login to still work, unlike the daily figures. It
- * stops at the last day those hold, so both count the same days. A refusal is an error the section shows; the rest of the Meta report doesn't depend on it.
+ * covers the days those hold only (reachSource), so both count the same days. A refusal is an error the section shows; the rest of the Meta report doesn't depend on it.
  * Money in euros (owner Q8) at the period's average rate (eurFactor), applied after the cache, so the key is the same
  * and a corrected rate shows at once; `converted` says how (none for a euro account, null when no rate could be taken).
  * Limits on a cache miss: 20 a minute per person, 60 an hour per brand, and the ad account's live allowance (4 calls of
  * 120 an hour, shared with reach and with other brands on the account: ads-picker.ts adsLiveLimit).
  */
 export async function adsBreakdown(scope: { workspaceId: string; brandId: string; userId: string }, range: DateRange): Promise<AdsBreakdownDto> {
-  // One per brand: choosing an ad account switches the brand's others off (saveAdSource).
-  const source = await prisma.dataSource.findFirst({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "META_ADS", status: { not: "OFF" } },
-    orderBy: { updatedAt: "desc" },
-    select: { externalId: true, connectionId: true, syncedThrough: true, lastResult: true },
-  });
-  const synced = source?.syncedThrough?.toISOString().slice(0, 10);
-  if (!source || !synced || synced < range.from) return { breakdown: null };
-  const held = { from: range.from, to: synced < range.to ? synced : range.to };
+  const found = await reachSource(scope, range);
+  if (!found) return { breakdown: null };
+  const { source, held } = found;
   const conn = source.connectionId
     ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider: "META_ADS", status: { not: "REVOKED" } } })
     : null;

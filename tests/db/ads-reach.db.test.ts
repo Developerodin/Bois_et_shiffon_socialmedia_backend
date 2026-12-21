@@ -34,7 +34,7 @@ async function connection(brandId: string, status: "ACTIVE" | "REVOKED" = "ACTIV
 }
 async function source(brandId: string, externalId = "act_111", syncedThrough: string | null = "2026-12-31") {
   return prisma.dataSource.create({ data: {
-    workspaceId: auth.ws, brandId, kind: "META_ADS", connectionId: conns[brandId], externalId, label: "Shop", settings: { currency: "INR" },
+    workspaceId: auth.ws, brandId, kind: "META_ADS", connectionId: conns[brandId], externalId, label: "Shop", settings: { currency: "INR", backfill: { start: "2026-06-01", end: "2026-12-31", days: 30 } },
     syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null,
   } });
 }
@@ -88,6 +88,12 @@ describe("GET ads/reach", () => {
     // The cache holds ids and numbers only.
     const cached = await prisma.transientEntry.findMany({});
     expect(JSON.stringify(cached.map((c) => c.value))).not.toMatch(/Shop|name/i);
+  });
+
+  it("covers the stored days only, as the tiles do", async () => {
+    const s = await source("rc-a");
+    await prisma.dataSource.update({ where: { id: s.id }, data: { settings: { currency: "INR", history: { through: "2026-12-02" } } } });
+    expect((await (await read()).json()).reach.range).toEqual({ from: "2026-12-02", to: "2026-12-02" });
   });
 
   it("the account's reach is its own account-level read, never the campaigns added up: none sent gives null", async () => {

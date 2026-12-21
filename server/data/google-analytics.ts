@@ -101,6 +101,18 @@ export async function readGoogleLandings(token: string, property: string, range:
   };
 }
 
+/** Google Analytics takes no earlier day: this kind of property began then. */
+const GA4_SINCE = "2015-08-14";
+/** The first day the property has a visit (null: none yet) and its zone, in one small report. */
+export async function readSiteStart(token: string, property: string): Promise<{ firstDay: string | null; timeZone: string }> {
+  if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
+  const r = await google<Report>(token, `${DATA}/${property}:runReport`, {
+    dateRanges: [{ startDate: GA4_SINCE, endDate: "today" }], dimensions: names("date"), metrics: names("sessions"), limit: "1", orderBys: [{ dimension: { dimensionName: "date" } }],
+  });
+  const day = r.rows?.[0]?.dimensionValues?.[0]?.value;
+  return { firstDay: day ? day.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : null, timeZone: r.metadata?.timeZone ?? "" };
+}
+
 /** One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a batch). */
 export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date()): Promise<SiteAnalytics> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
@@ -113,7 +125,7 @@ export async function readSiteAnalytics(token: string, property: string, range: 
   const batch = (requests: unknown[]) => google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, { requests });
   const totalsOf = (r: DateRange) => ({ dateRanges: [dates(r)], metrics: names("activeUsers", "newUsers", "sessions", "engagementRate", "ecommercePurchases", "purchaseRevenue") });
   const [a, b] = await Promise.all([
-    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT), limit: "400" }, split("sessionDefaultChannelGroup", 20)]),
+    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT, "engagedSessions"), limit: "400" }, split("sessionDefaultChannelGroup", 20)]),
     batch([
       split("landingPage", TOP), split("country", TOP), split("deviceCategory", 5),
       { ...only, dimensions: names("eventName"), metrics: names("totalUsers"), dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: STEPS } } } },
@@ -137,7 +149,7 @@ export async function readSiteAnalytics(token: string, property: string, range: 
     return { sessions: n(v[0]), purchases: n(v[1]), revenue: cents(n(v[2])) };
   };
   const rows = (r: Report): SiteRow[] => (r.rows ?? []).map((row) => ({ name: key(row) || "(not set)", ...values(row) }));
-  const byDay = new Map((daily.rows ?? []).map((row) => [key(row), values(row)])); // "20261209"
+  const byDay = new Map((daily.rows ?? []).map((row) => [key(row), { ...values(row), engaged: n(row.metricValues?.[3]?.value) }])); // "20261209"
   const byStep = new Map((steps.rows ?? []).map((row) => [key(row), n(row.metricValues?.[0]?.value)]));
 
   return {
@@ -147,7 +159,7 @@ export async function readSiteAnalytics(token: string, property: string, range: 
     previousRange: before,
     totals: figures(now_),
     previous: figures(prev),
-    days: Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).map((day) => ({ day, ...(byDay.get(day.replaceAll("-", "")) ?? { sessions: 0, purchases: 0, revenue: 0 }) })),
+    days: Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).map((day) => ({ day, ...(byDay.get(day.replaceAll("-", "")) ?? { sessions: 0, engaged: 0, purchases: 0, revenue: 0 }) })),
     channels: rows(channels),
     pages: rows(pages),
     countries: rows(countries),

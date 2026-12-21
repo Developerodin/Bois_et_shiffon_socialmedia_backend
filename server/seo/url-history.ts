@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { SEARCH_CONSOLE_ZONE, urlKey, urlPath, urlVariants, type DateRange, type PermissionKey, type UrlHistoryDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { metrics, chosenSite, coveredRange, searchQueries, siteDataFrom } from "@/server/data/search-read";
-import { addDays, liveSources, previousRange, zoneToday } from "@/server/data/sources";
+import { metrics, chosenSite, coveredRange, searchQueries, searchThrough, siteDataFrom } from "@/server/data/search-read";
+import { addDays, endingBy, previousRange, zoneToday } from "@/server/data/sources";
 import { taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { pageSeoAlerts } from "@/server/seo/declines";
 import { checkedPages } from "@/server/seo/finding-tasks";
@@ -20,7 +20,7 @@ type Scope = { userId: string; workspaceId: string; brandId: string; perms: Set<
 export const HISTORY_DAYS = 365;
 export const HISTORY_REPORTS = 60;
 export const URL_TASKS_MAX = 50;
-/** The default range: the last 90 synced days. */
+/** The default range: the last 90 days Google has reported. */
 const DEFAULT_DAYS = 90;
 
 const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
@@ -28,11 +28,12 @@ const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 // LIKE's own characters in the URL's path are matched literally.
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-/** The range asked for, else the last 90 days up to the site's synced day (or Google's today with no sync yet). */
+/** The range asked for, up to the last day Google has reported; else the 90 days ending there (or on Google's today with no sync yet). */
 export async function urlHistoryRange(scope: Scope, asked: DateRange | null): Promise<DateRange> {
-  if (asked) return asked;
-  const synced = (await liveSources(scope, "SEARCH_CONSOLE")).syncedThrough ?? zoneToday(SEARCH_CONSOLE_ZONE);
-  return { from: addDays(synced, -(DEFAULT_DAYS - 1)), to: synced };
+  const through = await searchThrough(scope);
+  if (asked) return endingBy(asked, through);
+  const to = through ?? zoneToday(SEARCH_CONSOLE_ZONE);
+  return { from: addDays(to, -(DEFAULT_DAYS - 1)), to };
 }
 
 async function searchSection(scope: Scope, url: string, range: DateRange): Promise<UrlHistoryDto["search"]> {
@@ -42,7 +43,7 @@ async function searchSection(scope: Scope, url: string, range: DateRange): Promi
   const where = (r: DateRange) => ({ brandId: scope.brandId, siteUrl, dimension: "PAGE" as const, page: { in: pages }, day: { gte: asDate(r.from), lte: asDate(r.to) } });
   const prev = previousRange(range);
   const sum = { clicks: true, impressions: true, positionSum: true } as const;
-  const dataFrom = await siteDataFrom(scope, siteUrl);
+  const [dataFrom, through] = await Promise.all([siteDataFrom(scope, siteUrl), searchThrough(scope)]);
   const [days, previous, queries] = await Promise.all([
     // Summed across the spellings: one row per day.
     prisma.searchDay.groupBy({ by: ["day"], where: where(coveredRange(range, dataFrom)), _sum: sum, orderBy: { day: "asc" } }),
@@ -56,7 +57,7 @@ async function searchSection(scope: Scope, url: string, range: DateRange): Promi
     previousRange: prev,
     // The site's history, not the page's: a page with no rows earlier on a synced site really had no clicks then.
     dataFrom,
-    previousCovered: !!dataFrom && dataFrom <= prev.from,
+    previousCovered: !!dataFrom && dataFrom <= prev.from && !(through && through < range.from),
     days: days.map((d) => ({ day: dayOf(d.day)!, ...metrics(d._sum) })),
     topQueries: queries.queries.slice(0, 10),
   };
