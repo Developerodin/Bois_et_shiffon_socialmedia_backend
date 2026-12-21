@@ -245,8 +245,8 @@ const purchaseOf = (list: Action[] | undefined) => {
  * each page's `data` to `onPage`. Usage at or above USAGE_STOP_PCT with more pages to come stops it as "rate_limited";
  * `busy` says usage was high on the last page. Options: `deadline` (epoch ms) stops it as "capped" before the next
  * page; `requireData` makes a body without a `data` array "failed" instead of an empty page (a list whose
- * completeness marks rows removed must not read a malformed answer as "nothing there"). Insights keep the old
- * empty-page reading. `limit` is the page size (default PAGE_LIMIT). `graph` sets each page's retries and timeout
+ * completeness marks rows removed, or whose days replace the held ones, must not read a malformed answer as "nothing
+ * there"). `limit` is the page size (default PAGE_LIMIT). `graph` sets each page's retries and timeout
  * (default: the sync's); with a `deadline` too, each page's timeout is cut to the time left, and a page that times out
  * at the deadline (or a deadline already passed) stops as "capped" (a live read someone waits for).
  */
@@ -290,7 +290,8 @@ export async function graphPages<T>(
 
 /**
  * Every page of one chunk at one level, buffered. Returns the rows and whether usage asked us to stop after it.
- * Asks for every status of the level, ARCHIVED and DELETED included (ALL_STATUSES).
+ * Asks for every status of the level, ARCHIVED and DELETED included (ALL_STATUSES). An answer that isn't a whole list is
+ * a failed read, never "no ads": the days read are written over the held ones.
  */
 async function readChunk(token: string, accountId: string, since: string, until: string, currency: string, level: "campaign" | "adset"): Promise<{ rows: Row[]; busy: boolean }> {
   const rows: Row[] = [];
@@ -304,7 +305,7 @@ async function readChunk(token: string, accountId: string, since: string, until:
   }, (page) => {
     for (const r of page) if (r.account_currency !== currency) throw new Stop("failed");
     rows.push(...page);
-  });
+  }, { requireData: true });
   return { rows, busy };
 }
 

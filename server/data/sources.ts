@@ -315,6 +315,10 @@ export type HistoryStamp = {
   through?: string;
   /** Meta: the first day already held when it began; the read goes over those days again first. */
   start?: string;
+  /** Meta: on how many days the window below `through` was refused ("" before the first one), and the last of them. */
+  failed?: { through: string; days: number; on: string };
+  /** Meta: older weeks it always refused, so never read (meta-ads-history.ts). */
+  skipped?: { from: string; to: string }[];
   /** Nothing older is left. */
   doneAt?: string;
 };

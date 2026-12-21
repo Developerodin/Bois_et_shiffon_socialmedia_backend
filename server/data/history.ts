@@ -39,10 +39,10 @@ export type HistoryContext = {
   through: string | undefined;
   now: Date;
   /**
-   * Records the days down to `through` as read (Meta's first one its `start` too). False (write nothing more) when the site or account was changed or another worker is
+   * Records the days down to `through` as read (Meta: the rest of its stamp too). False (write nothing more) when the site or account was changed or another worker is
    * already there or further down. In the days' own transaction, its row lock also keeps two workers off one day.
    */
-  mark: (read: { through: string; start?: string }, tx?: Prisma.TransactionClient) => Promise<boolean>;
+  mark: (read: HistoryStamp, tx?: Prisma.TransactionClient) => Promise<boolean>;
 };
 /** `done`: nothing older is left. `stop`: the provider's stop. `ended`: mark said no. `busy`: the provider is loaded, wait longer. */
 export type HistoryStep = (ctx: HistoryContext) => Promise<{ stored: number; done?: true; stop?: SyncStop; ended?: true; busy?: true }>;

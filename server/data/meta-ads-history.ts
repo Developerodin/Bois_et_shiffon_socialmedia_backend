@@ -5,18 +5,25 @@ import { fetchAdWindow, META_ATTRIBUTION_DAYS } from "./meta-ads";
 import { oldestMetaDay, rereadPrefix, type RereadStamp } from "./meta-ads-reread";
 import { addDays, DATA_SYNC_JOB, dayOf, planOf } from "./sources";
 
+/** Tries on this many days, then a week Meta refuses is left out. Long on purpose: a week left out isn't asked for again. */
+const SKIP_AFTER_DAYS = 7;
+
 /**
  * Meta's step of the history read (history.ts): the ad account's days, campaigns and ad sets, back to the day it was
  * created or the oldest Meta gives (oldestMetaDay).
  *
  * The days already held come first: the first sync used to leave out archived and deleted campaigns, so each held day
- * is replaced whole by a full read. An account chosen since then starts below its first sync (saveAdSource's stamp).
+ * is read again in full. A campaign Meta gives no more keeps the days held of it: they can't be read twice. An account chosen since then starts below its first sync (saveAdSource's stamp).
  *
  * The end is a date, never an empty answer: an account can go months without spend. A refusal of the dates themselves
  * before the first held day ends it too, or it would be asked again every day for ever.
  *
  * A window is one read: anything short of all its days is dropped and read again. Its days are written before the
  * stamp, so a crash in between only writes the same days again.
+ *
+ * A week refused on SKIP_AFTER_DAYS days, while Meta does answer for the account, no longer holds up the older ones.
+ * Among the held days nothing is touched: they stay as they are and stay covered. Older than those it is a hole, kept
+ * in the stamp (`skipped`): the pages name it, and nothing is compared with it.
  *
  * Calls: 3 a window (account, campaigns, ad sets), more when an answer has several pages. About 160 jobs, 27 hours and
  * 480 calls for an account, once.
@@ -52,11 +59,27 @@ export const readMetaHistory: HistoryStep = async ({ source, token, held, throug
 
   const read = await fetchAdWindow(token, source.externalId, from, to, { created: true });
   if (read.refusedDates && to < (start ?? plan.start)) return { stored: 0, done: true };
+  if (read.stoppedReason === "failed" && read.currency) {
+    const on = now.toISOString().slice(0, 10);
+    const last = settings.history?.failed;
+    const days = last?.through !== (through ?? "") ? 1 : last.on === on ? last.days : last.days + 1;
+    if (days < SKIP_AFTER_DAYS) {
+      await mark({ failed: { through: through ?? "", days, on } });
+      return { stored: 0, stop: "failed" };
+    }
+    const first = start ?? plan.start;
+    const older = to < first;
+    // A window that reaches below the held days ends at the first of them; the days before it are asked for on their own.
+    const next = !older && from < first ? first : from;
+    const skipped = older ? [...(settings.history?.skipped ?? []), { from, to }] : undefined;
+    console.warn("[ads] history week skipped", source.brandId, source.externalId, from, to);
+    return (await mark({ through: next, ...(start && { start }), ...(skipped && { skipped }) })) ? { stored: 0 } : { stored: 0, ended: true };
+  }
   if (read.stoppedReason) return { stored: 0, stop: read.stoppedReason };
   // Not the account as it was chosen any more: the daily sync says so, this only waits.
   if (!read.currency || read.currency !== settings.currency || read.timeZone !== settings.reportsIn) return { stored: 0, stop: "permission" };
   if (read.days.length) {
-    await replaceAdDays(source, "META", read.currency, read.days);
+    await replaceAdDays(source, "META", read.currency, read.days, { keepMissing: true });
     if (!(await mark({ through: read.days[0].day, ...(start && { start }) }))) return { stored: 0, ended: true };
   }
   // Fewer days than asked for: the account was created after `from`.

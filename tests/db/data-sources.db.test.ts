@@ -14,7 +14,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 
 import { prisma } from "@/server/db/prisma";
 import { enqueueDailyCatalogSyncs, CATALOG_SYNC_JOB } from "@/server/catalog/sync";
-import { claimNextJob, enqueueJob } from "@/server/jobs/queue";
+import { claimNextJob, DATA_RUNNING_MAX, enqueueJob, HISTORY_RUNNING_MAX } from "@/server/jobs/queue";
 import { DATA_HISTORY_JOB, DATA_SYNC_JOB, FOLLOW_UPS, enqueueDailyDataSyncs, enqueueSourceSync, registerSync, runDataSync, spreadSecs, type SyncContext, type SyncOutcome } from "@/server/data/sources";
 import { ReconnectNeeded } from "@/server/services/connections";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/route";
@@ -445,7 +445,9 @@ describe("claimNextJob", () => {
     expect((await claimNextJob("w1"))?.id).toBe(data.id);
   });
 
-  it("runs one history job at a time across all brands, and leaves the other data slot to syncs", async () => {
+  it("HISTORY_RUNNING_MAX: runs one history job at a time across all brands, and leaves the other data slot to syncs", async () => {
+    // Raise them together, or the history reads take every slot the syncs have.
+    expect([HISTORY_RUNNING_MAX, DATA_RUNNING_MAX]).toEqual([1, 2]);
     await prisma.job.create({ data: { type: DATA_HISTORY_JOB, brandId: "ds-a", payload: {}, status: "RUNNING", leasedUntil: new Date(Date.now() + 60_000), idempotencyKey: "history-running" } });
     const next = await enqueueJob({ type: DATA_HISTORY_JOB, brandId: "ds-b", payload: {}, runAt: new Date(Date.now() - 60_000) });
     const sync = await enqueueJob({ type: DATA_SYNC_JOB, payload: {}, runAt: new Date(Date.now() - 1000) });

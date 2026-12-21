@@ -10,7 +10,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { saveAdSource } from "@/server/data/ad-sources";
 import type { AdDayResult, AdWindow } from "@/server/data/ad-window";
-import { adsCampaigns, adsSummary, syncedWindows } from "@/server/data/ads-read";
+import { adsCampaigns, adsDaysView, adsSummary, syncedWindows } from "@/server/data/ads-read";
 import { runHistory } from "@/server/data/history";
 import { addDays, DATA_HISTORY_JOB, DATA_SYNC_JOB, enqueueDailyDataSyncs, historyOf, liveAds, runDataSync } from "@/server/data/sources";
 import { rereadPrefix } from "@/server/data/meta-ads-reread";
@@ -147,7 +147,7 @@ describe("a Meta ad account's older days", () => {
     meta.fetchAdWindow.mockResolvedValueOnce({ ...refused, refusedDates: undefined });
     await expect(go()).rejects.toThrow();
     await go();
-    expect(historyOf((await fresh(s)).settings)).toEqual({ start: PLAN.start, through: PLAN.start, doneAt: NOW.toISOString() });
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ start: PLAN.start, through: PLAN.start, doneAt: NOW.toISOString() });
     expect(await jobs()).toHaveLength(0);
   });
 
@@ -175,6 +175,7 @@ describe("a Meta ad account's older days", () => {
     await runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "c", leasedBy: "w" });
     expect(await prisma.adDay.count()).toBe(0);
     expect(await jobs()).toHaveLength(0);
+    // Not even Meta's account answered: that isn't counted against the week.
     expect(await fresh(s)).toEqual(s);
     expect((await prisma.integrationConnection.findUniqueOrThrow({ where: { id: conn } })).status).toBe("ACTIVE");
     await enqueueDailyDataSyncs(NOW);
@@ -200,6 +201,74 @@ it("a gap refill keeps the plan's first day", async () => {
   expect(job.payload).toMatchObject({ from: "2026-12-01", to: "2026-12-07", end: "2026-12-20" });
 });
 
+it("a campaign Meta's answer leaves out keeps the days held of it; one it gives is replaced", async () => {
+  const s = await source();
+  await prisma.adDay.createMany({ data: [row("2026-12-09", { spend: "77.00" }), row("2026-12-09", { campaignId: "gone", spend: "31.00" })] });
+  const f = { workspaceId: ws, brandId: BRAND, accountId: "act_1", day: at("2026-12-09"), currency: "EUR", spend: "31.00", impressions: 1, clicks: 1, purchases: "0", purchaseValue: "0" };
+  await prisma.adSetDay.createMany({ data: [{ ...f, campaignId: "gone", adSetId: "g1", adSetName: "G" }, { ...f, campaignId: "111", adSetId: "old", adSetName: "O" }] });
+  await runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "j", leasedBy: "w" });
+  const on = { where: { day: at("2026-12-09") }, orderBy: { campaignId: "asc" as const } };
+  expect((await prisma.adDay.findMany(on)).map((r) => [r.campaignId, r.spend.toFixed(2)])).toEqual([["111", "2.00"], ["gone", "31.00"]]);
+  expect((await prisma.adSetDay.findMany(on)).map((r) => r.adSetId)).toEqual(["222", "g1"]);
+});
+
+describe("a week Meta always refuses", () => {
+  const refused = { days: [], currency: "EUR", timeZone: "Europe/Paris", stoppedReason: "failed" as const };
+  /** One day's try and the queue's own second one. */
+  const tryOn = async (s: DataSource, day: string) => {
+    vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+    await expect(runHistory({ dataSourceId: s.id, ...scope() }, { jobId: day, leasedBy: "w" })).rejects.toThrow();
+    await expect(runHistory({ dataSourceId: s.id, ...scope() }, { jobId: day, leasedBy: "w" })).rejects.toThrow();
+  };
+  const sixDays = async (s: DataSource) => { for (let i = 0; i < 6; i++) await tryOn(s, addDays("2026-12-21", i)); vi.setSystemTime(new Date("2026-12-27T10:00:00Z")); };
+  const next = (s: DataSource) => runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "last", leasedBy: "w" });
+
+  it("older than the days held: skipped on its seventh day, said as missing, and the history goes on", async () => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-10" } });
+    meta.fetchAdWindow.mockResolvedValue(refused);
+    await sixDays(s);
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-06-10" });
+    await next(s);
+    const week = { from: "2026-06-03", to: "2026-06-09" };
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-06-03", skipped: [week] });
+    expect(await jobs()).toHaveLength(1);
+    meta.fetchAdWindow.mockImplementation(async (_t: string, _a: string, from: string, to: string) => answer(from, to));
+    await next(s);
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-05-27", skipped: [week] });
+    const live = await liveAds(scope());
+    expect((await syncedWindows(scope(), live)).META).toEqual({ from: "2026-05-27", through: "2026-12-20", skipped: [week] });
+    const { currencies: [c] } = await adsDaysView(scope(), { from: "2026-06-01", to: "2026-06-05" }, live);
+    expect(c.days.map((d) => d.state)).toEqual(["full", "full", "unsynced", "unsynced", "unsynced"]);
+    // Neither side of a comparison may hold it.
+    expect((await adsSummary(scope(), { from: "2026-06-10", to: "2026-06-12" }, { live })).previousCovered).toBe(false);
+    expect((await adsSummary(scope(), { from: "2026-06-03", to: "2026-06-05" }, { live })).previousCovered).toBe(false);
+    expect((await adsSummary(scope(), { from: "2026-06-13", to: "2026-06-15" }, { live })).previousCovered).toBe(true);
+  });
+
+  it("among the days held: they stay as they are, still covered, and it goes on below them", async () => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-28" } });
+    await prisma.adDay.createMany({ data: [row("2026-06-25")] });
+    meta.fetchAdWindow.mockResolvedValue(refused);
+    await sixDays(s);
+    await next(s);
+    const h = historyOf((await fresh(s)).settings)!;
+    // Only down to the first day held: the ones before it were never read, so they are asked for on their own.
+    expect(h.through).toBe(PLAN.start);
+    expect(h.skipped).toBeUndefined();
+    expect((await prisma.adDay.findMany()).map((r) => r.spend.toFixed(2))).toEqual(["5.00"]);
+  });
+
+  it("read in the end: the next week starts its own count", async () => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-10" } });
+    meta.fetchAdWindow.mockResolvedValue(refused);
+    await sixDays(s);
+    meta.fetchAdWindow.mockImplementationOnce(async (_t: string, _a: string, from: string, to: string) => answer(from, to));
+    await next(s);
+    await expect(next(s)).rejects.toThrow();
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-06-03", failed: { days: 1 } });
+  });
+});
+
 describe("the account chosen again", () => {
   const plan = { start: "2026-07-01", end: "2026-12-27", days: 7 };
   const again = (settings: Record<string, unknown> = {}) => saveAdSource({ ...scope(), userId: "u1" }, { kind: "META_ADS", externalId: "act_1", connectionId: conn, label: "Acct", settings: { currency: "EUR", reportsIn: "Europe/Paris", backfill: plan, ...settings } });
@@ -210,6 +279,18 @@ describe("the account chosen again", () => {
     const s = await source({ history }, off);
     await again();
     expect(historyOf((await fresh(s)).settings)).toEqual(history);
+  });
+
+  it("changed and changed back before its first window ends: what was read is kept, unless its first sync starts elsewhere", async () => {
+    const s = await source({ history }, off);
+    await again();
+    expect((await fresh(s)).syncedThrough).toBeNull();
+    await prisma.dataSource.update({ where: { id: s.id }, data: off });
+    await again();
+    expect(historyOf((await fresh(s)).settings)).toEqual(history);
+    await prisma.dataSource.update({ where: { id: s.id }, data: off });
+    await again({ backfill: { ...plan, start: "2026-07-02" } });
+    expect(historyOf((await fresh(s)).settings)).toEqual({ through: "2026-07-02" });
   });
 
   it("reads it again when days in between are missing, or the currency is another", async () => {

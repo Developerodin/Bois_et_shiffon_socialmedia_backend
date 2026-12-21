@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { addDays, dayDate, dayOf, endingBy, historyFrom, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
-  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
+  AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto, type AdsSyncedWindow,
   type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
@@ -258,7 +258,9 @@ async function reportFigures(scope: Scope, range: DateRange, prev: DateRange, li
  * Shared by the Ads tab's summary and the chat's adsSummary tool.
  */
 export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange) {
-  const covers = (p: AdBudgetPlatform) => { const w = windows[p]; return !!w && w.from <= prev.from; };
+  // Nor over a week Meta never gave (`skipped`), in either period: the one compared follows `prev`, at its length.
+  const end = addDays(prev.to, rangeDays(prev));
+  const covers = (p: AdBudgetPlatform) => { const w = windows[p]; return !!w && w.from <= prev.from && !w.skipped?.some((s) => s.from <= end && s.to >= prev.from); };
   const synced = AD_BUDGET_PLATFORMS.filter((p) => windows[p]);
   return { covers, all: synced.length > 0 && synced.every(covers) };
 }
@@ -434,7 +436,7 @@ type CampaignRow = {
  * A status, delivery or budget the campaign read hasn't confirmed for STATUS_KEPT_MS is given as not known (null), as
  * before the first read: the days can keep syncing while every campaign read fails ("[ads] campaign read stopped").
  */
-const STATUS_KEPT_MS = 3 * 86_400_000;
+export const STATUS_KEPT_MS = 3 * 86_400_000;
 export async function adsCampaigns(scope: Scope, range: DateRange, live: Partial<LiveAds>, filter?: AdCampaignFilter, now = new Date(), opts: { report?: boolean } = {}): Promise<AdsCampaignDto[]> {
   const branches = liveAdBranches(live, true);
   if (!branches.length) return [];
@@ -656,7 +658,7 @@ export async function adsExportRows(scope: Scope, range: DateRange, live: Partia
  * history's first day through its syncedThrough. That first day, per live source: what its history stamp says
  * (sources.ts historyFrom), as days without spend have no row; without a stamp, the earlier of its saved plan's start
  * (`settings.backfill`) and its first AdDay row. With several accounts on a platform, the latest of those (every
- * account has that day). `historyRead`: the platform has nothing older.
+ * account has that day). `historyRead`: the platform has nothing older. `skipped`: weeks after `from` it never gave.
  * A source with neither starts at its syncedThrough. `only`: just that platform (a campaign's panel).
  */
 export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?: AdBudgetPlatform): Promise<AdsDaysDto["synced"]> {
@@ -690,7 +692,8 @@ export async function syncedWindows(scope: Scope, live: Partial<LiveAds>, only?:
     });
     const from = starts.sort().at(-1) ?? through;
     const done = mine.length > 0 && mine.every((s) => historyOf(s.settings)?.doneAt);
-    out[p] = { from: from < through ? from : through, through, ...(done && { historyRead: true as const }) };
+    const skipped = mine.flatMap((s) => historyOf(s.settings)?.skipped ?? []).filter((s) => s.to >= from);
+    out[p] = { from: from < through ? from : through, through, ...(done && { historyRead: true as const }), ...(skipped.length && { skipped }) };
   }
   return out;
 }
@@ -726,11 +729,12 @@ function grid(range: DateRange, rows: AdsDayRow[], synced: AdsDaysDto["synced"],
   const meta = synced.META;
   const funnelBlock = !!meta && rows.some((r) => r.currency === currency && r.funnel);
   const metaDays = new Set(rows.flatMap((r) => (r.platform === "META" ? [r.day] : [])));
-  const readEmpty = (day: string) => funnelBlock && day >= meta!.from && day <= meta!.through && !metaDays.has(day);
+  const unread = (w: AdsSyncedWindow, day: string) => day < w.from || day > w.through || !!w.skipped?.some((s) => day >= s.from && day <= s.to);
+  const readEmpty = (day: string) => funnelBlock && !unread(meta!, day) && !metaDays.has(day);
   return rangeDayList(range).map((day): { cell: AdsGridDay; sums: DaySums | null } => {
     const missing = platforms.filter((p) => {
       const w = synced[p];
-      return !w || day < w.from || day > w.through;
+      return !w || unread(w, day);
     });
     if (missing.length === platforms.length) return { cell: { day, state: "unsynced", missing, figures: null }, sums: null };
     // No Meta row that day: 0 when Meta read it (readEmpty), else no funnel, so the cell is empty rather than 0.

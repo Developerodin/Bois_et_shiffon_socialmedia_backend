@@ -56,9 +56,9 @@ export function chunks(days: AdDayResult[], size: number): AdDayResult[][] {
 /**
  * Replaces one chunk's days for this account and platform in one transaction (AdDay, and for Meta AdSetDay too).
  * Workspace, brand and account come from the source row only, never from the platform's answer. Returns the AdDay
- * rows written.
+ * rows written. `keepMissing` (the history read): a campaign with no row in the chunk keeps the ones held of it.
  */
-export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "brandId" | "externalId">, platform: AdPlatform, currency: string, chunk: AdDayResult[]) {
+export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "brandId" | "externalId">, platform: AdPlatform, currency: string, chunk: AdDayResult[], opts: { keepMissing?: boolean } = {}) {
   const from = new Date(`${chunk[0].day}T00:00:00Z`);
   const to = new Date(`${chunk[chunk.length - 1].day}T00:00:00Z`);
   const rows: Prisma.AdDayCreateManyInput[] = chunk.flatMap((d) =>
@@ -81,7 +81,7 @@ export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "br
       paymentInfo: platform === "META" ? (c.paymentInfo ?? 0) : null,
     })),
   );
-  const scope = { workspaceId: source.workspaceId, brandId: source.brandId, accountId: source.externalId, day: { gte: from, lte: to } };
+  const scope = { workspaceId: source.workspaceId, brandId: source.brandId, accountId: source.externalId, day: { gte: from, lte: to }, ...(opts.keepMissing && { campaignId: { in: [...new Set(rows.map((r) => r.campaignId))] } }) };
   const adSets: Prisma.AdSetDayCreateManyInput[] = platform === "META"
     ? chunk.flatMap((d) => (d.adSets ?? []).map((a) => ({
         workspaceId: source.workspaceId,
