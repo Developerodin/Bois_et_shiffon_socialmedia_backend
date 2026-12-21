@@ -93,15 +93,61 @@ describe("robots.txt", () => {
     expect(allows("User-agent: *\nDisallow: /*c$\n", "/c")).toBe(false); // a star may match nothing
   });
 
+  it("past 10 wildcards a rule errs towards blocking: a Disallow is cut there, an Allow dropped", () => {
+    const stars = (n: number) => `/${"*a".repeat(n)}`;
+    expect(allows(`User-agent: *\nDisallow: ${stars(10)}b\n`, `/${"a".repeat(20)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: ${stars(12)}b$\n`, `/${"a".repeat(20)}`)).toBe(false);
+    expect(allows(`User-agent: *\nDisallow: ${stars(12)}b\n`, "/shop")).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: ${stars(10)}\n`, `/${"a".repeat(20)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: ${stars(12)}\n`, `/${"a".repeat(20)}`)).toBe(false);
+    // Stars in a row are one.
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: /shop/${"*".repeat(40)}.html$\n`, "/shop/a.html")).toBe(true);
+  });
+
+  it("Shopify's own rules", () => {
+    const shopify = `User-agent: *
+Disallow: /a/downloads/-/*
+Disallow: /admin
+Disallow: /cart
+Disallow: /checkouts/
+Disallow: /account
+Disallow: /collections/*sort_by*
+Disallow: /*/collections/*sort_by*
+Disallow: /collections/*+*
+Disallow: /collections/*%2B*
+Disallow: /collections/*filter*&*filter*
+Disallow: /*/collections/*filter*&*filter*
+Disallow: /blogs/*+*
+Disallow: /*?*oseid=*
+Disallow: /*preview_theme_id*
+Disallow: /policies/
+Disallow: /*/policies/
+Disallow: /*/*?*ls=*&ls=*
+Disallow: /search
+Disallow: /cdn/wpm/*.js
+Disallow: /recommendations/products
+Disallow: /*/recommendations/products
+Sitemap: https://shop.example/sitemap.xml
+`;
+    const answers = {
+      "/": true, "/products/table": true, "/en/products/table?variant=1": true, "/collections/tables": true, "/collections/tables?page=2": true,
+      "/collections/tables?filter.v.price.gte=1": true, "/blogs/news/a": true, "/pages/cartes": true, "/cdn/shop/a.js": true,
+      "/admin": false, "/cart": false, "/account/login": false, "/checkouts/x": false, "/search?q=a": false, "/policies/refund": false, "/en/policies/refund": false,
+      "/collections/tables?sort_by=price": false, "/en/collections/tables?sort_by=price": false, "/collections/a+b": false, "/collections/a%2Bb": false,
+      "/collections/tables?filter.a=1&filter.b=2": false, "/products/a?_pos=1&oseid=x": false, "/?preview_theme_id=1": false, "/cdn/wpm/b1.js": false,
+      "/en/a?ls=fr&ls=en": false, "/a/downloads/-/x": false,
+    };
+    expect(Object.fromEntries(Object.keys(answers).map((p) => [p, allows(shopify, p)]))).toEqual(answers);
+  });
+
   it("a hostile robots.txt stays cheap: capped rules, no backtracking", () => {
     const hostile = "User-agent: *\n" + Array.from({ length: 5000 }, () => `Disallow: /${"*a".repeat(250)}b\n`).join("");
     const rules = robotsRules(hostile, ROBOTS_AGENT);
     expect(rules.disallow.length).toBeLessThanOrEqual(1000);
     expect(robotsRules(`User-agent: *\nDisallow: /${"x".repeat(600)}\n`, ROBOTS_AGENT).disallow).toEqual([]);
     const path = "/" + "a".repeat(1999);
-    // About 8 ms a check (1,000 rules of 250 stars each, one indexOf per piece). A backtracking matcher wouldn't finish
-    // one check against this path, so 20 checks in 2 s still catches it, with ~10x room for a busy machine (200 checks
-    // took 1.5 s idle and 2.2 s with a build running, against the test's 5 s timeout).
+    // A backtracking matcher wouldn't finish one check against this path, so 20 checks in 2 s still catches it, with
+    // room for a busy machine.
     const started = performance.now();
     for (let i = 0; i < 20; i++) robotsAllows(rules, path);
     expect(performance.now() - started).toBeLessThan(2000);
@@ -118,7 +164,7 @@ describe("robots.txt", () => {
   it("a hostile wildcard rule stays fast", () => {
     const rule = `/${"*a".repeat(200)}b`;
     const t = Date.now();
-    expect(allows(`User-agent: *\nDisallow: ${rule}\n`, `/${"a".repeat(2000)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: ${rule}\n`, `/${"a".repeat(2000)}`)).toBe(false); // cut at 10 wildcards
     expect(Date.now() - t).toBeLessThan(500);
   });
 });
@@ -162,6 +208,110 @@ describe("crawlSite", () => {
       new Response("<title>x</title>", { status: String(url).endsWith("robots.txt") ? 500 : 200, headers: { "content-type": "text/html" } });
     const res = await crawlSite("https://shop.example/");
     expect(res.pages.map((p) => p.title)).toEqual(["x"]);
+  });
+});
+
+describe("crawlSite limits", () => {
+  const PAGE = { "content-type": "text/html" };
+  /** Seven good pages; every other link behaves as `rest` says. */
+  const serve = (rest: (url: URL) => Response) => {
+    const asked: string[] = [];
+    m.fetch = async (raw) => {
+      const url = new URL(String(raw));
+      asked.push(url.pathname);
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (url.pathname === "/" || /^\/good/.test(url.pathname)) {
+        const links = Array.from({ length: 30 }, (_, i) => `<a href="/bad${asked.length}-${i}">x</a>`).join("");
+        return new Response(`<title>${url.pathname}</title><a href="/good${asked.length}">g</a>${links}`, { headers: PAGE });
+      }
+      return rest(url);
+    };
+    return asked;
+  };
+
+  it("stops after 24 pages tried, however many links fail", async () => {
+    const asked = serve(() => new Response("", { status: 404, headers: PAGE }));
+    const res = await crawlSite("https://shop.example/");
+    expect(asked.filter((p) => p !== "/robots.txt").length).toBeLessThanOrEqual(24);
+    expect(res.pages.length).toBeGreaterThan(0);
+  });
+
+  it("stops at the first 429 and keeps the pages read", async () => {
+    const asked = serve(() => new Response("", { status: 404, headers: PAGE }));
+    const first = m.fetch!;
+    m.fetch = async (raw, init) => (asked.length >= 3 ? new Response("", { status: 429, headers: PAGE }) : first(raw, init));
+    const res = await crawlSite("https://shop.example/");
+    expect(res.failures.filter((f) => f.error.startsWith("HTTP 429"))).toHaveLength(1);
+    expect(res.pages.length).toBeGreaterThan(0);
+  });
+
+  it("one time limit ends it, keeping the pages read", async () => {
+    const stop = new AbortController();
+    const asked = serve(() => {
+      stop.abort();
+      throw new Error("aborted");
+    });
+    const res = await crawlSite("https://shop.example/", undefined, stop.signal);
+    expect(res.pages.length).toBeGreaterThan(0);
+    expect(asked.at(-1)).toMatch(/^\/bad/); // nothing asked for after the limit
+  });
+
+  it("doesn't use a page robots.txt forbids that an allowed link redirects to", async () => {
+    m.fetch = async (raw) => {
+      const { pathname } = new URL(String(raw));
+      if (pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /products/");
+      if (pathname === "/collections/a") return new Response(null, { status: 302, headers: { location: "/products/secret" } });
+      return new Response(`<title>${pathname}</title><a href="/collections/a">a</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://shop.example/"]);
+    expect(res.failures).toEqual([{ url: "https://shop.example/collections/a", error: "disallowed by robots.txt" }]);
+  });
+
+  it("follows and reports no address over 2,000 characters", async () => {
+    const long = `/collections/${"a".repeat(3_000)}`;
+    m.fetch = async (raw) => {
+      const { pathname } = new URL(String(raw));
+      if (pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (pathname === "/moved") return new Response(null, { status: 302, headers: { location: long } });
+      return new Response(`<title>x</title><a href="${long}">a</a><a href="/moved">b</a><a href="/ok?${"q".repeat(3_000)}">c</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://shop.example/", "https://shop.example/ok"]);
+    expect(res.failures).toEqual([{ url: "https://shop.example/moved", error: "Address too long" }]);
+    expect(res.links.every((l) => l.length <= 2_000)).toBe(true);
+    const social = extractPage(`<a href="https://instagram.com/${"a".repeat(3_000)}">i</a><a href="https://instagram.com/shop">i</a>`, new URL("https://shop.example/"));
+    expect(JSON.stringify(social)).toContain("instagram.com/shop");
+    expect(JSON.stringify(social).length).toBeLessThan(2_000);
+  });
+
+  it("reads a redirecting home page once, and never another site's page", async () => {
+    m.fetch = async (raw) => {
+      const url = new URL(String(raw));
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (url.hostname === "shop.example") return new Response(null, { status: 301, headers: { location: `https://www.shop.example${url.pathname}` } });
+      if (url.hostname === "other.example") return new Response("<title>theirs</title>", { headers: PAGE });
+      if (url.pathname === "/away") return new Response(null, { status: 302, headers: { location: "https://other.example/x" } });
+      return new Response(`<title>${url.pathname}</title><a href="/">h</a><a href="/a">a</a><a href="/away">b</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://www.shop.example/", "https://www.shop.example/a"]);
+    expect(res.failures).toEqual([{ url: "https://www.shop.example/away", error: "Redirected to another site" }]);
+  });
+
+  it("reads a page past 1 MB to its end, and marks one past 3 MB as cut", async () => {
+    let size = 1_200_000;
+    m.fetch = async (raw) =>
+      String(raw).endsWith("robots.txt") ? new Response("", { status: 404 }) : new Response(new Blob([" ".repeat(size), "<h1>End</h1>"]).stream(), { headers: PAGE });
+    const [whole] = (await crawlSite("https://shop.example/")).pages;
+    expect([whole!.seo!.h1Count, whole!.truncated]).toEqual([1, undefined]);
+    size = 3_100_000;
+    expect((await crawlSite("https://shop.example/")).pages[0]!.truncated).toBe(true);
+  });
+
+  it("says when robots.txt couldn't be read", async () => {
+    m.fetch = async (raw) => new Response("<title>x</title>", { status: String(raw).endsWith("robots.txt") ? 503 : 200, headers: PAGE });
+    expect((await crawlSite("https://shop.example/")).robotsUnavailable).toBe(true);
   });
 });
 
@@ -224,6 +374,12 @@ describe("pageLinks", () => {
   it("keeps www. and the bare host with sameSite; drops other hosts, non-http, fragments and queries", () => {
     const html = '<a href="https://www.shop.example/x?y=1#z">a</a><a href="https://other.example/">b</a><a href="mailto:a@b.c">c</a><a href="javascript:void(0)">d</a><a href="rel">e</a><a href="#top">f</a>';
     expect(pageLinks(html, base, site)).toEqual(["https://www.shop.example/x", "https://shop.example/a/rel"]);
+  });
+
+  it("sees unquoted links, skips /cdn-cgi/, and keeps a script address's query only when asked", () => {
+    const html = '<a class=x href=/products/a>a</a><a href="/cdn-cgi/l/email-protection#ab">m</a><a href="/product.php?id=3&amp;b=1#z">p</a><a href="/c?sort=price">c</a>';
+    expect(pageLinks(html, base, site)).toEqual(["https://shop.example/products/a", "https://shop.example/product.php", "https://shop.example/c"]);
+    expect(pageLinks(html, base, site, { scriptQuery: true })).toEqual(["https://shop.example/products/a", "https://shop.example/product.php?id=3&b=1", "https://shop.example/c"]);
   });
 
   it("stays fast on a page of unclosed <a tags", () => {

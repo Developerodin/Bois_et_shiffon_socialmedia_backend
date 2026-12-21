@@ -21,7 +21,7 @@ import { effectivePermissions } from "@/server/auth/permissions";
 import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
 import { prisma } from "@/server/db/prisma";
-import { latestAuditReports } from "@/server/services/audit-reports";
+import { latestAuditReports, reportScore } from "@/server/services/audit-reports";
 import { CONTEXT_DOC_KINDS, listContextDocs } from "@/server/services/context-docs";
 import { cleanTitle } from "@/server/text";
 import { LAG_DAYS, listAlerts } from "@/server/ads/alerts";
@@ -252,12 +252,12 @@ export function chatTools(scope: ChatScope) {
         const { seo, geo } = await latestAuditReports(scope.workspaceId, scope.brandId);
         const brief = (r: typeof seo) =>
           r && {
-            score: r.score,
+            score: reportScore(r) ?? "No score: robots.txt keeps the audit off the site",
             summary: r.summary,
             ranAt: r.createdAt.toISOString(),
             topFixes: (r.findings as { title: string; severity: string; fix: string }[]).slice(0, 6),
           };
-        const m = (geo?.metrics ?? {}) as { competitors?: unknown; questions?: unknown; visibility?: number };
+        const m = (geo?.metrics ?? {}) as { competitors?: unknown; questions?: unknown; visibility?: number | null };
         return {
           seo: brief(seo) ?? "No SEO report yet",
           geo: geo ? { ...brief(geo), visibility: m.visibility, competitors: m.competitors, questions: m.questions } : "No GEO report yet",

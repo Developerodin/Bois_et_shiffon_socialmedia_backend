@@ -5,6 +5,7 @@ import { metrics, chosenSite, coveredRange, searchQueries, siteDataFrom } from "
 import { addDays, liveSources, previousRange, zoneToday } from "@/server/data/sources";
 import { taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { pageSeoAlerts } from "@/server/seo/declines";
+import { checkedPages } from "@/server/seo/finding-tasks";
 
 /**
  * One URL's SEO story for the Performance page's URL view (docs/superpowers/plans/2026-11-26-seo-depth.md, Task 3):
@@ -61,21 +62,22 @@ async function searchSection(scope: Scope, url: string, range: DateRange): Promi
   };
 }
 
-type ReportHead = { id: string; kind: "SEO" | "GEO"; createdAt: Date; pagesChecked: unknown; linksComplete: boolean };
+type ReportHead = { id: string; kind: "SEO" | "GEO"; createdAt: Date; pagesChecked: unknown; pagesGone: unknown; pagesSkipped: unknown; linksComplete: boolean };
 type StoredFinding = { id?: unknown; title?: unknown; severity?: unknown; urls?: unknown; url?: unknown };
 
 /**
  * Findings that listed this URL, from the last year's SEO and GEO reports (at most HISTORY_REPORTS of each kind).
- * Two reads: every report's head (pagesChecked, links.complete), then the findings of only the reports whose text
+ * Two reads: every report's head (its page lists, links.complete), then the findings of only the reports whose text
  * contains the URL's path (a LIKE pre-filter that urlKey confirms). `clearedOn`: the first report after the last
- * listing that measured the page without listing it, where "measured" is clearFindings' rule: the page was in
- * pagesChecked, or, for a links-* finding, the report's link check was complete.
+ * listing that measured the page without listing it, where "measured" is clearFindings' rule: the page is one of
+ * checkedPages, or, for a links-* finding, the report's link check was complete.
  */
 async function findingsSection(scope: Scope, key: string, path: string): Promise<UrlHistoryDto["findings"]> {
   const since = new Date(Date.now() - HISTORY_DAYS * 86_400_000);
   const heads = await prisma.$queryRaw<ReportHead[]>`
-    SELECT id, kind, "createdAt", "pagesChecked", "linksComplete" FROM (
+    SELECT id, kind, "createdAt", "pagesChecked", "pagesGone", "pagesSkipped", "linksComplete" FROM (
       SELECT id, kind::text AS kind, "createdAt", metrics->'pagesChecked' AS "pagesChecked",
+             metrics->'pagesGone' AS "pagesGone", metrics->'pagesSkipped' AS "pagesSkipped",
              COALESCE(metrics->'links'->>'complete' = 'true', false) AS "linksComplete",
              row_number() OVER (PARTITION BY kind ORDER BY "createdAt" DESC) AS n
       FROM "AuditReport"
@@ -94,7 +96,7 @@ async function findingsSection(scope: Scope, key: string, path: string): Promise
     return urls.some((u) => typeof u === "string" && urlKey(u) === key);
   };
   const measured = (h: ReportHead, findingId: string) =>
-    findingId.startsWith("links-") ? h.linksComplete : Array.isArray(h.pagesChecked) && h.pagesChecked.some((u) => typeof u === "string" && urlKey(u) === key);
+    findingId.startsWith("links-") ? h.linksComplete : checkedPages(h, findingId).has(key);
 
   type Entry = { kind: "SEO" | "GEO"; findingId: string; title: string; severity: string; first: ReportHead; last: ReportHead };
   const entries = new Map<string, Entry>();

@@ -881,7 +881,7 @@ model AuditReport {
   kind        AuditKind
   score       Int // 0-100
   summary     String
-  findings    Json // [{ id, category, severity, title, detail, url?, fix }]
+  findings    Json // [{ id, category, severity, title, detail, urls?, fix }]
   metrics     Json // kind-specific numbers (PageSpeed, crawler access, visibility…)
   agentRunId  String?
   createdAt   DateTime  @default(now())

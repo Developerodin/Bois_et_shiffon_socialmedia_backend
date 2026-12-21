@@ -25,6 +25,11 @@ const RECORDED = `
 `;
 
 describe("pageProducts", () => {
+  it("types written as full schema.org addresses", () => {
+    const [row] = pageProducts(ld(product({ "@type": "https://schema.org/Product" })), PAGE);
+    expect(row).toMatchObject({ externalId: "sku:CH-1", price: "129.90" });
+  });
+
   it("Product with Offer", () => {
     expect(pageProducts(`<html><head>${ld(product({ category: "Chairs", description: "Solid oak" }))}</head></html>`, PAGE)).toEqual([{
       externalId: "sku:CH-1",

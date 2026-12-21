@@ -2,9 +2,10 @@ import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { isIP, type LookupFunction } from "node:net";
 import { Agent, fetch } from "undici";
+import { cleanText } from "@/server/text";
 
 /**
- * Brand-website crawler for the Research agent (design §5.1).
+ * Website reader for Research, the SEO and GEO agents, competitor audits and the catalogue.
  * Untrusted URLs → SSRF guard on every hop: http(s) only, default ports, no
  * credentials, every resolved address must be public. Respects robots.txt (our own group, else `*`).
  * The connection itself goes through PINNED, whose lookup re-checks the addresses it connects to, so DNS
@@ -14,7 +15,13 @@ export const USER_AGENT = "BrandpilotResearchBot/0.1 (+brand onboarding)";
 /** Our product token as robots.txt names it (`User-agent: BrandpilotResearchBot`). */
 export const ROBOTS_AGENT = USER_AGENT.split("/")[0];
 const MAX_PAGES = 8;
+/** Pages tried in one crawl: failures count, so a site of dead or slow links can't keep it going. */
+const MAX_TRIES = 24;
+/** A crawl's overall limit, whatever the site does (each fetch alone may take 4 redirect hops of TIMEOUT_MS). */
+export const CRAWL_MS = 120_000;
 const MAX_BYTES = 1_000_000;
+/** What a web page may weigh: past 1 MB the end (headings, structured data) would be cut and look missing. */
+export const PAGE_BYTES = 3_000_000;
 const MAX_TEXT = 8_000;
 const TIMEOUT_MS = 10_000;
 
@@ -94,9 +101,9 @@ export const pinnedLookup: LookupFunction = (hostname, options, callback) => {
 const PINNED = new Agent({ connect: { lookup: pinnedLookup } });
 
 /** Fetch with SSRF check on each redirect hop, timeout and size cap. */
-export async function safeFetch(raw: string, accept = "text/html", signal?: AbortSignal): Promise<{ url: URL; status: number; body: string; contentType: string }> {
-  const { url, status, bytes, contentType } = await safeFetchBytes(raw, accept, MAX_BYTES, signal);
-  return { url, status, body: Buffer.from(bytes).toString("utf8"), contentType };
+export async function safeFetch(raw: string, accept = "text/html", signal?: AbortSignal, maxBytes = MAX_BYTES) {
+  const { bytes, ...res } = await safeFetchBytes(raw, accept, maxBytes, signal);
+  return { ...res, body: Buffer.from(bytes).toString("utf8") };
 }
 
 /**
@@ -157,10 +164,11 @@ export async function safeFetchBytes(
 export type RobotsGroup = { disallow: string[]; allow: string[]; crawlDelay: number | null };
 
 // A robots.txt is untrusted: past these limits the rest is ignored, so matching stays cheap for any file.
-// (Google reads 500 KiB too.) Every path is checked against at most MAX_RULES rules of at most MAX_RULE chars.
+// (Google reads 500 KiB too.) Each rule is copied to at most MAX_AGENTS groups; every path is checked against at most MAX_RULES rules of at most MAX_RULE chars.
 const MAX_ROBOTS = 500 * 1024;
 const MAX_RULES = 1000;
 const MAX_RULE = 512;
+const MAX_AGENTS = 500;
 
 function readRobots(txt: string) {
   const groups = new Map<string, RobotsGroup>();
@@ -176,8 +184,11 @@ function readRobots(txt: string) {
       if (inRules) agents = [];
       inRules = false;
       const ua = token(value);
-      agents.push(ua);
-      if (!groups.has(ua)) groups.set(ua, { disallow: [], allow: [], crawlDelay: null });
+      if (!groups.has(ua)) {
+        if (groups.size >= MAX_AGENTS) continue;
+        groups.set(ua, { disallow: [], allow: [], crawlDelay: null });
+      }
+      if (!agents.includes(ua)) agents.push(ua);
     } else if (key === "disallow" || key === "allow") {
       inRules = true;
       if (value && value.length <= MAX_RULE && rules < MAX_RULES) {
@@ -209,14 +220,37 @@ export function robotsRules(txt: string, agent: string): RobotsGroup {
   return groups.get(token(agent)) ?? groups.get("*") ?? { disallow: [], allow: [], crawlDelay: null };
 }
 
+/** Wildcards honoured per rule: real rules have a few, and each is another search through every path checked. */
+const MAX_WILDCARDS = 10;
+
+type Matcher = { allow: boolean; length: number; parts: string[]; anchored: boolean };
+/**
+ * A group's rules split once, whatever number of paths they're checked against, longest first (Allow first of equals).
+ * Past MAX_WILDCARDS a rule errs towards blocking: a Disallow is cut there and stays a prefix match, an Allow is dropped.
+ */
+const matchers = new WeakMap<RobotsGroup, Matcher[]>();
+function matchersOf(rules: RobotsGroup): Matcher[] {
+  const known = matchers.get(rules);
+  if (known) return known;
+  const read = (list: string[], allow: boolean) =>
+    [...new Set(list)].flatMap((rule): Matcher[] => {
+      const anchored = rule.endsWith("$");
+      const parts = (anchored ? rule.slice(0, -1) : rule).split(/\*+/);
+      const over = parts.length - 1 > MAX_WILDCARDS;
+      if (over && allow) return [];
+      return [{ allow, length: rule.length, parts: over ? parts.slice(0, MAX_WILDCARDS + 1) : parts, anchored: anchored && !over }];
+    });
+  const all = [...read(rules.allow, true), ...read(rules.disallow, false)].sort((a, b) => b.length - a.length);
+  matchers.set(rules, all);
+  return all;
+}
+
 /**
  * `*` matches any run, a trailing `$` anchors the end; otherwise a prefix match. The literal pieces between stars are
  * found left to right, each at its first place after the last (leftmost is always right when `*` is the only
  * wildcard): one indexOf per piece, never backtracking, whatever the rule.
  */
-function robotsMatch(rule: string, path: string) {
-  const anchored = rule.endsWith("$");
-  const parts = (anchored ? rule.slice(0, -1) : rule).split("*");
+function robotsMatch({ parts, anchored }: Matcher, path: string) {
   if (!path.startsWith(parts[0])) return false;
   let at = parts[0].length;
   for (let k = 1; k < parts.length; k++) {
@@ -235,17 +269,41 @@ function robotsMatch(rule: string, path: string) {
  * wins, Allow beats Disallow on equal length, no match = allowed. ponytail: no percent-encoding normalisation.
  */
 export function robotsAllows(rules: RobotsGroup, path: string) {
-  const longest = (list: string[]) => list.reduce((n, r) => (r.length > n && robotsMatch(r, path) ? r.length : n), -1);
-  return longest(rules.allow) >= longest(rules.disallow);
+  return matchersOf(rules).find((m) => robotsMatch(m, path))?.allow ?? true;
 }
+
+/**
+ * The items whose path robotsAllows, for long lists: a crafted robots.txt costs up to about 2 ms a path, so other work
+ * gets a turn every 50 ms, and `signal` stops it. `left`: how many weren't checked.
+ */
+export async function filterAllowed<T>(rules: RobotsGroup, items: T[], pathOf: (item: T) => string, signal?: AbortSignal) {
+  const allowed: T[] = [];
+  let since = performance.now();
+  for (const [i, item] of items.entries()) {
+    if (performance.now() - since > 50) {
+      await new Promise((r) => setImmediate(r));
+      if (signal?.aborted) return { allowed, left: items.length - i };
+      since = performance.now();
+    }
+    if (robotsAllows(rules, pathOf(item))) allowed.push(item);
+  }
+  return { allowed, left: 0 };
+}
+/** What robots.txt rules are matched against. */
+export const robotsPath = (url: string) => new URL(url).pathname + new URL(url).search;
 
 /** `Sitemap:` URLs as written (callers validate them). */
 export function robotsSitemaps(txt: string) {
   return readRobots(txt).sitemaps;
 }
 
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", uml: "\u0308", cedil: "\u0327" };
+const NAMED: Record<string, string> = { ndash: "–", mdash: "—", hellip: "…", laquo: "«", raquo: "»", oelig: "œ", OElig: "Œ" };
+
 const decode = (s: string) =>
-  s.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+  s.replace(/&([a-z])(acute|grave|circ|uml|cedil);/gi, (_, letter: string, accent: string) => (letter + ACCENTS[accent.toLowerCase()]).normalize("NFC"))
+    .replace(/&(ndash|mdash|hellip|laquo|raquo|oelig|OElig);/g, (_, n: string) => NAMED[n]!)
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"').replace(/&#39;|&rsquo;/g, "'")
     // Numeric entities, decimal or hex; out-of-range code points (a crafted page) are dropped, never thrown on.
     .replace(/&#(\d{1,10}|x[0-9a-f]{1,8});/gi, (_, n: string) => {
@@ -256,7 +314,7 @@ const decode = (s: string) =>
 /**
  * `<script>…</script>` (and style, noscript, svg, template; or only the `names` given) blocks replaced by a space, in one pass: once a tag name
  * has no closing tag ahead, its later openings are left alone without searching again (a lazy regex would rescan to
- * the end for each, quadratic on thousands of unclosed "<script").
+ * the end for each, quadratic on thousands of unclosed "<script"). The name "!--" is a comment, ending at "-->".
  */
 function withoutBlocks(html: string, names = "script|style|noscript|svg|template") {
   const open = new RegExp(`<(${names})`, "gi");
@@ -266,7 +324,7 @@ function withoutBlocks(html: string, names = "script|style|noscript|svg|template
   for (let m; (m = open.exec(html)); ) {
     const name = m[1]!.toLowerCase();
     if (unclosed.has(name)) continue;
-    const close = new RegExp(`</${name}>`, "gi");
+    const close = new RegExp(name === "!--" ? "-->" : `</${name}>`, "gi");
     close.lastIndex = open.lastIndex;
     const end = close.exec(html);
     if (!end) {
@@ -310,25 +368,32 @@ export function htmlText(html: string) {
     .trim();
 }
 
+/** The longest page address followed or stored: addresses go into prompts, reports and tasks. */
+export const MAX_URL = 2_000;
+
 // A theme placeholder left in an href ({{ … }}, ${…}, {% … %}), raw or percent-encoded: never a real link.
 const TEMPLATED = /\{\{|\}\}|\$\{|\{%|%7B%7B|%7D%7D|\$%7B|%7B%25/i;
 
 /**
  * The http(s) `<a href>` links of a page that `keep` accepts, de-duplicated, fragment and query dropped (a query names
  * the same page). Skipped as never real: links inside `<script>` and `<template>` (code, client-side templates;
- * `<noscript>` links are real and kept) and templated hrefs. Links that only exist after JavaScript runs aren't seen.
+ * `<noscript>` links are real and kept), templated hrefs and Cloudflare's /cdn-cgi/ (hidden e-mail addresses). Also skipped:
+ * addresses over MAX_URL. Links that only exist after JavaScript runs aren't seen.
+ * `opts.scriptQuery`: keep the query of a script address ("/product.php?id=3"), which is another page without it.
+ * shortcut: told by the file extension; "/item?id=3" still loses its query. Keeping every query would check each filter
+ * and variant address of a shop as its own page and pass the link check's limits.
  */
-export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean): string[] {
+export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean, opts: { scriptQuery?: boolean } = {}): string[] {
   const links = new Set<string>();
-  // A tag can't contain "<": a run of unclosed "<a" (hostile HTML) costs one step each, not a scan to the end.
-  for (const m of withoutBlocks(html, "script|template").matchAll(/<a[^<>]+href=["']([^"'#]+)/gi)) {
-    if (TEMPLATED.test(m[1])) continue;
+  for (const { href } of tagAttrs(withoutBlocks(html, "script|template"), "a")) {
+    if (!href || href.startsWith("#") || TEMPLATED.test(href)) continue;
     try {
-      const u = new URL(m[1], base);
-      if ((u.protocol !== "http:" && u.protocol !== "https:") || !keep(u)) continue;
+      const u = new URL(href, base);
+      if ((u.protocol !== "http:" && u.protocol !== "https:") || u.pathname.startsWith("/cdn-cgi/") || !keep(u)) continue;
       u.hash = "";
-      u.search = "";
-      links.add(u.toString());
+      if (!opts.scriptQuery || !/\.(php|aspx?|jsp|cfm)$/i.test(u.pathname)) u.search = "";
+      const url = u.toString();
+      if (url.length <= MAX_URL) links.add(url);
     } catch {
       // ignore malformed hrefs
     }
@@ -336,20 +401,54 @@ export function pageLinks(html: string, base: URL, keep: (u: URL) => boolean): s
   return [...links];
 }
 
-export function extractPage(html: string, base: URL) {
-  const title = decode(tagBlocks(html, "title").next().value?.inner.trim() ?? "") || null;
-  const description = tagAttrs(html, "meta").find((m) => m.name?.toLowerCase() === "description")?.content || null;
+/** A page's own text as one short line, null when empty: it goes into prompts, logs and the database. */
+const line = (s: string | undefined, max: number) => cleanText((s ?? "").replace(/\s+/g, " "), max).toWellFormed() || null;
+
+/** What a browser would show: no scripts, styles, templates, <noscript> or comments. */
+const visibleHtml = (html: string) => withoutBlocks(html, "!--|script|style|template|noscript");
+
+/** `robotsHeader`: the answer's X-Robots-Tag, if any. */
+export function extractPage(html: string, base: URL, robotsHeader?: string | null) {
+  const visible = visibleHtml(html);
+  const title = line(decode(tagBlocks(visible, "title").next().value?.inner ?? ""), 300);
+  const description = line(tagAttrs(visible, "meta").find((m) => m.name?.toLowerCase() === "description")?.content, 1_000);
   const text = htmlText(html).slice(0, MAX_TEXT);
   const links = pageLinks(html, base, (u) => u.origin === base.origin && !/\.(jpe?g|png|gif|webp|svg|pdf|zip|mp4)$/i.test(u.pathname));
-  return { title, description, text, links, seo: seoSignals(html), assets: pageAssets(html, base) };
+  return { title, description, text, links, seo: seoSignals(html, robotsHeader), assets: pageAssets(html, base) };
+}
+
+/** The quote of a value left open in a piece of a tag (`content="a`), or undefined. */
+const openQuote = (part: string) => /=\s*(["'])/.exec(part.replace(/=\s*(?:"[^"]*"|'[^']*')/g, ""))?.[1];
+
+/**
+ * The attribute text of every `<tag …>`. A ">" inside a quoted value doesn't end the tag ("Meubles > Tables").
+ * One pass: a tag stops at the next "<" outside such a value, and what it covered is never read again.
+ */
+function openTags(html: string, tag: string): string[] {
+  const open = new RegExp(`<${tag}\\b([^<>]*)>`, "gi");
+  const rest = /[^<>]*/y;
+  const out: string[] = [];
+  for (let m; (m = open.exec(html)); ) {
+    let end = open.lastIndex - 1;
+    for (let part = m[1]!, quote; (quote = openQuote(part)); ) {
+      const close = html.indexOf(quote, end);
+      if (close < 0) break;
+      rest.lastIndex = close + 1;
+      part = rest.exec(html)![0];
+      end = rest.lastIndex;
+      if (html[end] !== ">") break;
+    }
+    out.push(html.slice(m.index + 1 + tag.length, end));
+    open.lastIndex = end;
+  }
+  return out;
 }
 
 /** Attributes of every `<tag …>` in any order, quoted or not (keys lower-cased, values decoded). */
 export function tagAttrs(html: string, tag: string): Record<string, string>[] {
-  // [^<>]: an unterminated tag stops at the next "<" instead of scanning to the end of the page (quadratic on hostile pages).
-  return [...html.matchAll(new RegExp(`<${tag}\\b([^<>]*)>`, "gi"))].map((m) => {
+  return openTags(html, tag).map((text) => {
     const attrs: Record<string, string> = {};
-    for (const a of m[1].matchAll(/([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
+    for (const a of text.matchAll(/([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
       attrs[a[1].toLowerCase()] = decode((a[2] ?? a[3] ?? a[4] ?? "").trim());
     }
     return attrs;
@@ -380,45 +479,123 @@ export function socialLinks(hrefs: string[]) {
     if (u.protocol !== "https:" && u.protocol !== "http:") continue;
     if (/\/(sharer|share|intent|pin\/create|dialog)\b/i.test(u.pathname) || u.pathname.length < 2) continue;
     const platform = SOCIAL_HOSTS.find(([, re]) => re.test(u.hostname))?.[0];
-    if (platform && !found.has(platform)) found.set(platform, `${u.origin}${u.pathname}`.replace(/\/$/, ""));
+    if (platform && !found.has(platform) && u.pathname.length <= MAX_URL) found.set(platform, `${u.origin}${u.pathname}`.replace(/\/$/, ""));
   }
   return [...found].map(([platform, url]) => ({ platform, url }));
 }
 
+// X-Robots-Tag rules that take a value: "max-snippet: 20" names no crawler.
+const VALUED_RULE = /^(max-snippet|max-image-preview|max-video-preview|unavailable_after)$/i;
+
+/**
+ * The X-Robots-Tag rules that apply to Google: those that name no crawler, or name googlebot ("otherbot: noindex" is
+ * someone else's). A name holds for the rules after it, as several headers arrive joined by commas.
+ * ponytail: so a separate "noindex" header sent after "bingbot: noarchive" reads as bingbot's and is missed; the joined
+ * text can't tell the two apart.
+ */
+function googleRobotsHeader(header: string) {
+  let forUs = true;
+  return header.split(",").flatMap((part) => {
+    const named = /^\s*([\w-]+)\s*:(.*)$/.exec(part);
+    if (!named || VALUED_RULE.test(named[1]!)) return forUs ? [part.trim()] : [];
+    forUs = named[1]!.toLowerCase() === "googlebot";
+    return forUs ? [named[2]!.trim()] : [];
+  });
+}
+
+const SCHEMA_ORG = /^https?:\/\/schema\.org\//i;
+/** A JSON-LD node's types, written "Product" or "https://schema.org/Product". */
+export const ldTypes = (n: LdNode) => [n["@type"]].flat().map((t) => String(t).replace(SCHEMA_ORG, ""));
+
+/**
+ * What the page's Product JSON-LD lacks of name, image and an offer with price, currency and availability (an
+ * AggregateOffer's lowPrice and currency are enough); [] when a product has it all, null when the page has none. The
+ * most complete product counts: related products and reviews often name one in part. A variant takes what it lacks from
+ * its ProductGroup, and `{"@id": …}` is looked up on the page.
+ */
+function productGaps(html: string): string[] | null {
+  const nodes = jsonLdNodes(html);
+  const byId = new Map(nodes.filter((n) => typeof n["@id"] === "string" && Object.keys(n).length > 1).map((n) => [n["@id"], n]));
+  const objects = (v: unknown) =>
+    [...new Set([v].flat().flatMap((x) => (x && typeof x === "object" ? [byId.get((x as LdNode)["@id"]) ?? (x as LdNode)] : [])))];
+  const has = (v: unknown) => (Array.isArray(v) ? v.slice(0, 50) : [v]).some((x) => x !== undefined && x !== null && x !== "");
+  // Each answer is worked out once per node, so its lists are walked once however many products share them by @id: the
+  // work follows the page's size.
+  const once = <K, T>(work: (key: K) => T) => {
+    const known = new Map<K, T>();
+    return (key: K) => {
+      if (!known.has(key)) known.set(key, work(key));
+      return known.get(key)!;
+    };
+  };
+  const priced = once((n: LdNode) => ({ currency: has(n.priceCurrency), low: has(n.lowPrice), price: has(n.price) }));
+  const complete = once((o: LdNode) => {
+    const prices = [o, ...objects(o.priceSpecification)].map(priced);
+    return prices.some((p) => p.currency) && (prices.some((p) => p.low) || (prices.some((p) => p.price) && has(o.availability)));
+  });
+  const sells = once((o: LdNode) => complete(o) || objects(o.offers).some(complete));
+  const offered = once((offers: unknown) => objects(offers).some(sells));
+
+  const groupOf = new Map(nodes.filter((n) => ldTypes(n).includes("ProductGroup")).flatMap((g) => objects(g.hasVariant).map((v) => [v, g] as const)));
+  let best: string[] | null = null;
+  for (const n of nodes) {
+    if (!ldTypes(n).includes("Product")) continue;
+    const field = (k: string) => (has(n[k]) ? n[k] : groupOf.get(n)?.[k]);
+    const gaps = [...["name", "image"].filter((k) => !has(field(k))), ...(offered(field("offers")) ? [] : ["offer"])];
+    if (!best || gaps.length < best.length) best = gaps;
+  }
+  return best;
+}
+
 /** On-page SEO signals from the raw (server-rendered) HTML — what crawlers without JS see. */
-export function seoSignals(html: string) {
-  const metas = tagAttrs(html, "meta");
-  const links = tagAttrs(html, "link");
+export function seoSignals(html: string, robotsHeader?: string | null) {
+  const visible = visibleHtml(html);
+  const metas = tagAttrs(visible, "meta");
+  const links = tagAttrs(visible, "link");
   const meta = (key: "name" | "property", value: string) =>
     metas.find((m) => m[key]?.toLowerCase() === value)?.content || null;
   const rel = (l: Record<string, string>, value: string) => (l.rel ?? "").toLowerCase().split(/\s+/).includes(value);
-  const images = tagAttrs(html, "img");
+  const images = tagAttrs(visible, "img");
   const jsonLdTypes = new Set<string>();
+  // Bounded: a page's list of types goes into the prompt.
+  const addType = (t: string) => {
+    const type = cleanText(t.replace(/"/g, "").trim().replace(SCHEMA_ORG, ""), 100);
+    if (type && jsonLdTypes.size < 50) jsonLdTypes.add(type);
+  };
   for (const block of tagBlocks(html, "script")) {
     if (!/application\/ld\+json/i.test(block.attrs)) continue;
     // Bounded: an unclosed `[` scans at most 500 characters, not to the end of the block for every "@type".
     for (const t of block.inner.matchAll(/"@type"\s*:\s*(?:"([^"]{1,500})"|\[([^\]]{1,500})\])/g)) {
-      (t[1] ?? t[2]).split(",").forEach((x) => jsonLdTypes.add(x.replace(/"/g, "").trim()));
+      (t[1] ?? t[2]).split(",").forEach(addType);
     }
   }
+  // The same types written as microdata (itemtype="https://schema.org/Product").
+  for (const t of visible.matchAll(/\bitemtype\s*=\s*["']?(https?:\/\/schema\.org\/\w{1,100})/gi)) addType(t[1]!);
+  const robots = [
+    ...metas.filter((m) => /^(robots|googlebot)$/i.test(m.name ?? "") && m.content).map((m) => m.content!),
+    ...googleRobotsHeader(robotsHeader ?? ""),
+  ].filter(Boolean);
   // [^<>] (not [^>]): linear on hostile pages. A stray "<" before a tag now stays as a word instead of taking the
   // text up to the next ">" with it, so wordCount can differ by a word on such pages; htmlText already does this.
   const bodyText = withoutBlocks(html).replace(/<[^<>]+>/g, " ");
   return {
-    lang: tagAttrs(html, "html")[0]?.lang || null,
+    lang: tagAttrs(visible, "html")[0]?.lang || null,
     canonical: links.find((l) => rel(l, "canonical"))?.href || null,
-    robots: meta("name", "robots"),
+    /** Every robots rule that applies to Google, joined by commas: all robots/googlebot tags and the X-Robots-Tag header. */
+    robots: robots.join(", ") || null,
     viewport: meta("name", "viewport") !== null,
     ogImage: meta("property", "og:image") !== null,
-    h1Count: (html.match(/<h1\b/gi) ?? []).length,
-    h2Count: (html.match(/<h2\b/gi) ?? []).length,
+    h1Count: (visible.match(/<h1\b/gi) ?? []).length,
+    h2Count: (visible.match(/<h2\b/gi) ?? []).length,
     hreflang: links.filter((l) => l.hreflang).map((l) => l.hreflang),
+    /** schema.org types, from JSON-LD and microdata. */
     jsonLdTypes: [...jsonLdTypes],
+    productGaps: productGaps(html),
     imageCount: images.length,
     // alt="" is the correct markup for decorative images, so only a missing attribute counts.
     imagesMissingAlt: images.filter((i) => !("alt" in i)).length,
     wordCount: bodyText.split(/\s+/).filter(Boolean).length,
-    socials: socialLinks(tagAttrs(html, "a").map((a) => a.href ?? "")),
+    socials: socialLinks(tagAttrs(visible, "a").map((a) => a.href ?? "")),
   };
 }
 export type PageSeo = ReturnType<typeof seoSignals>;
@@ -502,7 +679,13 @@ export function cleanBrandName(raw: unknown): string | null {
 export const sameSite = (a: string, b: string) => a.replace(/^www\./, "") === b.replace(/^www\./, "");
 // App and widget sheets (cart drawers, reviews, wallets) say nothing about the brand's type.
 const SKIP_CSS = /component-|vendor|judge|wallet|checkout|shopifycloud|\/apps?\//i;
-const THEME_CSS = /\/assets\/(?:[^/]*[-_.])?(base|theme|custom|main|style|styles|global)[^/]*\.css/i;
+/** A theme-looking file under /assets/ ("theme.css", "my-base.min.css"). No regex over the whole name: it was quadratic. */
+const isThemeCss = (path: string) =>
+  path.toLowerCase().split("/").some((name, i, parts) => {
+    if (parts[i - 1] !== "assets") return false;
+    const word = name.search(/(?:^|[-_.])(?:base|theme|custom|main|style|global)/);
+    return word >= 0 && name.lastIndexOf(".css") > word;
+  });
 
 export type PageProduct = { title: string; url: string; image: string | null };
 
@@ -563,7 +746,7 @@ export function pageAssets(html: string, base: URL) {
         return [];
       }
     })
-    .sort((a, b) => Number(THEME_CSS.test(new URL(b).pathname)) - Number(THEME_CSS.test(new URL(a).pathname)))
+    .sort((a, b) => Number(isThemeCss(new URL(b).pathname)) - Number(isThemeCss(new URL(a).pathname)))
     .slice(0, 4);
 
   const metas = tagAttrs(html, "meta");
@@ -574,11 +757,11 @@ export function pageAssets(html: string, base: URL) {
 
   const themeColor = metas.find((m) => m.name?.toLowerCase() === "theme-color")?.content || null;
   // Theme CSS variables include unused colour schemes and theme defaults (Shopify Dawn's blue), so they rank last.
-  const cssColors = [...html.matchAll(/--color[\w-]*\s*:\s*([^;}"]+)/gi)].map((m) => m[1]);
+  const cssColors = [...html.matchAll(/(?<![\w-])--color[\w-]*\s*:\s*([^;}"]+)/gi)].map((m) => m[1]);
 
   return {
     logos: [...new Set(logos)],
-    icons: [...new Set(icons)].filter((u) => !logos.includes(u)),
+    icons: [...new Set(icons).difference(new Set(logos))],
     /** Logos drawn as inline SVG in the page (no image file), only ones safe to render. */
     inlineLogos: inlineSvgLogos(html, base),
     products,
@@ -633,7 +816,7 @@ function inlineSvgLogos(html: string, base: URL): string[] {
     const svg = m.whole;
     if (svg.length > MAX_INLINE_SVG) continue;
     const open = /^<svg\b[^>]*>/i.exec(svg)![0];
-    const use = /<use\b[^>]*href\s*=\s*["']#([^"']+)["']/i.exec(svg)?.[1];
+    const use = /<use\b[^<>]*href\s*=\s*["']#([^"']+)["']/i.exec(svg)?.[1];
     const labelled = /logo/i.test(open) || /logo/i.test(use ?? "");
     if (!labelled && !homeLink(html.slice(Math.max(0, m.index - 600), m.index))) continue;
     // Small square drawings in the header link are interface icons (heart, cart, dot), not the logo.
@@ -668,48 +851,71 @@ export async function fetchRobots(origin: string, signal?: AbortSignal): Promise
 
 const PRIORITY = /about|a-propos|histoire|story|qui-sommes|collection|produit|product|shop|boutique|catalog|materi|savoir/i;
 
-export type CrawledPage = { url: string; title: string | null; description: string | null; text: string; seo?: PageSeo; assets?: PageAssets };
+export type CrawledPage = {
+  url: string; title: string | null; description: string | null; text: string; seo?: PageSeo; assets?: PageAssets;
+  /** The page was larger than PAGE_BYTES and its end wasn't read: something not found may still be there. */
+  truncated?: true;
+};
 
-export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => Promise<void>) {
+/** A page a crawl didn't read, and why ("HTTP 404 text/html", ROBOTS_REFUSED, a network error). */
+export type CrawlFailure = { url: string; error: string };
+export const ROBOTS_REFUSED = "disallowed by robots.txt";
+
+/** One page fetched and read. Throws a CrawlError ("HTTP 404 …") when it doesn't answer 200 with HTML. */
+export async function readPage(raw: string, signal?: AbortSignal): Promise<{ page: CrawledPage; url: URL; links: string[] }> {
+  const res = await safeFetch(raw, "text/html", signal, PAGE_BYTES);
+  if (res.status !== 200 || !res.contentType.includes("html")) throw new CrawlError(`HTTP ${res.status} ${res.contentType}`);
+  if (res.url.href.length > MAX_URL) throw new CrawlError("Address too long");
+  const { links, ...page } = extractPage(res.body, res.url, res.headers.get("x-robots-tag"));
+  return { page: { url: res.url.toString(), ...page, ...(res.truncated && { truncated: true as const }) }, url: res.url, links };
+}
+
+/** At most MAX_PAGES pages read, MAX_TRIES tried and, unless the caller gives its own `signal`, CRAWL_MS in all. */
+export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => Promise<void>, signal = AbortSignal.timeout(CRAWL_MS)) {
   const start = await assertPublicUrl(startUrl);
   // Lenient on purpose: a robots.txt that fails (5xx, unreachable) reads as no rules here, so one bad answer doesn't
   // leave Research and the site checks with no pages. The product-page reader, which comes back daily, is strict.
-  const { txt: robotsTxt } = await fetchRobots(start.origin);
+  const { txt: robotsTxt, disallowAll: robotsUnavailable } = await fetchRobots(start.origin, signal);
   const rules = robotsRules(robotsTxt ?? "", ROBOTS_AGENT);
-  const allowed = (u: string) => robotsAllows(rules, new URL(u).pathname + new URL(u).search);
+  const allowed = (u: string) => robotsAllows(rules, robotsPath(u));
 
   const queue = [start.toString()];
   const seen = new Set(queue);
+  const read = new Set<string>(); // final addresses: several links can redirect to one page
   const discovered = new Set<string>(); // every same-origin link seen, for callers that need more than MAX_PAGES
   const pages: CrawledPage[] = [];
-  const failures: Array<{ url: string; error: string }> = [];
+  const failures: CrawlFailure[] = [];
 
-  while (queue.length && pages.length < MAX_PAGES) {
+  for (let tries = 0; queue.length && pages.length < MAX_PAGES && tries < MAX_TRIES && !signal.aborted; ) {
     const next = queue.shift()!;
     if (!allowed(next)) {
-      failures.push({ url: next, error: "disallowed by robots.txt" });
+      failures.push({ url: next, error: ROBOTS_REFUSED });
       continue;
     }
+    tries++;
     try {
-      const res = await safeFetch(next);
-      if (res.status !== 200 || !res.contentType.includes("html")) {
-        failures.push({ url: next, error: `HTTP ${res.status} ${res.contentType}` });
-        continue;
-      }
-      const page = extractPage(res.body, res.url);
-      const crawled = { url: res.url.toString(), title: page.title, description: page.description, text: page.text, seo: page.seo, assets: page.assets };
-      pages.push(crawled);
-      await onPage?.(crawled);
-      page.links.forEach((l) => discovered.add(l));
-      const fresh = page.links.filter((l) => !seen.has(l));
+      const { page, url, links } = await readPage(next, signal);
+      if (read.has(page.url)) continue;
+      // The first page read decides the site (the address typed may have moved); a link that leaves it isn't the brand's page.
+      if (pages.length && !sameSite(url.hostname, new URL(pages[0].url).hostname)) throw new CrawlError("Redirected to another site");
+      // An allowed link can redirect to a page that isn't.
+      if (pages.length && !allowed(page.url)) throw new CrawlError(ROBOTS_REFUSED);
+      read.add(page.url);
+      seen.add(page.url);
+      pages.push(page);
+      await onPage?.(page);
+      links.forEach((l) => discovered.add(l));
+      const fresh = links.filter((l) => !seen.has(l));
       fresh.sort((a, b) => Number(PRIORITY.test(b)) - Number(PRIORITY.test(a)) || a.length - b.length);
       for (const l of fresh.slice(0, 30)) {
         seen.add(l);
         queue.push(l);
       }
     } catch (error) {
-      failures.push({ url: next, error: String(error instanceof Error ? error.message : error) });
+      const message = String(error instanceof Error ? error.message : error);
+      failures.push({ url: next, error: message });
+      if (message.startsWith("HTTP 429")) break; // asked to slow down
     }
   }
-  return { pages, failures, robotsTxt, links: [...discovered] };
+  return { pages, failures, robotsTxt, robotsUnavailable, links: [...discovered] };
 }

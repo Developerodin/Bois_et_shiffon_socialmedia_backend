@@ -233,7 +233,7 @@ export const weeklySlot = (brandId: string) => [...brandId].reduce((h, c) => (h 
  * website when that agent has had no run of any trigger (so a manual run pushes the next one back) since 6 days before
  * today, on the brand's weekday (weeklySlot); a brand that missed its day (no run in the last 8 days, today included)
  * catches up on the next sweep, whatever the weekday.
- * ponytail: the queue runs jobs one at a time per worker, and a weekly run is an SEO audit (crawl + PageSpeed + 1 AI
+ * ponytail: a worker runs a few jobs at once (WORKER_CONCURRENCY), and a weekly run is an SEO audit (crawl + PageSpeed + 1 AI
  * call) and a GEO audit (crawl + ~8 AI calls, 5 with web search), free to the user: at N brands that is ~2N/7 audits
  * queued behind the day's posts each sweep. A catch-up or manual run moves a brand off its weekday (8-day cycles until
  * it lands on it again). Make the cadence a brand setting, or add workers, if the backlog delays publishing.

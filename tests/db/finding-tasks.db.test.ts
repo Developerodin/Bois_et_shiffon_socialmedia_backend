@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/server/db/prisma";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { taskViewer } from "@/server/tasks/access";
@@ -77,8 +77,8 @@ describe("tasks from a report", () => {
   let at = Date.parse("2026-11-01T06:00:00Z");
   const f = (id: string, o: Record<string, unknown> = {}) => ({ id, category: "On-page", severity: "high", title: `Fix ${id}`, detail: "d", fix: "f", ...o });
   /** A report, each one newer than the last. */
-  const save = async (kind: "SEO" | "GEO", findings: object[], agentRunId: string | null = runId) =>
-    (await prisma.auditReport.create({ data: { workspaceId: scope.workspaceId, brandId, kind, score: 50, summary: "s", findings, metrics: {}, agentRunId, createdAt: new Date((at += 3_600_000)) } })).id;
+  const save = async (kind: "SEO" | "GEO", findings: object[], agentRunId: string | null = runId, metrics: object = {}) =>
+    (await prisma.auditReport.create({ data: { workspaceId: scope.workspaceId, brandId, kind, score: 50, summary: "s", findings, metrics, agentRunId, createdAt: new Date((at += 3_600_000)) } })).id;
   const run = (reportId: string) => tasksFromReport({ workspaceId: scope.workspaceId, brandId, reportId });
   const tasksOf = (findingId: string) => prisma.task.findMany({ where: { brandId, findingId }, orderBy: { createdAt: "asc" } });
 
@@ -129,6 +129,170 @@ describe("tasks from a report", () => {
     expect(await tasksOf("d")).toHaveLength(0);
   });
 
+  describe("robots.txt blocking the site is one task", () => {
+    const ALL = "robots-blocks-all";
+    const AUDIT = "robots-blocks-audit";
+    const blocked = (kind: "SEO" | "GEO", id = ALL, o: object = {}) => save(kind, [f(id, { severity: "critical", ...o })], runId, { robotsBlocked: true });
+    const states = async () => (await prisma.task.findMany({ where: { brandId, findingId: { in: [ALL, AUDIT] } }, orderBy: { createdAt: "asc" } })).map((t) => [t.findingKind, t.findingId, t.status]);
+    const makeAll = (reportId: string) => fileFindingTasks({ workspaceId: scope.workspaceId, brandId, reportId }, scope.userId);
+    const button = (reportId: string, id = ALL) => {
+      const s = { ...scope, brandId, perms: new Set([...scope.perms, "tasks.all" as const]) };
+      return taskFromFinding(s, taskViewer(s), reportId, id);
+    };
+    const clear = (reportId: string) => clearFindings({ workspaceId: scope.workspaceId, brandId, reportId });
+    const oldGeo = (data: object = {}) => prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "old", findingKind: "GEO", findingId: ALL, ...data } });
+    beforeEach(async () => {
+      await prisma.task.deleteMany({ where: { brandId, findingId: { in: [ALL, AUDIT] } } });
+      await prisma.auditReport.deleteMany({ where: { brandId } });
+    });
+
+    it.each([ALL, AUDIT])("GEO files none while the latest SEO report lists it: %s", async (id) => {
+      await blocked("SEO", id);
+      const geo = await blocked("GEO", id);
+      await run(geo);
+      expect(await makeAll(geo)).toBe(0);
+      await expect(button(geo, id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("SEO report") });
+      expect(await states()).toEqual([]);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["there is no SEO report", async () => {}],
+      ["the latest SEO report doesn't list it", async () => {
+        await blocked("SEO");
+        await save("SEO", []);
+      }],
+    ])("GEO files it when %s, in every way", async (_, before) => {
+      await before();
+      const geo = await blocked("GEO");
+      for (const file of [run, makeAll, button]) {
+        await prisma.task.deleteMany({ where: { brandId, findingId: ALL } });
+        await file(geo);
+        expect(await states()).toEqual([["GEO", ALL, "TODO"]]);
+      }
+    });
+
+    it("GEO's task closes, naming the SEO one, once SEO files its own: by its job or by its button", async () => {
+      for (const file of [run, button]) {
+        await prisma.task.deleteMany({ where: { brandId, findingId: ALL } });
+        await prisma.auditReport.deleteMany({ where: { brandId } });
+        await run(await blocked("GEO"));
+        const geo = await prisma.task.findFirstOrThrow({ where: { brandId, findingId: ALL } });
+        const seoReport = await blocked("SEO");
+        await file(seoReport);
+        await file(seoReport);
+        expect(await states()).toEqual([["GEO", ALL, "CANCELLED"], ["SEO", ALL, "TODO"]]);
+        const comments = await prisma.taskComment.findMany({ where: { taskId: geo.id } });
+        expect(comments.map((c) => [c.kind, c.body])).toEqual([["SYSTEM", 'Closed as a duplicate: the SEO task "Fix robots-blocks-all" covers this']]);
+        expect(await prisma.auditEvent.count({ where: { entityId: geo.id, action: "task.replaced-by-audit" } })).toBe(1);
+      }
+    });
+
+    it("a GEO report closes it too when the SEO task is already open, but not when that one was cancelled or finished", async () => {
+      await oldGeo({ createdAt: new Date("2026-01-01") });
+      await blocked("SEO");
+      const seo = await prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "seo", status: "CANCELLED", findingKind: "SEO", findingId: ALL } });
+      await run(await blocked("GEO"));
+      expect(await states()).toEqual([["GEO", ALL, "TODO"], ["SEO", ALL, "CANCELLED"]]);
+      await prisma.task.update({ where: { id: seo.id }, data: { status: "TODO" } });
+      await run(await blocked("GEO"));
+      expect(await states()).toEqual([["GEO", ALL, "CANCELLED"], ["SEO", ALL, "TODO"]]);
+    });
+
+    it("keeps GEO's when the open SEO task is about to close: the latest SEO report no longer lists it", async () => {
+      await run(await blocked("SEO"));
+      const clean = await save("SEO", []);
+      await run(await blocked("GEO"));
+      await clear(clean);
+      expect(await states()).toEqual([["SEO", ALL, "DONE"], ["GEO", ALL, "TODO"]]);
+    });
+
+    it("adds none while the SEO task is open and the latest SEO audit couldn't read robots.txt; the button opens that task", async () => {
+      await run(await blocked("SEO"));
+      await save("SEO", [], runId, { notMeasured: [ALL, AUDIT] });
+      const geo = await blocked("GEO");
+      await run(geo);
+      expect(await button(geo)).toMatchObject({ existed: true, task: { findingKind: "SEO" } });
+      expect(await states()).toEqual([["SEO", ALL, "TODO"]]);
+    });
+
+    it("the SEO audit finishing between GEO's look and its filing leaves one open task", async () => {
+      const geo = await blocked("GEO");
+      const original = prisma.$transaction.bind(prisma);
+      vi.spyOn(prisma, "$transaction").mockImplementationOnce((async (...args: Parameters<typeof original>) => {
+        await run(await blocked("SEO"));
+        return original(...args);
+      }) as typeof prisma.$transaction);
+      await run(geo);
+      expect((await states()).sort()).toEqual([["GEO", ALL, "CANCELLED"], ["SEO", ALL, "TODO"]]);
+    });
+
+    it("both audits finishing together leave one open task, in every order", async () => {
+      for (let i = 0; i < 25; i++) {
+        await prisma.task.deleteMany({ where: { brandId, findingId: ALL } });
+        await prisma.auditReport.deleteMany({ where: { brandId } });
+        const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        const audit = async (kind: "SEO" | "GEO", ms: number) => {
+          await wait(ms);
+          const id = await blocked(kind);
+          await Promise.all([run(id), clear(id)]);
+        };
+        await Promise.all([audit("SEO", i % 5 * 4), audit("GEO", Math.floor(i / 5) * 4)]);
+        expect((await states()).filter((t) => t[2] === "TODO")).toEqual([["SEO", ALL, "TODO"]]);
+      }
+    });
+
+    it("cancelling \"blocks this audit\" doesn't silence \"blocks search engines\", on either report", async () => {
+      for (const kind of ["SEO", "GEO"] as const) {
+        await prisma.task.deleteMany({ where: { brandId, findingId: { in: [ALL, AUDIT] } } });
+        await run(await blocked(kind, AUDIT));
+        await prisma.task.updateMany({ where: { brandId, findingId: AUDIT }, data: { status: "CANCELLED" } });
+        await run(await blocked(kind, AUDIT));
+        expect(await states()).toEqual([[kind, AUDIT, "CANCELLED"]]);
+        await run(await blocked(kind));
+        expect(await states()).toEqual([[kind, AUDIT, "CANCELLED"], [kind, ALL, "TODO"]]);
+        await prisma.auditReport.deleteMany({ where: { brandId } });
+      }
+      // The latest SEO report says only our crawler is kept out: GEO finding Google blocked is news.
+      await prisma.task.deleteMany({ where: { brandId, findingId: { in: [ALL, AUDIT] } } });
+      await blocked("SEO", AUDIT);
+      await run(await blocked("GEO"));
+      expect(await states()).toEqual([["GEO", ALL, "TODO"]]);
+    });
+
+    it("the SEO report's \"blocks search engines\" covers GEO's \"blocks this audit\"", async () => {
+      await run(await blocked("GEO", AUDIT));
+      await run(await blocked("SEO"));
+      expect(await states()).toEqual([["GEO", AUDIT, "CANCELLED"], ["SEO", ALL, "TODO"]]);
+    });
+
+    it("a report stored before \"blocks this audit\" had its own id is still taken for that finding", async () => {
+      const title = "robots.txt blocks this audit";
+      const old = await blocked("GEO", ALL, { title });
+      await blocked("SEO", AUDIT);
+      await expect(button(old)).rejects.toMatchObject({ status: 409 });
+      await prisma.auditReport.deleteMany({ where: { brandId } });
+      await blocked("SEO", ALL, { title });
+      await run(await blocked("GEO"));
+      expect(await states()).toEqual([["GEO", ALL, "TODO"]]);
+    });
+
+    it("a blocked report closes the other robots.txt task, saying what it is now, so one stays open", async () => {
+      await run(await blocked("SEO"));
+      const task = await prisma.task.findFirstOrThrow({ where: { brandId, findingId: ALL } });
+      const next = await blocked("SEO", AUDIT);
+      await run(next);
+      await clear(next);
+      expect(await states()).toEqual([["SEO", ALL, "DONE"], ["SEO", AUDIT, "TODO"]]);
+      expect((await prisma.taskComment.findMany({ where: { taskId: task.id } })).map((c) => c.body)).toEqual([expect.stringMatching(/^The \d{4}-\d\d-\d\d audit now reports this as "Fix robots-blocks-audit"$/)]);
+    });
+
+    it("leaves a GEO task that waits for a reviewer", async () => {
+      await oldGeo({ createdAt: new Date("2026-01-01"), reviewerId: scope.userId });
+      await run(await blocked("SEO"));
+      expect(await states()).toEqual([["GEO", ALL, "TODO"], ["SEO", ALL, "TODO"]]);
+    });
+  });
+
   it("GEO findings become GEO tasks", async () => {
     await run(await save("GEO", [f("llms-txt-missing")]));
     expect((await tasksOf("llms-txt-missing")).map((t) => t.findingKind)).toEqual(["GEO"]);
@@ -145,23 +309,26 @@ describe("tasks from a report", () => {
     expect((await tasksOf("e")).map((t) => t.createdById)).toEqual([scope.userId]);
   });
 
-  it("a newer GEO review replaces the untouched tasks of the last one, never one a person took up", async () => {
+  it("AI content findings become tasks only by a person's click, and a newer review cancels none", async () => {
     const review = (title: string) => f(`content-${title}`, { category: "Content (AI review)", title });
-    await run(await save("GEO", [review("old-a"), review("old-b"), review("kept")]));
-    const [taken] = await tasksOf("content-old-b");
-    await prisma.task.update({ where: { id: taken!.id }, data: { ownerId: scope.userId } });
-    const byHand = await prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "h", findingKind: "GEO", findingId: "content-by-hand", createdById: scope.userId } });
-    await run(await save("GEO", [review("kept"), review("new")]));
+    const older = await save("GEO", [review("old-a")]);
+    await run(older);
+    expect(await tasksOf("content-old-a")).toHaveLength(0);
+    // One an earlier version filed by itself, and one a person makes with "Make all tasks".
+    const byAudit = await prisma.task.create({ data: { workspaceId: scope.workspaceId, brandId, title: "f", findingKind: "GEO", findingId: "content-filed-before" } });
+    await prisma.auditEvent.create({ data: { workspaceId: scope.workspaceId, brandId, action: "task.create", entityType: "Task", entityId: byAudit.id, metadata: { source: "audit" } } });
+    expect(await fileFindingTasks({ workspaceId: scope.workspaceId, brandId, reportId: older }, scope.userId)).toBe(1);
+    await run(await save("GEO", [review("new")]));
     const open = await prisma.task.findMany({ where: { brandId, findingId: { startsWith: "content-" }, status: "TODO" }, select: { findingId: true } });
-    expect(open.map((t) => t.findingId).sort()).toEqual(["content-by-hand", "content-kept", "content-new", "content-old-b"]);
-    const [replaced] = await tasksOf("content-old-a");
-    expect(replaced!.status).toBe("CANCELLED");
-    expect(await prisma.taskComment.findMany({ where: { taskId: replaced!.id }, select: { kind: true, body: true } })).toEqual([{ kind: "SYSTEM", body: expect.stringMatching(/^Replaced by the \d{4}-\d{2}-\d{2} GEO review$/) }]);
-    expect((await prisma.task.findUniqueOrThrow({ where: { id: byHand.id } })).status).toBe("TODO");
+    expect(open.map((t) => t.findingId).sort()).toEqual(["content-filed-before", "content-old-a"]);
   });
 
-  it("a review task the system replaced comes back when a later review names it again", async () => {
-    await run(await save("GEO", [f("content-old-a", { category: "Content (AI review)", title: "old-a" })]));
+  it("a review task the system replaced earlier can be made again by a person", async () => {
+    const [task] = await tasksOf("content-old-a");
+    await prisma.task.update({ where: { id: task!.id }, data: { status: "CANCELLED" } });
+    await prisma.auditEvent.create({ data: { workspaceId: scope.workspaceId, brandId, action: "task.replaced-by-audit", entityType: "Task", entityId: task!.id } });
+    const reportId = await save("GEO", [f("content-old-a", { category: "Content (AI review)", title: "old-a" })]);
+    expect(await fileFindingTasks({ workspaceId: scope.workspaceId, brandId, reportId }, scope.userId)).toBe(1);
     expect((await tasksOf("content-old-a")).map((t) => t.status)).toEqual(["CANCELLED", "TODO"]);
   });
 

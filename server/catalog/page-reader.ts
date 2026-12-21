@@ -10,7 +10,7 @@ import {
 import { prisma } from "@/server/db/prisma";
 import { getTransient, putTransient } from "@/server/db/transient";
 import { enqueueJob } from "@/server/jobs/queue";
-import { fetchRobots, ROBOTS_AGENT, robotsAllows, robotsRules, safeFetchBytes } from "@/server/research/crawl";
+import { fetchRobots, PAGE_BYTES, ROBOTS_AGENT, robotsAllows, robotsRules, safeFetchBytes } from "@/server/research/crawl";
 
 /**
  * The site reader (job catalog.pages, docs/superpowers/plans/2026-11-24-product-import.md Task 8): for a brand whose
@@ -38,7 +38,6 @@ export const RUN_MS = 240_000;
 const BATCH = 25;
 const BRAND_PAGES_PER_DAY = 1000;
 export const HOST_PAGES_PER_DAY = 1500;
-export const PAGE_BYTES = 3_000_000;
 export const PAGE_TIMEOUT_MS = 30_000;
 const REFRESH_MS = 7 * 86_400_000;
 export const DAY_MS = 86_400_000;

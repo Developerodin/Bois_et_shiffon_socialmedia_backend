@@ -2,13 +2,13 @@ import { Prisma, type SiteCrawl } from "@prisma/client";
 import { z } from "zod";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import {
-  BUSY, DAY_MS, onHost, PAGE_BYTES, PAGE_TIMEOUT_MS, robotsFor, RUN_MS, siteHost, spacingMs,
+  BUSY, DAY_MS, onHost, PAGE_TIMEOUT_MS, robotsFor, RUN_MS, siteHost, spacingMs,
 } from "@/server/catalog/page-reader";
 import { discoverSiteUrls } from "@/server/catalog/sitemap";
 import { prisma } from "@/server/db/prisma";
 import { getTransient, putTransient } from "@/server/db/transient";
 import { enqueueJob } from "@/server/jobs/queue";
-import { pageLinks, ROBOTS_AGENT, robotsAllows, robotsRules, safeFetchBytes, sameSite, type RobotsGroup } from "@/server/research/crawl";
+import { filterAllowed, MAX_URL, PAGE_BYTES, pageLinks, ROBOTS_AGENT, robotsAllows, robotsPath, robotsRules, safeFetchBytes, sameSite, type RobotsGroup } from "@/server/research/crawl";
 import { classifyLink, type LinkCheck, type LinkRow } from "@/server/seo/links";
 
 /**
@@ -42,7 +42,8 @@ export const CYCLE_MAX_DAYS = 6;           // a cycle not complete by then ends 
 export const LINKS_FRESH_DAYS = 14;        // the audit reports a finished cycle at most this old
 export const TARGET_TIMEOUT_MS = 10_000;
 const FOLLOW_DEPTH = 3;
-const MAX_URL = 2_000;
+// Links taken from one page: each is checked against every robots rule (up to 1,000). More count as unchecked.
+const PAGE_LINKS_MAX = 5_000;
 // A cycle whose last write is older than this (and isn't paused) lost its chain: startSiteCrawl queues it again.
 const STALE_MS = DAY_MS;
 // The pause between runs that stopped for time or a busy host (the reader's pacing).
@@ -251,7 +252,7 @@ async function crawlRun(job: Job, scope: Scope, deps: Required<Deps>) {
       if (signal.aborted) return "time" as const;
       const outcome = classifyLink(fetched.check, row.outcome === "recheck");
       // A first 429 waits for the re-checks at the end, as a first 5xx does (the run pauses below).
-      await saveRow(tx, crawl, row, fetched, outcome === "wait" ? "recheck" : outcome, rules, siteHostname, now());
+      await saveRow(tx, crawl, row, fetched, outcome === "wait" ? "recheck" : outcome, rules, siteHostname, now(), signal);
       await sleep(delay);
       return { fetched, outcome };
     }).catch((e: unknown) => {
@@ -335,19 +336,27 @@ async function fetchRow(row: Row, signal: AbortSignal): Promise<Fetched> {
   }
 }
 
+/** A page's links on the site that robots.txt allows, and how many were left out: past PAGE_LINKS_MAX, or out of time. */
+export async function crawlableLinks(html: string, base: URL, siteHostname: string, rules: RobotsGroup, signal?: AbortSignal) {
+  const all = pageLinks(html, base, (u) => sameSite(u.hostname, siteHostname), { scriptQuery: true });
+  const { allowed, left } = await filterAllowed(rules, all.slice(0, PAGE_LINKS_MAX), robotsPath, signal);
+  return { links: allowed, left: left + Math.max(0, all.length - PAGE_LINKS_MAX) };
+}
+
 /** One row's answer, and for a page that answered HTML, its links as rows, in the host-lock transaction. */
 async function saveRow(
   tx: Prisma.TransactionClient, crawl: SiteCrawl, row: Row, fetched: Fetched, outcome: Exclude<ReturnType<typeof classifyLink>, "wait">,
-  rules: RobotsGroup, siteHostname: string, at: Date,
+  rules: RobotsGroup, siteHostname: string, at: Date, signal: AbortSignal,
 ) {
   const status = "status" in fetched.check ? fetched.check.status : null;
   const redirects = "status" in fetched.check ? fetched.check.redirects : 0;
   await tx.siteCrawlUrl.update({ where: { id: row.id }, data: { checkedAt: at, status, redirects, outcome } });
   const counts = { pages: 0, targets: 0, overflow: 0 };
   if (fetched.html && fetched.finalUrl && (outcome === "ok" || outcome === "chain")) {
-    const links = pageLinks(fetched.html, fetched.finalUrl, (u) => sameSite(u.hostname, siteHostname))
-      .filter((l) => l.length <= MAX_URL && robotsAllows(rules, new URL(l).pathname));
+    // 10 s: the host lock's transaction ends PAGE_TIMEOUT_MS + 30 s after it began, fetch and pause included.
+    const { links, left } = await crawlableLinks(fetched.html, fetched.finalUrl, siteHostname, rules, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
     Object.assign(counts, await addLinks(tx, crawl, row, links));
+    counts.overflow += left;
   }
   await tx.siteCrawl.update({
     where: { id: crawl.id },
