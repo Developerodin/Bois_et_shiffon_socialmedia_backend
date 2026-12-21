@@ -267,6 +267,7 @@ describe("beside other work", () => {
     await prisma.job.update({ where: { id: job.id }, data: { status: "RUNNING", leasedUntil: new Date(NOW.getTime() + 60_000) } });
     expect(await requestSourceSync({ ...scope(), userId }, "SEARCH_CONSOLE")).toMatchObject({ queued: true });
     const manual = await prisma.job.findFirstOrThrow({ where: { type: DATA_SYNC_JOB } });
+    await prisma.job.update({ where: { id: manual.id }, data: { runAt: NOW } }); // the database gave it the real time
     await runHistory(job.payload, { jobId: job.id, leasedBy: "w" });
     expect(google.windows).toHaveLength(0); // the manual run is due: history steps aside
     expect(await pending()).toHaveLength(1);
