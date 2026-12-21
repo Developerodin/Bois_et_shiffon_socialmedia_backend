@@ -157,10 +157,11 @@ export async function safeFetchBytes(
 export type RobotsGroup = { disallow: string[]; allow: string[]; crawlDelay: number | null };
 
 // A robots.txt is untrusted: past these limits the rest is ignored, so matching stays cheap for any file.
-// (Google reads 500 KiB too.) Every path is checked against at most MAX_RULES rules of at most MAX_RULE chars.
+// (Google reads 500 KiB too.) Each rule is copied to at most MAX_AGENTS groups; every path is checked against at most MAX_RULES rules of at most MAX_RULE chars.
 const MAX_ROBOTS = 500 * 1024;
 const MAX_RULES = 1000;
 const MAX_RULE = 512;
+const MAX_AGENTS = 500;
 
 function readRobots(txt: string) {
   const groups = new Map<string, RobotsGroup>();
@@ -176,8 +177,11 @@ function readRobots(txt: string) {
       if (inRules) agents = [];
       inRules = false;
       const ua = token(value);
-      agents.push(ua);
-      if (!groups.has(ua)) groups.set(ua, { disallow: [], allow: [], crawlDelay: null });
+      if (!groups.has(ua)) {
+        if (groups.size >= MAX_AGENTS) continue;
+        groups.set(ua, { disallow: [], allow: [], crawlDelay: null });
+      }
+      if (!agents.includes(ua)) agents.push(ua);
     } else if (key === "disallow" || key === "allow") {
       inRules = true;
       if (value && value.length <= MAX_RULE && rules < MAX_RULES) {
@@ -502,7 +506,13 @@ export function cleanBrandName(raw: unknown): string | null {
 export const sameSite = (a: string, b: string) => a.replace(/^www\./, "") === b.replace(/^www\./, "");
 // App and widget sheets (cart drawers, reviews, wallets) say nothing about the brand's type.
 const SKIP_CSS = /component-|vendor|judge|wallet|checkout|shopifycloud|\/apps?\//i;
-const THEME_CSS = /\/assets\/(?:[^/]*[-_.])?(base|theme|custom|main|style|styles|global)[^/]*\.css/i;
+/** A theme-looking file under /assets/ ("theme.css", "my-base.min.css"). No regex over the whole name: it was quadratic. */
+const isThemeCss = (path: string) =>
+  path.toLowerCase().split("/").some((name, i, parts) => {
+    if (parts[i - 1] !== "assets") return false;
+    const word = name.search(/(?:^|[-_.])(?:base|theme|custom|main|style|global)/);
+    return word >= 0 && name.lastIndexOf(".css") > word;
+  });
 
 export type PageProduct = { title: string; url: string; image: string | null };
 
@@ -563,7 +573,7 @@ export function pageAssets(html: string, base: URL) {
         return [];
       }
     })
-    .sort((a, b) => Number(THEME_CSS.test(new URL(b).pathname)) - Number(THEME_CSS.test(new URL(a).pathname)))
+    .sort((a, b) => Number(isThemeCss(new URL(b).pathname)) - Number(isThemeCss(new URL(a).pathname)))
     .slice(0, 4);
 
   const metas = tagAttrs(html, "meta");
@@ -574,7 +584,7 @@ export function pageAssets(html: string, base: URL) {
 
   const themeColor = metas.find((m) => m.name?.toLowerCase() === "theme-color")?.content || null;
   // Theme CSS variables include unused colour schemes and theme defaults (Shopify Dawn's blue), so they rank last.
-  const cssColors = [...html.matchAll(/--color[\w-]*\s*:\s*([^;}"]+)/gi)].map((m) => m[1]);
+  const cssColors = [...html.matchAll(/(?<![\w-])--color[\w-]*\s*:\s*([^;}"]+)/gi)].map((m) => m[1]);
 
   return {
     logos: [...new Set(logos)],
@@ -633,7 +643,7 @@ function inlineSvgLogos(html: string, base: URL): string[] {
     const svg = m.whole;
     if (svg.length > MAX_INLINE_SVG) continue;
     const open = /^<svg\b[^>]*>/i.exec(svg)![0];
-    const use = /<use\b[^>]*href\s*=\s*["']#([^"']+)["']/i.exec(svg)?.[1];
+    const use = /<use\b[^<>]*href\s*=\s*["']#([^"']+)["']/i.exec(svg)?.[1];
     const labelled = /logo/i.test(open) || /logo/i.test(use ?? "");
     if (!labelled && !homeLink(html.slice(Math.max(0, m.index - 600), m.index))) continue;
     // Small square drawings in the header link are interface icons (heart, cart, dot), not the logo.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractPage, pageAssets, seoSignals } from "@/server/research/crawl";
+import { aiCrawlerAccess } from "@/server/seo/checks";
 
 /**
  * M2: a hostile page of thousands of unclosed openings must parse in linear time. The lazy `[\s\S]*?` regexes these
@@ -46,5 +47,37 @@ describe("crawler parsing on 1 MB adversarial pages", () => {
     expect(page.title).toBe("Shop & Co");
     expect(page.seo.jsonLdTypes).toEqual(["Organization"]);
     expect(page.seo.wordCount).toBeGreaterThan(0);
+  });
+});
+
+/** Best of three runs, so one pause of a busy machine doesn't count. */
+const timed = (run: () => unknown) =>
+  Math.min(...[0, 1, 2].map(() => {
+    const started = performance.now();
+    run();
+    return performance.now() - started;
+  }));
+const base = new URL("https://example.com/");
+const times = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length));
+
+/**
+ * Growth, not exact time: four times the input may take about four times as long; quadratic parsing takes sixteen.
+ * The floor (ms) keeps timer noise on fast inputs from counting as growth.
+ */
+describe("hostile input costs time in proportion to its size", () => {
+  const inputs: [string, number, (n: number) => () => unknown][] = [
+    ["--color repeated", 50_000, (n) => { const html = times("--color", n); return () => extractPage(html, base); }],
+    ["a theme-like stylesheet address", 50_000, (n) => { const html = `<link rel=stylesheet href="/assets/${times("-base", n)}"><link rel=stylesheet href="/assets/x.css">`; return () => extractPage(html, base); }],
+    ["<use repeated in SVGs", 24_000, (n) => { const html = `<svg>${times("<use ", n)}</svg>`.repeat(10); return () => extractPage(html, base); }],
+    ["robots.txt: many agents, many rules", 2_000, (n) => { const txt = Array.from({ length: n }, (_, i) => `User-agent: a${i}\n`).join("") + times("Disallow: /x\n", 13 * Math.min(1000, n / 8)); return () => aiCrawlerAccess(txt); }],
+    ["robots.txt: one agent repeated", 2_000, (n) => { const txt = "User-agent: a\n".repeat(n) + times("Disallow: /x\n", 13 * Math.min(1000, n / 8)); return () => aiCrawlerAccess(txt); }],
+    ["tags with an unclosed quoted value", 200_000, (n) => { const html = times(`<meta content=">`, n); return () => extractPage(html, base); }],
+    ["one tag with many > in its values", 200_000, (n) => { const html = `<meta ${times(`a=">" `, n)}>`; return () => extractPage(html, base); }],
+    ["one tag that never ends", 200_000, (n) => { const html = `<meta ${times(` ="`, n)}`; return () => extractPage(html, base); }],
+    ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
+  ];
+  it.each(inputs)("%s", (_label, n, make) => {
+    const small = timed(make(n));
+    expect(timed(make(4 * n))).toBeLessThan(Math.max(60, small * 9));
   });
 });
