@@ -97,12 +97,12 @@ describe("one rule for the Ads tab: connected accounts only, each platform clipp
     const rows = await adsExportRows(scope(), range, live);
     expect(rows.reduce((a, r) => a + Number(r.spend), 0)).toBe(25);
     expect(rows.map((r) => r.account)).not.toContain("act_off");
-    // The shop-revenue ratio's spend is the same 25: the switched-off account and the unsynced days left out.
+    // The shop-revenue ratio counts 1 Nov only, the one day both platforms hold (10 + 5), without the switched-off account.
     await prisma.shopOrder.create({
       data: { workspaceId: ws, brandId: "dv-a", connectionId: "c", shopifyId: "o-1", name: "#1", processedAt: new Date("2026-11-01T10:00:00Z"), test: false,
         currency: "EUR", netSales: "100", discounts: "0", shipping: "0", taxes: "0", taxesIncluded: false, total: "100", refunded: "0", shopifyUpdatedAt: new Date("2026-11-01T10:00:00Z") },
     });
-    expect((await adsSummary(scope(), range, { live, crmRead: true })).shopRevenueOverSpend).toMatchObject({ ratio: 4, currency: "EUR" });
+    expect((await adsSummary(scope(), range, { live, crmRead: true })).shopRevenueOverSpend).toMatchObject({ ratio: 6.67, currency: "EUR" });
   });
 
   it("the routes pass the live accounts: the summary and campaigns routes leave the switched-off account out", async () => {

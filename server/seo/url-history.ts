@@ -1,8 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { SEARCH_CONSOLE_ZONE, urlKey, urlPath, urlVariants, type DateRange, type PermissionKey, type UrlHistoryDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { metrics, chosenSite, coveredRange, reportedRange, searchQueries, searchThrough, siteDataFrom } from "@/server/data/search-read";
-import { addDays, previousRange, zoneToday } from "@/server/data/sources";
+import { metrics, chosenSite, coveredRange, searchQueries, searchThrough, siteDataFrom } from "@/server/data/search-read";
+import { addDays, endingBy, previousRange, zoneToday } from "@/server/data/sources";
 import { taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { pageSeoAlerts } from "@/server/seo/declines";
 
@@ -30,7 +30,7 @@ const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 /** The range asked for, up to the last day Google has reported; else the 90 days ending there (or on Google's today with no sync yet). */
 export async function urlHistoryRange(scope: Scope, asked: DateRange | null): Promise<DateRange> {
   const through = await searchThrough(scope);
-  if (asked) return reportedRange(asked, through);
+  if (asked) return endingBy(asked, through);
   const to = through ?? zoneToday(SEARCH_CONSOLE_ZONE);
   return { from: addDays(to, -(DEFAULT_DAYS - 1)), to };
 }

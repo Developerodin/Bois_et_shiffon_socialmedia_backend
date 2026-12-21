@@ -408,15 +408,17 @@ export const purchasesShown = (n: number) => Math.round(n * 10) / 10;
 /**
  * Shop revenue (net, without VAT) ÷ ad spend over the same days, the spend converted to the shop's currency through
  * the ECB rates. `ratio` null when nothing was spent, the shop has orders in several currencies, the ex-VAT revenue
- * doesn't cover the range, or a rate is missing (`why` says which). `staleRateFrom`: the oldest rate used when it is
+ * doesn't cover the range, a rate is missing or the ad accounts hold none of the days (`why` says which). `staleRateFrom`: the oldest rate used when it is
  * more than a week older than its day. Shopify days and ad account days may differ by a few hours.
  */
 export type ShopRevenueOverSpend = {
   ratio: number | null;
   currency: string | null;
   /** vat_missing: some orders' VAT couldn't be read, so the revenue would read low. */
-  why: "no_spend" | "currencies" | "no_revenue" | "no_rate" | "vat_missing" | null;
+  why: "no_spend" | "currencies" | "no_revenue" | "no_rate" | "vat_missing" | "not_synced" | null;
   staleRateFrom: string | null;
+  /** The days both sides count: the range's that every connected ad account holds; null when there are none. */
+  days: DateRange | null;
 };
 
 /**

@@ -3,7 +3,7 @@ import {
   type SearchPagesDto, type SearchQueriesDto, type SearchSummaryDto,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { dayOf, historyOf, previousRange, searchReportedThrough } from "@/server/data/sources";
+import { dayOf, endingBy, historyOf, previousRange, searchReportedThrough } from "@/server/data/sources";
 import { sameSite } from "@/server/research/crawl";
 
 /**
@@ -55,9 +55,6 @@ export async function searchThrough(scope: Scope): Promise<string | null> {
   return source && searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough);
 }
 
-/** `range` without the days at its end Google hasn't reported (as asked when that is all of them), so the period before is as long. */
-export const reportedRange = (range: DateRange, through: string | null): DateRange => (through && through < range.to && through >= range.from ? { from: range.from, to: through } : range);
-
 /** The brand's chosen site (its source that isn't OFF), or null. */
 export async function chosenSite(scope: Scope) {
   return (await chosenSource(scope))?.siteUrl ?? null;
@@ -71,7 +68,7 @@ const rowsOf = (scope: Scope, siteUrl: string, r: DateRange, dimension: "SITE" |
 export async function searchSummary(scope: Scope, asked: DateRange, opts: { manage: boolean }): Promise<SearchSummaryDto> {
   const source = await chosenSource(scope);
   const through = source && (await searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough));
-  const range = reportedRange(asked, through);
+  const range = endingBy(asked, through);
   const prev = previousRange(range);
   const base = { daysIn: SEARCH_CONSOLE_ZONE, range, previousRange: prev } as const;
   if (!source) {

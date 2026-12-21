@@ -9,7 +9,7 @@ import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
-import { addDays, badRangeDetail, brandTimeZone, liveAds, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
+import { addDays, badRangeDetail, brandTimeZone, endingBy, liveAds, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
 import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
@@ -70,6 +70,7 @@ const RATIO_WHY: Record<string, string> = {
   no_revenue: "Shop net sales without VAT aren't known for this whole period, so there is no ratio.",
   no_rate: "An exchange rate is missing to convert the ad spend, so there is no ratio.",
   vat_missing: "Some orders' VAT couldn't be read, so revenue would read low; no ratio given.",
+  not_synced: "The ad accounts don't all have spend for these days yet, so there is no ratio.",
 };
 const POST_METRICS = ["reach", "views", "likes", "comments", "shares", "saves", "interactions"] as const;
 const POST_NOTES = [
@@ -180,13 +181,15 @@ export function chatTools(scope: ChatScope) {
     const offCount = Object.values(all).reduce((n, l) => n + l.offCount, 0);
     return { live, notes, syncedThrough, offCount };
   };
-  // The ads tools' period: both days given, or the 30 days ending at the latest day a platform has synced through.
+  // The ads tools' period: both days given, or the last 30, ending on the last day every platform has synced: its totals
+  // add the platforms and are compared with as many days before, so a platform a day behind never reads as a fall.
   // Either way, no platform that has finished its first sync gives the not-connected note, not empty figures.
   const adsRange = async (input: { from?: string; to?: string }) => {
     const { live, notes } = await adPlatforms();
-    const latest = Object.values(live).map((l) => l.syncedThrough).filter((d): d is string => !!d).sort().at(-1);
-    if (!latest) return notes.length ? { note: notes.join(" ") } : NO_ADS;
-    return rangeOf(input, ADS_MAX_DAYS, async () => latest);
+    const last = Object.values(live).map((l) => l.syncedThrough).filter((d): d is string => !!d).sort()[0];
+    if (!last) return notes.length ? { note: notes.join(" ") } : NO_ADS;
+    const range = await rangeOf(input, ADS_MAX_DAYS, async () => last);
+    return "from" in range ? endingBy(range, last) : range;
   };
   // Per-product numbers miss lines of orders AskCart sent incomplete (re-read by the sync within a day). Counted once
   // per period in a message: a report makes several sales calls over one period, often in parallel, so the promise is
@@ -624,9 +627,14 @@ export function chatTools(scope: ChatScope) {
         ]);
         // No previous figures where the period before lies outside the synced history (owner 2026-12-08), else the
         // model reads days that were never synced as zeros ("spend up from 0").
-        const { covers, all } = previousCoverage(windows, prev);
+        const compared = previousCoverage(windows, prev);
+        const ends = (p: AdBudgetPlatform) => !(windows[p] && windows[p].through < range.to);
+        const covers = (p: AdBudgetPlatform) => compared.covers(p) && ends(p);
+        const all = compared.all && AD_BUDGET_PLATFORMS.every(ends);
         const partial = AD_BUDGET_PLATFORMS.flatMap((p) => {
-          const from = windows[p]?.from;
+          const [from, through] = [windows[p]?.from, windows[p]?.through];
+          // Only when the whole period is after the last day every platform has (adsRange): it can't end earlier then.
+          if (through && through < range.to) return [`${AD_PLATFORMS[p].label}: its data ends ${through}, so its later days aren't in the totals.`];
           if (!from || from <= range.from) return [];
           return [from > range.to
             ? `${AD_PLATFORMS[p].label}: no days of this period are read (its data starts ${from}), so it isn't in the totals.`
@@ -641,7 +649,7 @@ export function chatTools(scope: ChatScope) {
           ...(partial.length > 0 && { totalsNote: partial }),
           previousRange: prev,
           previous: all ? foldAds(before) : null,
-          ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),
+          ...(!all && { previousNote: "These days or the ones before aren't all in the synced ads history, so they aren't compared." }),
           // Per platform only when there are two: one platform's split would repeat the totals.
           ...(platforms.length > 1 && {
             byPlatform: platforms.map((platform) => ({
@@ -739,15 +747,18 @@ export function chatTools(scope: ChatScope) {
         const range = await adsRange(input);
         if (!("from" in range)) return range;
         const { live, notes: leftOut } = await adPlatforms();
-        const { ratio, currency, why, staleRateFrom } = await shopRevenueOverSpend(scope, range, live);
+        const { ratio, currency, why, staleRateFrom, days } = await shopRevenueOverSpend(scope, range, live);
+        const { unreadNote: ordersMissing } = days ? await unreadNote(days) : {};
         const notes = [
+          ...(days && days.from !== range.from ? [`Counted from ${days.from}, the first day every ad account's spend is held for.`] : []),
+          ...(ordersMissing && ratio !== null ? ["Orders may be missing for some of these days while their ad spend is counted, so no ratio is given."] : []),
           ...(currency ? [`Shop net sales without VAT ÷ ad spend converted to ${currency} at the ECB daily rates.`] : []),
           "Shopify days and ad account days may differ by a few hours.",
           ...(staleRateFrom ? [`Uses a rate from ${staleRateFrom}.`] : []),
           ...(why ? [RATIO_WHY[why]] : []),
           ...leftOut,
         ];
-        return { ...range, ratio, currency, why, staleRateFrom, notes };
+        return { ...(days ?? range), ratio: ordersMissing ? null : ratio, currency, why, staleRateFrom, notes };
       },
     }),
 

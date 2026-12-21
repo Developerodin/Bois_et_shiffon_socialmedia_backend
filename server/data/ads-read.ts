@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { addDays, dayDate, dayOf, historyFrom, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
+import { addDays, dayDate, dayOf, endingBy, historyFrom, historyOf, liveAdBranches, liveAds, previousRange, rangeDays, shownAdPlatforms, type BackfillPlan, type LiveAds } from "./sources";
 import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto,
   type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
@@ -197,15 +197,18 @@ const eurFirst = (list: AdsFigures[]) => [...list].sort((a, b) => Number(b.curre
 /**
  * Totals per currency for the range and for the same length before it, all platforms added and per platform
  * (`byPlatform`: Meta first, each platform with rows in either period), over the `live` accounts (see the header).
+ * The range ends on the last day a platform in `live` has synced, so the period before isn't longer than the days
+ * there are: exact for one platform (the Ads tabs, each digest block); a caller adding two picks a range both have.
  * `crmRead` (the ads/summary route passes the person's crm.read) adds shop revenue ÷ ad spend over the same accounts
  * and days (`ratioLive`: over these instead, when `live` is one platform of several); it defaults to false, so the
  * weekly digest never carries it. `report` (the /ads route) adds both periods in euros and the counts (AdsReport).
  */
-export async function adsSummary(scope: Scope, range: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; report?: boolean }): Promise<AdsSummaryDto> {
+export async function adsSummary(scope: Scope, asked: DateRange, opts: { crmRead?: boolean; live: Partial<LiveAds>; ratioLive?: Partial<LiveAds>; report?: boolean }): Promise<AdsSummaryDto> {
+  const range = endingBy(asked, Object.values(opts.live).flatMap((l) => l?.syncedThrough ?? []).sort().at(-1));
   const prev = previousRange(range);
   const [figures, ratio, windows] = await Promise.all([
     opts.report ? reportFigures(scope, range, prev, opts.live) : Promise.all([totals(scope, range, opts.live), totals(scope, prev, opts.live)]).then(([now, before]) => ({ now, before, report: null })),
-    opts.crmRead ? shopRevenueOverSpend(scope, range, opts.ratioLive ?? opts.live, true) : null,
+    opts.crmRead ? shopRevenueOverSpend(scope, range, opts.ratioLive ?? opts.live) : null,
     syncedWindows(scope, opts.live),
   ]);
   const { now, before, report } = figures;
@@ -265,22 +268,30 @@ export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange)
  * days are the brand's and ad days the ad account's, so the two may differ by a few hours (the screen says so).
  * Reads the ex-VAT figure alone (sales-read.ts exVat), for the range's currencies only. No figure when orders were
  * left out of the ex-VAT sum (exVatMissing): the ratio would read low. Spend of every platform in `live` (default:
- * the brand's live ad accounts on every platform, read here); `clip` (the Ads tab's summary) stops each platform at its
- * syncedThrough. On one platform's tab this is still every platform's spend (the web says so), not the totals beside it.
+ * the brand's live ad accounts on every platform, read here). Both sides count only the days of the range every one of
+ * them holds (`days`); none when there is no such day, or a platform's first sync isn't done.
+ * On one platform's tab this is still every platform's spend (the web says so), not the totals beside it.
  */
-export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?: Partial<LiveAds>, clip = false): Promise<ShopRevenueOverSpend> {
-  const none = (why: ShopRevenueOverSpend["why"], currency: string | null = null): ShopRevenueOverSpend => ({ ratio: null, currency, why, staleRateFrom: null });
-  const vat = await exVat(scope, range);
+export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?: Partial<LiveAds>): Promise<ShopRevenueOverSpend> {
+  const ads = live ?? (await liveAds(scope));
+  const windows = Object.values(await syncedWindows(scope, ads));
+  const days = {
+    from: windows.reduce((d, w) => (w && w.from > d ? w.from : d), range.from),
+    to: windows.reduce((d, w) => (w && w.through < d ? w.through : d), range.to),
+  };
+  const none = (why: ShopRevenueOverSpend["why"], currency: string | null = null): ShopRevenueOverSpend => ({ ratio: null, currency, why, staleRateFrom: null, days });
+  if (windows.some((w) => !w) || days.from > days.to) return { ...none("not_synced"), days: null };
+  const vat = await exVat(scope, days);
   if (vat.size > 1) return none("currencies");
   const [entry] = [...vat];
   if (!entry) return none("no_revenue");
   const [currency, shop] = entry;
   if (shop.netExVat === null || shop.exVatFrom !== null) return none("no_revenue", currency);
   if (shop.exVatMissing > 0) return none("vat_missing", currency);
-  const spend = await convertedSpend(scope, range.from, range.to, currency, live ?? (await liveAds(scope)), clip);
+  const spend = await convertedSpend(scope, days.from, days.to, currency, ads);
   if (!spend) return none("no_rate", currency);
   if (spend.total.isZero()) return none("no_spend", currency);
-  return { ratio: D(shop.netExVat).div(spend.total).toDecimalPlaces(2).toNumber(), currency, why: null, staleRateFrom: spend.stale };
+  return { ratio: D(shop.netExVat).div(spend.total).toDecimalPlaces(2).toNumber(), currency, why: null, staleRateFrom: spend.stale, days };
 }
 
 /** One campaign, as the campaign rows and the ads/days filter name it. */

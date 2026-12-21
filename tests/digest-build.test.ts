@@ -131,7 +131,7 @@ describe("brandSections", () => {
     ]);
     const row = (spend: string) => ({ currency: "EUR", spend, purchases: 2.5, purchaseValue: "10.00", roas: 1 });
     expect((await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads")).toEqual({ kind: "ads", key: "ads.read", data: [row("10.00")], google: [row("20.00")], was: { META: [], GOOGLE: [] } });
-    expect(adsSummary).toHaveBeenCalledTimes(1);
+    expect(adsSummary).toHaveBeenCalledTimes(2); // each platform on its own, so its own days decide the comparison
     // Google connected but not synced yet: its block is No data yet; no Google account: no Google block at all.
     clearSectionMemo();
     db.dataSource.findMany.mockResolvedValue([
@@ -160,7 +160,7 @@ describe("brandSections", () => {
     expect(ads).toMatchObject({ through: { GOOGLE: "2026-11-20" } });
     expect(ads).not.toHaveProperty("through.META");
     // The summary reads the live accounts it was given, the same rule as the Ads tab.
-    expect(vi.mocked(adsSummary).mock.calls[0][2]).toMatchObject({ live: { META: { externalIds: ["act_1"], syncedThrough: "2026-11-22" }, GOOGLE: { externalIds: ["123"], syncedThrough: "2026-11-20" } } });
+    expect(vi.mocked(adsSummary).mock.calls.map((c) => c[2].live)).toMatchObject([{ META: { externalIds: ["act_1"], syncedThrough: "2026-11-22" } }, { GOOGLE: { externalIds: ["123"], syncedThrough: "2026-11-20" } }]);
   });
 
   it("ads: a platform whose sync stopped before the week reads no data yet with its day, never no spend (review D1)", async () => {

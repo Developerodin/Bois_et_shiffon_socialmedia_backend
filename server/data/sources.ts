@@ -194,6 +194,8 @@ export function monthsBefore(day: string, months: number) {
 }
 /** How many days `range` covers, both ends counted. */
 export const rangeDays = (range: DateRange) => (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000 + 1;
+/** `range` ending on `through` when that is earlier (as asked when all of it is after it), so the period before is as long as the days there are. */
+export const endingBy = (range: DateRange, through: string | null | undefined): DateRange => (through && through < range.to && through >= range.from ? { from: range.from, to: through } : range);
 /** The same number of days right before `range`. */
 export function previousRange(range: DateRange): DateRange {
   return { from: addDays(range.from, -rangeDays(range)), to: addDays(range.from, -1) };

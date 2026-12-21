@@ -86,6 +86,14 @@ describe("ads reads over both platforms", () => {
     ]);
   });
 
+  it("summary: a range past the last synced day ends there, and is compared with as many days", async () => {
+    for (const d of ["2026-11-04", "2026-11-05", "2026-11-06", "2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10", "2026-11-11"]) await day("META", d, "10.00");
+    await source("META_ADS", "act_1", "2026-11-11");
+    // Asked for 8 to 14: 4 days are there, so 4 days before them, not 7.
+    const out = await adsSummary(scope(), { from: "2026-11-08", to: "2026-11-14" }, { live: await liveAds(scope()) });
+    expect(out).toMatchObject({ previousRange: { from: "2026-11-04", to: "2026-11-07" }, totals: [{ spend: "40.00" }], previous: [{ spend: "40.00" }] });
+  });
+
   it("campaigns carry their platform; the export names the platform in its last column", async () => {
     await day("META", "2026-11-01", "10.00");
     await day("GOOGLE", "2026-11-01", "20.00");
@@ -148,6 +156,25 @@ describe("ads reads over both platforms", () => {
     await prisma.dataSource.update({ where: { id: g.id }, data: { status: "ERROR", lastResult: { at: "2026-11-05T03:00:00Z", okAt: null, reason: "reconnect", count: 0, error: "x" } } });
     expect((await liveAds(scope())).GOOGLE.oldestOkAt).toBeNull();
     expect((await liveAds(scope())).META).not.toHaveProperty("oldestOkAt");
+  });
+
+  it("shop revenue ÷ spend: both sides over the days every platform holds, else none", async () => {
+    const order = (d: string) => prisma.shopOrder.create({
+      data: { workspaceId: ws, brandId: "pl-a", connectionId: "c", shopifyId: `o-${d}`, name: "#1", processedAt: new Date(`${d}T10:00:00Z`), test: false,
+        currency: "EUR", netSales: "600", discounts: "0", shipping: "0", taxes: "0", taxesIncluded: false, total: "600", refunded: "0", shopifyUpdatedAt: new Date(`${d}T10:00:00Z`) },
+    });
+    // Meta's stored days start on the 3rd, Google's end on the 5th.
+    for (const d of ["2026-10-01", "2026-10-03", "2026-10-06"]) await order(d);
+    for (const d of ["2026-10-03", "2026-10-06"]) await day("META", d, "100");
+    await day("GOOGLE", "2026-10-01", "100");
+    const meta = await source("META_ADS", "act_1", "2026-10-10");
+    await prisma.dataSource.update({ where: { id: meta.id }, data: { settings: { currency: "EUR", history: { through: "2026-10-03" } } } });
+    const google = await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-05");
+    const range = { from: "2026-10-01", to: "2026-10-10" };
+    expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: 6, days: { from: "2026-10-03", to: "2026-10-05" } });
+    expect(await shopRevenueOverSpend(scope(), { from: "2026-10-06", to: "2026-10-10" })).toMatchObject({ ratio: null, why: "not_synced", days: null });
+    await prisma.dataSource.update({ where: { id: google.id }, data: { syncedThrough: null } }); // its first sync still running
+    expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: null, why: "not_synced" });
   });
 
   it("shop revenue ÷ spend counts both platforms' live spend", async () => {

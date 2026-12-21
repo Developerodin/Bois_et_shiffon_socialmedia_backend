@@ -148,19 +148,21 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
   const extra = alerts.length ? { alerts, ...(raised.more ? { moreAlerts: raised.more } : {}) } : {};
   const has = AD_BUDGET_PLATFORMS.filter((p) => live[p].externalIds.length);
   const synced = has.filter((p) => live[p].syncedThrough);
-  const sum = synced.length ? await adsSummary(scope, week, { live }) : null;
+  // One read per platform: a block that ends early is compared with as many days before it (adsSummary ends the week there).
+  const sums = await Promise.all(synced.map(async (p) => [p, (await adsSummary(scope, week, { live: { [p]: live[p] } })).byPlatform.find((b) => b.platform === p)] as const));
+  const figures = new Map(sums);
   // A platform whose sync stopped before the week holds nothing for it: "no data yet" (with its `through` day), never
   // "no spend" (review D1).
   const block = (platform: AdBudgetPlatform) =>
-    sum && synced.includes(platform) && live[platform].syncedThrough! >= week.from
-      ? digestAds(sum.byPlatform.find((b) => b.platform === platform)?.totals ?? [])
+    figures.has(platform) && live[platform].syncedThrough! >= week.from
+      ? digestAds(figures.get(platform)?.totals ?? [])
       : null;
   const through = Object.fromEntries(synced.flatMap((p) => (live[p].syncedThrough! < week.to ? [[p, live[p].syncedThrough!]] : [])));
   // The week before beside each block with figures: only when that platform's synced history covers it (owner
   // 2026-12-08), else null so the digest says why.
   const was = Object.fromEntries(
     AD_BUDGET_PLATFORMS.flatMap((p) => {
-      const b = sum?.byPlatform.find((x) => x.platform === p);
+      const b = figures.get(p);
       return block(p) && b ? [[p, b.previousCovered ? digestAds(b.previous) : null]] : [];
     }),
   );

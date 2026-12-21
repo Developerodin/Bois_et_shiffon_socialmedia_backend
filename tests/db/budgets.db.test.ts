@@ -32,7 +32,7 @@ const put = (body: unknown) => PUT(new Request("http://x", { method: "PUT", body
 const get = async (month = MONTH) => (await (await getBudgets(new Request(`http://x?month=${month}`), { params })).json()) as AdBudgetsDto;
 async function adSource(externalId: string, syncedThrough: string | null, currency = "EUR", brandId = "bu-a") {
   return prisma.dataSource.create({
-    data: { workspaceId: ws, brandId, kind: "META_ADS", externalId, settings: { currency }, syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null },
+    data: { workspaceId: ws, brandId, kind: "META_ADS", externalId, settings: { currency, backfill: { start: "2026-06-01", end: "2026-12-31", days: 30 } }, syncedThrough: syncedThrough ? new Date(`${syncedThrough}T00:00:00Z`) : null },
   });
 }
 async function spend(day: string, amount: string, currency = "EUR", campaignId = "c1", brandId = "bu-a") {
@@ -202,7 +202,7 @@ describe("shop revenue ÷ ad spend", () => {
     await spend("2026-10-03", "10000", "INR");
     await saveRates("INR", [{ day: "2026-10-01", perEur: "50" }]);
     // 10,000 INR / 50 = 200 EUR; 600 / 200 = 3
-    expect((await summaryAs(MANAGER())).shopRevenueOverSpend).toEqual({ ratio: 3, currency: "EUR", why: null, staleRateFrom: null });
+    expect((await summaryAs(MANAGER())).shopRevenueOverSpend).toEqual({ ratio: 3, currency: "EUR", why: null, staleRateFrom: null, days: { from: "2026-10-01", to: "2026-10-10" } });
     expect(await summaryAs(new Set(["ads.read"]))).not.toHaveProperty("shopRevenueOverSpend");
   });
 
