@@ -19,3 +19,10 @@ export const cleanMessage = (t: string) => {
 
 /** An error for a log line by its name and code only: its message can quote the data it failed on. */
 export const errorLabel = (error: unknown) => `${error instanceof Error ? error.name : typeof error} ${(error as { code?: unknown } | null)?.code ?? ""}`.trim();
+
+/**
+ * Untrusted data for a prompt, as JSON between <data> tags. Every "<" and ">" in it is escaped (\u003c, \u003e: the
+ * same text once parsed), so nothing inside it, however nested ("</da<data>ta>"), can close the block or open another
+ * tag, and one page's text can't pose as another page.
+ */
+export const dataBlock = (data: unknown) => `<data>\n${JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")}\n</data>`;

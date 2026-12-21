@@ -15,7 +15,7 @@ import { lockRow, postAiAllowed, TX } from "@/server/services/publishing";
 import { findVisibleTask, managesTask, type TaskViewer } from "@/server/tasks/access";
 import { isUniqueViolation, TaskError } from "@/server/tasks/errors";
 import { createTask, patchTask, TaskInput, type TaskScope } from "@/server/tasks/service";
-import { cleanText } from "@/server/text";
+import { cleanText, dataBlock } from "@/server/text";
 
 /**
  * AI briefs (docs/superpowers/plans/2026-11-26-seo-depth.md Task 6, Decisions 12–13): one AI call turns an audit
@@ -58,11 +58,6 @@ type Source =
   | { from: "finding"; report: AuditReport; finding: Finding; urls: string[]; openTaskId: string | null }
   | { from: "declines"; urls: string[]; alerts: { url: string; text: string }[] };
 
-/**
- * The data block's JSON with every "<" and ">" escaped (\u003c, \u003e: the same text once parsed), so nothing inside
- * it, however nested ("</da<data>ta>"), can close the block or open another tag.
- */
-const inBlock = (json: string) => json.replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 const NOT_FOR_BRIEF = "This task is in review or finished; write the brief once it's back to do.";
 
 /** POST seo/briefs. The caller holds analytics.read and tasks.manage (the route checks both). */
@@ -212,7 +207,7 @@ async function draft(scope: Scope, source: Source, urls: string[]) {
   const prompt = [
     `Brand: ${cleanText(brand.displayName, 200)}`,
     `Write in: ${language ?? "English"}`,
-    `<data>\n${inBlock(JSON.stringify(data))}\n</data>`,
+    dataBlock(data),
   ].join("\n");
   const fallback = source.from === "finding"
     ? { why: cleanText(source.finding.detail, 400), fix: cleanText(source.finding.fix, 600) }
