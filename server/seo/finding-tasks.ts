@@ -181,6 +181,10 @@ export async function clearFindings(payload: unknown): Promise<void> {
     && (isLinkFinding(t.findingId!) || onPages(t.findingId!, t.findingUrls)));
   if (!cleared.length) return;
   const day = report.createdAt.toISOString().slice(0, 10);
+  // A page rated "noindex" before can now be under "noindex-other": rated lower, not put right.
+  const other = new Set(findingsOf(report.findings).find((f) => f.id === "noindex-other")?.urls?.map(pageKey));
+  const relisted = new Set(cleared.filter((t) => t.findingId === "noindex" && t.findingUrls.some((u) => other.has(pageKey(u)))).map((t) => t.id));
+  const news = (id: string) => (relisted.has(id) ? `The ${day} audit finds a page here still marked noindex, now under "check this is on purpose"` : `The ${day} audit no longer finds this`);
   const titleOf = new Map(cleared.map((t) => [t.id, t.title]));
   const now = new Date();
   await prisma.$transaction(async (tx) => {
@@ -197,9 +201,9 @@ export async function clearFindings(payload: unknown): Promise<void> {
     const ids = closed.map((r) => r.id);
     const comment = (taskId: string, body: string) => ({ workspaceId, brandId, taskId, authorId: null, kind: "SYSTEM" as const, body, byClient: false, internal: false });
     const comments = [
-      ...ids.map((id) => comment(id, `The ${day} audit no longer finds this`)),
-      ...inReview.map((id) => comment(id, `The ${day} audit no longer finds this. It stays in review until the reviewer decides.`)),
-      ...reviewed.map((id) => comment(id, `The ${day} audit no longer finds this. It stays open until the reviewer approves it.`)),
+      ...ids.map((id) => comment(id, news(id))),
+      ...inReview.map((id) => comment(id, `${news(id)}. It stays in review until the reviewer decides.`)),
+      ...reviewed.map((id) => comment(id, `${news(id)}. It stays open until the reviewer approves it.`)),
     ];
     if (comments.length) await tx.taskComment.createMany({ data: comments });
     if (ids.length) {

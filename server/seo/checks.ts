@@ -78,16 +78,16 @@ const isCollectionUrl = (u: string) => /\/(collections?|categor(?:y|ies|ie)|prod
 const isPrivateUrl = (u: string) => /\/(cart|panier|checkout|account|compte|mon-compte|login|connexion|search|recherche)\b/i.test(new URL(u).pathname);
 
 const isNoindex = (p: CrawledPage) => (p.seo?.robots ?? "").split(",").some((rule) => /^(noindex|none)$/i.test(rule.trim()));
-/** "/en/beds", "/en-gb" → "en". */
+/** "/en/beds", "/en-gb" → "en"; "/us/beds" → "us", a country, which is why the page's own lang goes first. */
 const localePrefix = (u: string) => /^\/([a-z]{2})(?:[-_][a-z]{2,4})?(?:\/|$)/i.exec(new URL(u).pathname)?.[1]?.toLowerCase();
-const langOf = (p: CrawledPage) => localePrefix(p.url) ?? p.seo?.lang?.split(/[-_]/)[0]?.toLowerCase();
+const langOf = (p: CrawledPage) => p.seo?.lang?.split(/[-_]/)[0]?.toLowerCase() || localePrefix(p.url);
 
 /** A noindex page that should clearly be in search: the home page, or a product or collection in the home page's language. */
 function isMainNoindex(p: CrawledPage, home: CrawledPage) {
   if (!isNoindex(p)) return false;
   if (p === home) return true;
   const [lang, main] = [langOf(p), langOf(home)];
-  const translation = localePrefix(p.url) ? lang !== main : !!lang && !!main && lang !== main;
+  const translation = !!lang && !!main && lang !== main;
   return !translation && !isPrivateUrl(p.url) && (isProductUrl(p.url) || isCollectionUrl(p.url) || typesOf(p).includes("Product"));
 }
 
@@ -109,7 +109,7 @@ export function robotsBlockFinding(robotsTxt: string | null, auditRefused = fals
     return { id: "robots-blocks-all", category: "Crawlability", severity: "critical", title: "robots.txt blocks search engines", detail: "Its rules tell Google not to crawl the site, so its pages can drop out of search.", fix: "Remove `Disallow: /` for `User-agent: *` and `User-agent: Googlebot` (keep blocks only for private paths like /cart)." };
   }
   if (!auditRefused) return null;
-  return { id: "robots-blocks-all", category: "Crawlability", severity: "critical", title: "robots.txt blocks this audit", detail: "Its rules keep our crawler off the home page, so nothing on the site could be checked. Google isn't blocked.", fix: `Allow \`User-agent: ${ROBOTS_AGENT}\` in robots.txt so the site can be audited.` };
+  return { id: "robots-blocks-all", category: "Crawlability", severity: "critical", title: "robots.txt blocks this audit", detail: "Its rules keep our crawler off the home page, so nothing on the site could be checked.", fix: `Allow \`User-agent: ${ROBOTS_AGENT}\` in robots.txt so the site can be audited.` };
 }
 
 const ORGANIZATION_TYPES = ["Organization", "LocalBusiness", "Store", "OnlineStore", "OnlineBusiness", "Corporation", "FurnitureStore", "HomeGoodsStore", "ClothingStore"];
@@ -141,7 +141,7 @@ export function seoChecks({ startUrl, pages, robotsTxt, hasSitemap, robotsUnavai
   const noindex = pagesWhere(pages, (p) => isMainNoindex(p, home!));
   if (noindex.length) add({ id: "noindex", category: "Indexability", severity: "high", title: "Pages marked noindex", detail: "These are main pages of the site, and they ask search engines not to show them.", urls: noindex, fix: "Remove `noindex` from these pages (the robots meta tag or the X-Robots-Tag header) so they can appear in search." });
   const otherNoindex = pagesWhere(pages, (p) => isNoindex(p) && !isMainNoindex(p, home!));
-  if (otherNoindex.length) add({ id: "noindex-other", category: "Indexability", severity: "low", title: "Other pages marked noindex: check this is on purpose", detail: "Search engines don't show these pages. That is normal for a cart, account or search page, and sometimes chosen for a translation.", urls: otherNoindex, fix: "If a page should be in search, remove its `noindex`. If it was left out on purpose, nothing needs to change." });
+  if (otherNoindex.length) add({ id: "noindex-other", category: "Indexability", severity: "low", title: "Other pages marked noindex: check this is on purpose", detail: "Search engines don't show these pages. That is normal for a cart, account or search page, and sometimes chosen for a translation.", urls: otherNoindex, fix: "If a page should be in search, remove its `noindex`. If it was left out on purpose, cancel its task and it won't come back." });
 
   // A noindex page's title or description doesn't matter to search, and a page cut short may hold what looks missing.
   const all = pages;
@@ -230,9 +230,9 @@ export const AI_CRAWLERS = [
 ] as const;
 
 // The home page alone proves little: "Disallow: /" with "Allow: /$" opens only that.
-const SHOP_PATHS = ["/", "/products/x", "/collections/x"];
+const SHOP_PATHS = ["/", "/products/x"];
 
-/** Whether each AI crawler may fetch the home page and the shop's pages (its own group wins over `*`). */
+/** Whether each AI crawler may fetch the home page and product pages (its own group wins over `*`). */
 export function aiCrawlerAccess(robotsTxt: string | null, paths: string[] = []) {
   return AI_CRAWLERS.map((c) => {
     const rules = robotsRules(robotsTxt ?? "", c.ua);
@@ -240,18 +240,18 @@ export function aiCrawlerAccess(robotsTxt: string | null, paths: string[] = []) 
   });
 }
 
-/** aiCrawlerAccess for a site that was read, its product and collection pages included; [] when robots.txt didn't answer. */
+/** aiCrawlerAccess for a site that was read, its product pages included; [] when robots.txt didn't answer. */
 export const siteCrawlerAccess = ({ robotsTxt, robotsUnavailable, pages }: SiteFacts) =>
-  robotsUnavailable ? [] : aiCrawlerAccess(robotsTxt, pages.filter((p) => isProductUrl(p.url) || isCollectionUrl(p.url)).map((p) => new URL(p.url).pathname));
+  robotsUnavailable ? [] : aiCrawlerAccess(robotsTxt, pages.filter((p) => isProductUrl(p.url)).map((p) => new URL(p.url).pathname));
 
 /** `skipped`: as in seoChecks. Missing Organization markup is reported by the SEO audit only. */
 export function geoTechnicalChecks(facts: SiteFacts, skipped: string[] = []): Finding[] {
   const out: Finding[] = [];
   const search = siteCrawlerAccess(facts).filter((a) => a.purpose === "search");
   const blocked = search.filter((a) => !a.allowed);
-  if (facts.robotsUnavailable) skipped.push("ai-search-blocked");
+  if (facts.robotsUnavailable) skipped.push("ai-search-blocked", "robots-blocks-all");
   if (blocked.length) {
-    out.push({ id: "ai-search-blocked", category: "AI access", severity: blocked.length === search.length ? "critical" : "high", title: `AI search crawlers blocked: ${blocked.map((b) => b.ua).join(", ")}`, detail: "These bots build the search results that ChatGPT, Perplexity and Claude answer from. robots.txt keeps them off the home page or the shop's pages, which keeps the brand out of those answers.", fix: "Allow these user-agents in robots.txt. You can still block training-only bots such as GPTBot, ClaudeBot or CCBot." });
+    out.push({ id: "ai-search-blocked", category: "AI access", severity: blocked.length === search.length ? "critical" : "high", title: `AI search crawlers blocked: ${blocked.map((b) => b.ua).join(", ")}`, detail: "These bots build the search results that ChatGPT, Perplexity and Claude answer from. robots.txt keeps them off the home page or product pages, which keeps the brand out of those answers.", fix: "Allow these user-agents in robots.txt. You can still block training-only bots such as GPTBot, ClaudeBot or CCBot." });
   }
   const home = facts.pages[0];
   if (home?.truncated) skipped.push("js-rendered");

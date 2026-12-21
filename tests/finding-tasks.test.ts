@@ -337,6 +337,14 @@ describe("clearFindings", () => {
     expect(updateIds()).toEqual(["t2"]);
   });
 
+  it("a page still hidden, now only listed as other, isn't told its problem is gone", async () => {
+    reportIs(report({ findings: [finding({ id: "noindex-other", urls: ["https://x.com/en/beds"] })], metrics: { pagesChecked: ["https://x.com/en/beds"] } }));
+    db.task.findMany.mockResolvedValue([candidate({ findingId: "noindex", findingUrls: ["https://x.com/en/beds"] })]);
+    await clearFindings(payload);
+    expect(updateIds()).toEqual(["t1"]);
+    expect(db.taskComment.createMany.mock.calls[0]![0].data[0].body).toMatch(/still marked noindex/);
+  });
+
   it("does nothing once a newer report of its kind exists", async () => {
     reportIs(report({ findings: [] }), true);
     db.task.findMany.mockResolvedValue([candidate()]);
@@ -378,6 +386,8 @@ describe("saveAuditReport", () => {
     ["no earlier report", null, undefined],
     ["an earlier one scored the old way", { metrics: { score: 1 } }, true],
     ["an earlier one scored the same way", { metrics: { scoringVersion: 2 } }, undefined],
+    ["a blocked report since the last one scored the old way", { metrics: { scoringVersion: 2, robotsBlocked: true, scoringChanged: true } }, true],
+    ["a blocked report since one scored the same way", { metrics: { scoringVersion: 2, robotsBlocked: true } }, undefined],
   ])("marks the scoring version, and a change of it: %s", async (_label, previous, changed) => {
     db.auditReport.findFirst.mockResolvedValue(previous);
     db.auditReport.create.mockResolvedValue({ id: "r1" });

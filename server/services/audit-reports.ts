@@ -27,7 +27,10 @@ export async function saveAuditReport(input: {
     const previous = await tx.auditReport.findFirst({
       where: { workspaceId: input.workspaceId, brandId: input.brandId, kind: input.kind }, orderBy: { createdAt: "desc" }, select: { metrics: true },
     });
-    const metrics = { ...input.metrics, scoringVersion: SCORING_VERSION, ...(previous && scoringVersion(previous.metrics) !== SCORING_VERSION && { scoringChanged: true }) };
+    // A blocked report has no score to compare, so it passes on the change it stands in front of.
+    const before = previous?.metrics as { robotsBlocked?: boolean; scoringChanged?: boolean } | null | undefined;
+    const changed = previous && (scoringVersion(previous.metrics) !== SCORING_VERSION || (before?.robotsBlocked && before.scoringChanged));
+    const metrics = { ...input.metrics, scoringVersion: SCORING_VERSION, ...(changed && { scoringChanged: true }) };
     const report = await tx.auditReport.create({
       data: { ...input, metrics, score: Math.round(Math.min(100, Math.max(0, input.score))), findings: input.findings as Prisma.InputJsonValue },
     });

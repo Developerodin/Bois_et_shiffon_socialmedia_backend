@@ -57,6 +57,7 @@ describe("robots.txt against shop pages", () => {
     ["Disallow: /\nAllow: /", 0],
     ["Disallow: /\nAllow: /$", 9],
     ["Disallow: /products/\nDisallow: /collections/", 9],
+    ["Disallow: /collections/", 0],
     ["Disallow: /cart", 0],
   ])("%j blocks %i of 9 AI crawlers", (rules, n) => expect(blocked(`User-agent: *\n${rules}`)).toBe(n));
 
@@ -65,7 +66,7 @@ describe("robots.txt against shop pages", () => {
     expect(ids({ robotsTxt: "User-agent: Googlebot\nDisallow: /" })).toEqual(["robots-blocks-all"]);
     expect(ids({ robotsTxt: "User-agent: *\nDisallow: /\nAllow: /$" })).toEqual(["robots-blocks-all"]);
     expect(ids({ robotsTxt: "User-agent: *\nDisallow: /products/" })).toEqual([]);
-    expect(robotsBlockFinding("User-agent: BrandpilotResearchBot\nDisallow: /", true)).toMatchObject({ id: "robots-blocks-all", severity: "critical", title: "robots.txt blocks this audit" });
+    expect(robotsBlockFinding("User-agent: BrandpilotResearchBot\nDisallow: /", true)).toMatchObject({ id: "robots-blocks-all", severity: "critical", title: "robots.txt blocks this audit", detail: expect.not.stringContaining("Google") });
   });
 
   it("blocked AI search crawlers: critical when all are, high when some are; training and user fetchers don't count", () => {
@@ -88,7 +89,7 @@ describe("checks that couldn't be made are skipped, not failed", () => {
     expect(skipped).toEqual(["robots-missing", "robots-blocks-all", "sitemap-missing"]);
     const geo: string[] = [];
     expect(geoTechnicalChecks(facts({ robotsTxt: null, robotsUnavailable: true }), geo)).toEqual([]);
-    expect(geo).toEqual(["ai-search-blocked"]);
+    expect(geo).toEqual(["ai-search-blocked", "robots-blocks-all"]);
     expect(ids({ hasSitemap: false, sitemapUnavailable: true })).toEqual([]);
     expect(ids({ hasSitemap: false })).toEqual(["sitemap-missing"]);
   });
@@ -118,12 +119,23 @@ describe("noindex", () => {
 
   it("high for a main page, low for translations, the cart and other pages, and nothing else about any of them", () => {
     expect(found(
-      hidden("https://shop.test/collections/lits"), hidden("https://shop.test/en/collections/beds", "en"), hidden("https://shop.test/en/products/bed", "fr"),
+      hidden("https://shop.test/collections/lits"), hidden("https://shop.test/en/collections/beds", "en"), hidden("https://shop.test/en/products/bed", ""),
       hidden("https://shop.test/collections/beds-uk", "en"), hidden("https://shop.test/cart"), hidden("https://shop.test/pages/a"),
     )).toEqual([
       ["noindex", "high", ["https://shop.test/collections/lits"]],
       ["noindex-other", "low", ["https://shop.test/en/collections/beds", "https://shop.test/en/products/bed", "https://shop.test/collections/beds-uk", "https://shop.test/cart", "https://shop.test/pages/a"]],
     ]);
+  });
+
+  it("a country prefix or an unknown home language doesn't make a page a translation", () => {
+    const at = (home: string, p: ReturnType<typeof page>) => seoChecks(facts({ pages: [page("https://shop.test/", GOOD.replace('lang="fr"', home)), p] })).map((f) => f.id).filter((id) => id.startsWith("noindex"));
+    expect(at('lang="en"', hidden("https://shop.test/us/products/a", "en-US"))).toEqual(["noindex"]);
+    expect(at("", hidden("https://shop.test/fr/products/a", "fr"))).toEqual(["noindex"]);
+    expect(at('lang="fr"', hidden("https://shop.test/en/products/a", "en"))).toEqual(["noindex-other"]);
+  });
+
+  it("the low one says cancelling its task is what keeps it away", () => {
+    expect(seoChecks(facts({ pages: [home, hidden("https://shop.test/cart")] }))[0]!.fix).toMatch(/cancel its task/);
   });
 
   it("reads none and a list, but not max-image-preview: none", () => {
