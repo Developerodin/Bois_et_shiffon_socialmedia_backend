@@ -172,6 +172,15 @@ describe("ads reads over both platforms", () => {
     const google = await source("GOOGLE_ADS", GOOGLE_ID, "2026-10-05");
     const range = { from: "2026-10-01", to: "2026-10-10" };
     expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: 6, days: { from: "2026-10-03", to: "2026-10-05" } });
+    // Days Meta never gave: their orders would count without their spend, so both sides start after them.
+    const skipped = (from: string, to: string) => prisma.dataSource.update({ where: { id: meta.id }, data: { settings: { currency: "EUR", history: { through: "2026-09-01", start: "2026-09-01", skipped: [{ from, to }] } } } });
+    await skipped("2026-09-28", "2026-10-02");
+    expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: 6, days: { from: "2026-10-03", to: "2026-10-05" } });
+    await skipped("2026-10-03", "2026-10-09");
+    expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: null, why: "not_synced", days: null });
+    await skipped("2026-09-01", "2026-09-07");
+    expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ days: { from: "2026-10-01", to: "2026-10-05" } });
+    await prisma.dataSource.update({ where: { id: meta.id }, data: { settings: { currency: "EUR", history: { through: "2026-10-03" } } } });
     expect(await shopRevenueOverSpend(scope(), { from: "2026-10-06", to: "2026-10-10" })).toMatchObject({ ratio: null, why: "not_synced", days: null });
     await prisma.dataSource.update({ where: { id: google.id }, data: { syncedThrough: null } }); // its first sync still running
     expect(await shopRevenueOverSpend(scope(), range)).toMatchObject({ ratio: null, why: "not_synced" });

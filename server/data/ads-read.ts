@@ -271,14 +271,15 @@ export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange)
  * Reads the ex-VAT figure alone (sales-read.ts exVat), for the range's currencies only. No figure when orders were
  * left out of the ex-VAT sum (exVatMissing): the ratio would read low. Spend of every platform in `live` (default:
  * the brand's live ad accounts on every platform, read here). Both sides count only the days of the range every one of
- * them holds (`days`); none when there is no such day, or a platform's first sync isn't done.
+ * them holds (`days`), after the last week in it that Meta never gave (`skipped`: its orders would count without their
+ * spend); none when there is no such day, or a platform's first sync isn't done.
  * On one platform's tab this is still every platform's spend (the web says so), not the totals beside it.
  */
 export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?: Partial<LiveAds>): Promise<ShopRevenueOverSpend> {
   const ads = live ?? (await liveAds(scope));
   const windows = Object.values(await syncedWindows(scope, ads));
   const days = {
-    from: windows.reduce((d, w) => (w && w.from > d ? w.from : d), range.from),
+    from: windows.flatMap((w) => (w ? [w.from, ...(w.skipped ?? []).filter((s) => s.from <= range.to).map((s) => addDays(s.to, 1))] : [])).reduce((d, from) => (from > d ? from : d), range.from),
     to: windows.reduce((d, w) => (w && w.through < d ? w.through : d), range.to),
   };
   const none = (why: ShopRevenueOverSpend["why"], currency: string | null = null): ShopRevenueOverSpend => ({ ratio: null, currency, why, staleRateFrom: null, days });

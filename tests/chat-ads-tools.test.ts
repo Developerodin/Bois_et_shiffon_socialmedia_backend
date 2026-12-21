@@ -125,6 +125,18 @@ describe("adsSummary", () => {
     expect(await run(chatTools(scope).adsSummary, range)).not.toHaveProperty("totalsNote");
   });
 
+  it("a week Meta never gave: named in the totals it is missing from, and as why nothing is compared", async () => {
+    const note = (o: Record<string, unknown>) => [o.totalsNote, o.previous, o.previousNote];
+    const gone = "Meta gave no numbers for some of these days or the ones before, so they aren't compared.";
+    const w = (from: string, to: string) => ({ META: { from: "2026-06-01", through: "2026-11-24", skipped: [{ from, to }] } });
+    data.syncedWindows.mockResolvedValue(w("2026-10-29", "2026-11-04"));
+    expect(note(await run(chatTools(scope).adsSummary, range))).toEqual([["Meta Ads: Meta gave no numbers for 2026-11-01 to 2026-11-04, so its totals leave them out."], null, gone]);
+    data.syncedWindows.mockResolvedValue(w("2026-10-12", "2026-10-18"));
+    expect(note(await run(chatTools(scope).adsSummary, range))).toEqual([undefined, null, gone]);
+    data.syncedWindows.mockResolvedValue(w("2026-07-01", "2026-07-07"));
+    expect((await run(chatTools(scope).adsSummary, range)).previousNote).toBeUndefined();
+  });
+
   it("never calls the Ads tab's reader, so the shop ratio can't leak in", async () => {
     perms.set = new Set(["ads.read", "crm.read"]);
     const out = await run(chatTools(scope).adsSummary, range);
@@ -321,7 +333,7 @@ describe("revenuePerAdSpend", () => {
     data.shopRevenueOverSpend.mockResolvedValue({ ratio: 4.2, currency: "EUR", why: null, staleRateFrom: null, days: { from: "2026-11-10", to: "2026-11-24" } });
     const out = await run(chatTools(scope).revenuePerAdSpend, range);
     expect(out).toMatchObject({ from: "2026-11-10", to: "2026-11-24", ratio: 4.2 });
-    expect(out.notes).toContain("Counted from 2026-11-10, the first day every ad account's spend is held for.");
+    expect(out.notes).toContain("Counted from 2026-11-10, as every ad account's spend is held from that day on.");
     data.missedDays.mockResolvedValue(["2026-11-12"]);
     const missing = await run(chatTools(scope).revenuePerAdSpend, range);
     expect(missing).toMatchObject({ ratio: null });

@@ -70,7 +70,7 @@ const RATIO_WHY: Record<string, string> = {
   no_revenue: "Shop net sales without VAT aren't known for this whole period, so there is no ratio.",
   no_rate: "An exchange rate is missing to convert the ad spend, so there is no ratio.",
   vat_missing: "Some orders' VAT couldn't be read, so revenue would read low; no ratio given.",
-  not_synced: "The ad accounts don't all have spend for these days yet, so there is no ratio.",
+  not_synced: "The ad accounts don't all have their spend for these days, so there is no ratio.",
 };
 const POST_METRICS = ["reach", "views", "likes", "comments", "shares", "saves", "interactions"] as const;
 const POST_NOTES = [
@@ -632,6 +632,11 @@ export function chatTools(scope: ChatScope) {
         const ends = (p: AdBudgetPlatform) => !(windows[p] && windows[p].through < range.to);
         const covers = (p: AdBudgetPlatform) => compared.covers(p) && ends(p);
         const all = compared.all && AD_BUDGET_PLATFORMS.every(ends);
+        // Weeks Meta never gave (`skipped`; Google Ads has none): previousCoverage compares nothing over them.
+        const gaps = (r: DateRange) => (windows.META?.skipped ?? []).filter((s) => s.from <= r.to && s.to >= r.from)
+          .map((s) => `${s.from > r.from ? s.from : r.from} to ${s.to < r.to ? s.to : r.to}`);
+        const [gone, goneEver] = [gaps(range), gaps({ from: prev.from, to: range.to })];
+        const outside = AD_BUDGET_PLATFORMS.some((p) => windows[p] && (windows[p].from > prev.from || !ends(p)));
         const partial = AD_BUDGET_PLATFORMS.flatMap((p) => {
           const [from, through] = [windows[p]?.from, windows[p]?.through];
           // Only when the whole period is after the last day every platform has (adsRange): it can't end earlier then.
@@ -641,6 +646,7 @@ export function chatTools(scope: ChatScope) {
             ? `${AD_PLATFORMS[p].label}: no days of this period are read (its data starts ${from}), so it isn't in the totals.`
             : `${AD_PLATFORMS[p].label}: only the days from ${from} on are read, so its totals leave out the ones before.`];
         });
+        if (gone.length) partial.push(`Meta Ads: Meta gave no numbers for ${gone.join(", ")}, so its totals leave them out.`);
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
@@ -650,7 +656,11 @@ export function chatTools(scope: ChatScope) {
           ...(partial.length > 0 && { totalsNote: partial }),
           previousRange: prev,
           previous: all ? foldAds(before) : null,
-          ...(!all && { previousNote: "These days or the ones before aren't all in the synced ads history, so they aren't compared." }),
+          ...(!all && {
+            previousNote: goneEver.length && !outside
+              ? "Meta gave no numbers for some of these days or the ones before, so they aren't compared."
+              : "These days or the ones before aren't all in the synced ads history, so they aren't compared.",
+          }),
           // Per platform only when there are two: one platform's split would repeat the totals.
           ...(platforms.length > 1 && {
             byPlatform: platforms.map((platform) => ({
@@ -751,7 +761,7 @@ export function chatTools(scope: ChatScope) {
         const { ratio, currency, why, staleRateFrom, days } = await shopRevenueOverSpend(scope, range, live);
         const { unreadNote: ordersMissing } = days ? await unreadNote(days) : {};
         const notes = [
-          ...(days && days.from !== range.from ? [`Counted from ${days.from}, the first day every ad account's spend is held for.`] : []),
+          ...(days && days.from !== range.from ? [`Counted from ${days.from}, as every ad account's spend is held from that day on.`] : []),
           ...(ordersMissing && ratio !== null ? ["Orders may be missing for some of these days while their ad spend is counted, so no ratio is given."] : []),
           ...(currency ? [`Shop net sales without VAT ÷ ad spend converted to ${currency} at the ECB daily rates.`] : []),
           "Shopify days and ad account days may differ by a few hours.",
