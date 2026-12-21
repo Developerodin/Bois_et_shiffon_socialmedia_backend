@@ -15,7 +15,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 import { prisma } from "@/server/db/prisma";
 import { enqueueDailyCatalogSyncs, CATALOG_SYNC_JOB } from "@/server/catalog/sync";
 import { claimNextJob, enqueueJob } from "@/server/jobs/queue";
-import { DATA_SYNC_JOB, FOLLOW_UPS, enqueueDailyDataSyncs, enqueueSourceSync, registerSync, runDataSync, spreadSecs, type SyncContext, type SyncOutcome } from "@/server/data/sources";
+import { DATA_HISTORY_JOB, DATA_SYNC_JOB, FOLLOW_UPS, enqueueDailyDataSyncs, enqueueSourceSync, registerSync, runDataSync, spreadSecs, type SyncContext, type SyncOutcome } from "@/server/data/sources";
 import { ReconnectNeeded } from "@/server/services/connections";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/route";
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/[kind]/sync/route";
@@ -286,7 +286,7 @@ describe("runDataSync", () => {
     await runDataSync(payload(s), lease); // a second daily run the same day queues no second chain
     const row = await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } });
     expect(row.syncedThrough?.toISOString().slice(0, 10)).toBe("2026-10-01");
-    expect(row.settings).toMatchObject({ backfill: { start: "2026-10-02", end: "2026-12-06", days: 30 } });
+    expect(row.settings).toMatchObject({ backfill: { start: "2026-04-01", end: "2026-12-06", days: 30 } });
     const chain = (await dataJobs(s.id)).filter((j) => (j.payload as { mode: string }).mode === "backfill");
     expect(chain).toHaveLength(1);
     expect(chain[0].payload).toMatchObject({ from: "2026-10-02", to: "2026-10-31", end: "2026-12-06" });
@@ -443,6 +443,16 @@ describe("claimNextJob", () => {
 
     await prisma.job.updateMany({ where: { idempotencyKey: "running-1" }, data: { status: "COMPLETED" } });
     expect((await claimNextJob("w1"))?.id).toBe(data.id);
+  });
+
+  it("runs one history job at a time across all brands, and leaves the other data slot to syncs", async () => {
+    await prisma.job.create({ data: { type: DATA_HISTORY_JOB, brandId: "ds-a", payload: {}, status: "RUNNING", leasedUntil: new Date(Date.now() + 60_000), idempotencyKey: "history-running" } });
+    const next = await enqueueJob({ type: DATA_HISTORY_JOB, brandId: "ds-b", payload: {}, runAt: new Date(Date.now() - 60_000) });
+    const sync = await enqueueJob({ type: DATA_SYNC_JOB, payload: {}, runAt: new Date(Date.now() - 1000) });
+    expect((await claimNextJob("w1"))?.id).toBe(sync.id);
+    expect(await claimNextJob("w1")).toBeNull();
+    await prisma.job.updateMany({ where: { status: "RUNNING" }, data: { status: "COMPLETED" } });
+    expect((await claimNextJob("w1"))?.id).toBe(next.id);
   });
 });
 

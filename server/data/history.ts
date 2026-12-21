@@ -19,12 +19,12 @@ import type { SyncStop } from "./sync-stop";
  * Quiet and out of the way: its own job type, so the daily run, Sync now and the screens never see it, and it steps
  * aside while a sync is due. On the source it writes `settings.history` only (raw SQL, so updatedAt stays).
  *
- * Stops: a rate limit or the time cap goes on in an hour if days were read, else at the next sweep (the daily sync gets
- * the quota first). A failed read is thrown (the queue's 3 tries, then the sweep). A login or permission that is gone
+ * Stops: a rate limit goes on at the next sweep, so the day's quota is left to the daily sync and Sync now; our own time
+ * cap in an hour if days were read, else at the next sweep. A failed read is thrown (the queue's 3 tries, then the sweep). A login or permission that is gone
  * waits for the sweep after it is back. A site or account changed meanwhile, or another worker further down: it ends.
  *
- * Ceiling: a window holds one of the DATA_RUNNING_MAX slots, usually for under a minute; with hundreds of sources
- * starting on one day, cap how many run at once or start them over several days.
+ * Ceiling: one window runs at a time across all brands (HISTORY_RUNNING_MAX), each usually under a minute, so a hundred
+ * brands connected at once take days to fill. Raise it together with DATA_RUNNING_MAX.
  */
 export const HISTORY_WINDOW_DAYS = 7;
 const NEXT_MS = 10 * 60_000;
@@ -98,7 +98,7 @@ export async function runHistory(payload: unknown, lease: Lease) {
   if (out.stop === "failed") throw new Error("history read failed");
   if (out.stop) {
     quiet(out.stop);
-    if ((out.stop === "rate_limited" || out.stop === "capped") && out.stored) await again(RETRY_MS);
+    if (out.stop === "capped" && out.stored) await again(RETRY_MS);
     return;
   }
   if (out.done) return void (await stamp(prisma, source, { doneAt: now.toISOString() }));

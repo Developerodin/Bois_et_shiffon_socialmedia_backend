@@ -38,7 +38,7 @@ vi.mock("@/server/data/search-console", async (orig) => {
 import type { DataSource, Job, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { runHistory } from "@/server/data/history";
-import { searchQueries, siteDataFrom, searchSummary } from "@/server/data/search-read";
+import { searchPages, searchQueries, siteDataFrom, searchSummary } from "@/server/data/search-read";
 import { chooseSearchSite } from "@/server/data/search-sync";
 import { addDays, DATA_HISTORY_JOB, DATA_SYNC_JOB, enqueueDailyDataSyncs, requestSourceSync, runDataSync } from "@/server/data/sources";
 import { accessToken, ReconnectNeeded } from "@/server/services/connections";
@@ -197,14 +197,18 @@ describe("the read", () => {
 });
 
 describe("stops", () => {
-  it.each(["rate_limited", "capped"])("%s: keeps the newest days read, writes none past the gap, and goes on in an hour from there", async (reason) => {
+  it.each([["rate_limited", "at the next sweep, so the daily sync gets the quota"], ["capped", "in an hour"]])("%s: keeps the newest days read, writes none past the gap, and goes on from there %s", async (reason) => {
     const s = await source();
     await store(START, THROUGH);
     google.stopAt = { day: "2026-09-18", reason };
     await run(await started());
     expect((await siteDays())[0]).toBe("2026-09-19");
+    if (reason === "rate_limited") {
+      expect(await pending()).toHaveLength(0);
+      await enqueueDailyDataSyncs(new Date("2026-12-22T10:00:00Z"));
+    }
     const [next] = await pending();
-    expect(next.runAt.getTime()).toBe(NOW.getTime() + 60 * 60_000);
+    if (reason === "capped") expect(next.runAt.getTime()).toBe(NOW.getTime() + 60 * 60_000);
     google.stopAt = null;
     await run(next);
     expect(google.windows[1]).toMatchObject({ from: "2026-09-12", to: "2026-09-18" });
@@ -306,8 +310,12 @@ describe("changing the site", () => {
     await prisma.dataSource.update({ where: { id: s.id }, data: { syncedThrough: at(THROUGH) } });
     await prisma.job.deleteMany({});
     expect(await siteDataFrom(scope(), SITE)).toBe(START);
-    expect((await searchQueries(scope(), { from: "2025-12-21", to: THROUGH }, { sort: "clicks", offset: 0 })).since).toBe(START);
     const year = { from: "2025-12-21", to: THROUGH };
+    // The lists add up the same days as the totals.
+    await prisma.searchDay.createMany({ data: ["2026-09-10", START].map((d) => ({ workspaceId: ws, brandId: BRAND, siteUrl: SITE, dimension: "PAGE" as const, page: `${SITE}x`, day: at(d), clicks: 3, impressions: 10, positionSum: 20 })) });
+    expect((await searchPages(scope(), year, { sort: "clicks", offset: 0 })).pages.map((p) => p.clicks)).toEqual([3]);
+    const terms = await searchQueries(scope(), year, { sort: "clicks", offset: 0 });
+    expect([terms.since, terms.queries.map((q) => q.clicks), terms.coverage.clicks]).toEqual([START, [90], 1]);
     expect(await searchSummary(scope(), year, { manage: false })).toMatchObject({ dataFrom: START, historyRead: false, totals: { clicks: 90 } });
     await started();
     await runAll();

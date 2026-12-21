@@ -55,6 +55,8 @@ export const DATA_RUNNING_MAX = 2;
 export const PAGES_RUNNING_MAX = 1;
 /** The weekly digests (digest.build, server/digest/job.ts) run one at a time, outside both pools. Same unlocked count. */
 export const DIGEST_RUNNING_MAX = 1;
+/** The one-time reads of older days (data.history, server/data/history.ts), all brands together: the other data.% runner stays with the syncs. Same unlocked count. */
+export const HISTORY_RUNNING_MAX = 1;
 
 // Which jobs each limit covers. `type` is the Job row nearest the fragment: the one to claim, or the ones running.
 // 'catalog.pages' is CATALOG_PAGES_JOB (server/catalog/sync.ts) and 'seo.links' SEO_LINKS_JOB (server/seo/site-crawl.ts),
@@ -62,6 +64,7 @@ export const DIGEST_RUNNING_MAX = 1;
 const DATA_JOBS = Prisma.sql`(type LIKE 'data.%')`;
 const PAGES_JOBS = Prisma.sql`(type IN ('catalog.pages', 'seo.links'))`;
 const DIGEST_JOBS = Prisma.sql`(type LIKE 'digest.%')`;
+const HISTORY_JOBS = Prisma.sql`(type = 'data.history')`; // DATA_HISTORY_JOB (server/data/sources.ts)
 /** Jobs that may be due and rightly wait, because their kind already has its share of runners (Health tells them apart). */
 export const LIMITED_JOBS = Prisma.sql`(${DATA_JOBS} OR ${PAGES_JOBS} OR ${DIGEST_JOBS})`;
 
@@ -91,6 +94,10 @@ export async function claimNextJob(workerId: string): Promise<Job | null> {
           SELECT count(*) FROM "Job" r
           WHERE ${DIGEST_JOBS} AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
         ) < ${DIGEST_RUNNING_MAX})
+        AND (NOT ${HISTORY_JOBS} OR (
+          SELECT count(*) FROM "Job" r
+          WHERE ${HISTORY_JOBS} AND r.status = 'RUNNING' AND r."leasedUntil" >= now()
+        ) < ${HISTORY_RUNNING_MAX})
       ORDER BY "runAt"
       FOR UPDATE SKIP LOCKED
       LIMIT 1

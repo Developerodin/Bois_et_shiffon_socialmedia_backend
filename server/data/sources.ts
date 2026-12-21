@@ -496,9 +496,11 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     ? Math.max(1, Math.floor(windowDays / 2)) : 0;
   // A complete daily run that starts after a gap (switched off for longer than its re-read): syncedThrough can't
   // move, so the gap is read again as a new backfill from syncedThrough to the run's last day, saved as the plan so
-  // the sweep restarts it if it dies. Any kind that reports its window (ads, Search Console); a plan's window length.
+  // the sweep restarts it if it dies. The plan keeps its first day: it also says how far back the days go (the Ads
+  // pages, the alert rules), and the chain goes on from syncedThrough anyway. Any kind that reports its window (ads,
+  // Search Console); a plan's window length.
   const gap = !window && outcome.complete && !outcome.stopChain && outcome.window && held !== null && outcome.window.from > addDays(held, 1)
-    ? { start: addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
+    ? { start: plan && plan.start <= held ? plan.start : addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
   const settings = halve && plan
     ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: { ...plan, days: halve } } }
     : gap ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: gap } } : outcome.settings;
