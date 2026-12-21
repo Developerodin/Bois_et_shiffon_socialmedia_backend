@@ -148,9 +148,9 @@ export async function runAnalyticsDays(payload: unknown, lease: Lease) {
 }
 
 /**
- * The AI report from the saved days, or null when there are none in `asked`. It ends on the last saved day Google had reported
- * when it was read (the rule of searchReportedThrough: something was shown, or it was read over SEARCH_LATE_DAYS after),
- * and goes back to the first missing day, so a hole shortens it rather than making it too low.
+ * The AI report from the saved days, or null when there are none in `asked`. It ends on the last saved day that was read
+ * SEARCH_LATE_DAYS after it or later: Google was still counting the ones after, and while it can't be read they stay too
+ * low, like a fall that never was. (A day with nothing shown needs one day more: it may not have been reported yet.) It goes back to the first missing day, so a hole shortens it rather than making it too low.
  */
 export async function savedSearchAi(scope: { workspaceId: string; brandId: string }, siteUrl: string, asked: DateRange): Promise<SearchAiDto["report"]> {
   const from = asked.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : asked.from;
@@ -159,7 +159,7 @@ export async function savedSearchAi(scope: { workspaceId: string; brandId: strin
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND source = ${SEARCH_AI} AND "accountId" = ${siteUrl}
       AND day BETWEEN ${dayDate(from)}::date AND ${dayDate(asked.to)}::date
     ORDER BY day DESC`;
-  const last = rows.findIndex((r) => r.total.web[1] > 0 || r.readAt >= dayDate(addDays(r.day, SEARCH_LATE_DAYS + 1)));
+  const last = rows.findIndex((r) => r.readAt >= dayDate(addDays(r.day, SEARCH_LATE_DAYS + (r.total.web[1] > 0 ? 0 : 1))));
   if (last < 0) return null;
   const held = rows.slice(last).filter((r, i) => r.day === addDays(rows[last].day, -i)).reverse();
   const range = { from: held[0].day, to: held[held.length - 1].day };
