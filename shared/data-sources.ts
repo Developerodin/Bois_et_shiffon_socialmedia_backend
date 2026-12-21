@@ -162,7 +162,8 @@ export type TurnOnShopifyOrdersBody = { connectionId: string };
 
 /**
  * Order totals over a range, excluding test and cancelled orders. Money is a decimal string in the entry's currency
- * (never added across currencies). gross = netSales + discounts; netSales is after discounts, refunds and edits;
+ * (never added across currencies). gross = netSales + discounts, so sales before discounts but after refunds (lower than
+ * Shopify's own "gross sales" when orders were refunded); netSales is after discounts, refunds and edits;
  * refunded is display only (already in netSales and total). Unadjusted: VAT is not taken out.
  */
 export type SalesTotals = { orders: number; gross: string; discounts: string; netSales: string; total: string; refunded: string };
@@ -704,13 +705,17 @@ export type ChannelAnalyticsDto = {
  */
 export type SiteFigures = { users: number; newUsers: number; sessions: number; engagementRate: number | null; purchases: number | null; revenue: number | null };
 export type SiteRow = { name: string; sessions: number; purchases: number | null; revenue: number | null };
-export type SiteDay = { day: string; sessions: number; purchases: number | null; revenue: number | null };
+/** `engaged`: the visits that did something (Google's engaged sessions); absent on an answer from before it was read. */
+export type SiteDay = { day: string; sessions: number; engaged?: number; purchases: number | null; revenue: number | null };
 export type SiteStep = "view_item" | "add_to_cart" | "begin_checkout" | "purchase";
 export type SiteAnalytics = {
   currency: string;
   timeZone: string;
+  /** The one asked for, ending yesterday in the property's zone when it asked for later days: today isn't over there. */
   range: DateRange;
   previousRange: DateRange;
+  /** The first day the property has any visit; null or absent: not known (that read failed, or no visit yet). */
+  firstDay?: string | null;
   totals: SiteFigures;
   previous: SiteFigures;
   days: SiteDay[];

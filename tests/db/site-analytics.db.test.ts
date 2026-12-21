@@ -14,6 +14,7 @@ vi.mock("@/server/api/brand-route", async () => {
 import type { IntegrationConnection } from "@prisma/client";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { ANALYTICS_SCOPE } from "@/server/data/google-analytics";
+import { addDays, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { GET, PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/route";
 import { GET as properties } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/properties/route";
@@ -23,6 +24,9 @@ const params = Promise.resolve({ workspaceId: "w", brandId: "b" });
 let conn: IntegrationConnection;
 let other: IntegrationConnection;
 let reports: number;
+/** The small report of the property's first day: how often it was asked, its answer (null: Google fails) and zone. */
+let starts: number;
+let start: { firstDay: string; timeZone: string } | null;
 const read = (range = "from=2026-12-01&to=2026-12-02") => GET(new Request(`http://x/google/analytics?${range}`), { params });
 const put = (connectionId: string, propertyId: string) => PUT(new Request("http://x/google/analytics", { method: "PUT", body: JSON.stringify({ connectionId, propertyId }) }), { params });
 
@@ -44,8 +48,14 @@ beforeEach(async () => {
   await prisma.rateLimitBucket.deleteMany();
   await prisma.integrationConnection.updateMany({ data: { status: "ACTIVE" } });
   reports = 0;
+  starts = 0;
+  start = { firstDay: "20250327", timeZone: "Europe/Paris" };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.includes("accountSummaries")) return Response.json({ accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }] });
+    if (url.endsWith(":runReport")) {
+      starts++;
+      return start ? Response.json({ rows: [{ dimensionValues: [{ value: start.firstDay }], metricValues: [{ value: "3" }] }], metadata: { timeZone: start.timeZone } }) : new Response("{}", { status: 500 });
+    }
     reports++;
     const metricValues = [10, 8, 12, 0.5, 2, 99.5].map((v) => ({ value: String(v) }));
     return Response.json({ reports: Array.from({ length: 4 }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
@@ -116,6 +126,29 @@ it("the same property can be taken over by another login, and who chose is recor
   expect((await read()).status).toBe(200);
   expect(await prisma.auditEvent.count({ where: { brandId: "sa-a", action: "analytics.property.chosen", entityId: second.id } })).toBe(1);
   await prisma.integrationConnection.delete({ where: { id: second.id } });
+});
+
+it("says the property's first day, asked once for every range; the page keeps its figures when that read fails", async () => {
+  await put(conn.id, "properties/1");
+  expect((await (await read()).json()).report).toMatchObject({ firstDay: "2025-03-27", totals: { sessions: 12 } });
+  await read("from=2026-11-01&to=2026-11-30");
+  expect([starts, reports]).toEqual([1, 4]);
+  await prisma.transientEntry.deleteMany({ where: { key: { startsWith: "read:" } } });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  start = null;
+  for (let i = 0; i < 2; i++) expect((await (await read()).json()).report).toMatchObject({ firstDay: null, range: { to: "2026-12-02" }, totals: { sessions: 12 } });
+  expect(starts).toBe(2); // the failure is kept 15 minutes, so it isn't asked again on every view
+});
+
+it("a property west of the brand: its unfinished day is left out, and the period before is as long", async () => {
+  start = { firstDay: "20250327", timeZone: "Pacific/Pago_Pago" };
+  const today = zoneToday("Pacific/Pago_Pago");
+  await put(conn.id, "properties/1");
+  expect((await (await read(`from=${addDays(today, -6)}&to=${today}`)).json()).report).toMatchObject({
+    range: { from: addDays(today, -6), to: addDays(today, -1) }, previousRange: { from: addDays(today, -12), to: addDays(today, -7) },
+  });
+  // Only the unfinished day asked for: there is nothing else to show.
+  expect((await (await read(`from=${today}&to=${today}`)).json()).report.range).toEqual({ from: today, to: today });
 });
 
 it("a bad range is 422", async () => {

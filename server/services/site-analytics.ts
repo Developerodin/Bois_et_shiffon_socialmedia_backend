@@ -1,5 +1,6 @@
 import type { IntegrationConnection } from "@prisma/client";
-import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readGoogleLandings, readSiteAnalytics } from "@/server/data/google-analytics";
+import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readGoogleLandings, readSiteAnalytics, readSiteStart } from "@/server/data/google-analytics";
+import { addDays, endingBy, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
@@ -22,6 +23,7 @@ type Choice = { connectionId: string; propertyId: string; name: string };
 export const SITE_ANALYTICS = { label: "Google Analytics", slug: "google-analytics" };
 const FOREVER_MS = 100 * 365 * 86_400_000;
 const REPORT_TTL_MS = 15 * 60_000;
+const START_TTL_MS = 24 * 60 * 60_000;
 const READS_PER_MIN = 20;
 const choiceKey = (brandId: string) => `site-analytics:property:${brandId}`;
 
@@ -103,17 +105,32 @@ export async function googleLandings(scope: Scope, range: DateRange) {
 }
 
 /**
- * The chosen property's report, cached 15 minutes per property and range for everyone who may see the brand (the sales
- * figures are removed per person, after the cache).
+ * Where the property's data starts, and its zone: read once a day. Only words and the end of the range depend on it, so
+ * a failed read is null (tried again after 15 minutes) and never costs the page its figures.
  */
-export async function siteAnalytics(scope: Scope, range: DateRange, opts: { crmRead: boolean; manage: boolean }): Promise<SiteAnalyticsDto> {
+const siteStart = (scope: Scope, conn: IntegrationConnection, propertyId: string) =>
+  cachedRead(`read:site-start:${scope.brandId}:${propertyId}`, REPORT_TTL_MS, () =>
+    cachedRead(`read:site-start-day:${scope.brandId}:${propertyId}`, START_TTL_MS, async () => {
+      await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
+      return live(scope, conn, (token) => readSiteStart(token, propertyId));
+    }).catch(() => null));
+
+/**
+ * The chosen property's report, cached 15 minutes per property and range for everyone who may see the brand (the sales
+ * figures are removed per person, after the cache). It ends yesterday in the property's own zone (west of the brand,
+ * the brand's yesterday may still be running there), so a part of a day is never compared with a whole one.
+ */
+export async function siteAnalytics(scope: Scope, asked: DateRange, opts: { crmRead: boolean; manage: boolean }): Promise<SiteAnalyticsDto> {
   const choice = await getTransient<Choice>(choiceKey(scope.brandId));
   if (!choice) return { property: null, report: null };
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  const report = await cachedRead(`read:site-analytics:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+  const start = await siteStart(scope, conn, choice.propertyId);
+  const range = start?.timeZone ? endingBy(asked, addDays(zoneToday(start.timeZone), -1)) : asked;
+  const read = await cachedRead(`read:site-analytics2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
     await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
     return live(scope, conn, (token) => readSiteAnalytics(token, choice.propertyId, range));
   });
+  const report: SiteAnalytics = { ...read, firstDay: start?.firstDay ?? null };
   return { property: { name: opts.manage ? choice.name : null }, report: opts.crmRead ? report : withoutSales(report) };
 }
