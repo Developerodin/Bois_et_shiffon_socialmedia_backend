@@ -1,0 +1,106 @@
+import type { DataSource, Prisma } from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "@/server/db/prisma";
+import type { Lease } from "@/server/jobs/queue";
+import { accessToken } from "@/server/services/connections";
+import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { DATA_SYNC_JOB, dayOf, enqueueHistory, historyOf, historyStepOf, planOf } from "./sources";
+import type { SyncStop } from "./sync-stop";
+
+/**
+ * The quiet, one-time read of the days a provider keeps from before a source's first backfill: newest day to oldest, a
+ * small window per job. The daily sweep starts it (sources.ts) for every source whose backfill is complete and whose
+ * kind registers a `history` step, those connected before this existed included. The step reads and writes one window
+ * (search-history.ts); this module owns the job, the stamp and the stops.
+ *
+ * `settings.history`: how far down every day is read (`through`), and `doneAt` once there is nothing left. Days are
+ * written newest first, so there is never a gap between them and the days already held, whenever it stops.
+ *
+ * Quiet and out of the way: its own job type, so the daily run, Sync now and the screens never see it, and it steps
+ * aside while a sync is due. On the source it writes `settings.history` only (raw SQL, so updatedAt stays).
+ *
+ * Stops: a rate limit or the time cap goes on in an hour if days were read, else at the next sweep (the daily sync gets
+ * the quota first). A failed read is thrown (the queue's 3 tries, then the sweep). A login or permission that is gone
+ * waits for the sweep after it is back. A site or account changed meanwhile, or another worker further down: it ends.
+ *
+ * Ceiling: a window holds one of the DATA_RUNNING_MAX slots, usually for under a minute; with hundreds of sources
+ * starting on one day, cap how many run at once or start them over several days.
+ */
+export const HISTORY_WINDOW_DAYS = 7;
+const NEXT_MS = 10 * 60_000;
+const RETRY_MS = 60 * 60_000;
+
+export type HistoryContext = {
+  source: DataSource;
+  token: string;
+  /** The last day of the source's daily sync. */
+  held: string;
+  /** Every day from this one on is read; undefined before the first window. */
+  through: string | undefined;
+  now: Date;
+  /**
+   * Records `day` as read. False (write nothing more) when the site or account was changed or another worker is
+   * already there or further down. In the days' own transaction, its row lock also keeps two workers off one day.
+   */
+  mark: (day: string, tx?: Prisma.TransactionClient) => Promise<boolean>;
+};
+/** `done`: nothing older is left. `stop`: the provider's stop. `ended`: mark said no. `busy`: the provider is loaded, wait longer. */
+export type HistoryStep = (ctx: HistoryContext) => Promise<{ stored: number; done?: true; stop?: SyncStop; ended?: true; busy?: true }>;
+
+const Payload = z.object({ dataSourceId: z.string(), workspaceId: z.string(), brandId: z.string() });
+
+async function stamp(tx: Prisma.TransactionClient, source: DataSource, value: { through: string } | { doneAt: string }) {
+  const day = "through" in value ? value.through : null;
+  return (await tx.$executeRaw`
+    UPDATE "DataSource" SET "settings" = jsonb_set("settings", '{history}', COALESCE("settings"->'history', '{}'::jsonb) || ${JSON.stringify(value)}::jsonb)
+    WHERE "id" = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId} AND "status" <> 'OFF'
+      AND "settings"->'backfill' = ${JSON.stringify(planOf(source.settings))}::jsonb
+      AND (${day}::text IS NULL OR COALESCE("settings"->'history'->>'through', '9999') > ${day}::text)`) === 1;
+}
+
+/** Job handler: one window. See the module comment. */
+export async function runHistory(payload: unknown, lease: Lease) {
+  const p = Payload.parse(payload);
+  const source = await prisma.dataSource.findFirst({ where: { id: p.dataSourceId, workspaceId: p.workspaceId, brandId: p.brandId, status: { not: "OFF" } } });
+  const plan = planOf(source?.settings);
+  const held = source && dayOf(source.syncedThrough);
+  const step = source && historyStepOf(source.kind);
+  if (!source || !step || !plan || !held || held < plan.end || historyOf(source.settings)?.doneAt) return;
+  // Keyed by this job: run twice, it queues one.
+  const again = (ms: number) => enqueueHistory(source, lease.jobId, new Date(Date.now() + ms));
+
+  // A sync waiting for a slot, any brand's, or this source's own running: that one first.
+  const now = new Date();
+  const sync = await prisma.job.findFirst({
+    where: { type: DATA_SYNC_JOB, OR: [
+      { status: "PENDING", runAt: { lte: now } },
+      { status: "RUNNING", leasedUntil: { gte: now }, brandId: source.brandId, payload: { path: ["dataSourceId"], equals: source.id } },
+    ] },
+    select: { id: true },
+  });
+  if (sync) return void (await again(NEXT_MS));
+
+  const quiet = (why: string) => console.warn("[data] history stopped", source.brandId, source.kind, why);
+  const connection = source.connectionId
+    ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: source.workspaceId, brandId: source.brandId, status: "ACTIVE" } })
+    : null;
+  if (!connection) return quiet("reconnect");
+  let token: string;
+  try {
+    token = await accessToken(connection);
+  } catch (e) {
+    if (e instanceof ReconnectNeeded) return quiet("reconnect");
+    throw e;
+  }
+
+  const out = await step({ source, token, held, through: historyOf(source.settings)?.through, now, mark: (day, tx = prisma) => stamp(tx, source, { through: day }) });
+  if (out.ended) return quiet("changed, or another worker ahead");
+  if (out.stop === "failed") throw new Error("history read failed");
+  if (out.stop) {
+    quiet(out.stop);
+    if ((out.stop === "rate_limited" || out.stop === "capped") && out.stored) await again(RETRY_MS);
+    return;
+  }
+  if (out.done) return void (await stamp(prisma, source, { doneAt: now.toISOString() }));
+  await again(out.busy ? RETRY_MS : NEXT_MS);
+}

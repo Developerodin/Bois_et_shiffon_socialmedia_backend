@@ -825,9 +825,9 @@ export function chatTools(scope: ChatScope) {
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,
-          // Only when stored history covers the period before (owner 2026-12-08); Search Console keeps 90 days back.
+          // Only when stored history covers the period before (owner 2026-12-08).
           previous: summary.previousCovered ? summary.previous : null,
-          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so there's no comparison with the period before.` }),
+          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so ${summary.dataFrom && summary.dataFrom > range.from ? "the totals cover only the days from then on and " : ""}there's no comparison with the period before.` }),
           ...(rangeDays(range) <= 31 && {
             days: { columns: ["day", "clicks", "impressions", "ctr", "position"], rows: summary.days.map((d) => [d.day, d.clicks, d.impressions, d.ctr, d.position]) },
           }),

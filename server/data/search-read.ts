@@ -3,7 +3,7 @@ import {
   type SearchPagesDto, type SearchQueriesDto, type SearchSummaryDto,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { previousRange } from "@/server/data/sources";
+import { dayOf, historyOf, previousRange } from "@/server/data/sources";
 import { sameSite } from "@/server/research/crawl";
 
 /**
@@ -22,22 +22,28 @@ const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
 type Scope = { workspaceId: string; brandId: string };
 const SUM = { clicks: true, impressions: true, positionSum: true } as const;
 
-/** The brand's chosen Search Console source (the one that isn't OFF): its site and the last day it holds, or null. */
-export async function chosenSource(scope: Scope): Promise<{ siteUrl: string; syncedThrough: string | null } | null> {
+/** The brand's chosen Search Console source (the one that isn't OFF): its site, the last day it holds and whether all Google's older days are read, or null. */
+export async function chosenSource(scope: Scope): Promise<{ siteUrl: string; syncedThrough: string | null; historyRead: boolean } | null> {
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
-    select: { externalId: true, syncedThrough: true },
+    select: { externalId: true, syncedThrough: true, settings: true },
   });
-  return source ? { siteUrl: source.externalId, syncedThrough: source.syncedThrough?.toISOString().slice(0, 10) ?? null } : null;
+  return source ? { siteUrl: source.externalId, syncedThrough: source.syncedThrough?.toISOString().slice(0, 10) ?? null, historyRead: !!historyOf(source.settings)?.doneAt } : null;
 }
 
 /**
- * The site's first stored SITE day (null: nothing stored yet). With the 90-day backfill, a site connected recently
- * has no rows before it, so a previous period starting earlier would compare against missing days.
+ * The first day from which every SITE day up to the synced one is stored (null: nothing stored yet): a previous period
+ * starting earlier would compare against missing days. Not simply the oldest row: a site chosen again after a while
+ * holds its old days, then a gap until the history read (search-history.ts) fills it.
  */
 export async function siteDataFrom(scope: Scope, siteUrl: string): Promise<string | null> {
-  const first = await prisma.searchDay.findFirst({ where: { brandId: scope.brandId, siteUrl, dimension: "SITE" }, orderBy: { day: "asc" }, select: { day: true } });
-  return first ? first.day.toISOString().slice(0, 10) : null;
+  const [first] = await prisma.$queryRaw<{ day: string }[]>`
+    SELECT to_char(d.day, 'YYYY-MM-DD') AS day FROM "SearchDay" d
+    WHERE d."brandId" = ${scope.brandId} AND d."siteUrl" = ${siteUrl} AND d.dimension = 'SITE'
+      AND d.day <= COALESCE((SELECT "syncedThrough" FROM "DataSource" WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND kind = 'SEARCH_CONSOLE' AND "externalId" = ${siteUrl}), 'infinity'::date)
+      AND NOT EXISTS (SELECT 1 FROM "SearchDay" p WHERE p."brandId" = d."brandId" AND p."siteUrl" = d."siteUrl" AND p.dimension = 'SITE' AND p.day = d.day - 1)
+    ORDER BY d.day DESC LIMIT 1`;
+  return first?.day ?? null;
 }
 
 /** The brand's chosen site (its source that isn't OFF), or null. */
@@ -53,16 +59,19 @@ const rowsOf = (scope: Scope, siteUrl: string, r: DateRange, dimension: "SITE" |
 export async function searchSummary(scope: Scope, range: DateRange, opts: { manage: boolean }): Promise<SearchSummaryDto> {
   const prev = previousRange(range);
   const base = { daysIn: SEARCH_CONSOLE_ZONE, range, previousRange: prev } as const;
-  const siteUrl = await chosenSite(scope);
-  if (!siteUrl) {
+  const source = await chosenSource(scope);
+  if (!source) {
     const zero = metrics({ clicks: 0, impressions: 0, positionSum: 0 });
-    return { hasSite: false, ...(opts.manage ? { siteUrl: null } : {}), ...base, totals: zero, previous: zero, days: [], dataFrom: null, previousCovered: false };
+    return { hasSite: false, ...(opts.manage ? { siteUrl: null } : {}), ...base, totals: zero, previous: zero, days: [], dataFrom: null, historyRead: false, previousCovered: false };
   }
-  const [previous, days, dataFrom] = await Promise.all([
+  const { siteUrl, historyRead } = source;
+  const [previous, stored, dataFrom] = await Promise.all([
     prisma.searchDay.aggregate({ where: rowsOf(scope, siteUrl, prev, "SITE"), _sum: SUM }),
     prisma.searchDay.findMany({ where: rowsOf(scope, siteUrl, range, "SITE"), orderBy: { day: "asc" }, select: { day: true, clicks: true, impressions: true, positionSum: true } }),
     siteDataFrom(scope, siteUrl),
   ]);
+  // Days left from before a gap are out: the totals are then of the days from `dataFrom` on, as the page says.
+  const days = stored.filter((d) => !dataFrom || d.day >= asDate(dataFrom));
   // The range's totals are the sum of its days (at most 366 rows), so they never disagree with the chart.
   const sum = days.reduce((t, d) => ({ clicks: t.clicks + d.clicks, impressions: t.impressions + d.impressions, positionSum: t.positionSum + d.positionSum }), { clicks: 0, impressions: 0, positionSum: 0 });
   return {
@@ -73,6 +82,7 @@ export async function searchSummary(scope: Scope, range: DateRange, opts: { mana
     previous: metrics(previous._sum),
     days: days.map((d) => ({ day: d.day.toISOString().slice(0, 10), ...metrics(d) })),
     dataFrom,
+    historyRead,
     previousCovered: !!dataFrom && dataFrom <= prev.from,
   };
 }
@@ -172,11 +182,13 @@ export async function searchQueries(scope: Scope, range: DateRange, q: { sort: S
   if (pages && !pages.length) return none;
   const days = { gte: asDate(range.from), lte: asDate(range.to) };
   const where = { brandId: scope.brandId, siteUrl, day: days, ...(pages ? { dimension: "QUERY_PAGE" as const, page: { in: pages } } : { dimension: "QUERY" as const }) };
-  const [rows, first, queryDays] = await Promise.all([
+  const [rows, first, queryDays, dataFrom] = await Promise.all([
     prisma.searchQueryDay.groupBy({ by: ["query"], where, _sum: SUM, orderBy: [{ _sum: { [q.sort]: "desc" } }, { query: "asc" }], skip: q.offset, take: SEARCH_QUERIES_LIMIT + 1 }),
     prisma.searchQueryDay.findFirst({ where: { brandId: scope.brandId, siteUrl, dimension: "QUERY" }, orderBy: { day: "asc" }, select: { day: true } }),
     prisma.searchQueryDay.groupBy({ by: ["day"], where: { brandId: scope.brandId, siteUrl, day: days, dimension: "QUERY" } }),
+    siteDataFrom(scope, siteUrl),
   ]);
+  const since = first ? dayOf(first.day) : null;
   const inDays = { in: queryDays.map((d) => d.day) };
   const [part, whole] = await Promise.all([
     prisma.searchQueryDay.aggregate({ where: { ...where, day: inDays }, _sum: SUM }),
@@ -187,6 +199,7 @@ export async function searchQueries(scope: Scope, range: DateRange, q: { sort: S
     queries: rows.slice(0, SEARCH_QUERIES_LIMIT).map((r) => ({ query: r.query, ...metrics(r._sum) })),
     nextCursor: more ? encodeCursor(QUERY_CURSOR, q.sort, q.offset + SEARCH_QUERIES_LIMIT) : null,
     coverage: { clicks: ratio(part._sum.clicks ?? 0, whole._sum.clicks), impressions: ratio(part._sum.impressions ?? 0, whole._sum.impressions) },
-    since: first ? first.day.toISOString().slice(0, 10) : null,
+    // Rows from before a gap in the days (a site chosen again) don't count as covered.
+    since: since && dataFrom && dataFrom > since ? dataFrom : since,
   };
 }

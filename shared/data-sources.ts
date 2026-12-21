@@ -226,8 +226,10 @@ export type SearchSummaryDto = {
   totals: SearchMetrics;
   previous: SearchMetrics;
   days: SearchDayRow[];
-  /** The site's first stored day (null: none yet). The tab says "Search Console data from <day>". */
+  /** The first day from which every day is stored (null: none yet). A range starting earlier has totals from this day on, and the tab says so. */
   dataFrom: string | null;
+  /** All the days Google still has are read: nothing older will come. False while they are being read in the background. */
+  historyRead: boolean;
   /** False when the previous period starts before dataFrom: its "was" figures would compare against missing days, so they are hidden (owner). */
   previousCovered: boolean;
 };

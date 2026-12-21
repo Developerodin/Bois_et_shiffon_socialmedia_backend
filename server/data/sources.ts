@@ -1,4 +1,5 @@
 import type { SyncStop } from "./sync-stop";
+import type { HistoryStep } from "./history";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AdsCampaignRef } from "./ads-read";
@@ -45,6 +46,10 @@ const switchedOffKinds = (): DataSourceKind[] => AD_SOURCE_KINDS.filter((k) => !
  * a running job's `runningSince` stamp.
  */
 export const DATA_SYNC_JOB = "data.sync";
+/** The quiet read of a source's older days (history.ts): its own type, so nothing here takes it for a sync. */
+export const DATA_HISTORY_JOB = "data.history";
+/** Every key of a source's history jobs starts with this. */
+export const historyPrefix = (sourceId: string) => `data:${sourceId}:history:`;
 /**
  * `DataSource.lastResult` as stored: the shared result plus `runningSince`, stamped when a run starts and dropped when
  * recordSync replaces the whole value. Server-only: the screens get it as `sync.since`. A source's first run stamps a
@@ -122,10 +127,12 @@ export type SyncRunner = (ctx: SyncContext) => Promise<SyncOutcome>;
  * afterRun: called after a complete daily or manual run is recorded (never a backfill, partial, permission-stopped or
  * stopChain run, nor for a source that is OFF), with the syncedThrough the run left. Its error is logged, never
  * rethrown, so it neither fails nor retries the sync. META_ADS queues its alerts job here.
+ * history: reads one window of the days before the backfill (history.ts); the sweep starts it once the backfill is complete.
  */
 type SyncOptions = {
   halveOnCap?: boolean;
   afterRun?: (source: DataSource, outcome: SyncOutcome, syncedThrough: string | null) => Promise<void>;
+  history?: HistoryStep;
 };
 
 const RUNNERS: Partial<Record<DataSourceKind, SyncRunner>> = {};
@@ -134,6 +141,8 @@ export const registerSync = (kind: DataSourceKind, runner: SyncRunner, options: 
   RUNNERS[kind] = runner;
   OPTIONS[kind] = options;
 };
+
+export const historyStepOf = (kind: DataSourceKind) => OPTIONS[kind]?.history;
 
 export async function runSync(kind: DataSourceKind, ctx: SyncContext): Promise<SyncOutcome> {
   const runner = RUNNERS[kind];
@@ -177,6 +186,12 @@ export const badRangeDetail = (maxDays: number) => `from and to must be YYYY-MM-
 /** The one answer to a range parseDayRange refused (or another bad query, with its own detail). */
 export const badRange = (maxDays: number, detail = badRangeDetail(maxDays)) =>
   problemResponse({ type: "https://api.brandpilot/errors/invalid-range", title: "Invalid range", status: 422, detail });
+/** The same date `months` months before (a day the month lacks runs into the next one). */
+export function monthsBefore(day: string, months: number) {
+  const d = dayDate(day);
+  d.setUTCMonth(d.getUTCMonth() - months);
+  return dayOf(d);
+}
 /** How many days `range` covers, both ends counted. */
 export const rangeDays = (range: DateRange) => (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000 + 1;
 /** The same number of days right before `range`. */
@@ -286,9 +301,33 @@ export function backfillPlan(today: string, total: number, windowDays: number): 
 }
 export const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
 
-/** Drops the source's queued backfill windows (a running one finishes; its source is then OFF or restarted). */
-export const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>
-  tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+/** Drops the source's queued backfill and history windows (a running one finishes; its source is then OFF or restarted). */
+export async function dropPendingBackfill(tx: Prisma.TransactionClient, id: string) {
+  await tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+  await tx.job.deleteMany({ where: { type: DATA_HISTORY_JOB, status: "PENDING", idempotencyKey: { startsWith: historyPrefix(id) } } });
+}
+
+/** How far a source's older days are read (history.ts). */
+export type HistoryStamp = { through?: string; doneAt?: string };
+export const historyOf = (settings: unknown) => (settings as { history?: HistoryStamp } | null)?.history;
+
+export function enqueueHistory(s: Pick<DataSource, "id" | "workspaceId" | "brandId">, key: string, runAt: Date) {
+  return enqueueJob({
+    type: DATA_HISTORY_JOB, workspaceId: s.workspaceId, brandId: s.brandId, runAt, maxAttempts: 3,
+    payload: { dataSourceId: s.id, workspaceId: s.workspaceId, brandId: s.brandId },
+    idempotencyKey: `${historyPrefix(s.id)}${key}`,
+  });
+}
+
+/** Sweep step for a source whose backfill is complete: starts its history read, or a chain of it that died; no query once it is done. */
+async function startHistory(s: Pick<DataSource, "id" | "workspaceId" | "brandId" | "kind" | "settings">, now: Date) {
+  if (!historyStepOf(s.kind) || historyOf(s.settings)?.doneAt) return;
+  const alive = await prisma.job.findFirst({
+    where: { type: DATA_HISTORY_JOB, status: { in: ["PENDING", "RUNNING"] }, brandId: s.brandId, idempotencyKey: { startsWith: historyPrefix(s.id) } },
+    select: { id: true },
+  });
+  if (!alive) await enqueueHistory(s, now.toISOString().slice(0, 10), chainStart(s.id, now.getTime()));
+}
 
 /** Queues the next window of a source's backfill (the first, when nothing is held yet); null once it's done. */
 export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null }, plan: BackfillPlan, opts: { key?: string; runAt?: Date } = {}) {
@@ -318,6 +357,7 @@ export async function enqueueDailyDataSyncs(now = new Date()) {
     const held = dayOf(s.syncedThrough);
     // A Meta account whose backfill is complete: its one-time history re-read (meta-ads-reread.ts; no query once done).
     if (s.kind === "META_ADS" && plan && held !== null && held >= plan.end) await (await rereadModule()).startMetaReread(s, now);
+    if (plan && held !== null && held >= plan.end) await startHistory(s, now);
     if (!plan || (held !== null && held >= plan.end)) continue;
     const alive = await prisma.job.findFirst({
       where: { type: DATA_SYNC_JOB, status: { in: ["PENDING", "RUNNING"] }, idempotencyKey: { startsWith: `data:${s.id}:backfill:` } },

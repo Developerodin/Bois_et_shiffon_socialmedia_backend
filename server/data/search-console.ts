@@ -149,6 +149,12 @@ const rangeRows = async (token: string, siteUrl: string, range: DateRange, body:
 /** The same for what Google doesn't offer every site (the branded split, a result type): its 400 counts as no rows. */
 const optionalRows = (token: string, siteUrl: string, range: DateRange, body: object) => rangeRows(token, siteUrl, range, body, { refusedIs: {} });
 
+/** The first day of `range` the site was shown in search, or null for none: one ungrouped call, light on the load quota. */
+export async function firstSearchDay(token: string, siteUrl: string, range: DateRange): Promise<string | null> {
+  const rows = await rangeRows(token, siteUrl, range, { dimensions: ["date"], rowLimit: 1_000 });
+  return rows.filter((r) => r.impressions).map((r) => r.keys?.[0] ?? "").filter(Boolean).sort()[0] ?? null;
+}
+
 /**
  * Clicks per page, split branded or not by Google, from `range.from`: one call, the 25,000 most clicked page-and-kind
  * pairs. Ceiling: past that a page's less clicked half can be cut, so a page found both ways can count as found one way.
@@ -251,8 +257,10 @@ function daysBetween(from: string, to: string): string[] {
  * windowed call (`dimensions: ["date"]`); PAGE is one request per day (top PAGES_PER_DAY). A day is `complete` only
  * when the SITE call and its PAGE request succeeded. On the first failure, or once the run passes MAX_MS, the walk
  * stops: the failing day and all later days come back incomplete, with `stoppedReason`. A bug still throws.
+ * `history` (search-history.ts): walks newest to oldest, asks no queries for days before `queriesFrom`, and a failed query
+ * call stops the walk with its day incomplete, as no later run comes back for it. With `queriesOnly` SITE and PAGE aren't asked.
  */
-export async function fetchSearchWindow(token: string, siteUrl: string, from: string, to: string): Promise<SearchWindow> {
+export async function fetchSearchWindow(token: string, siteUrl: string, from: string, to: string, history?: { queriesFrom: string; queriesOnly?: boolean }): Promise<SearchWindow> {
   const days = daysBetween(from, to);
   const url = `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
   const empty = (day: string): SearchDayResult => ({
@@ -284,16 +292,16 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
   };
 
   try {
-    const site = await google<{ rows?: Row[] }>(token, url, { startDate: from, endDate: to, dimensions: ["date"], dataState: "all", rowLimit: days.length });
+    const site = history?.queriesOnly ? {} : await google<{ rows?: Row[] }>(token, url, { startDate: from, endDate: to, dimensions: ["date"], dataState: "all", rowLimit: days.length });
     // A day Google has no row for had no impressions: it stays zero.
     const byDay = new Map((site.rows ?? []).map((r) => [r.keys?.[0], metrics(r)]));
     for (const d of result) d.site = byDay.get(d.day) ?? d.site;
 
-    for (const d of result) {
+    for (const d of history ? [...result].reverse() : result) {
       if (Date.now() - started > MAX_MS) return { days: result, stoppedReason: "capped" };
       const pages: PageMetrics[] = [];
       let skipped = 0;
-      const r = await google<{ rows?: Row[] }>(token, url, { startDate: d.day, endDate: d.day, dimensions: ["page"], dataState: "all", rowLimit: PAGES_PER_DAY });
+      const r = history?.queriesOnly ? {} : await google<{ rows?: Row[] }>(token, url, { startDate: d.day, endDate: d.day, dimensions: ["page"], dataState: "all", rowLimit: PAGES_PER_DAY });
       for (const row of r.rows ?? []) {
         const page = row.keys?.[0] ?? "";
         if (!page || page.length > MAX_PAGE_KEY) skipped++;
@@ -302,14 +310,15 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
       d.pages = pages;
       d.skippedPages = skipped;
       d.complete = true;
-      if (!queriesOn) continue;
+      if (!queriesOn || (history && d.day < history.queriesFrom)) continue;
       try {
         const queries: QueryMetrics[] = [];
         const queryPages: QueryMetrics[] = [];
         const skippedQueries = (await queryRows(d.day, ["query"], queries)) + (await queryRows(d.day, ["query", "page"], queryPages));
         Object.assign(d, { queries, queryPages, skippedQueries, queriesComplete: true });
       } catch (e) {
-        if (!(e instanceof SearchConsoleError)) throw e;
+        if (history) d.complete = false;
+        if (history || !(e instanceof SearchConsoleError)) throw e;
         queriesOn = false; // this day's and later days' queries stay incomplete; their SITE and PAGE rows still count
       }
     }

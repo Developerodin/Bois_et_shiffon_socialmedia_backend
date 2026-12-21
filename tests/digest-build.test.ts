@@ -37,7 +37,7 @@ beforeEach(() => {
   db.dataSource.findMany.mockResolvedValue([{ kind: "META_ADS", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null }]);
   vi.mocked(salesSummary).mockResolvedValue({ currencies: [totals("EUR", 3), totals("USD", 1)], unread: [] } as never);
   vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, byPlatform: [], previousCovered: true });
-  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-01-01", previousCovered: true });
+  vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-01-01", historyRead: true, previousCovered: true });
   vi.mocked(postsWithMetrics).mockResolvedValue([]);
 });
 
@@ -190,7 +190,7 @@ describe("brandSections", () => {
     const covered = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
     expect(covered).toMatchObject({ data: { previous: ZERO } });
     clearSectionMemo();
-    vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-11-14", previousCovered: false });
+    vi.mocked(searchSummary).mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range: WEEK, previousRange: WEEK, totals: { ...ZERO, impressions: 5 }, previous: ZERO, days: [], dataFrom: "2026-11-14", historyRead: true, previousCovered: false });
     const seo = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
     expect(seo).toMatchObject({ data: { totals: { impressions: 5 }, previousCovered: false, dataFrom: "2026-11-14" } });
     expect(seo).not.toHaveProperty("data.previous");

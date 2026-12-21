@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchSearchWindow,
+  firstSearchDay,
   listSites,
   MAX_PAGE_KEY,
   MAX_QUERY_KEY,
@@ -235,5 +236,45 @@ describe("fetchSearchWindow", () => {
     expect(String((err as Error).message) + String((err as Error).stack)).not.toContain(TOKEN);
     expect(JSON.stringify(logs.mock.calls)).not.toContain(TOKEN);
     expect(JSON.stringify(logs.mock.calls)).not.toContain("googleapis.com");
+  });
+});
+
+describe("the history read", () => {
+  it("walks newest first, and asks no queries for days before queriesFrom", async () => {
+    stub([
+      [200, { rows: [] }],
+      [200, { rows: pageRows(1) }], // 3 Nov
+      ...noQueries,
+      [200, { rows: pageRows(1) }], // 2 Nov: past the queries' keep
+      [503, {}], // 1 Nov
+    ]);
+    const w = await fetchSearchWindow(TOKEN, SITE, "2026-11-01", "2026-11-03", { queriesFrom: "2026-11-03" });
+    expect(requests.slice(1).map((r) => [r.body!.startDate, r.body!.dimensions])).toEqual([
+      ["2026-11-03", ["page"]], ["2026-11-03", ["query"]], ["2026-11-03", ["query", "page"]], ["2026-11-02", ["page"]], ["2026-11-01", ["page"]],
+    ]);
+    expect(w.days.map((d) => [d.day, d.complete, d.queriesComplete])).toEqual([["2026-11-01", false, false], ["2026-11-02", true, false], ["2026-11-03", true, true]]);
+    expect(w.stoppedReason).toBe("failed");
+  });
+
+  it("a refused query call stops it with that day incomplete: no later run would come back for its queries", async () => {
+    stub([[200, { rows: [] }], [200, { rows: pageRows(1) }], [429, {}]]);
+    const w = await fetchSearchWindow(TOKEN, SITE, "2026-11-01", "2026-11-02", { queriesFrom: "2026-01-01" });
+    expect(w).toMatchObject({ stoppedReason: "rate_limited", days: [{ complete: false }, { complete: false }] });
+    expect(requests).toHaveLength(3);
+  });
+
+  it("queriesOnly: only the two query calls a day", async () => {
+    stub([...noQueries, ...noQueries]);
+    const w = await fetchSearchWindow(TOKEN, SITE, "2026-11-01", "2026-11-02", { queriesFrom: "2026-01-01", queriesOnly: true });
+    expect(requests.map((r) => [r.body!.startDate, r.body!.dimensions])).toEqual([["2026-11-02", ["query"]], ["2026-11-02", ["query", "page"]], ["2026-11-01", ["query"]], ["2026-11-01", ["query", "page"]]]);
+    expect(w.days.every((d) => d.complete && d.queriesComplete)).toBe(true);
+  });
+
+  it("firstSearchDay: the first day the site was shown, in one call; null when there is none", async () => {
+    stub([[200, { rows: [{ keys: ["2026-01-02"], clicks: 0, impressions: 0 }, { keys: ["2026-01-05"], clicks: 0, impressions: 3 }, { keys: ["2026-01-04"], clicks: 0, impressions: 1 }] }], [200, {}]]);
+    const range = { from: "2026-01-01", to: "2026-02-01" };
+    expect(await firstSearchDay(TOKEN, SITE, range)).toBe("2026-01-04");
+    expect(requests[0].body).toMatchObject({ startDate: "2026-01-01", endDate: "2026-02-01", dimensions: ["date"] });
+    expect(await firstSearchDay(TOKEN, SITE, range)).toBeNull();
   });
 });
