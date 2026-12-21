@@ -8,7 +8,7 @@ import { channelsOff } from "@/server/services/x-allowed";
 import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/providers";
 import { causeOf, endingProblem, loginProblem } from "@/server/services/reconnect-needed";
 import { isAskCart } from "@/server/shopify/askcart";
-import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, problemText, SYNC_PROVIDER, type AccountProblemId, type CatalogSync, type ConnectFailureId, type DataSourceKind, type DataSyncResult, type NotificationDto, type ProblemPlace } from "@/shared";
+import { ACCOUNT_PROBLEMS, CONNECT_PROBLEMS, DATA_SOURCE_KINDS, problemText, SYNC_PROVIDER, type AccountProblemId, type CatalogSync, type ConnectFailureId, type DataSourceKind, type DataSyncResult, type NotificationDto, type ProblemPlace } from "@/shared";
 
 /**
  * The bell's ACCOUNT_PROBLEM notices: a connection or a sync that doesn't work, one notice per cause and provider on a
@@ -146,7 +146,8 @@ export async function reconcileProblems({ workspaceId, brandId }: Scope, opts: {
       const off = googleAdsEnabled() ? [] : (["GOOGLE_ADS"] as const);
       const hidden = await channelsOff(workspaceId, tx);
       const connections = (await tx.integrationConnection.findMany({ where: { ...scope, status: { not: "REVOKED" }, provider: { notIn: [...off] } } })).filter((c) => !hidden(c.provider));
-      const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" }, kind: { notIn: [...off] } }, orderBy: { createdAt: "asc" } });
+      // Known kinds only: Prisma throws on a row of another (a later version's migration on the same database).
+      const sources = await tx.dataSource.findMany({ where: { ...scope, status: { not: "OFF" }, kind: { in: DATA_SOURCE_KINDS.filter((k) => !off.some((o) => o === k)) } }, orderBy: { createdAt: "asc" } });
       const catalogue = (await tx.brandProfile.findFirst({ where: scope, select: { catalogSync: true } }))?.catalogSync as (CatalogSync & { connectionId?: string }) | null | undefined;
       const failingKey = `problems-failing:${brandId}`;
       const failing = ((await tx.transientEntry.findUnique({ where: { key: failingKey } }))?.value ?? {}) as Record<string, string>;
