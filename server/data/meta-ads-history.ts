@@ -1,3 +1,4 @@
+import type { DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { adSettingsOf, replaceAdDays } from "./ad-sync";
 import { HISTORY_WINDOW_DAYS, type HistoryStep } from "./history";
@@ -7,6 +8,8 @@ import { addDays, DATA_SYNC_JOB, dayOf, planOf } from "./sources";
 
 /** Tries on this many days, then a week Meta refuses is left out. Long on purpose: a week left out isn't asked for again. */
 const SKIP_AFTER_DAYS = 7;
+/** The daily sync worked this lately: once a day, and a late run. */
+const DAILY_OK_MS = 36 * 3_600_000;
 
 /**
  * Meta's step of the history read (history.ts): the ad account's days, campaigns and ad sets, back to the day it was
@@ -21,7 +24,8 @@ const SKIP_AFTER_DAYS = 7;
  * A window is one read: anything short of all its days is dropped and read again. Its days are written before the
  * stamp, so a crash in between only writes the same days again.
  *
- * A week refused on SKIP_AFTER_DAYS days, while Meta does answer for the account, no longer holds up the older ones.
+ * A week refused on SKIP_AFTER_DAYS days no longer holds up the older ones. A day counts only while the daily sync,
+ * which asks Meta the same way, works: an outage fails both. Meta being busy or our app being paused never counts.
  * Among the held days nothing is touched: they stay as they are and stay covered. Older than those it is a hole, kept
  * in the stamp (`skipped`): the pages name it, and nothing is compared with it.
  *
@@ -59,7 +63,9 @@ export const readMetaHistory: HistoryStep = async ({ source, token, held, throug
 
   const read = await fetchAdWindow(token, source.externalId, from, to, { created: true });
   if (read.refusedDates && to < (start ?? plan.start)) return { stored: 0, done: true };
-  if (read.stoppedReason === "failed" && read.currency) {
+  const okAt = (source.lastResult as DataSyncResult | null)?.okAt;
+  const dailyOk = !!okAt && now.getTime() - Date.parse(okAt) < DAILY_OK_MS;
+  if (read.stoppedReason === "failed" && read.currency && dailyOk && read.problem !== "provider-busy" && read.problem !== "ours") {
     const on = now.toISOString().slice(0, 10);
     const last = settings.history?.failed;
     const days = last?.through !== (through ?? "") ? 1 : last.on === on ? last.days : last.days + 1;
