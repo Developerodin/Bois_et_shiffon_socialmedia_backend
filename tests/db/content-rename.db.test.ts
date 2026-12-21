@@ -77,6 +77,24 @@ describe("rename", () => {
     expect(await rename(id, "x".repeat(200))).toMatchObject({ status: 200 });
   });
 
+  it("keeps no character that breaks, hides or reorders the name, and every ordinary one", async () => {
+    const clean = async (typed: string) => (await rename(await post(), typed)).body.title;
+    expect(await clean("Oak\u0000 \u0007table\u202e")).toBe("Oak table");
+    expect(await clean("Oak \ud83d")).toBe("Oak \ufffd");
+    for (const hidden of ["\u200b\u200b", "\u200d", "\u0000", "\u202e"]) expect(await rename(await post(), hidden)).toMatchObject({ status: 400, body: { detail: "Give the post a name." } });
+    for (const name of ["Été à l’atelier", "Famille 👨‍👩‍👧 ❤️", "שולחן אלון", "طاولة من خشب البلوط", "می‌خواهم"]) expect(await clean(name)).toBe(name);
+  });
+
+  it("an older name with such characters, or a longer one, is saved untouched and can be replaced", async () => {
+    for (const title of ["Oak\u200b  table\u202e", "x".repeat(250)]) {
+      const id = await post();
+      await prisma.contentItem.update({ where: { id }, data: { title } });
+      expect(await rename(id, title, title)).toEqual({ status: 200, body: { title } });
+      expect(await audits(id)).toEqual([]);
+      expect(await rename(id, "Elm", title)).toEqual({ status: 200, body: { title: "Elm" } });
+    }
+  });
+
   it("needs content.create, and the post in this business", async () => {
     const id = await post();
     expect((await rename(id, "Elm", undefined, other)).status).toBe(404);

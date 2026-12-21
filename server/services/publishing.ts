@@ -42,6 +42,7 @@ import type { StoryBody } from "@/server/stories/body";
 import { attemptOutcome, expiredFrames, type FrameProgress, nextFramesToPublish, publishingLimitRoom, settleStoryFrame, unconfirmedMessage, withFrame } from "@/server/stories/publish";
 import { enqueueStoryRead } from "@/server/data/story-metrics";
 import { publishReadiness, REFUSE } from "@/server/services/publish-readiness";
+import { cleanMessage } from "@/server/text";
 
 /**
  * Approval → publishing (design §6 "sealed package", DEC-015/016). Rules:
@@ -743,13 +744,14 @@ export async function setOwner(scope: { workspaceId: string; brandId: string; us
  * retry of a change that was saved is no change.
  */
 export async function renamePost(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, from: string, to: string) {
-  const title = to.replace(/\s+/g, " ").trim();
-  if (!title) throw new PublishingError("Give the post a name.", 400, "name.invalid");
-  if (title.length > POST_NAME_MAX) throw new PublishingError(`The name takes ${POST_NAME_MAX} characters at most.`, 400, "name.invalid");
-  await prisma.$transaction(async (tx) => {
+  const title = cleanMessage(to).replace(/\s+/g, " ");
+  return prisma.$transaction(async (tx) => {
     await lock(tx, itemId);
     const { item, latest } = await loadItem(scope, itemId, tx);
-    if (item.title === title) return;
+    // Untouched, before the checks: a name from before them, or a longer one an agent gave, isn't refused.
+    if (item.title === to || item.title === title) return item.title;
+    if (!title) throw new PublishingError("Give the post a name.", 400, "name.invalid");
+    if (title.length > POST_NAME_MAX) throw new PublishingError(`The name takes ${POST_NAME_MAX} characters at most.`, 400, "name.invalid");
     if (item.title !== from) throw new PublishingError(`The name was changed to “${item.title}” meanwhile. Save again to replace it.`, 409, "name.stale", { name: item.title });
     const refusal = renameRefusal(item, latest?.body);
     if (refusal) throw new PublishingError(refusal, 409, "name.public");
@@ -757,8 +759,8 @@ export async function renamePost(scope: { workspaceId: string; brandId: string; 
     await tx.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.rename", entityType: "ContentItem", entityId: item.id, metadata: { from: item.title, to: title } },
     });
+    return title;
   }, TX);
-  return title;
 }
 
 /**
