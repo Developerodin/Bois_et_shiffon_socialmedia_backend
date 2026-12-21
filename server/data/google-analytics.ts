@@ -117,7 +117,8 @@ export async function readSiteStart(token: string, property: string): Promise<{ 
 export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date()): Promise<SiteAnalytics> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
   const before = previousRange(range);
-  const dates = (r: DateRange) => ({ startDate: r.from, endDate: r.to });
+  // The days before a range of several years can start before Google takes any.
+  const dates = (r: DateRange) => ({ startDate: r.from < GA4_SINCE ? GA4_SINCE : r.from, endDate: r.to });
   const only = { dateRanges: [dates(range)] };
   const split = (dimension: string, limit: number) => ({
     ...only, dimensions: names(dimension), metrics: names(...SPLIT), limit: String(limit), orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
@@ -125,7 +126,7 @@ export async function readSiteAnalytics(token: string, property: string, range: 
   const batch = (requests: unknown[]) => google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, { requests });
   const totalsOf = (r: DateRange) => ({ dateRanges: [dates(r)], metrics: names("activeUsers", "newUsers", "sessions", "engagementRate", "ecommercePurchases", "purchaseRevenue") });
   const [a, b] = await Promise.all([
-    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT, "engagedSessions"), limit: "400" }, split("sessionDefaultChannelGroup", 20)]),
+    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT, "engagedSessions"), limit: String(rangeDays(range)) }, split("sessionDefaultChannelGroup", 20)]),
     batch([
       split("landingPage", TOP), split("country", TOP), split("deviceCategory", 5),
       { ...only, dimensions: names("eventName"), metrics: names("totalUsers"), dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: STEPS } } } },

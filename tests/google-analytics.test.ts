@@ -49,6 +49,16 @@ describe("readSiteAnalytics", () => {
     for (const c of f.mock.calls) expect(JSON.parse(String(c[1]!.body)).requests.length).toBeLessThanOrEqual(5);
   });
 
+  it("asks for as many days as the range has, and never for days before Google Analytics began", async () => {
+    const f = stub(json(200, first), json(200, second), json(200, first), json(200, second));
+    const requests = (call: number) => JSON.parse(String(f.mock.calls[call][1]!.body)).requests;
+    expect((await readSiteAnalytics(TOKEN, "properties/1", { from: "2025-03-27", to: "2026-12-20" })).days).toHaveLength(634);
+    expect(requests(0)[2]).toMatchObject({ dimensions: [{ name: "date" }], limit: "634" });
+    expect(requests(0)[1].dateRanges).toEqual([{ startDate: "2023-07-02", endDate: "2025-03-26" }]);
+    await readSiteAnalytics(TOKEN, "properties/1", { from: "2018-01-01", to: "2026-12-20" });
+    expect(requests(2)[1].dateRanges).toEqual([{ startDate: "2015-08-14", endDate: "2017-12-31" }]);
+  });
+
   it.each([
     ["the property", undefined, "google-analytics-access"], ["the permission", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "google-scope-missing"], ["our project", "SERVICE_DISABLED", "ours"],
   ])("a 403 says whether it is %s", async (_what, reason, problem) => {
