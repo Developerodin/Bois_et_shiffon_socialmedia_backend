@@ -189,15 +189,28 @@ export async function savedSearchAi(scope: { workspaceId: string; brandId: strin
   };
 }
 
+/** The Search Console sites a brand has or had, with how many rows of each are saved: what deleteSearchDays would delete. */
+export const savedSearchSites = (brandId: string) => prisma.$queryRaw<{ siteUrl: string; aiDays: number; searchRows: number; queryRows: number }[]>`
+  SELECT "siteUrl", sum(ai)::int AS "aiDays", sum(search)::int AS "searchRows", sum(query)::int AS "queryRows" FROM (
+    SELECT "externalId" AS "siteUrl", 0 AS ai, 0 AS search, 0 AS query FROM "DataSource" WHERE "brandId" = ${brandId} AND kind = 'SEARCH_CONSOLE'
+    UNION ALL SELECT "accountId", count(*), 0, 0 FROM "AnalyticsDay" WHERE "brandId" = ${brandId} AND source = ${SEARCH_AI} GROUP BY 1
+    UNION ALL SELECT "siteUrl", 0, count(*), 0 FROM "SearchDay" WHERE "brandId" = ${brandId} GROUP BY 1
+    UNION ALL SELECT "siteUrl", 0, 0, count(*) FROM "SearchQueryDay" WHERE "brandId" = ${brandId} GROUP BY 1
+  ) s GROUP BY 1 ORDER BY 1`;
+
 /**
  * Deletes a brand's saved Search Console and AI days, of one site or all (scripts/delete-search-days.ts), and switches the
- * site off, so choosing it again starts over. Null, and nothing deleted, while a working login still reads one of them:
- * the next daily sync would fill it again.
+ * site off, so choosing it again starts over. Nothing is deleted while a working login still reads one of them ("login":
+ * the next daily sync would fill it again) or a job of one is running ("running": it holds its access and would write its
+ * days back). In that order: a job that starts once the login is gone writes nothing.
  */
 export async function deleteSearchDays(brandId: string, siteUrl?: string) {
-  const sources = await prisma.dataSource.findMany({ where: { brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" }, externalId: siteUrl } });
-  const logins = sources.flatMap((s) => s.connectionId ?? []);
-  if (await prisma.integrationConnection.count({ where: { id: { in: logins }, status: "ACTIVE" } })) return null;
+  const sources = await prisma.dataSource.findMany({ where: { brandId, kind: "SEARCH_CONSOLE", externalId: siteUrl } });
+  const logins = sources.flatMap((s) => (s.status === "OFF" ? [] : (s.connectionId ?? [])));
+  if (await prisma.integrationConnection.count({ where: { id: { in: logins }, status: "ACTIVE" } })) return "login";
+  // A site switched off counts too: its job may have begun before.
+  const running = { type: { startsWith: "data." }, status: "RUNNING" as const, OR: sources.map((s) => ({ payload: { path: ["dataSourceId"], equals: s.id } })) };
+  if (await prisma.job.count({ where: running })) return "running";
   return prisma.$transaction(async (tx) => {
     const { count: aiDays } = await tx.analyticsDay.deleteMany({ where: { brandId, source: SEARCH_AI, accountId: siteUrl } });
     const { count: searchRows } = await tx.searchDay.deleteMany({ where: { brandId, siteUrl } });
