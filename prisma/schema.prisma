@@ -275,6 +275,7 @@ model Brand {
   shopOrderLines       ShopOrderLine[]
   searchDays           SearchDay[]
   searchQueryDays      SearchQueryDay[]
+  analyticsDays        AnalyticsDay[]
   siteCrawls           SiteCrawl[]
   seoAlerts            SeoAlert[]
   adDays               AdDay[]
@@ -2082,6 +2083,28 @@ model SearchDay {
   /// The migration adds INCLUDE (clicks, impressions, positionSum) so reads are index-only; migrate diff shows it as a
   /// re-create, don't let a generated migration drop it. No other index: any would be a prefix of this one.
   @@unique([brandId, siteUrl, dimension, day, page])
+}
+
+/// One day of an outside account's own numbers, as aggregates (server/data/analytics-days.ts). `data` is the whole day,
+/// written at once, so a row means the day was read; its shape is the source's. People counted once (visitors, reach) are
+/// true for their day only: never add them up over days.
+/// shortcut: never pruned, ~17 KB a day (6 MB a year) for "search-ai" with 400 pages a day; past ~50 brands drop the page lists of old days.
+model AnalyticsDay {
+  workspaceId String
+  brandId     String
+  /// "search-ai" (Google's generative AI results); text, so another source needs no migration
+  source      String
+  /// The account at the provider: for "search-ai" the Search Console site
+  accountId   String
+  /// The provider's own day
+  day         DateTime @db.Date
+  /// When it was read: a day read before its numbers had settled is read once more
+  readAt      DateTime
+  data        Json
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@id([brandId, source, accountId, day])
 }
 
 enum SearchQueryDimension {

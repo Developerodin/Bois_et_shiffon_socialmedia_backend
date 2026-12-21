@@ -45,6 +45,7 @@
     "postinstall": "prisma generate",
     "smoke:publishing": "tsx --conditions=react-server --env-file=.env scripts/smoke-publishing.ts",
     "set-plan": "tsx --conditions=react-server --env-file=.env scripts/set-plan.ts",
+    "delete:search-days": "tsx --conditions=react-server --env-file=.env scripts/delete-search-days.ts",
     "reset:shopify-orders": "tsx --conditions=react-server --env-file=.env scripts/reset-shopify-orders.ts",
     "seed:story": "tsx --conditions=react-server --env-file=.env scripts/seed-story.ts"
   },

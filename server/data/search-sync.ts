@@ -10,6 +10,7 @@ import { accessToken, renewed } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
+import { enqueueSearchAiDays } from "./analytics-days";
 import { readSearchHistory } from "./search-history";
 
 /**
@@ -109,8 +110,11 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   // After the write: a failed stop throws here (retried) with the finished days already kept.
   const reason = stopReason(stop, problem);
   return { count, complete: !stop && complete.length === days.length, reason, ...(ctx.window ? {} : { window: { from, to } }) };
-  // An arrow: search-history.ts imports this module, so it may still be loading here.
-}, { halveOnCap: true, afterRun: enqueueSeoDeclines, history: (ctx) => readSearchHistory(ctx) });
+  // Arrows: search-history.ts and analytics-days.ts import this module, so they may still be loading here.
+}, { halveOnCap: true, afterRun: async (source, outcome, through) => {
+  await enqueueSeoDeclines(source, outcome, through);
+  await enqueueSearchAiDays(source);
+}, history: (ctx) => readSearchHistory(ctx) });
 
 // ---- site picker -------------------------------------------------------------------------------------------------
 

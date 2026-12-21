@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alpha2 } from "@/server/data/iso-country";
-import { fetchSearchAi, fetchSearchSources } from "@/server/data/search-console";
+import { fetchSearchAi, fetchSearchAiDays, fetchSearchSources } from "@/server/data/search-console";
 
-type Body = { startDate: string; endDate: string; type?: string; scope?: string; dimensions?: string[] };
+type Body = { startDate: string; endDate: string; type?: string; scope?: string; dimensions?: string[]; rowLimit?: number };
 const asked: Body[] = [];
 const google = (answer: (b: Body) => Response) =>
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
@@ -102,5 +102,39 @@ describe("fetchSearchAi", () => {
   });
   it("names countries by their two letters", () => {
     expect(["fra", "deu", "gbr", "che", "usa"].map(alpha2)).toEqual(["FR", "DE", "GB", "CH", "US"]);
+  });
+});
+
+describe("fetchSearchAiDays", () => {
+  const rows = (list: [string[], number, number][]) => Response.json({ rows: list.map(([keys, clicks, impressions]) => ({ keys, clicks, impressions })) });
+  const range = { from: "2026-12-01", to: "2026-12-02" };
+  const answer = (b: Body) => {
+    if (b.type === "webMultimodal") return rows([[["2026-12-02"], 1, 9]]);
+    if (b.type) return Response.json({});
+    if (b.dimensions!.length === 1) return rows([[["2026-12-01"], 4, 200]]);
+    return rows([[["2026-12-01", b.dimensions![1]], 4, 250], [["2026-12-01", "x"], 0, 10]]);
+  };
+  it("puts every number on its day, with zeros for a day Google has no row for, in six calls that ask for all rows", async () => {
+    google(answer);
+    expect(await fetchSearchAiDays("t", "s", range)).toEqual({ cut: false, days: [
+      { day: "2026-12-01", data: { total: { web: [4, 200], webMultimodal: [0, 0], discover: [0, 0] }, devices: [["device", 4, 250], ["x", 0, 10]], countries: [["country", 4, 250], ["x", 0, 10]], pages: [["page", 4, 250], ["x", 0, 10]] } },
+      { day: "2026-12-02", data: { total: { web: [0, 0], webMultimodal: [1, 9], discover: [0, 0] }, devices: [], countries: [], pages: [] } },
+    ] });
+    expect(asked).toHaveLength(6);
+    expect(asked.every((b) => b.rowLimit === 25_000 && b.scope === "generativeAi" && b.dimensions?.[0] === "date")).toBe(true);
+  });
+  it("says when a list is as long as Google sends, countries too", async () => {
+    google((b) => (b.dimensions![1] === "country" ? rows(Array.from({ length: 25_000 }, (_, i) => [["2026-12-01", `c${i}`], 0, 1])) : answer(b)));
+    expect((await fetchSearchAiDays("t", "s", range)).cut).toBe(true);
+  });
+  it("leaves out a place Google refuses, never a 0; any other refusal fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const no = (status: number) => Response.json({ error: { message: "no" } }, { status });
+    google((b) => (b.type === "webMultimodal" ? no(400) : answer(b)));
+    expect((await fetchSearchAiDays("t", "s", range)).days[1].data.total).toEqual({ web: [0, 0], discover: [0, 0] });
+    google((b) => (b.type ? no(500) : answer(b)));
+    await expect(fetchSearchAiDays("t", "s", range)).rejects.toMatchObject({ reason: "failed", refused: false });
+    google((b) => (b.type || b.dimensions![1] ? answer(b) : no(400)));
+    await expect(fetchSearchAiDays("t", "s", range)).rejects.toMatchObject({ refused: true });
   });
 });

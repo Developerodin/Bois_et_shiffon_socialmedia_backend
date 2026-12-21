@@ -27,7 +27,7 @@ import type { SyncStop } from "./sync-stop";
  * brands connected at once take days to fill. Raise it together with DATA_RUNNING_MAX.
  */
 export const HISTORY_WINDOW_DAYS = 7;
-const NEXT_MS = 10 * 60_000;
+export const NEXT_MS = 10 * 60_000;
 const RETRY_MS = 60 * 60_000;
 
 export type HistoryContext = {
@@ -58,6 +58,31 @@ async function stamp(tx: Prisma.TransactionClient, source: DataSource, value: Hi
       AND (${day}::text IS NULL OR COALESCE("settings"->'history'->>'through', '9999') > ${day}::text)`) === 1;
 }
 
+/** A sync waiting for a slot, any brand's, or this source's own running: the quiet reads let it go first. */
+export async function syncFirst(source: DataSource, now: Date) {
+  return !!(await prisma.job.findFirst({
+    where: { type: DATA_SYNC_JOB, OR: [
+      { status: "PENDING", runAt: { lte: now } },
+      { status: "RUNNING", leasedUntil: { gte: now }, brandId: source.brandId, payload: { path: ["dataSourceId"], equals: source.id } },
+    ] },
+    select: { id: true },
+  }));
+}
+
+/** The source's access, or null while its login is gone or refused: a quiet read then waits for a person, never retried. */
+export async function quietToken(source: DataSource): Promise<string | null> {
+  const connection = source.connectionId
+    ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: source.workspaceId, brandId: source.brandId, status: "ACTIVE" } })
+    : null;
+  if (!connection) return null;
+  try {
+    return await accessToken(connection);
+  } catch (e) {
+    if (e instanceof ReconnectNeeded) return null;
+    throw e;
+  }
+}
+
 /** Job handler: one window. See the module comment. */
 export async function runHistory(payload: unknown, lease: Lease) {
   const p = Payload.parse(payload);
@@ -69,29 +94,12 @@ export async function runHistory(payload: unknown, lease: Lease) {
   // Keyed by this job: run twice, it queues one.
   const again = (ms: number) => enqueueHistory(source, lease.jobId, new Date(Date.now() + ms));
 
-  // A sync waiting for a slot, any brand's, or this source's own running: that one first.
   const now = new Date();
-  const sync = await prisma.job.findFirst({
-    where: { type: DATA_SYNC_JOB, OR: [
-      { status: "PENDING", runAt: { lte: now } },
-      { status: "RUNNING", leasedUntil: { gte: now }, brandId: source.brandId, payload: { path: ["dataSourceId"], equals: source.id } },
-    ] },
-    select: { id: true },
-  });
-  if (sync) return void (await again(NEXT_MS));
+  if (await syncFirst(source, now)) return void (await again(NEXT_MS));
 
   const quiet = (why: string) => console.warn("[data] history stopped", source.brandId, source.kind, why);
-  const connection = source.connectionId
-    ? await prisma.integrationConnection.findFirst({ where: { id: source.connectionId, workspaceId: source.workspaceId, brandId: source.brandId, status: "ACTIVE" } })
-    : null;
-  if (!connection) return quiet("reconnect");
-  let token: string;
-  try {
-    token = await accessToken(connection);
-  } catch (e) {
-    if (e instanceof ReconnectNeeded) return quiet("reconnect");
-    throw e;
-  }
+  const token = await quietToken(source);
+  if (token === null) return quiet("reconnect");
 
   const out = await step({ source, token, held, through: historyOf(source.settings)?.through, now, mark: (read, tx = prisma) => stamp(tx, source, read) });
   if (out.ended) return quiet("changed, or another worker ahead");
