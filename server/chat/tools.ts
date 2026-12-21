@@ -77,6 +77,7 @@ const POST_NOTES = [
   "Numbers are each post's latest read; posts under 30 days old can still grow (final: false).",
   "null: not known. The platform doesn't give us that number (Facebook: comments, saves and interactions).",
   "Story reach is the highest frame's reach.",
+  "Never add up the reach of several posts or stories: the same people can see more than one.",
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
 ];
 const SEARCH_NOTES = [
@@ -447,7 +448,7 @@ export function chatTools(scope: ChatScope) {
     // cell from the shop (titles, SKUs, codes, channels, collections, vendors) goes through cleanTitle.
     salesSummary: tool({
       description:
-        "Shop sales totals for a period (brand-local days, default the last 30 days): orders, gross, discounts, net sales, total, refunded per currency, with the same-length previous period to compare; daily rows when the period is 31 days or less. Start any sales question or report here. netExVat: net sales without VAT, from exVatFrom when set (null: not known yet); exVatMissing orders are left out of it. The other totals include VAT where the shop's prices do.",
+        "Shop sales totals for a period (brand-local days, default the last 30 days): orders, gross, discounts, net sales, total, refunded per currency (gross is before discounts but after refunds, so it can be lower than Shopify's gross sales), with the same-length previous period to compare; daily rows when the period is 31 days or less. Start any sales question or report here. netExVat: net sales without VAT, from exVatFrom when set (null: not known yet); exVatMissing orders are left out of it. The other totals include VAT where the shop's prices do.",
       inputSchema: SalesRange,
       execute: async (input) => {
         const refused = await gate("salesSummary");
@@ -480,7 +481,7 @@ export function chatTools(scope: ChatScope) {
 
     salesBreakdown: tool({
       description:
-        "Shop sales split by one dimension for a period: day, week, month or weekday (trends, best days), channel (sales channel), fulfillmentStatus, financialStatus (paid, refunded…), discountCode (which codes drive orders; codes used on fewer than 2 orders are grouped as '(other codes)' because one-time codes can be personal), collection or vendor (from line items and the catalogue). Per currency: orders, gross, discounts, net sales, total, refunded, average order value (collection/vendor: orders, net units, net revenue). Amounts include VAT where the shop's prices do (salesSummary's netExVat doesn't). At most 60 rows; use week or month for long periods.",
+        "Shop sales split by one dimension for a period: day, week, month or weekday (trends, best days), channel (sales channel), fulfillmentStatus, financialStatus (paid, refunded…), discountCode (which codes drive orders; codes used on fewer than 2 orders are grouped as '(other codes)' because one-time codes can be personal), collection or vendor (from line items and the catalogue). Per currency: orders, gross (before discounts, after refunds), discounts, net sales, total, refunded, average order value (collection/vendor: orders, net units, net revenue). Amounts include VAT where the shop's prices do (salesSummary's netExVat doesn't). At most 60 rows; use week or month for long periods.",
       inputSchema: SalesRange.extend({
         by: z.enum(BREAKDOWNS),
         limit: z.number().int().min(1).max(MAX_ANALYSIS_ROWS).default(MAX_ANALYSIS_ROWS),
@@ -768,7 +769,7 @@ export function chatTools(scope: ChatScope) {
     // gets a note, and its totals cover those 500.
     postPerformance: tool({
       description:
-        "How the brand's Instagram, Facebook and Threads posts and Instagram stories did in a period (brand-local days, default the last 30): per-channel totals, then the top posts and the top stories ranked by one metric (reach, views, likes, comments, shares, saves or interactions).",
+        "How the brand's Instagram, Facebook and Threads posts and Instagram stories did in a period (brand-local days, default the last 30): per-channel totals (without reach: each post's reach counts its own people), then the top posts and the top stories ranked by one metric (reach, views, likes, comments, shares, saves or interactions).",
       inputSchema: rangeInput("leave both out for the last 30 days").extend({
         rankBy: z.enum(POST_METRICS).default("reach"),
         channel: z.nativeEnum(ContentChannel).optional(),
@@ -782,13 +783,15 @@ export function chatTools(scope: ChatScope) {
         const read = await postsWithMetrics(scope, range, new Date(), { stories: true });
         const all = channel ? read.filter((p) => p.channel === channel) : read;
         // Totals from every row read, before any cap; null while no post gave that number, so unknown never reads as 0.
-        const totals = new Map<string, { posts: number; read: number } & Record<(typeof POST_METRICS)[number], number | null>>();
+        // No reach: the same people see several posts, so posts' reach never adds up to people reached.
+        const summed = POST_METRICS.filter((m) => m !== "reach");
+        const totals = new Map<string, { posts: number; read: number } & Record<(typeof summed)[number], number | null>>();
         for (const p of all) {
-          const t = totals.get(p.channel) ?? { posts: 0, read: 0, reach: null, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null };
+          const t = totals.get(p.channel) ?? { posts: 0, read: 0, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null };
           t.posts++;
           if (p.metrics) {
             t.read++;
-            for (const m of POST_METRICS) {
+            for (const m of summed) {
               const v = p.metrics[m];
               if (v != null) t[m] = (t[m] ?? 0) + v;
             }

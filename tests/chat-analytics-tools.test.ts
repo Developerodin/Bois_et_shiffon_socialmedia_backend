@@ -87,8 +87,8 @@ describe("postPerformance", () => {
     expect(out.moreStories).toBe(2);
     expect(out.morePosts).toBe(2);
     expect(out.totals).toEqual([
-      { channel: "INSTAGRAM_STORY", posts: 4, read: 4, reach: 40, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null },
-      { channel: "INSTAGRAM_POST", posts: 4, read: 3, reach: 3, views: null, likes: 6, comments: null, shares: null, saves: null, interactions: null },
+      { channel: "INSTAGRAM_STORY", posts: 4, read: 4, views: null, likes: null, comments: null, shares: null, saves: null, interactions: null },
+      { channel: "INSTAGRAM_POST", posts: 4, read: 3, views: null, likes: 6, comments: null, shares: null, saves: null, interactions: null },
     ]);
   });
 
