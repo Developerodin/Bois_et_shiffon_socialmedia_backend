@@ -320,7 +320,7 @@ describe("GEO agent", () => {
     site["/robots.txt"] = "User-agent: *\nDisallow: /";
     const r = await run(geoAgent);
     expect(r).toMatchObject({ findings: [{ id: "robots-blocks-all", severity: "critical" }], metrics: { robotsBlocked: true, visibility: null, citability: null, technical: null, questions: [], answered: 0 } });
-    expect(r.findings[0]!.fix).toContain("SEO report");
+    expect(r.findings[0]!.fix).not.toContain("SEO report");
     expect(calls).toEqual([]);
   });
 

@@ -3,7 +3,7 @@ import type { AuditKind, Prisma, TaskArea } from "@prisma/client";
 import { z } from "zod";
 import type { Db } from "@/server/auth/permissions";
 import { prisma } from "@/server/db/prisma";
-import type { Finding } from "@/server/seo/checks";
+import { blocksAuditOnly, ROBOTS_BLOCKS, type Finding } from "@/server/seo/checks";
 import { lockRow, TX } from "@/server/services/publishing";
 import { findVisibleTask, type TaskViewer } from "@/server/tasks/access";
 import { taskAudit } from "@/server/tasks/audit";
@@ -18,13 +18,13 @@ import { OPEN_TASK_STATUSES, safeHttpUrl, urlKey, type TaskDto } from "@/shared"
  * (metrics.visibilityMeasured not true; reports from before it was stored count as not measured), and the link check's
  * (`links-*`) unless the report read a complete, fresh link-check cycle of the current site (metrics.links.complete
  * true; a PARTIAL cycle's findings are reported but clear nothing). Also any check the run says it couldn't make
- * (metrics.notMeasured, a list of ids), and all of them when robots.txt kept the audit off the site (robotsBlocked).
+ * (metrics.notMeasured, a list of ids), and all but the robots.txt ones when it kept the audit off the site (robotsBlocked).
  */
 function notMeasured(metrics: Prisma.JsonValue, findingId: string) {
   const m = metrics as {
     pageSpeed?: Record<string, unknown> | null; visibilityMeasured?: unknown; links?: { complete?: unknown } | null; robotsBlocked?: unknown; notMeasured?: unknown;
   } | null;
-  return m?.robotsBlocked === true
+  return (m?.robotsBlocked === true && !ROBOTS_BLOCKS.includes(findingId))
     || (Array.isArray(m?.notMeasured) && m.notMeasured.includes(findingId))
     || (findingId.startsWith("pagespeed-") && (m?.pageSpeed == null || m.pageSpeed[findingId.slice("pagespeed-".length)] === null))
     || (findingId === "not-recommended" && m?.visibilityMeasured !== true)
@@ -134,9 +134,12 @@ export async function taskFromFinding(scope: TaskScope, v: TaskViewer, reportId:
   };
   const found = await openTask();
   if (found) return existing(found.id);
-  if (filedBySeo(report.kind, findingId)) throw new TaskError("The SEO report files the task for this. Make it there.", 409, "task.onSeoReport");
+  const onSeo = await leftToSeo(scope, report.kind, finding);
+  if (onSeo?.open) return existing(onSeo.open.id);
+  if (onSeo) throw new TaskError("The SEO report files the task for this. Make it there.", 409, "task.onSeoReport");
   try {
     const id = await prisma.$transaction((tx) => createFindingTask(tx, scope, report, finding), TX);
+    if (ROBOTS_BLOCKS.includes(findingId)) await closeGeoRobotsTask({ workspaceId: scope.workspaceId, brandId: scope.brandId });
     return { task: await getTask(scope, v, id), existed: false };
   } catch (e) {
     if (!isUniqueViolation(e)) throw e;
@@ -150,9 +153,23 @@ export async function taskFromFinding(scope: TaskScope, v: TaskViewer, reportId:
 const newerReport = (r: { workspaceId: string; brandId: string; kind: AuditKind; createdAt: Date }) =>
   prisma.auditReport.findFirst({ where: { workspaceId: r.workspaceId, brandId: r.brandId, kind: r.kind, createdAt: { gt: r.createdAt } }, select: { id: true } });
 
-/** robots.txt blocking the site is one problem that both audits find: the SEO report files its task, GEO only says so. */
-const ROBOTS_BLOCK = "robots-blocks-all";
-const filedBySeo = (kind: AuditKind, findingId: string) => kind === "GEO" && findingId === ROBOTS_BLOCK;
+/**
+ * robots.txt blocking the site is one problem that both audits find. GEO leaves its task to the SEO report when the
+ * latest one lists the finding too, or couldn't check it and its task is still open; else null, and GEO files its own.
+ * An open SEO task alone isn't enough: a report that no longer lists the finding is about to close it.
+ * "blocks this audit" on the SEO report doesn't cover "blocks search engines", which is worse; the other way it does.
+ */
+async function leftToSeo({ workspaceId, brandId }: FindingScope, kind: AuditKind, geo: Pick<Finding, "id" | "title">) {
+  if (kind !== "GEO" || !ROBOTS_BLOCKS.includes(geo.id)) return null;
+  const covers = (f: Pick<Finding, "id" | "title">) => ROBOTS_BLOCKS.includes(f.id) && (blocksAuditOnly(geo) || !blocksAuditOnly(f));
+  const latest = await prisma.auditReport.findFirst({ where: { workspaceId, brandId, kind: "SEO" }, orderBy: { createdAt: "desc" }, select: { findings: true, metrics: true } });
+  if (!latest) return null;
+  const tasks = await prisma.task.findMany({
+    where: { workspaceId, brandId, findingKind: "SEO", findingId: { in: ROBOTS_BLOCKS }, status: { in: OPEN } }, select: { id: true, title: true, findingId: true },
+  });
+  const open = tasks.find((t) => covers({ id: t.findingId!, title: t.title }));
+  return findingsOf(latest.findings).some(covers) || (open && notMeasured(latest.metrics, open.findingId!)) ? { open } : null;
+}
 
 const ReportPayload = z.object({ workspaceId: z.string().min(1), brandId: z.string().min(1), reportId: z.string().min(1) });
 
@@ -189,7 +206,9 @@ export async function clearFindings(payload: unknown): Promise<void> {
   // A page rated "noindex" before can now be under "noindex-other": rated lower, not put right.
   const other = new Set(findingsOf(report.findings).find((f) => f.id === "noindex-other")?.urls?.map(pageKey));
   const relisted = new Set(cleared.filter((t) => t.findingId === "noindex" && t.findingUrls.some((u) => other.has(pageKey(u)))).map((t) => t.id));
-  const news = (id: string) => (relisted.has(id) ? `The ${day} audit finds a page here still marked noindex, now under "check this is on purpose"` : `The ${day} audit no longer finds this`);
+  const robots = (report.metrics as { robotsBlocked?: unknown } | null)?.robotsBlocked === true ? findingsOf(report.findings).find((f) => ROBOTS_BLOCKS.includes(f.id)) : undefined;
+  const swapped = new Set(robots ? cleared.filter((t) => ROBOTS_BLOCKS.includes(t.findingId!)).map((t) => t.id) : []);
+  const news = (id: string) => (swapped.has(id) ? `The ${day} audit now reports this as "${robots!.title}"` : relisted.has(id) ? `The ${day} audit finds a page here still marked noindex, now under "check this is on purpose"` : `The ${day} audit no longer finds this`);
   const titleOf = new Map(cleared.map((t) => [t.id, t.title]));
   const now = new Date();
   await prisma.$transaction(async (tx) => {
@@ -225,7 +244,7 @@ const TASKS_PER_REPORT = 50;
 /**
  * FINDING_TASKS_JOB: a task for each finding of the report, made by the system (no creator, owner, reviewer or due day;
  * the audit event names the run and who started it). Skipped: the AI content review's findings, which wait for a person
- * to make them tasks (text on a page can talk the AI into one); GEO's robots-blocks-all (filedBySeo); a finding with an open task; one whose latest task was
+ * to make them tasks (text on a page can talk the AI into one); GEO's robots.txt finding when the SEO report has it (leftToSeo); a finding with an open task; one whose latest task was
  * cancelled (a person decided not to fix it); one whose latest task was finished since the run started, or waits for a
  * re-check. A finding whose task was done before the run but which the audit still reports gets a new task.
  * Each task in its own transaction; a "Make a task" click that wins the race is skipped, so running twice is harmless.
@@ -274,10 +293,12 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
     return last.status === "DONE" && ((last.completedAt !== null && last.completedAt > started) || (last.recheckOn !== null && last.recheckOn > now));
   };
   const scope = { workspaceId, brandId, userId };
+  const robots = findings.find((f) => ROBOTS_BLOCKS.includes(f.id));
+  const onSeo = robots && (await leftToSeo(scope, kind, robots)) ? robots.id : null;
   const metadata = userId ? { source: "report-page" } : { source: "audit", agentRunId: run?.id ?? null, triggeredByUserId: run?.triggeredByUserId ?? null };
   let made = 0;
   // The cap counts only findings that get a task, so findings already handled don't hold back the ones after them.
-  for (const finding of findings.filter((f) => (userId !== null || !isAiWorded(f.id)) && !filedBySeo(kind, f.id) && !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
+  for (const finding of findings.filter((f) => (userId !== null || !isAiWorded(f.id)) && f.id !== onSeo && !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
     try {
       await prisma.$transaction((tx) => createFindingTask(tx, scope, report, finding, metadata), TX);
       made++;
@@ -290,23 +311,30 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
 }
 
 /**
- * An older GEO report's own robots-blocks-all task, closed as a duplicate once the SEO task for it is open; without one
- * it stays, as the only task. Both are locked and read again, so an SEO task closed meanwhile keeps the GEO one open.
- * One in review or with a reviewer is left to them.
+ * GEO's own robots.txt task, closed as a duplicate once the SEO report has an open task for it (leftToSeo); without one
+ * it stays, as the only task. Runs after each filing, SEO's and GEO's: when both finish together, the later one sees
+ * both tasks. Both are locked and read again, so an SEO task closed meanwhile keeps the GEO one open. One in review or
+ * with a reviewer is left to them.
  */
 async function closeGeoRobotsTask(scope: FindingScope) {
-  const [seo, geo] = await Promise.all((["SEO", "GEO"] as const).map((kind) => openFindingTask(prisma, scope, kind, ROBOTS_BLOCK)));
-  if (!seo || !geo) return;
+  const tasks = await prisma.task.findMany({ where: { ...scope, findingKind: "GEO", findingId: { in: ROBOTS_BLOCKS }, status: { in: OPEN } }, select: { id: true, title: true, findingId: true } });
+  for (const geo of tasks) {
+    const seo = (await leftToSeo(scope, "GEO", { id: geo.findingId!, title: geo.title }))?.open;
+    if (seo) await closeAsDuplicate(scope, geo.id, seo.id);
+  }
+}
+
+async function closeAsDuplicate(scope: FindingScope, geoId: string, seoId: string) {
   await prisma.$transaction(async (tx) => {
-    for (const id of [seo.id, geo.id].sort()) await lockRow(tx, "task", id);
-    const kept = await tx.task.findFirst({ where: { id: seo.id, ...scope, status: { in: OPEN } }, select: { title: true } });
+    for (const id of [seoId, geoId].sort()) await lockRow(tx, "task", id);
+    const kept = await tx.task.findFirst({ where: { id: seoId, ...scope, status: { in: OPEN } }, select: { title: true } });
     if (!kept) return;
     // The same fields the cancel action writes (status, block cleared).
-    const closed = await tx.$queryRaw<{ id: string; title: string }[]>`UPDATE "Task" t SET status = 'CANCELLED', "blockedReason" = NULL, "blockedOnId" = NULL, "updatedAt" = ${new Date()} WHERE t.id = ${geo.id} AND ${CLOSABLE_BY_AUDIT} AND t."reviewerId" IS NULL RETURNING t.id, t.title`;
+    const closed = await tx.$queryRaw<{ id: string; title: string }[]>`UPDATE "Task" t SET status = 'CANCELLED', "blockedReason" = NULL, "blockedOnId" = NULL, "updatedAt" = ${new Date()} WHERE t.id = ${geoId} AND ${CLOSABLE_BY_AUDIT} AND t."reviewerId" IS NULL RETURNING t.id, t.title`;
     if (!closed.length) return;
     await tx.taskComment.create({
-      data: { ...scope, taskId: geo.id, authorId: null, kind: "SYSTEM", body: `Closed as a duplicate: the SEO task "${kept.title}" covers this`, byClient: false, internal: false },
+      data: { ...scope, taskId: geoId, authorId: null, kind: "SYSTEM", body: `Closed as a duplicate: the SEO task "${kept.title}" covers this`, byClient: false, internal: false },
     });
-    await taskAudit(tx, { ...scope, userId: null }, "task.replaced-by-audit", { type: "Task", id: geo.id, title: closed[0]!.title }, { keptTaskId: seo.id });
+    await taskAudit(tx, { ...scope, userId: null }, "task.replaced-by-audit", { type: "Task", id: geoId, title: closed[0]!.title }, { keptTaskId: seoId });
   }, TX);
 }

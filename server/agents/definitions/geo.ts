@@ -193,8 +193,7 @@ export const geoAgent: AgentDefinition = {
       saveAuditReport({ workspaceId: brand.workspaceId, brandId: brand.brandId, kind: "GEO", agentRunId: ctx.runId, ...report });
     const crawlers = siteCrawlerAccess(facts);
     if (facts.robotsBlocked) {
-      const found = robotsBlockFinding(facts.robotsTxt, true)!;
-      const findings = [{ ...found, fix: `${found.fix} The SEO report covers this too, and its task is made there.` }];
+      const findings = [robotsBlockFinding(facts.robotsTxt, true)!];
       const report = await save({
         score: scoreFindings(findings), summary: BLOCKED_SUMMARY, findings, // stored, never shown: reportScore
         metrics: { robotsBlocked: true, visibility: null, citability: null, technical: null, crawlers, questions: [], answered: 0, competitors: [], pages: [], pagesChecked: [], visibilityMeasured: false },

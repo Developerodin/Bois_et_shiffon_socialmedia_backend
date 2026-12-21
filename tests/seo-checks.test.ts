@@ -66,7 +66,7 @@ describe("robots.txt against shop pages", () => {
     expect(ids({ robotsTxt: "User-agent: Googlebot\nDisallow: /" })).toEqual(["robots-blocks-all"]);
     expect(ids({ robotsTxt: "User-agent: *\nDisallow: /\nAllow: /$" })).toEqual(["robots-blocks-all"]);
     expect(ids({ robotsTxt: "User-agent: *\nDisallow: /products/" })).toEqual([]);
-    expect(robotsBlockFinding("User-agent: BrandpilotResearchBot\nDisallow: /", true)).toMatchObject({ id: "robots-blocks-all", severity: "critical", title: "robots.txt blocks this audit", detail: expect.not.stringContaining("Google") });
+    expect(robotsBlockFinding("User-agent: BrandpilotResearchBot\nDisallow: /", true)).toMatchObject({ id: "robots-blocks-audit", severity: "critical", title: "robots.txt blocks this audit", detail: expect.not.stringContaining("Google") });
   });
 
   it("blocked AI search crawlers: critical when all are, high when some are; training and user fetchers don't count", () => {
@@ -86,14 +86,14 @@ describe("checks that couldn't be made are skipped, not failed", () => {
   it("robots.txt or the sitemap not answering", () => {
     const skipped: string[] = [];
     expect(ids({ robotsTxt: null, robotsUnavailable: true, hasSitemap: false }, skipped)).toEqual([]);
-    expect(skipped).toEqual(["robots-missing", "robots-blocks-all", "sitemap-missing"]);
+    expect(skipped).toEqual(["robots-missing", "robots-blocks-all", "robots-blocks-audit", "sitemap-missing"]);
     const geo: string[] = [];
     expect(geoTechnicalChecks(facts({ robotsTxt: null, robotsUnavailable: true }), geo)).toEqual([]);
     // Google is blocked but we aren't: SEO reports it, so GEO not listing it doesn't mean it's gone.
     const google: string[] = [];
     geoTechnicalChecks(facts({ robotsTxt: "User-agent: Googlebot\nDisallow: /" }), google);
     expect(google).toEqual(["robots-blocks-all"]);
-    expect(geo).toEqual(["ai-search-blocked", "robots-blocks-all"]);
+    expect(geo).toEqual(["ai-search-blocked", "robots-blocks-all", "robots-blocks-audit"]);
     expect(ids({ hasSitemap: false, sitemapUnavailable: true })).toEqual([]);
     expect(ids({ hasSitemap: false })).toEqual(["sitemap-missing"]);
   });

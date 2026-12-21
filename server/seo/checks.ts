@@ -103,13 +103,19 @@ function blocksGoogle(robotsTxt: string) {
   return !robotsAllows(rules, "/") || (!robotsAllows(rules, "/products/x") && !robotsAllows(rules, "/any-page"));
 }
 
+const BLOCKS_AUDIT = "robots.txt blocks this audit";
+/** The ids of robotsBlockFinding's two findings. */
+export const ROBOTS_BLOCKS = ["robots-blocks-all", "robots-blocks-audit"];
+/** Only our own crawler is kept out. By title too: it was stored as robots-blocks-all before it had its own id. */
+export const blocksAuditOnly = (f: { id: string; title: string }) => f.id === "robots-blocks-audit" || f.title === BLOCKS_AUDIT;
+
 /** robots.txt blocks the site: for Google, or (when the audit itself was refused) at least for our own crawler. */
 export function robotsBlockFinding(robotsTxt: string | null, auditRefused = false): Finding | null {
   if (robotsTxt !== null && blocksGoogle(robotsTxt)) {
     return { id: "robots-blocks-all", category: "Crawlability", severity: "critical", title: "robots.txt blocks search engines", detail: "Its rules tell Google not to crawl the site, so its pages can drop out of search.", fix: "Remove `Disallow: /` for `User-agent: *` and `User-agent: Googlebot` (keep blocks only for private paths like /cart)." };
   }
   if (!auditRefused) return null;
-  return { id: "robots-blocks-all", category: "Crawlability", severity: "critical", title: "robots.txt blocks this audit", detail: "Its rules keep our crawler off the home page, so nothing on the site could be checked.", fix: `Allow \`User-agent: ${ROBOTS_AGENT}\` in robots.txt so the site can be audited.` };
+  return { id: "robots-blocks-audit", category: "Crawlability", severity: "critical", title: BLOCKS_AUDIT, detail: "Its rules keep our crawler off the home page, so nothing on the site could be checked.", fix: `Allow \`User-agent: ${ROBOTS_AGENT}\` in robots.txt so the site can be audited.` };
 }
 
 const ORGANIZATION_TYPES = ["Organization", "LocalBusiness", "Store", "OnlineStore", "OnlineBusiness", "Corporation", "FurnitureStore", "HomeGoodsStore", "ClothingStore"];
@@ -126,7 +132,7 @@ export function seoChecks({ startUrl, pages, robotsTxt, hasSitemap, robotsUnavai
     add({ id: "https", category: "Security", severity: "critical", title: "Site is not served over HTTPS", detail: "Browsers mark it as not secure and Google uses HTTPS as a ranking signal.", fix: "Install a TLS certificate and redirect all http:// traffic to https://." });
   }
   if (robotsUnavailable) {
-    skipped.push("robots-missing", "robots-blocks-all");
+    skipped.push("robots-missing", ...ROBOTS_BLOCKS);
   } else if (robotsTxt === null) {
     add({ id: "robots-missing", category: "Crawlability", severity: "low", title: "No robots.txt", detail: "Crawlers fall back to defaults; you can't point them to your sitemap.", fix: "Add /robots.txt with a Sitemap: line." });
   } else {
@@ -249,7 +255,7 @@ export function geoTechnicalChecks(facts: SiteFacts, skipped: string[] = []): Fi
   const out: Finding[] = [];
   const search = siteCrawlerAccess(facts).filter((a) => a.purpose === "search");
   const blocked = search.filter((a) => !a.allowed);
-  if (facts.robotsUnavailable) skipped.push("ai-search-blocked", "robots-blocks-all");
+  if (facts.robotsUnavailable) skipped.push("ai-search-blocked", ...ROBOTS_BLOCKS);
   // Google can be blocked while we aren't: the SEO audit reports that, so its absence here says nothing.
   else if (robotsBlockFinding(facts.robotsTxt)) skipped.push("robots-blocks-all");
   if (blocked.length) {
