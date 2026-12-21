@@ -189,14 +189,14 @@ export const geoAgent: AgentDefinition = {
       saveAuditReport({ workspaceId: brand.workspaceId, brandId: brand.brandId, kind: "GEO", agentRunId: ctx.runId, ...report });
     const crawlers = siteCrawlerAccess(facts);
     if (facts.robotsBlocked) {
-      const findings = [robotsBlockFinding(facts.robotsTxt, true)!];
-      const score = scoreFindings(findings);
+      const found = robotsBlockFinding(facts.robotsTxt, true)!;
+      const findings = [{ ...found, fix: `${found.fix} The SEO report covers this too, and its task is made there.` }];
       const report = await save({
-        score, summary: BLOCKED_SUMMARY, findings,
-        metrics: { robotsBlocked: true, visibility: null, citability: null, technical: score, crawlers, questions: [], answered: 0, competitors: [], pages: [], pagesChecked: [], visibilityMeasured: false },
+        score: scoreFindings(findings), summary: BLOCKED_SUMMARY, findings, // stored, never shown: reportScore
+        metrics: { robotsBlocked: true, visibility: null, citability: null, technical: null, crawlers, questions: [], answered: 0, competitors: [], pages: [], pagesChecked: [], visibilityMeasured: false },
       });
       await ctx.log("WARN", "robots.txt blocks this audit: the report says so and nothing else", { type: "AuditReport", id: report.id });
-      return { score, visibility: null };
+      return { score: null, visibility: null };
     }
     if (facts.pages.length === 0) throw new Error("Could not read any page from the website");
     const notMeasured: string[] = [];

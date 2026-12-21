@@ -250,6 +250,8 @@ export function geoTechnicalChecks(facts: SiteFacts, skipped: string[] = []): Fi
   const search = siteCrawlerAccess(facts).filter((a) => a.purpose === "search");
   const blocked = search.filter((a) => !a.allowed);
   if (facts.robotsUnavailable) skipped.push("ai-search-blocked", "robots-blocks-all");
+  // Google can be blocked while we aren't: the SEO audit reports that, so its absence here says nothing.
+  else if (robotsBlockFinding(facts.robotsTxt)) skipped.push("robots-blocks-all");
   if (blocked.length) {
     out.push({ id: "ai-search-blocked", category: "AI access", severity: blocked.length === search.length ? "critical" : "high", title: `AI search crawlers blocked: ${blocked.map((b) => b.ua).join(", ")}`, detail: "These bots build the search results that ChatGPT, Perplexity and Claude answer from. robots.txt keeps them off the home page or product pages, which keeps the brand out of those answers.", fix: "Allow these user-agents in robots.txt. You can still block training-only bots such as GPTBot, ClaudeBot or CCBot." });
   }

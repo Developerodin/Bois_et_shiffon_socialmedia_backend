@@ -319,7 +319,8 @@ describe("GEO agent", () => {
   it("robots.txt blocking the audit saves that one finding and buys no AI answer", async () => {
     site["/robots.txt"] = "User-agent: *\nDisallow: /";
     const r = await run(geoAgent);
-    expect(r).toMatchObject({ findings: [{ id: "robots-blocks-all", severity: "critical" }], metrics: { robotsBlocked: true, visibility: null, citability: null, questions: [], answered: 0 } });
+    expect(r).toMatchObject({ findings: [{ id: "robots-blocks-all", severity: "critical" }], metrics: { robotsBlocked: true, visibility: null, citability: null, technical: null, questions: [], answered: 0 } });
+    expect(r.findings[0]!.fix).toContain("SEO report");
     expect(calls).toEqual([]);
   });
 

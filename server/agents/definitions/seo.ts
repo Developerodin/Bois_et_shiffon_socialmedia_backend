@@ -71,10 +71,10 @@ export const seoAgent: AgentDefinition = {
       saveAuditReport({ workspaceId: brand.workspaceId, brandId: brand.brandId, kind: "SEO", agentRunId: ctx.runId, ...report });
     if (facts.robotsBlocked) {
       const findings = [robotsBlockFinding(facts.robotsTxt, true)!];
-      const score = scoreFindings(findings);
-      const report = await save({ score, summary: BLOCKED_SUMMARY, findings, metrics: { robotsBlocked: true, pagesChecked: [], pageSpeed: ps.result, pageSpeedError: ps.error ?? null } });
+      // The score is stored, never shown: reportScore.
+      const report = await save({ score: scoreFindings(findings), summary: BLOCKED_SUMMARY, findings, metrics: { robotsBlocked: true, pagesChecked: [], pageSpeed: ps.result, pageSpeedError: ps.error ?? null } });
       await ctx.log("WARN", "robots.txt blocks this audit: the report says so and nothing else", { type: "AuditReport", id: report.id });
-      return { score, findings: 1, pages: 0 };
+      return { score: null, findings: 1, pages: 0 };
     }
     if (facts.pages.length === 0) throw new Error("Could not read any page from the website");
     if (facts.productPagesBlocked) await ctx.log("WARN", "Product pages weren't read: robots.txt keeps crawlers off them");

@@ -89,6 +89,10 @@ describe("checks that couldn't be made are skipped, not failed", () => {
     expect(skipped).toEqual(["robots-missing", "robots-blocks-all", "sitemap-missing"]);
     const geo: string[] = [];
     expect(geoTechnicalChecks(facts({ robotsTxt: null, robotsUnavailable: true }), geo)).toEqual([]);
+    // Google is blocked but we aren't: SEO reports it, so GEO not listing it doesn't mean it's gone.
+    const google: string[] = [];
+    geoTechnicalChecks(facts({ robotsTxt: "User-agent: Googlebot\nDisallow: /" }), google);
+    expect(google).toEqual(["robots-blocks-all"]);
     expect(geo).toEqual(["ai-search-blocked", "robots-blocks-all"]);
     expect(ids({ hasSitemap: false, sitemapUnavailable: true })).toEqual([]);
     expect(ids({ hasSitemap: false })).toEqual(["sitemap-missing"]);

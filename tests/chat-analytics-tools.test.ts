@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The post and Search Console tools over stubbed readers: access, ranking, caps, cleaning and notes. The readers'
 // SQL is checked in tests/db/post-metrics.db.test.ts and tests/db/search-day.db.test.ts.
 const perms = vi.hoisted(() => ({ set: new Set(["analytics.read"]) }));
-const data = vi.hoisted(() => ({ postsWithMetrics: vi.fn(), searchSummary: vi.fn(), searchPages: vi.fn(), searchQueries: vi.fn(), liveSources: vi.fn(), listSeoAlerts: vi.fn() }));
+const data = vi.hoisted(() => ({ postsWithMetrics: vi.fn(), searchSummary: vi.fn(), searchPages: vi.fn(), searchQueries: vi.fn(), liveSources: vi.fn(), listSeoAlerts: vi.fn(), latestAuditReports: vi.fn() }));
 
 vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
-vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
+vi.mock("@/server/services/audit-reports", async (orig) => ({ ...(await orig<object>()), latestAuditReports: data.latestAuditReports }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
 vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveSources: data.liveSources, brandTimeZone: async () => "Europe/Paris" }));
 vi.mock("@/server/data/post-metrics-read", async (orig) => ({ ...(await orig<object>()), postsWithMetrics: data.postsWithMetrics }));
@@ -55,6 +55,15 @@ describe("access", () => {
     perms.set = new Set(["brand.read", "analytics.read"]);
     expect((await run(chatTools(scope).postPerformance, range)).error).toBeUndefined();
     expect((await run(chatTools(scope).searchPerformance, range)).hasSite).toBe(true);
+  });
+});
+
+describe("getSiteReports", () => {
+  it("gives no score for a report robots.txt blocked", async () => {
+    const report = (metrics: object) => ({ score: 75, summary: "s", findings: [], metrics, createdAt: new Date() });
+    data.latestAuditReports.mockResolvedValue({ seo: report({ robotsBlocked: true }), geo: report({}) });
+    const out = await run(chatTools(scope).getSiteReports, {}) as { seo: { score: unknown }; geo: { score: unknown } };
+    expect([out.seo.score, out.geo.score]).toEqual(["No score: robots.txt keeps the audit off the site", 75]);
   });
 });
 

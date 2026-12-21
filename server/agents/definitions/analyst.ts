@@ -5,7 +5,7 @@ import type { AgentDefinition } from "@/server/agents/types";
 import { wallTime } from "@/server/content/offer-checks";
 import { brandTimeZone } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
-import { scoringVersion } from "@/server/services/audit-reports";
+import { reportScore, scoringVersion } from "@/server/services/audit-reports";
 
 const Note = z.object({ title: z.string(), body: z.string(), tests: z.array(z.object({ idea: z.string(), measure: z.string() })) });
 
@@ -35,7 +35,7 @@ export const analystAgent: AgentDefinition = {
     // report that robots.txt kept from reading the site has no score to compare.
     const latest = new Map<string, number>();
     for (const r of reports) if (!latest.has(r.kind)) latest.set(r.kind, scoringVersion(r.metrics));
-    const comparable = reports.filter((r) => scoringVersion(r.metrics) === latest.get(r.kind) && (r.metrics as { robotsBlocked?: boolean } | null)?.robotsBlocked !== true);
+    const comparable = reports.filter((r) => scoringVersion(r.metrics) === latest.get(r.kind) && reportScore(r) !== null);
     const problemCounts = new Map<string, number>();
     for (const c of checks)
       for (const r of c.results as { check: string; status: string }[]) if (r.status !== "pass") problemCounts.set(r.check, (problemCounts.get(r.check) ?? 0) + 1);

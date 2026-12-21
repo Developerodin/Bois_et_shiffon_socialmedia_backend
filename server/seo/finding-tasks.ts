@@ -134,6 +134,7 @@ export async function taskFromFinding(scope: TaskScope, v: TaskViewer, reportId:
   };
   const found = await openTask();
   if (found) return existing(found.id);
+  if (filedBySeo(report.kind, findingId)) throw new TaskError("The SEO report files the task for this. Make it there.", 409, "task.onSeoReport");
   try {
     const id = await prisma.$transaction((tx) => createFindingTask(tx, scope, report, finding), TX);
     return { task: await getTask(scope, v, id), existed: false };
@@ -148,6 +149,10 @@ export async function taskFromFinding(scope: TaskScope, v: TaskViewer, reportId:
 
 const newerReport = (r: { workspaceId: string; brandId: string; kind: AuditKind; createdAt: Date }) =>
   prisma.auditReport.findFirst({ where: { workspaceId: r.workspaceId, brandId: r.brandId, kind: r.kind, createdAt: { gt: r.createdAt } }, select: { id: true } });
+
+/** robots.txt blocking the site is one problem that both audits find: the SEO report files its task, GEO only says so. */
+const ROBOTS_BLOCK = "robots-blocks-all";
+const filedBySeo = (kind: AuditKind, findingId: string) => kind === "GEO" && findingId === ROBOTS_BLOCK;
 
 const ReportPayload = z.object({ workspaceId: z.string().min(1), brandId: z.string().min(1), reportId: z.string().min(1) });
 
@@ -220,7 +225,7 @@ const TASKS_PER_REPORT = 50;
 /**
  * FINDING_TASKS_JOB: a task for each finding of the report, made by the system (no creator, owner, reviewer or due day;
  * the audit event names the run and who started it). Skipped: the AI content review's findings, which wait for a person
- * to make them tasks (text on a page can talk the AI into one); a finding with an open task; one whose latest task was
+ * to make them tasks (text on a page can talk the AI into one); GEO's robots-blocks-all (filedBySeo); a finding with an open task; one whose latest task was
  * cancelled (a person decided not to fix it); one whose latest task was finished since the run started, or waits for a
  * re-check. A finding whose task was done before the run but which the audit still reports gets a new task.
  * Each task in its own transaction; a "Make a task" click that wins the race is skipped, so running twice is harmless.
@@ -250,8 +255,8 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
     orderBy: { createdAt: "desc" },
     select: { id: true, findingId: true, status: true, completedAt: true, recheckOn: true },
   });
-  // Cancelled by an earlier version of this job, when a newer GEO review reworded its findings: not a person's decision
-  // against the finding.
+  // Cancelled by the system (a duplicate of the SEO task, or by an earlier version of this job when a newer GEO review
+  // reworded its findings): not a person's decision against the finding.
   const cancelledIds = history.filter((t) => t.status === "CANCELLED").map((t) => t.id);
   const replaced = new Set(
     cancelledIds.length
@@ -272,7 +277,7 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
   const metadata = userId ? { source: "report-page" } : { source: "audit", agentRunId: run?.id ?? null, triggeredByUserId: run?.triggeredByUserId ?? null };
   let made = 0;
   // The cap counts only findings that get a task, so findings already handled don't hold back the ones after them.
-  for (const finding of findings.filter((f) => (userId !== null || !isAiWorded(f.id)) && !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
+  for (const finding of findings.filter((f) => (userId !== null || !isAiWorded(f.id)) && !filedBySeo(kind, f.id) && !hasTask(f.id)).slice(0, TASKS_PER_REPORT)) {
     try {
       await prisma.$transaction((tx) => createFindingTask(tx, scope, report, finding, metadata), TX);
       made++;
@@ -280,5 +285,28 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
       if (!isUniqueViolation(e)) throw e;
     }
   }
+  await closeGeoRobotsTask({ workspaceId, brandId });
   return made;
+}
+
+/**
+ * An older GEO report's own robots-blocks-all task, closed as a duplicate once the SEO task for it is open; without one
+ * it stays, as the only task. Both are locked and read again, so an SEO task closed meanwhile keeps the GEO one open.
+ * One in review or with a reviewer is left to them.
+ */
+async function closeGeoRobotsTask(scope: FindingScope) {
+  const [seo, geo] = await Promise.all((["SEO", "GEO"] as const).map((kind) => openFindingTask(prisma, scope, kind, ROBOTS_BLOCK)));
+  if (!seo || !geo) return;
+  await prisma.$transaction(async (tx) => {
+    for (const id of [seo.id, geo.id].sort()) await lockRow(tx, "task", id);
+    const kept = await tx.task.findFirst({ where: { id: seo.id, ...scope, status: { in: OPEN } }, select: { title: true } });
+    if (!kept) return;
+    // The same fields the cancel action writes (status, block cleared).
+    const closed = await tx.$queryRaw<{ id: string; title: string }[]>`UPDATE "Task" t SET status = 'CANCELLED', "blockedReason" = NULL, "blockedOnId" = NULL, "updatedAt" = ${new Date()} WHERE t.id = ${geo.id} AND ${CLOSABLE_BY_AUDIT} AND t."reviewerId" IS NULL RETURNING t.id, t.title`;
+    if (!closed.length) return;
+    await tx.taskComment.create({
+      data: { ...scope, taskId: geo.id, authorId: null, kind: "SYSTEM", body: `Closed as a duplicate: the SEO task "${kept.title}" covers this`, byClient: false, internal: false },
+    });
+    await taskAudit(tx, { ...scope, userId: null }, "task.replaced-by-audit", { type: "Task", id: geo.id, title: closed[0]!.title }, { keptTaskId: seo.id });
+  }, TX);
 }

@@ -25,11 +25,12 @@ vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/services/project-members", () => ({ listProjectPeople: m.people }));
 vi.mock("@/server/api/brand-route", () => ({ authorizeBrandRoute: m.authorize }));
 
+import type { AuditReport } from "@prisma/client";
 import { AccessDeniedError } from "@/server/auth/errors";
 import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { taskViewer } from "@/server/tasks/access";
 import { clearFindings, FINDING_CLEAR_JOB, FINDING_TASKS_JOB, isAutoClearable, isPositionalFindingId, taskFromFinding, tasksFromReport } from "@/server/seo/finding-tasks";
-import { saveAuditReport } from "@/server/services/audit-reports";
+import { saveAuditReport, toAuditDto } from "@/server/services/audit-reports";
 import { POST as makeTask } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/audit-reports/[reportId]/findings/[findingId]/task/route";
 import { POST as makeAll } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/audit-reports/[reportId]/tasks/route";
 
@@ -408,5 +409,13 @@ describe("saveAuditReport", () => {
       expect.objectContaining({ type: FINDING_CLEAR_JOB, workspaceId: "w1", brandId: "b1", payload, idempotencyKey: "finding-clear:r1" }),
       expect.objectContaining({ type: FINDING_TASKS_JOB, workspaceId: "w1", brandId: "b1", payload, idempotencyKey: "finding-tasks:r1" }),
     ]);
+  });
+});
+
+describe("a report robots.txt blocked", () => {
+  const stored = (metrics: object) => ({ id: "r1", kind: "SEO", score: 75, summary: "s", findings: [], metrics, agentRunId: null, createdAt: new Date() }) as unknown as AuditReport;
+  it("has no score for any reader, though the row holds a number", () => {
+    expect(toAuditDto(stored({ robotsBlocked: true }))!.score).toBeNull();
+    expect(toAuditDto(stored({}))!.score).toBe(75);
   });
 });
