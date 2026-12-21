@@ -108,7 +108,7 @@ describe("a Meta ad account's older days", () => {
     expect(await jobs()).toHaveLength(0);
     // Days before the first spend are known zeros, so they count as covered.
     expect((await syncedWindows(scope(), await liveAds(scope()))).META).toEqual({ from: OLDEST, through: "2026-12-20", historyRead: true });
-  });
+  }, 20_000); // 161 jobs, one after another
 
   it("while it fills, the history starts at the last window read, not at the first stored row", async () => {
     await source({ history: { through: "2026-06-10" } });
