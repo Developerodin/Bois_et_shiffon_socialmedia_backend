@@ -46,6 +46,9 @@ export async function siteDataFrom(scope: Scope, siteUrl: string): Promise<strin
   return first?.day ?? null;
 }
 
+/** `range` without the days before `dataFrom`: the lists add up the same days as the totals. */
+export const coveredRange = (range: DateRange, dataFrom: string | null): DateRange => (dataFrom && dataFrom > range.from ? { from: dataFrom, to: range.to } : range);
+
 /** The brand's chosen site (its source that isn't OFF), or null. */
 export async function chosenSite(scope: Scope) {
   return (await chosenSource(scope))?.siteUrl ?? null;
@@ -117,9 +120,10 @@ export const QUERY_CURSOR = "q-";
 export async function searchPages(scope: Scope, range: DateRange, q: { sort: SearchPageSort; offset: number }): Promise<SearchPagesDto> {
   const siteUrl = await chosenSite(scope);
   if (!siteUrl) return { pages: [], nextCursor: null };
+  const covered = coveredRange(range, await siteDataFrom(scope, siteUrl));
   const rows = await prisma.searchDay.groupBy({
     by: ["page"],
-    where: rowsOf(scope, siteUrl, range, "PAGE"),
+    where: rowsOf(scope, siteUrl, covered, "PAGE"),
     _sum: SUM,
     orderBy: [{ _sum: { [q.sort]: "desc" } }, { page: "asc" }],
     skip: q.offset,
@@ -180,13 +184,14 @@ export async function searchQueries(scope: Scope, range: DateRange, q: { sort: S
   if (!siteUrl) return none;
   const pages = q.page ? urlVariants(q.page) : null;
   if (pages && !pages.length) return none;
-  const days = { gte: asDate(range.from), lte: asDate(range.to) };
+  const dataFrom = await siteDataFrom(scope, siteUrl);
+  const covered = coveredRange(range, dataFrom);
+  const days = { gte: asDate(covered.from), lte: asDate(covered.to) };
   const where = { brandId: scope.brandId, siteUrl, day: days, ...(pages ? { dimension: "QUERY_PAGE" as const, page: { in: pages } } : { dimension: "QUERY" as const }) };
-  const [rows, first, queryDays, dataFrom] = await Promise.all([
+  const [rows, first, queryDays] = await Promise.all([
     prisma.searchQueryDay.groupBy({ by: ["query"], where, _sum: SUM, orderBy: [{ _sum: { [q.sort]: "desc" } }, { query: "asc" }], skip: q.offset, take: SEARCH_QUERIES_LIMIT + 1 }),
     prisma.searchQueryDay.findFirst({ where: { brandId: scope.brandId, siteUrl, dimension: "QUERY" }, orderBy: { day: "asc" }, select: { day: true } }),
     prisma.searchQueryDay.groupBy({ by: ["day"], where: { brandId: scope.brandId, siteUrl, day: days, dimension: "QUERY" } }),
-    siteDataFrom(scope, siteUrl),
   ]);
   const since = first ? dayOf(first.day) : null;
   const inDays = { in: queryDays.map((d) => d.day) };

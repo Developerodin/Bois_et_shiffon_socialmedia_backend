@@ -57,6 +57,18 @@ beforeEach(async () => {
   await prisma.blogArticle.deleteMany({});
 });
 
+describe("GET seo/url: a gap in the stored days", () => {
+  it("adds up only the days from the end of the gap on, as dataFrom says", async () => {
+    const at = (d: string) => new Date(`${d}T00:00:00Z`);
+    const row = { workspaceId: ws, brandId: "uh-a", siteUrl: SITE, clicks: 2, impressions: 10, positionSum: 20 };
+    await prisma.searchDay.createMany({ data: ["2026-11-01", "2026-11-05", "2026-11-06", "2026-11-07"].flatMap((d) => [
+      { ...row, dimension: "SITE" as const, page: "", day: at(d) }, { ...row, dimension: "PAGE" as const, page: PAGE, day: at(d) },
+    ]) });
+    const { search } = await body();
+    expect([search!.dataFrom, search!.totals.clicks, search!.days.length]).toEqual(["2026-11-05", 6, 3]);
+  });
+});
+
 describe("GET seo/url: the page asked for", () => {
   it("refuses another host, a non-http URL and an over-long one, and rebuilds the URL it returns", async () => {
     for (const u of ["https://b.test/x", "javascript:alert(1)", "data:text/html,x", "https://a.test.evil.com/", `https://a.test/${"x".repeat(2_000)}`]) {
