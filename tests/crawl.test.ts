@@ -93,15 +93,61 @@ describe("robots.txt", () => {
     expect(allows("User-agent: *\nDisallow: /*c$\n", "/c")).toBe(false); // a star may match nothing
   });
 
+  it("past 10 wildcards a rule errs towards blocking: a Disallow is cut there, an Allow dropped", () => {
+    const stars = (n: number) => `/${"*a".repeat(n)}`;
+    expect(allows(`User-agent: *\nDisallow: ${stars(10)}b\n`, `/${"a".repeat(20)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: ${stars(12)}b$\n`, `/${"a".repeat(20)}`)).toBe(false);
+    expect(allows(`User-agent: *\nDisallow: ${stars(12)}b\n`, "/shop")).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: ${stars(10)}\n`, `/${"a".repeat(20)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: ${stars(12)}\n`, `/${"a".repeat(20)}`)).toBe(false);
+    // Stars in a row are one.
+    expect(allows(`User-agent: *\nDisallow: /\nAllow: /shop/${"*".repeat(40)}.html$\n`, "/shop/a.html")).toBe(true);
+  });
+
+  it("Shopify's own rules", () => {
+    const shopify = `User-agent: *
+Disallow: /a/downloads/-/*
+Disallow: /admin
+Disallow: /cart
+Disallow: /checkouts/
+Disallow: /account
+Disallow: /collections/*sort_by*
+Disallow: /*/collections/*sort_by*
+Disallow: /collections/*+*
+Disallow: /collections/*%2B*
+Disallow: /collections/*filter*&*filter*
+Disallow: /*/collections/*filter*&*filter*
+Disallow: /blogs/*+*
+Disallow: /*?*oseid=*
+Disallow: /*preview_theme_id*
+Disallow: /policies/
+Disallow: /*/policies/
+Disallow: /*/*?*ls=*&ls=*
+Disallow: /search
+Disallow: /cdn/wpm/*.js
+Disallow: /recommendations/products
+Disallow: /*/recommendations/products
+Sitemap: https://shop.example/sitemap.xml
+`;
+    const answers = {
+      "/": true, "/products/table": true, "/en/products/table?variant=1": true, "/collections/tables": true, "/collections/tables?page=2": true,
+      "/collections/tables?filter.v.price.gte=1": true, "/blogs/news/a": true, "/pages/cartes": true, "/cdn/shop/a.js": true,
+      "/admin": false, "/cart": false, "/account/login": false, "/checkouts/x": false, "/search?q=a": false, "/policies/refund": false, "/en/policies/refund": false,
+      "/collections/tables?sort_by=price": false, "/en/collections/tables?sort_by=price": false, "/collections/a+b": false, "/collections/a%2Bb": false,
+      "/collections/tables?filter.a=1&filter.b=2": false, "/products/a?_pos=1&oseid=x": false, "/?preview_theme_id=1": false, "/cdn/wpm/b1.js": false,
+      "/en/a?ls=fr&ls=en": false, "/a/downloads/-/x": false,
+    };
+    expect(Object.fromEntries(Object.keys(answers).map((p) => [p, allows(shopify, p)]))).toEqual(answers);
+  });
+
   it("a hostile robots.txt stays cheap: capped rules, no backtracking", () => {
     const hostile = "User-agent: *\n" + Array.from({ length: 5000 }, () => `Disallow: /${"*a".repeat(250)}b\n`).join("");
     const rules = robotsRules(hostile, ROBOTS_AGENT);
     expect(rules.disallow.length).toBeLessThanOrEqual(1000);
     expect(robotsRules(`User-agent: *\nDisallow: /${"x".repeat(600)}\n`, ROBOTS_AGENT).disallow).toEqual([]);
     const path = "/" + "a".repeat(1999);
-    // About 8 ms a check (1,000 rules of 250 stars each, one indexOf per piece). A backtracking matcher wouldn't finish
-    // one check against this path, so 20 checks in 2 s still catches it, with ~10x room for a busy machine (200 checks
-    // took 1.5 s idle and 2.2 s with a build running, against the test's 5 s timeout).
+    // A backtracking matcher wouldn't finish one check against this path, so 20 checks in 2 s still catches it, with
+    // room for a busy machine.
     const started = performance.now();
     for (let i = 0; i < 20; i++) robotsAllows(rules, path);
     expect(performance.now() - started).toBeLessThan(2000);
@@ -118,7 +164,7 @@ describe("robots.txt", () => {
   it("a hostile wildcard rule stays fast", () => {
     const rule = `/${"*a".repeat(200)}b`;
     const t = Date.now();
-    expect(allows(`User-agent: *\nDisallow: ${rule}\n`, `/${"a".repeat(2000)}`)).toBe(true);
+    expect(allows(`User-agent: *\nDisallow: ${rule}\n`, `/${"a".repeat(2000)}`)).toBe(false); // cut at 10 wildcards
     expect(Date.now() - t).toBeLessThan(500);
   });
 });

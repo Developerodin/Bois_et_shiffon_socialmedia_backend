@@ -220,14 +220,37 @@ export function robotsRules(txt: string, agent: string): RobotsGroup {
   return groups.get(token(agent)) ?? groups.get("*") ?? { disallow: [], allow: [], crawlDelay: null };
 }
 
+/** Wildcards honoured per rule: real rules have a few, and each is another search through every path checked. */
+const MAX_WILDCARDS = 10;
+
+type Matcher = { allow: boolean; length: number; parts: string[]; anchored: boolean };
+/**
+ * A group's rules split once, whatever number of paths they're checked against, longest first (Allow first of equals).
+ * Past MAX_WILDCARDS a rule errs towards blocking: a Disallow is cut there and stays a prefix match, an Allow is dropped.
+ */
+const matchers = new WeakMap<RobotsGroup, Matcher[]>();
+function matchersOf(rules: RobotsGroup): Matcher[] {
+  const known = matchers.get(rules);
+  if (known) return known;
+  const read = (list: string[], allow: boolean) =>
+    [...new Set(list)].flatMap((rule): Matcher[] => {
+      const anchored = rule.endsWith("$");
+      const parts = (anchored ? rule.slice(0, -1) : rule).split(/\*+/);
+      const over = parts.length - 1 > MAX_WILDCARDS;
+      if (over && allow) return [];
+      return [{ allow, length: rule.length, parts: over ? parts.slice(0, MAX_WILDCARDS + 1) : parts, anchored: anchored && !over }];
+    });
+  const all = [...read(rules.allow, true), ...read(rules.disallow, false)].sort((a, b) => b.length - a.length);
+  matchers.set(rules, all);
+  return all;
+}
+
 /**
  * `*` matches any run, a trailing `$` anchors the end; otherwise a prefix match. The literal pieces between stars are
  * found left to right, each at its first place after the last (leftmost is always right when `*` is the only
  * wildcard): one indexOf per piece, never backtracking, whatever the rule.
  */
-function robotsMatch(rule: string, path: string) {
-  const anchored = rule.endsWith("$");
-  const parts = (anchored ? rule.slice(0, -1) : rule).split("*");
+function robotsMatch({ parts, anchored }: Matcher, path: string) {
   if (!path.startsWith(parts[0])) return false;
   let at = parts[0].length;
   for (let k = 1; k < parts.length; k++) {
@@ -246,9 +269,28 @@ function robotsMatch(rule: string, path: string) {
  * wins, Allow beats Disallow on equal length, no match = allowed. ponytail: no percent-encoding normalisation.
  */
 export function robotsAllows(rules: RobotsGroup, path: string) {
-  const longest = (list: string[]) => list.reduce((n, r) => (r.length > n && robotsMatch(r, path) ? r.length : n), -1);
-  return longest(rules.allow) >= longest(rules.disallow);
+  return matchersOf(rules).find((m) => robotsMatch(m, path))?.allow ?? true;
 }
+
+/**
+ * The items whose path robotsAllows, for long lists: a crafted robots.txt costs up to about 2 ms a path, so other work
+ * gets a turn every 50 ms, and `signal` stops it. `left`: how many weren't checked.
+ */
+export async function filterAllowed<T>(rules: RobotsGroup, items: T[], pathOf: (item: T) => string, signal?: AbortSignal) {
+  const allowed: T[] = [];
+  let since = performance.now();
+  for (const [i, item] of items.entries()) {
+    if (performance.now() - since > 50) {
+      await new Promise((r) => setImmediate(r));
+      if (signal?.aborted) return { allowed, left: items.length - i };
+      since = performance.now();
+    }
+    if (robotsAllows(rules, pathOf(item))) allowed.push(item);
+  }
+  return { allowed, left: 0 };
+}
+/** What robots.txt rules are matched against. */
+export const robotsPath = (url: string) => new URL(url).pathname + new URL(url).search;
 
 /** `Sitemap:` URLs as written (callers validate them). */
 export function robotsSitemaps(txt: string) {
@@ -835,7 +877,7 @@ export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => P
   // leave Research and the site checks with no pages. The product-page reader, which comes back daily, is strict.
   const { txt: robotsTxt, disallowAll: robotsUnavailable } = await fetchRobots(start.origin, signal);
   const rules = robotsRules(robotsTxt ?? "", ROBOTS_AGENT);
-  const allowed = (u: string) => robotsAllows(rules, new URL(u).pathname + new URL(u).search);
+  const allowed = (u: string) => robotsAllows(rules, robotsPath(u));
 
   const queue = [start.toString()];
   const seen = new Set(queue);

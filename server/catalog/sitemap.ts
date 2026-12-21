@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Gunzip } from "fflate";
 import { prisma } from "@/server/db/prisma";
-import { ROBOTS_AGENT, robotsAllows, robotsRules, robotsSitemaps, safeFetchBytes, sameSite } from "@/server/research/crawl";
+import { ROBOTS_AGENT, filterAllowed, robotsRules, robotsSitemaps, safeFetchBytes, sameSite } from "@/server/research/crawl";
 
 /**
  * Finds a website's product pages from its sitemap (robots.txt `Sitemap:` lines, else /sitemap.xml or
@@ -265,12 +265,13 @@ export async function listSitemapUrls(
   // robots.txt is checked on the newest `max` only (its matching costs per URL): a disallowed one leaves the list
   // short of the cap rather than letting a later page in.
   const rules = robotsRules(robots, ROBOTS_AGENT);
-  const urls = sorted.slice(0, max).flatMap(({ path, ...p }) => (robotsAllows(rules, path) ? [p] : []));
+  const { allowed, left } = await filterAllowed(rules, sorted.slice(0, max), (p) => p.path, signal);
+  const urls = allowed.map(({ url, lastmod }) => ({ url, lastmod }));
   // Capped: the pages past the newest `max` are still on the site. Empty: more likely an emptied or broken sitemap than
   // a shop with nothing for sale. Neither may delete pages (and archive their products).
   return {
     urls,
-    complete: complete && urls.length > 0 && sorted.length <= max,
+    complete: complete && !left && urls.length > 0 && sorted.length <= max,
     capped: sorted.length > max,
   };
 }

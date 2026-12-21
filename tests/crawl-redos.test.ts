@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractPage, pageAssets, seoSignals } from "@/server/research/crawl";
+import { extractPage, filterAllowed, pageAssets, robotsAllows, seoSignals } from "@/server/research/crawl";
 import { aiCrawlerAccess } from "@/server/seo/checks";
 import { crawlableLinks } from "@/server/seo/site-crawl";
 
@@ -93,6 +93,10 @@ describe("hostile input costs time in proportion to its size", () => {
       const html = ld({ "@type": "ProductGroup", name: nulls, image: nulls, offers: nulls, hasVariant: Array(n).fill({ "@type": "Product" }) });
       return () => extractPage(html, base);
     }],
+    ["robots.txt rules of 512 characters that nearly match, on long paths", 475, (n) => {
+      const rules = { allow: [], disallow: Array.from({ length: 1000 }, (_, i) => `/${`*${"a".repeat(45)}`.repeat(10)}b${i}`), crawlDelay: null };
+      return () => { for (let i = 0; i < 20; i++) robotsAllows(rules, `/${"a".repeat(n)}${i}`); };
+    }],
     ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
   ];
   it.each(inputs)("%s", (_label, n, make) => {
@@ -101,13 +105,35 @@ describe("hostile input costs time in proportion to its size", () => {
   });
 });
 
-it("the link check takes at most 5,000 links from a page and counts the rest as left out", () => {
+it("the link check takes at most 5,000 links from a page and counts the rest as left out", async () => {
   const page = (n: number) => Array.from({ length: n }, (_, i) => `<a href="/p${i}">x</a>`).join("");
-  const links = (n: number, disallow: string[] = []) => {
-    const r = crawlableLinks(page(n), base, "example.com", { allow: [], disallow, crawlDelay: null });
+  const links = async (n: number, disallow: string[] = []) => {
+    const r = await crawlableLinks(page(n), base, "example.com", { allow: [], disallow, crawlDelay: null });
     return [r.links.length, r.left];
   };
-  expect(links(12_000)).toEqual([5_000, 7_000]);
-  expect(links(5_000)).toEqual([5_000, 0]);
-  expect(links(30, ["/p1"])).toEqual([19, 0]);
+  expect(await links(12_000)).toEqual([5_000, 7_000]);
+  expect(await links(5_000)).toEqual([5_000, 0]);
+  expect(await links(30, ["/p1"])).toEqual([19, 0]);
+});
+
+it("a long list checked against heavy rules gives other work a turn, and stops when the run does", async () => {
+  const rules = { allow: [], disallow: Array.from({ length: 1000 }, (_, i) => `/${`*${"a".repeat(45)}`.repeat(10)}b${i}`), crawlDelay: null };
+  const paths = Array.from({ length: 1_000 }, (_, i) => `/${"a".repeat(1_900)}${i}`);
+  const stop = new AbortController();
+  let turns = 0;
+  const other = setInterval(() => ++turns === 3 && stop.abort(), 1);
+  const { allowed, left } = await filterAllowed(rules, paths, (p) => p, stop.signal);
+  clearInterval(other);
+  expect(turns).toBeGreaterThanOrEqual(3);
+  expect(left).toBeGreaterThan(0);
+  expect(allowed.length + left).toBe(1_000);
+});
+
+it("a robots.txt rule costs no more for having 240 wildcards than for having 10", () => {
+  const cost = (stars: number) => {
+    const list = Array.from({ length: 1000 }, (_, i) => `/${"*a".repeat(stars)}*b${i}`);
+    const rules = { allow: list, disallow: list, crawlDelay: null };
+    return timed(() => { for (let i = 0; i < 100; i++) robotsAllows(rules, `/${"a".repeat(1_900)}${i}`); });
+  };
+  expect(cost(240)).toBeLessThan(Math.max(60, cost(9) * 3));
 });

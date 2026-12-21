@@ -1,4 +1,4 @@
-import { CRAWL_MS, crawlSite, readPage, ROBOTS_AGENT, ROBOTS_REFUSED, robotsAllows, robotsRules, robotsSitemaps, safeFetch, sameSite } from "@/server/research/crawl";
+import { CRAWL_MS, crawlSite, filterAllowed, readPage, ROBOTS_AGENT, ROBOTS_REFUSED, robotsAllows, robotsPath, robotsRules, robotsSitemaps, safeFetch, sameSite } from "@/server/research/crawl";
 import { isProductUrl, type Finding, type SiteFacts } from "@/server/seo/checks";
 import { cleanText, errorLabel } from "@/server/text";
 import { recordApiCall } from "@/server/usage/api-calls";
@@ -15,15 +15,14 @@ export async function collectSiteFacts(startUrl: string, onPage?: (url: string, 
   // Not after a 429: the site asked us to slow down.
   if (!pages.some((p) => isProductUrl(p.url)) && !failures.some((f) => f.error.startsWith("HTTP 429"))) {
     const rules = robotsRules(robotsTxt ?? "", ROBOTS_AGENT);
-    const mayRead = (u: string) => robotsAllows(rules, new URL(u).pathname + new URL(u).search);
     // The first 200 are enough to find 2; a page can list tens of thousands, each checked against every rule.
     const products = links.filter(isProductUrl).slice(0, 200);
-    const allowed = products.filter(mayRead);
-    productPagesBlocked = products.length > 0 && !allowed.length;
+    const { allowed, left } = await filterAllowed(rules, products, robotsPath, signal);
+    productPagesBlocked = products.length > 0 && !allowed.length && !left;
     for (const link of allowed.filter((u) => !failed.has(u)).slice(0, 2)) {
       try {
         const { page, url } = await readPage(link, signal);
-        if (!sameSite(url.hostname, new URL(pages[0]!.url).hostname) || !mayRead(page.url) || pages.some((p) => p.url === page.url)) continue;
+        if (!sameSite(url.hostname, new URL(pages[0]!.url).hostname) || !robotsAllows(rules, robotsPath(page.url)) || pages.some((p) => p.url === page.url)) continue;
         pages.push(page);
         await onPage?.(link, page.title);
       } catch (e) {
