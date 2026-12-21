@@ -27,6 +27,7 @@ vi.mock("@/server/data/search-console", async (orig) => {
   };
 });
 
+import { spawnSync } from "node:child_process";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { ANALYTICS_DAYS_JOB, deleteSearchDays, enqueueSearchAiDays, runAnalyticsDays, savedSearchAi } from "@/server/data/analytics-days";
@@ -265,6 +266,17 @@ describe("the report from the saved days", () => {
     expect(await savedSearchAi(scope(), SITE, { from: "2026-11-22", to: "2026-11-30" })).toBeNull();
   });
 
+  it("ends before the days Google was still counting when they were read, however long ago that was", async () => {
+    await save("2026-12-10", "2026-12-16");
+    await save("2026-12-17", "2026-12-20", { readAt: new Date("2026-12-21T05:00:00Z"), data: { total: { web: [1, 5] }, devices: [], countries: [], pages: [] } });
+    // The 18th is three days old at that read, the 19th and 20th aren't.
+    expect(await savedSearchAi(scope(), SITE, { from: "2026-12-10", to: "2026-12-20" })).toMatchObject({ from: "2026-12-10", to: "2026-12-18" });
+    expect(await savedSearchAi(scope(), SITE, { from: "2026-12-19", to: "2026-12-20" })).toBeNull();
+    // Three days old, but with nothing in it: Google may not have reported it yet.
+    await prisma.analyticsDay.update({ where: { brandId_source_accountId_day: { brandId: BRAND, source: "search-ai", accountId: SITE, day: at("2026-12-18") } }, data: { data: { total: { web: [0, 0] }, devices: [], countries: [], pages: [] } } });
+    expect(await savedSearchAi(scope(), SITE, { from: "2026-12-10", to: "2026-12-20" })).toMatchObject({ to: "2026-12-17" });
+  });
+
   it("never reads another workspace's days of the same site", async () => {
     await save("2026-12-01", "2026-12-10", { workspaceId: ws2, brandId: OTHER });
     expect(await savedSearchAi(scope(), SITE, range)).toBeNull();
@@ -302,6 +314,29 @@ describe("when Google can't be read", () => {
     expect(google.lives).toBe(2);
   });
 
+  it("days we have none of don't use up the hour's reads either, and keep the reason", async () => {
+    const none = { from: "2026-12-09", to: "2026-12-10" };
+    for (let i = 0; i < 61; i++) await expect(searchAi(scope(), none, { saved: true })).rejects.toMatchObject({ status: 502, problem: "provider-down" });
+    expect(google.lives).toBe(1);
+    expect((await searchAi(scope(), range, { saved: true })).stored).toEqual({ why: "no-answer" });
+    await prisma.transientEntry.deleteMany({});
+    google.live = async () => { throw new SearchConsoleError("permission", "google-site-access"); };
+    for (let i = 0; i < 2; i++) await expect(searchAi(scope(), none, { saved: true })).rejects.toMatchObject({ status: 409, problem: "google-site-access" });
+    await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "REVOKED" } });
+    for (let i = 0; i < 2; i++) await expect(searchAi(scope(), none, { saved: true })).rejects.toBeInstanceOf(ReconnectNeeded);
+  });
+
+  it("days Google answered this hour stay live when another range fails, but not once it is disconnected", async () => {
+    const down = google.live;
+    google.live = async () => null;
+    await searchAi(scope(), range, { saved: true });
+    google.live = down;
+    expect((await searchAi(scope(), { from: "2026-12-02", to: "2026-12-10" }, { saved: true })).stored).toBeDefined();
+    expect(await searchAi(scope(), range, { saved: true })).toEqual({ hasSite: true, report: null });
+    await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "REVOKED" } });
+    for (let i = 0; i < 2; i++) expect((await searchAi(scope(), range, { saved: true })).stored).toEqual({ why: "login" });
+  });
+
   it("our own limit alone shows no saved numbers", async () => {
     await prisma.rateLimitBucket.deleteMany({});
     google.live = async () => null;
@@ -321,18 +356,53 @@ describe("when Google can't be read", () => {
 });
 
 describe("deleting them", () => {
+  const disconnect = () => prisma.integrationConnection.update({ where: { id: conn }, data: { status: "REVOKED" } });
   it("refuses while a working login reads the site, else deletes that site's days and switches it off", async () => {
     await sites("2026-12-01", "2026-12-03");
     await sites("2026-12-01", "2026-12-01", { siteUrl: "https://old.test/" });
     await save("2026-12-01", "2026-12-03");
     await save("2026-12-01", "2026-12-01", { workspaceId: ws2, brandId: OTHER });
-    expect(await deleteSearchDays(BRAND, SITE)).toBeNull();
-    expect(await deleteSearchDays(BRAND)).toBeNull();
-    await prisma.integrationConnection.update({ where: { id: conn }, data: { status: "REVOKED" } });
+    expect(await deleteSearchDays(BRAND, SITE)).toBe("login");
+    expect(await deleteSearchDays(BRAND)).toBe("login");
+    await disconnect();
     expect(await deleteSearchDays(BRAND, SITE)).toEqual({ aiDays: 3, searchRows: 3, queryRows: 0 });
     expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: sourceId } })).status).toBe("OFF");
     expect(await prisma.searchDay.count()).toBe(1);
     expect(await prisma.analyticsDay.count()).toBe(1);
     expect(await deleteSearchDays(BRAND)).toEqual({ aiDays: 0, searchRows: 1, queryRows: 0 });
   });
+
+  it.each(["data.days", "data.sync", "data.history"])("refuses while a %s job of the site is running, as it would write its days back, even once the site is off", async (type) => {
+    await save("2026-12-01", "2026-12-03");
+    await disconnect();
+    const job = await prisma.job.create({ data: { type, brandId: BRAND, status: "RUNNING", payload: { dataSourceId: sourceId } } });
+    expect(await deleteSearchDays(BRAND, SITE)).toBe("running");
+    await prisma.dataSource.update({ where: { id: sourceId }, data: { status: "OFF" } });
+    expect(await deleteSearchDays(BRAND)).toBe("running");
+    expect(await prisma.analyticsDay.count()).toBe(3);
+    await prisma.job.update({ where: { id: job.id }, data: { status: "PENDING", payload: { dataSourceId: "another" } } });
+    expect(await deleteSearchDays(BRAND)).toMatchObject({ aiDays: 3 });
+  });
+
+  it("the script shows the business, its sites and their rows, deletes only with --yes, and fails on an unknown business or site", async () => {
+    vi.useRealTimers();
+    const run = (...args: string[]) => {
+      const { status, stdout, stderr } = spawnSync(process.execPath, ["node_modules/tsx/dist/cli.mjs", "--conditions=react-server", "scripts/delete-search-days.ts", ...args], { encoding: "utf8" });
+      return { code: status, out: stdout + stderr };
+    };
+    await sites("2026-12-01", "2026-12-03");
+    await save("2026-12-01", "2026-12-02");
+    await sites("2026-12-01", "2026-12-01", { siteUrl: "https://old.test/" });
+    await disconnect();
+    const look = run(BRAND);
+    for (const s of [`Business: ${BRAND}`, `${SITE}: 2 AI days, 3 search rows, 0 search term rows`, "https://old.test/: 0 AI days, 1 search rows", "Nothing deleted", "--yes"]) expect(look.out).toContain(s);
+    expect(look.code).toBe(0);
+    expect(run("nobody", "--yes")).toMatchObject({ code: 1, out: expect.stringContaining("No business") });
+    const wrong = run(BRAND, SITE.slice(0, -1), "--yes");
+    expect(wrong).toMatchObject({ code: 1, out: expect.stringContaining(SITE) });
+    expect(wrong.out).toContain("nothing deleted");
+    expect(await prisma.searchDay.count()).toBe(4);
+    expect(run(BRAND, SITE, "--yes")).toMatchObject({ code: 0, out: expect.stringContaining("Deleted 2 AI days, 3 search rows") });
+    expect((await prisma.searchDay.findMany()).map((r) => r.siteUrl)).toEqual(["https://old.test/"]);
+  }, 60_000);
 });
