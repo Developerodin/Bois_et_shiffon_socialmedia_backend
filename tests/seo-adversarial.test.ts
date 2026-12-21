@@ -119,6 +119,34 @@ describe("GEO brand matching", () => {
     expect(mentionsBrand(ans("", [], ["https://www.boisetchiffons.fr/x"]), "Bois & Chiffons", "boisetchiffons.fr")).toBe(true);
   });
 
+  it.each(["Bois & Chiffons", "Boisetchiffons", "Bois & Chiffons France", "Bois & Chiffons (boisetchiffons.fr)"])("saved as %j, knows every way AI writes it", (saved) => {
+    for (const listed of ["Bois & Chiffons", "Bois et Chiffons", "BoisetChiffons", "Bois & Chiffons (boisetchiffons.fr)", "boisetchiffons.fr"]) {
+      expect([listed, mentionsBrand(ans("", [listed]), saved, "boisetchiffons.fr")]).toEqual([listed, true]);
+    }
+    expect(mentionsBrand(ans("Essayez Bois & Chiffons, à Paris."), saved, "boisetchiffons.fr")).toBe(true);
+    expect(isBrandedQuestion("Que vaut Bois et Chiffons ?", saved, "boisetchiffons.fr")).toBe(true);
+    for (const other of ["IKEA", "Bois Déco", "Maisons du Monde"]) expect(mentionsBrand(ans("", [other]), saved, "boisetchiffons.fr")).toBe(false);
+  });
+
+  it("doesn't join short words into a brand", () => {
+    expect(mentionsBrand(ans("Voici mon de quoi, un habit at home."), "Monde", "monde.fr")).toBe(false);
+  });
+
+  it("uses the brand's part of a domain, not its subdomain", () => {
+    expect(mentionsBrand(ans("Any good shop will do", ["Ikea"]), "Acme", "shop.acme.com")).toBe(false);
+    expect(isBrandedQuestion("Which shop sells oak tables?", "Acme", "shop.acme.com")).toBe(false);
+    expect(mentionsBrand(ans("", ["Boisetchiffons"]), "B&C Paris", "www2.bois-et-chiffons.co.uk")).toBe(true);
+    expect(mentionsBrand(ans("", ["Acme Oak"]), "Tables", "acme-oak.myshopify.com")).toBe(true);
+    expect(mentionsBrand(ans("", ["Etsy"]), "Acme", "acme.etsy.com")).toBe(false);
+  });
+
+  it("works for names in any script, and an empty name matches nothing", () => {
+    expect(mentionsBrand(ans("", ["IKEA"]), "Ящик", "yaschik.ru")).toBe(false);
+    expect(mentionsBrand(ans("Попробуйте Ящик."), "Ящик", "yaschik.ru")).toBe(true);
+    expect(mentionsBrand(ans("", ["Тумба"]), "Ящик", "yaschik.ru")).toBe(false);
+    expect(mentionsBrand(ans("", ["!!!"]), "???", "acme.com")).toBe(false);
+  });
+
   it("detects questions that already name the brand (they can't measure visibility)", () => {
     expect(isBrandedQuestion("En quoi Bois & Chiffons se distingue-t-il ?", "Bois & Chiffons")).toBe(true);
     expect(isBrandedQuestion("Meilleure table en bois massif en France ?", "Bois & Chiffons")).toBe(false);

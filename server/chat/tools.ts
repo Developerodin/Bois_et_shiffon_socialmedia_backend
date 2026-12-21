@@ -257,7 +257,7 @@ export function chatTools(scope: ChatScope) {
             ranAt: r.createdAt.toISOString(),
             topFixes: (r.findings as { title: string; severity: string; fix: string }[]).slice(0, 6),
           };
-        const m = (geo?.metrics ?? {}) as { competitors?: unknown; questions?: unknown; visibility?: number };
+        const m = (geo?.metrics ?? {}) as { competitors?: unknown; questions?: unknown; visibility?: number | null };
         return {
           seo: brief(seo) ?? "No SEO report yet",
           geo: geo ? { ...brief(geo), visibility: m.visibility, competitors: m.competitors, questions: m.questions } : "No GEO report yet",

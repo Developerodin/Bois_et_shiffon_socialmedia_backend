@@ -1,5 +1,6 @@
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { Prioritised } from "@/server/agents/definitions/seo";
+import { BLOCKED_SUMMARY, prioritise } from "@/server/agents/definitions/seo";
 import {
   GEO_ANSWER_SYSTEM,
   GEO_CITABILITY_SYSTEM,
@@ -9,13 +10,18 @@ import {
 } from "@/server/agents/prompts/seo-geo";
 import type { AgentDefinition } from "@/server/agents/types";
 import { aiProviderName } from "@/server/ai/provider";
-import { aiCrawlerAccess, applyPriorities, geoTechnicalChecks, scoreFindings, type Finding } from "@/server/seo/checks";
+import { prisma } from "@/server/db/prisma";
+import { geoTechnicalChecks, robotsBlockFinding, scoreFindings, siteCrawlerAccess, skippedPages, weightedScore, type Finding } from "@/server/seo/checks";
 import { collectSiteFacts } from "@/server/seo/site-facts";
 import { saveAuditReport } from "@/server/services/audit-reports";
 import { latestContext } from "@/server/services/context-docs";
 import { slugify } from "@/server/services/slug";
+import { cleanText, cleanTitle, dataBlock } from "@/server/text";
+import { safeHttpUrl, urlKey } from "@/shared";
 
 const QUESTION_COUNT = 5; // ponytail: 5 web-search answers per run caps cost; raise for a wider panel
+/** Answers a report needs: fewer say too little, and the run fails and is tried again. */
+const MIN_ANSWERS = 3;
 
 const Citability = z.object({
   pages: z.array(
@@ -35,18 +41,61 @@ const Questions = z.object({ questions: z.array(z.string()) });
 const Answer = z.object({ answer: z.string(), brandsMentioned: z.array(z.string()), sources: z.array(z.string()) });
 
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
-const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
-/** "Bois & Chiffons" / "Bois et Chiffons" / "bois-and-chiffons" → "bois chiffons" (accents, &/et/and, punctuation dropped). */
-const words = (s: string) =>
-  ` ${s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/&|\b(et|and|und|y)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim()} `;
-const compact = (s: string) => words(s).replace(/\s+/g, "");
-const domainLabel = (domain: string) => domain.split(".")[0];
+const CONJUNCTION = /^(&|et|and|und|y)$/;
+/** Lower-case words without accents or punctuation, in any script; "&" is a word. */
+const words = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " & ").split(/[^\p{L}\p{M}\p{N}&]+/u).filter(Boolean);
+/** The words with every "&" / "et" / "and" left out, or written one way. */
+const written = (ws: string[], conjunction: string) => ws.map((w) => (CONJUNCTION.test(w) ? conjunction : w)).filter(Boolean);
+const CONJUNCTIONS = ["", "et", "and"];
+const withoutBrackets = (name: string) => name.replace(/\([^()]*\)/g, " ");
 
-/** Whole-phrase match of the brand name, or its domain name written as one word ("boisetchiffons"). */
+/**
+ * A name's spellings as one word: "Bois & Chiffons (France)" → boischiffons, boisetchiffons, boisandchiffons. Two names
+ * are the same brand when they share one. Never empty strings, so a name without letters matches nothing.
+ */
+function nameKeys(name: string): string[] {
+  const plain = words(withoutBrackets(name));
+  const ws = plain.length ? plain : words(name);
+  if (ws.every((w) => CONJUNCTION.test(w))) return ws.length ? [ws.join("")] : [];
+  return [...new Set(CONJUNCTIONS.map((c) => written(ws, c).join("")))];
+}
+
+// A shop on one of these has its own name first ("acme.myshopify.com").
+const SHARED_HOST = /\.(myshopify|wixsite|wordpress|etsy|bigcartel|webflow|square)\.[a-z]+$/;
+/** The brand's part of a domain: "shop.bois-et-chiffons.co.uk" → "boisetchiffons". */
+function domainLabel(domain: string) {
+  const parts = domain.split(".");
+  if (SHARED_HOST.test(domain)) return parts.at(-3)!.replace(/-/g, "");
+  const suffix = parts.length > 2 && /^(co|com|org|net)$/.test(parts.at(-2)!) ? 2 : 1;
+  return (parts.at(-1 - suffix) ?? "").replace(/-/g, "");
+}
+
+/** Every spelling that is this brand: its name's, its domain's label, and the domain itself. */
+const brandKeys = (brandName: string, domain: string) =>
+  new Set([...nameKeys(brandName), domainLabel(domain), words(domain).join("")].filter(Boolean));
+
+/**
+ * Whether running text names the brand: its name word for word, or neighbouring words that join up to one of its
+ * spellings ("Bois et Chiffons" → boisetchiffons). Joined words need 8 letters: "mon de" is not "Monde".
+ */
 function namesBrand(text: string, brandName: string, domain: string) {
-  const w = words(text);
-  return w.includes(words(brandName)) || w.includes(` ${domainLabel(domain)} `) || compact(text) === compact(brandName);
+  const ws = words(text);
+  const phrase = written(words(withoutBrackets(brandName)), "").join(" ");
+  if (phrase && ` ${written(ws, "").join(" ")} `.includes(` ${phrase} `)) return true;
+  const keys = brandKeys(brandName, domain);
+  const longest = Math.max(0, ...[...keys].map((k) => k.length));
+  return CONJUNCTIONS.some((c) => {
+    const run = written(ws, c);
+    return run.some((_, i) => {
+      let joined = "";
+      for (let j = i; j < run.length && joined.length < longest; j++) {
+        joined += run[j];
+        if (keys.has(joined) && (j === i || joined.length >= 8)) return true;
+      }
+      return false;
+    });
+  });
 }
 
 /**
@@ -62,8 +111,9 @@ export function mentionsBrand(a: z.infer<typeof Answer>, brandName: string, doma
       return "";
     }
   };
+  const keys = brandKeys(brandName, domain);
   return (
-    a.brandsMentioned.some((b) => compact(b) === compact(brandName) || compact(b) === domainLabel(domain)) ||
+    a.brandsMentioned.some((b) => nameKeys(b).some((k) => keys.has(k))) ||
     a.sources.some((s) => host(s) === domain || host(s).endsWith(`.${domain}`)) ||
     namesBrand(a.answer, brandName, domain)
   );
@@ -88,7 +138,20 @@ export function contentFindingIds(titles: string[]): string[] {
 
 /** A question that already names the brand can't show whether AI would recommend it unprompted. */
 export const isBrandedQuestion = (q: string, brandName: string, domain = "") =>
-  namesBrand(q, brandName, domain || "-");
+  namesBrand(q, brandName, domain);
+
+/** The questions of this brand's last real report for the same site, name, languages and prompt; null = write new ones. */
+export async function lastQuestions(scope: { workspaceId: string; brandId: string }, questionsFor: string): Promise<string[] | null> {
+  const report = await prisma.auditReport.findFirst({
+    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "GEO", metrics: { path: ["questionsFor"], equals: questionsFor } },
+    orderBy: { createdAt: "desc" },
+    select: { metrics: true },
+  });
+  const stored = (report?.metrics as { questions?: { question: string }[] } | null)?.questions?.map((q) => q.question) ?? [];
+  return stored.length === QUESTION_COUNT ? stored : null;
+}
+
+type Result = { question: string; branded: boolean; mentioned: boolean; brands: string[]; sources: string[]; failed?: true };
 
 /**
  * GEO agent (Okara "GEO"): would AI assistants recommend this brand?
@@ -108,39 +171,59 @@ export const geoAgent: AgentDefinition = {
 
     await ctx.log("INFO", `Reading ${brand.websiteUrl} as an AI crawler would`);
     const { facts } = await collectSiteFacts(brand.websiteUrl);
+    const save = (report: { score: number; summary: string; findings: Finding[]; metrics: Prisma.InputJsonObject }) =>
+      saveAuditReport({ workspaceId: brand.workspaceId, brandId: brand.brandId, kind: "GEO", agentRunId: ctx.runId, ...report });
+    const crawlers = siteCrawlerAccess(facts);
+    if (facts.robotsBlocked) {
+      const findings = [robotsBlockFinding(facts.robotsTxt, true)!];
+      const score = scoreFindings(findings);
+      const report = await save({
+        score, summary: BLOCKED_SUMMARY, findings,
+        metrics: { robotsBlocked: true, visibility: null, citability: null, technical: score, crawlers, questions: [], answered: 0, competitors: [], pages: [], pagesChecked: [], visibilityMeasured: false },
+      });
+      await ctx.log("WARN", "robots.txt blocks this audit: the report says so and nothing else", { type: "AuditReport", id: report.id });
+      return { score, visibility: null };
+    }
     if (facts.pages.length === 0) throw new Error("Could not read any page from the website");
-    const technical = geoTechnicalChecks(facts);
-    const crawlers = aiCrawlerAccess(facts.robotsTxt);
-    await ctx.log("INFO", `AI crawler access: ${crawlers.filter((c) => c.allowed).length}/${crawlers.length} allowed`);
+    const notMeasured: string[] = [];
+    const technical = geoTechnicalChecks(facts, notMeasured);
+    await ctx.log("INFO", crawlers.length ? `AI crawler access: ${crawlers.filter((c) => c.allowed).length}/${crawlers.length} allowed` : "robots.txt didn't answer: AI crawler access not checked");
 
     // Citability scoring and the visibility test are independent: run them side by side.
     await ctx.log("INFO", "Scoring how quotable each page is, and asking AI assistants shopper questions");
+    // Not measured if the call fails: the answers are paid for by then, and the score is made of what was measured.
     const citP = ctx.ai.generateObject({
       workflowId: "geo.citability",
       promptVersion: PROMPT_VERSION,
       schema: Citability,
       schemaName: "geo_citability",
       system: GEO_CITABILITY_SYSTEM,
-      prompt: facts.pages.map((p) => `### PAGE ${p.url}\nTitle: ${p.title ?? "-"}\n${p.text.slice(0, 4000)}`).join("\n\n"),
+      prompt: dataBlock(facts.pages.map((p) => ({ url: p.url, title: p.title, text: p.text.slice(0, 4000) }))),
       mock: { pages: facts.pages.map((p) => ({ url: p.url, citability: 50, structure: 50, authority: 50 })), findings: [] },
-    });
-    citP.catch(() => {}); // the error still surfaces at `await citP`; this only avoids an unhandled rejection meanwhile
+    }).catch(() => null);
 
-    const context = await latestContext(brand.workspaceId, brand.brandId);
-    const q = await ctx.ai.generateObject({
-      workflowId: "geo.questions",
-      promptVersion: PROMPT_VERSION,
-      schema: Questions,
-      schemaName: "geo_questions",
-      system: GEO_QUESTIONS_SYSTEM,
-      prompt: `Brand: ${brand.displayName}\nWebsite: ${brand.websiteUrl}\nLocales: ${JSON.stringify(brand.locales ?? [])}\nWrite exactly ${QUESTION_COUNT} questions.\n\nProduct information:\n${context["product-information"] ?? facts.pages.map((p) => p.text.slice(0, 1500)).join("\n").slice(0, 6000)}`,
-      mock: { questions: [`Best solid wood furniture brands?`] },
-    });
+    const real = aiProviderName() === "openai";
+    // The same questions every week, so the score moves only when the answers do.
+    const questionsFor = JSON.stringify([urlKey(brand.websiteUrl) ?? brand.websiteUrl, brand.displayName, brand.locales ?? [], PROMPT_VERSION]);
+    let questions = real ? await lastQuestions(brand, questionsFor) : null;
+    if (!questions) {
+      const context = await latestContext(brand.workspaceId, brand.brandId);
+      const q = await ctx.ai.generateObject({
+        workflowId: "geo.questions",
+        promptVersion: PROMPT_VERSION,
+        schema: Questions,
+        schemaName: "geo_questions",
+        system: GEO_QUESTIONS_SYSTEM,
+        prompt: `Brand: ${brand.displayName}\nWebsite: ${brand.websiteUrl}\nLocales: ${JSON.stringify(brand.locales ?? [])}\nWrite exactly ${QUESTION_COUNT} questions.\n\nProduct information:\n${dataBlock(context["product-information"] ?? facts.pages.map((p) => p.text.slice(0, 1500)).join("\n").slice(0, 6000))}`,
+        mock: { questions: [`Best solid wood furniture brands?`] },
+      });
+      questions = [...new Set(q.questions.map((x) => cleanText(x, 300)).filter(Boolean))].slice(0, QUESTION_COUNT);
+    }
 
-    // ponytail: all questions in parallel (~1 min total instead of ~1 min each); a failed answer fails
-    // the run and the job retries it. Ceiling: the 60 s Vercel job route — see design §8f.
-    const results = await Promise.all(
-      q.questions.slice(0, QUESTION_COUNT).map(async (question) => {
+    // ponytail: all questions in parallel (~1 min total instead of ~1 min each). A failed answer stays in the list as
+    // failed; the report needs MIN_ANSWERS of them.
+    const settled = await Promise.allSettled(
+      questions.map(async (question): Promise<Result> => {
         const a = await ctx.ai.generateObject({
           workflowId: "geo.visibility",
           promptVersion: PROMPT_VERSION,
@@ -151,70 +234,99 @@ export const geoAgent: AgentDefinition = {
           webSearch: true,
           mock: { answer: "Mock answer", brandsMentioned: [], sources: [] },
         });
-        const mentioned = mentionsBrand(a, brand.displayName, domain);
-        await ctx.log(mentioned ? "SUCCESS" : "WARN", `"${question}" — ${mentioned ? "brand mentioned" : `not mentioned; named: ${a.brandsMentioned.slice(0, 5).join(", ") || "no brands"}`}`);
-        return { question, branded: isBrandedQuestion(question, brand.displayName, domain), mentioned, brands: a.brandsMentioned, sources: a.sources.slice(0, 8) };
+        // Bounded and cleaned: search results can talk the AI into anything, and this is stored and shown.
+        const brands = a.brandsMentioned.filter((b) => b.trim()).slice(0, 20).map(cleanTitle);
+        const sources = a.sources.filter((u) => u.length <= 2_000 && safeHttpUrl(u));
+        const mentioned = mentionsBrand({ answer: a.answer, brandsMentioned: brands, sources }, brand.displayName, domain);
+        await ctx.log(mentioned ? "SUCCESS" : "WARN", `"${question}" — ${mentioned ? "brand mentioned" : `not mentioned; named: ${brands.slice(0, 5).join(", ") || "no brands"}`}`);
+        return { question, branded: isBrandedQuestion(question, brand.displayName, domain), mentioned, brands, sources: sources.slice(0, 8) };
       }),
     );
+    const results = settled.map((r, i): Result =>
+      r.status === "fulfilled" ? r.value : { question: questions[i]!, branded: isBrandedQuestion(questions[i]!, brand.displayName, domain), mentioned: false, brands: [], sources: [], failed: true });
+    const answers = results.filter((r) => !r.failed);
+    const failure = settled.find((r) => r.status === "rejected");
+    if (failure) {
+      if (answers.length < MIN_ANSWERS) throw failure.reason;
+      await ctx.log("WARN", `${answers.length} of ${results.length} questions were answered; the report uses those`);
+    }
+
     const cit = await citP;
-    // Only pages we read: a link the AI made up (or a page's text talked it into) never reaches a task.
-    const crawled = new Set(facts.pages.map((p) => p.url));
-    const ids = contentFindingIds(cit.findings.map((f) => f.title));
-    const contentFindings: Finding[] = cit.findings.map((f, i) => ({ id: ids[i]!, category: "Content (AI review)", ...f, urls: f.urls.filter((u) => crawled.has(u)) }));
+    if (!cit) await ctx.log("WARN", "How quotable the pages are couldn't be scored this time");
+    // Only pages we read, once each: a link the AI made up (or a page's text talked it into) never reaches a task.
+    const crawled = facts.pages.map((p) => p.url);
+    const ratings = new Map((cit?.pages ?? []).map((p) => [urlKey(p.url), p]));
+    const cited = crawled.flatMap((url) => {
+      const p = ratings.get(urlKey(url));
+      return p ? [{ url, citability: clamp(p.citability), structure: clamp(p.structure), authority: clamp(p.authority) }] : [];
+    });
+    const reviewed = (cit?.findings ?? [])
+      .map((f) => ({ severity: f.severity, title: cleanText(f.title, 200), detail: cleanText(f.detail, 2_000), fix: cleanText(f.fix, 2_000), urls: [...new Set(f.urls)].filter((u) => crawled.includes(u)) }))
+      .filter((f) => f.title)
+      .slice(0, 15);
+    const ids = contentFindingIds(reviewed.map((f) => f.title));
+    const contentFindings: Finding[] = reviewed.map((f, i) => ({ id: ids[i]!, category: "Content (AI review)", ...f }));
 
-    const competitorCounts = new Map<string, number>();
-    for (const r of results)
-      for (const b of new Set(r.brands))
-        if (!mentionsBrand({ answer: "", brandsMentioned: [b], sources: [] }, brand.displayName, domain))
-          competitorCounts.set(b, (competitorCounts.get(b) ?? 0) + 1);
-    const competitors = [...competitorCounts].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, mentions]) => ({ name, mentions }));
+    // One row per name, however it is spelled ("IKEA", "Ikea"); the first spelling is shown.
+    const named = new Map<string, { name: string; mentions: number }>();
+    for (const r of answers) {
+      const inAnswer = new Map(r.brands.toReversed().map((b) => [nameKeys(b)[0], b]));
+      for (const [key, name] of inAnswer) {
+        if (!key || mentionsBrand({ answer: "", brandsMentioned: [name], sources: [] }, brand.displayName, domain)) continue;
+        const row = named.get(key) ?? { name, mentions: 0 };
+        row.mentions++;
+        named.set(key, row);
+      }
+    }
+    const competitors = [...named.values()].sort((a, b) => b.mentions - a.mentions).slice(0, 10);
 
-    // Visibility = share of *unbranded* questions where AI named the brand on its own.
-    const unbranded = results.filter((r) => !r.branded);
-    const visibility = unbranded.length ? (100 * unbranded.filter((r) => r.mentioned).length) / unbranded.length : 0;
-    const citability = avg(cit.pages.map((p) => (p.citability + p.structure + p.authority) / 3));
+    // Visibility = share of answered *unbranded* questions where AI named the brand on its own; null = nothing to judge by.
+    const unbranded = answers.filter((r) => !r.branded);
+    const found = unbranded.filter((r) => r.mentioned).length;
+    const visibility = unbranded.length ? (100 * found) / unbranded.length : null;
+    const citability = cited.length ? cited.reduce((sum, p) => sum + (p.citability + p.structure + p.authority) / 3, 0) / cited.length : null;
     const technicalScore = scoreFindings(technical);
-    const score = clamp(0.4 * visibility + 0.3 * citability + 0.3 * technicalScore);
+    const score = weightedScore([[visibility, 0.4], [citability, 0.3], [technicalScore, 0.3]]);
     const findings = [...technical, ...contentFindings];
     // Skip in mock mode: no real AI answered, so "not recommended" would be a false alarm.
-    const visibilityMeasured = aiProviderName() === "openai" && unbranded.length > 0;
+    const visibilityMeasured = real && unbranded.length > 0;
     if (visibility === 0 && visibilityMeasured) {
       findings.unshift({ id: "not-recommended", category: "Visibility", severity: "high", title: "AI assistants don't mention the brand yet", detail: `None of the ${unbranded.length} unbranded shopper questions returned ${brand.displayName}. Brands named instead: ${competitors.slice(0, 5).map((c) => c.name).join(", ") || "none"}.`, fix: "Build brand mentions where AI assistants look: press and blog features, Reddit and YouTube discussions, comparison and 'best of' lists, and a Wikipedia/Wikidata entry if notable." });
     }
 
-    const ai = await ctx.ai.generateObject({
-      workflowId: "geo.prioritise",
-      promptVersion: PROMPT_VERSION,
-      schema: Prioritised,
-      schemaName: "geo_priorities",
+    const { summary, findings: ordered, summaryFallback } = await prioritise(ctx, findings, {
+      kind: "geo",
       system: GEO_SUMMARY_SYSTEM,
-      prompt: JSON.stringify({ brand: brand.displayName, score, visibility: results, competitors, crawlers, citability: cit.pages, findings }),
-      mock: { summary: `Mentioned in ${results.filter((r) => r.mentioned).length}/${results.length} AI answers. Drafted without a real AI provider.`, priorities: findings.map((f) => ({ findingId: f.id, why: f.detail })) },
+      data: { brand: brand.displayName, score, visibility: results, competitors, crawlers, citability: cited },
+      plain: `AI assistants named the brand in ${found} of ${unbranded.length} answers to questions that don't mention it. ${findings.length} fix(es) found.`,
     });
 
-    const report = await saveAuditReport({
-      workspaceId: brand.workspaceId,
-      brandId: brand.brandId,
-      kind: "GEO",
+    const report = await save({
       score,
-      summary: ai.summary,
-      findings: applyPriorities(findings, ai.priorities),
+      summary,
+      findings: ordered,
       metrics: {
-        visibility: clamp(visibility),
-        citability: clamp(citability),
+        visibility: visibility === null ? null : clamp(visibility),
+        citability: citability === null ? null : clamp(citability),
         technical: technicalScore,
+        // Unanswered ones too: next week asks the same list again.
         questions: results,
+        answered: answers.length,
+        // Not on a mock report, whose one made-up question must never be asked for real.
+        ...(real && { questionsFor }),
         competitors,
         crawlers,
-        hasLlmsTxt: facts.hasLlmsTxt,
-        pages: cit.pages,
-        // What the clear job needs: which pages were re-read, and whether "not-recommended" was tested at all.
-        pagesChecked: [...crawled],
+        pages: cited,
+        // What the clear job needs (finding-tasks.ts): which pages were re-read, whether "not-recommended" was tested at
+        // all, and the checks not made.
+        pagesChecked: crawled,
+        pagesSkipped: skippedPages(facts.pages),
         visibilityMeasured,
+        notMeasured,
+        ...(summaryFallback && { summaryFallback }),
       },
-      agentRunId: ctx.runId,
     });
-    await ctx.log("SUCCESS", `GEO report ready — ${score}/100, mentioned unprompted in ${unbranded.filter((r) => r.mentioned).length}/${unbranded.length} AI answers`, { type: "AuditReport", id: report.id });
-    return { score, visibility: clamp(visibility) };
+    await ctx.log("SUCCESS", `GEO report ready — ${score}/100, mentioned unprompted in ${found}/${unbranded.length} AI answers`, { type: "AuditReport", id: report.id });
+    return { score, visibility: visibility === null ? null : clamp(visibility) };
   },
 };

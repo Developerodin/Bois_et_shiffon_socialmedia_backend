@@ -32,7 +32,7 @@ import { AUDIT_BLOCK_DAYS, listCompetitors, startCompetitorAudit } from "@/serve
 
 const PS = { performance: 41, seo: 88, accessibility: 77, bestPractices: 92, lcpMs: 5200, cls: 0.02 };
 const noPages = (failures: Array<{ url: string; error: string }>) => ({
-  facts: { startUrl: "https://tikamoon.com", pages: [], robotsTxt: "User-agent: *\nAllow: /", hasSitemap: false, hasLlmsTxt: false },
+  facts: { startUrl: "https://tikamoon.com", pages: [], robotsTxt: "User-agent: *\nAllow: /", hasSitemap: false },
   failures,
 });
 const approach = (sources: Array<{ url: string; title: string }>) => ({
