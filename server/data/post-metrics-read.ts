@@ -18,8 +18,8 @@ type Row = {
 };
 
 /**
- * The brand's Instagram, Facebook and Threads posts published in the brand-local range, each with its latest read,
- * most reach first. The range's bounds are the brand's local midnights as instants. `stories`: Instagram stories too
+ * The brand's Instagram, Facebook and Threads posts published in the brand-local range, each with its latest read that
+ * gave numbers (else its latest), most reach first. The range's bounds are the brand's local midnights as instants. `stories`: Instagram stories too
  * (the Posts tab; read once, so final once read); the weekly digest's top posts leave them out.
  * ponytail: a story still PARTIAL (some frames never posted) has no publishedAt, so it isn't listed.
  */
@@ -37,7 +37,9 @@ export async function postsWithMetrics(scope: { workspaceId: string; brandId: st
     LEFT JOIN LATERAL (
       SELECT pm."readAt", pm.views, pm.reach, pm.likes, pm.comments, pm.shares, pm.saves, pm.interactions, pm.navigation
       FROM "PostMetric" pm WHERE pm."publicationAttemptId" = a.id AND pm."brandId" = a."brandId"
-      ORDER BY pm.day DESC LIMIT 1
+      -- The latest read that gave numbers: a platform can answer without any, and that must not hide the earlier ones.
+      -- Not "any column": Facebook's empty answer is stored with shares 0.
+      ORDER BY (pm.views IS NOT NULL OR pm.reach IS NOT NULL OR pm.likes IS NOT NULL) DESC, pm.day DESC LIMIT 1
     ) m ON true
     WHERE a."workspaceId" = ${scope.workspaceId} AND a."brandId" = ${scope.brandId} AND a.status = 'PUBLISHED'
       AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND (${!!opts.stories} OR c.channel <> 'INSTAGRAM_STORY')

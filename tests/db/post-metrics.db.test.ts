@@ -36,7 +36,7 @@ async function brand(id: string) {
   });
 }
 let n = 0;
-async function post(brandId: string, publishedAt: Date, extra: { channel?: "INSTAGRAM_POST" | "INSTAGRAM_STORY"; provider?: "INSTAGRAM" | "META"; externalId?: string; title?: string } = {}) {
+async function post(brandId: string, publishedAt: Date, extra: { channel?: "INSTAGRAM_POST" | "INSTAGRAM_STORY"; provider?: "INSTAGRAM" | "META" | "THREADS"; externalId?: string; title?: string } = {}) {
   const id = `${brandId}-p${++n}`;
   const item = await prisma.contentItem.create({ data: { workspaceId: ws, brandId, title: extra.title ?? id, channel: extra.channel ?? "INSTAGRAM_POST" } });
   await prisma.publicationAttempt.create({
@@ -205,6 +205,47 @@ describe("past day 30", () => {
     const range = { from: day(ago(70)), to: day(now) };
     expect(await postsWithMetrics(scope(), range, now)).toMatchObject([{ attemptId: id, metrics: { reach: 5 }, final: false }]);
     expect(await postsWithMetrics(scope(), range, new Date(now.getTime() + 310 * DAY))).toMatchObject([{ attemptId: id, final: true }]);
+  });
+});
+
+describe("an answer without numbers", () => {
+  const scope = () => ({ workspaceId: ws, brandId: "pm-a" });
+  const range = { from: "2026-09-01", to: "2026-11-23" };
+  const shown = async () => (await postsWithMetrics(scope(), range, now))[0];
+  /** A sync whose provider answers every post with `body`, through the real client. */
+  async function answered(body: unknown) {
+    const { readPostMetrics } = await vi.importActual<typeof import("@/server/data/post-metrics")>("@/server/data/post-metrics");
+    const fetch = async (_url: unknown, init?: RequestInit) => new Response(JSON.stringify(init?.method === "POST" ? [{ code: 200, body: JSON.stringify(body) }] : body));
+    client.read.mockImplementation((conns: ConnectionToRead[]) => readPostMetrics(conns, { fetch: fetch as typeof globalThis.fetch }));
+    expect(await syncPostMetrics({ source: scope() as never }, now)).toEqual({ count: 1, reason: null });
+  }
+
+  it.each([
+    ["INSTAGRAM", { data: [] }, null],
+    ["META", { id: "1_2" }, 0], // Facebook leaves `shares` out when there are none, so it is stored as 0
+    ["THREADS", { data: [] }, null],
+  ] as const)("%s: the earlier figures stay, with their own read date, and it isn't read again for them", async (provider, body, shares) => {
+    const id = await post("pm-a", ago(60.5), { provider, externalId: "1_2" });
+    await read(id, ago(40), 400);
+    await read(id, ago(31), 500);
+    await answered(body);
+    expect(await prisma.postMetric.findFirst({ where: { publicationAttemptId: id }, orderBy: { day: "desc" } })).toMatchObject({ readAt: now, views: null, reach: null, likes: null, shares });
+    expect(await shown()).toMatchObject({ metrics: { reach: 500, views: 1000 }, readAt: ago(31).toISOString() });
+    expect(await duePosts(scope(), new Date(now.getTime() + DAY))).toEqual([]);
+  });
+
+  it("a post whose every row is empty shows its latest read", async () => {
+    const id = await post("pm-a", ago(60.5));
+    await prisma.postMetric.create({ data: { ...scope(), publicationAttemptId: id, day: new Date("2026-10-20"), readAt: ago(34) } });
+    await answered({ data: [] });
+    expect(await shown()).toMatchObject({ metrics: { views: null, reach: null, likes: null }, readAt: now.toISOString() });
+  });
+
+  it("a true zero is a number", async () => {
+    const id = await post("pm-a", ago(60.5));
+    await read(id, ago(31), 500);
+    await answered({ data: [{ name: "views", values: [{ value: 0 }] }] });
+    expect(await shown()).toMatchObject({ metrics: { views: 0, reach: null }, readAt: now.toISOString() });
   });
 });
 
