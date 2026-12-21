@@ -71,9 +71,10 @@ export function splitRevenue(pages: readonly { page: string; branded: boolean; c
 export async function brandedRevenue(scope: { workspaceId: string; brandId: string; userId: string }, range: DateRange): Promise<BrandedRevenueDto> {
   if (range.to < SEARCH_BRANDED_SINCE) return { why: "no-split", report: null };
   const days = { from: range.from < SEARCH_BRANDED_SINCE ? SEARCH_BRANDED_SINCE : range.from, to: range.to };
-  const [pages, landings] = await Promise.all([brandedPages(scope, days), googleLandings(scope, days)]);
+  const landings = await googleLandings(scope, days);
+  const pages = landings && (await brandedPages(scope, landings.range));
   if (!pages || !landings) return { why: "not-set-up", report: null };
   if (!pages.length) return { why: "no-split", report: null };
   const split = splitRevenue(pages, landings);
-  return split ? { why: null, report: { ...days, currency: landings.currency, ...split } } : { why: "different-sites", report: null };
+  return split ? { why: null, report: { ...landings.range, currency: landings.currency, ...split } } : { why: "different-sites", report: null };
 }

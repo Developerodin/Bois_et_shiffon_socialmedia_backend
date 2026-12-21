@@ -16,6 +16,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { ANALYTICS_SCOPE } from "@/server/data/google-analytics";
 import { addDays, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
+import { googleLandings } from "@/server/services/site-analytics";
 import { GET, PUT } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/route";
 import { GET as properties } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/google/analytics/properties/route";
 
@@ -50,7 +51,7 @@ beforeEach(async () => {
   reports = 0;
   starts = 0;
   start = { firstDay: "20250327", timeZone: "Europe/Paris" };
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.includes("accountSummaries")) return Response.json({ accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }] });
     if (url.endsWith(":runReport")) {
       starts++;
@@ -58,7 +59,7 @@ beforeEach(async () => {
     }
     reports++;
     const metricValues = [10, 8, 12, 0.5, 2, 99.5].map((v) => ({ value: String(v) }));
-    return Response.json({ reports: Array.from({ length: 4 }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
+    return Response.json({ reports: Array.from({ length: JSON.parse(String(init!.body)).requests.length }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -147,6 +148,8 @@ it("a property west of the brand: its unfinished day is left out, and the period
   expect((await (await read(`from=${addDays(today, -6)}&to=${today}`)).json()).report).toMatchObject({
     range: { from: addDays(today, -6), to: addDays(today, -1) }, previousRange: { from: addDays(today, -12), to: addDays(today, -7) },
   });
+  // The revenue of Google's landing pages ends on the same day.
+  expect((await googleLandings({ workspaceId: auth.ws, brandId: auth.brandId, userId: "u1" }, { from: addDays(today, -6), to: today }))!.range).toEqual({ from: addDays(today, -6), to: addDays(today, -1) });
   // Only the unfinished day asked for: there is nothing else to show.
   expect((await (await read(`from=${today}&to=${today}`)).json()).report.range).toEqual({ from: today, to: today });
 });

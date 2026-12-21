@@ -15,7 +15,7 @@ vi.mock("@/server/jobs/runner", () => ({ kickRunner: vi.fn() }));
 import { prisma } from "@/server/db/prisma";
 import { enqueueDailyCatalogSyncs, CATALOG_SYNC_JOB } from "@/server/catalog/sync";
 import { claimNextJob, DATA_RUNNING_MAX, enqueueJob, HISTORY_RUNNING_MAX } from "@/server/jobs/queue";
-import { DATA_HISTORY_JOB, DATA_SYNC_JOB, FOLLOW_UPS, enqueueDailyDataSyncs, enqueueSourceSync, registerSync, runDataSync, spreadSecs, type SyncContext, type SyncOutcome } from "@/server/data/sources";
+import { DATA_HISTORY_JOB, DATA_SYNC_JOB, FOLLOW_UPS, enqueueDailyDataSyncs, enqueueSourceSync, listDataSources, liveSources, registerSync, runDataSync, spreadSecs, type SyncContext, type SyncOutcome } from "@/server/data/sources";
 import { ReconnectNeeded } from "@/server/services/connections";
 import { GET } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/route";
 import { POST } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/data-sources/[kind]/sync/route";
@@ -295,6 +295,25 @@ describe("runDataSync", () => {
     next = async () => ({ count: 30, complete: true });
     await runDataSync(chain[0].payload, lease);
     expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).syncedThrough?.toISOString().slice(0, 10)).toBe("2026-10-31");
+  });
+
+  it("a first sync part-way says so, also when a daily run lengthens it; a later gap's refill doesn't", async () => {
+    const plan = { start: "2026-04-01", end: "2026-09-30", days: 30 };
+    const s = await source("ds-a", "SEARCH_CONSOLE", { syncedThrough: new Date("2026-05-30"), settings: { backfill: plan } });
+    const said = async () => {
+      const [live, list] = await Promise.all([liveSources({ workspaceId: ws, brandId: "ds-a" }, "SEARCH_CONSOLE"), listDataSources({ workspaceId: ws, brandId: "ds-a" }, new Set(["analytics.read"]))]);
+      return [live.firstSync, list.find((x) => x.id === s.id)!.firstSync];
+    };
+    expect(await said()).toEqual([true, true]);
+    next = async () => ({ count: 1, complete: true, window: { from: "2026-10-01", to: "2026-10-03" } });
+    await runDataSync(payload(s), lease);
+    expect(await said()).toEqual([true, true]);
+    await prisma.dataSource.update({ where: { id: s.id }, data: { syncedThrough: new Date("2026-10-03") } });
+    expect(await said()).toEqual([undefined, undefined]);
+    next = async () => ({ count: 1, complete: true, window: { from: "2026-11-10", to: "2026-12-06" } });
+    await runDataSync(payload(s), lease);
+    expect((await prisma.dataSource.findUniqueOrThrow({ where: { id: s.id } })).settings).toMatchObject({ backfill: { end: "2026-12-06" } });
+    expect(await said()).toEqual([undefined, undefined]);
   });
 
   it("a cursor run that stopped partway queues one follow-up a minute later, at most FOLLOW_UPS in a row; a full run none", async () => {

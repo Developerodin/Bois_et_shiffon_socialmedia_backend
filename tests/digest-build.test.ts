@@ -181,10 +181,11 @@ describe("brandSections", () => {
     vi.mocked(adsSummary).mockResolvedValue({ totals: [], previous: [], previousRange: WEEK, previousCovered: false, byPlatform: [{ platform: "META", totals: [t("10.00")], previous: [t("8.00")], previousCovered: true }, { platform: "GOOGLE", totals: [t("5.00")], previous: [], previousCovered: false }] });
     db.dataSource.findMany.mockResolvedValue([
       { kind: "META_ADS", status: "ACTIVE", externalId: "act_1", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
-      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-22T00:00:00Z"), lastResult: null },
+      { kind: "GOOGLE_ADS", status: "ACTIVE", externalId: "123", syncedThrough: new Date("2026-11-20T00:00:00Z"), lastResult: null },
     ]);
     const ads = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "ads");
     expect(ads).toMatchObject({ was: { META: [{ currency: "EUR", spend: "8.00" }], GOOGLE: null } });
+    expect((ads as { previousDays?: object }).previousDays).toEqual({ GOOGLE: 5 }); // Meta's is the whole week
   });
 
   it("seo: the week before only when stored history covers it (owner 2026-12-08)", async () => {

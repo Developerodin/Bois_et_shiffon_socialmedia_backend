@@ -11,7 +11,7 @@ import { adsSummary } from "@/server/data/ads-read";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { salesSummary } from "@/server/data/sales-read";
 import { searchSummary, searchThrough } from "@/server/data/search-read";
-import { addDays, brandTimeZone, liveAds, zoneToday } from "@/server/data/sources";
+import { addDays, brandTimeZone, liveAds, rangeDays, zoneToday } from "@/server/data/sources";
 import { handlesCustomers, memberAccess, taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { openTaskSql } from "@/server/tasks/sql";
 
@@ -166,6 +166,7 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
       return block(p) && b ? [[p, b.previousCovered ? digestAds(b.previous) : null]] : [];
     }),
   );
+  const previousDays = Object.fromEntries(AD_BUDGET_PLATFORMS.flatMap((p) => (p in was && through[p] ? [[p, rangeDays({ from: week.from, to: through[p] })]] : [])));
   return {
     kind: "ads",
     key: "ads.read",
@@ -173,6 +174,7 @@ async function adsSection(scope: Scope, week: DateRange, weekAt: Date): Promise<
     ...(has.includes("GOOGLE") ? { google: block("GOOGLE"), ...(!has.includes("META") && { hasMeta: false as const }) } : {}),
     ...(Object.keys(through).length ? { through } : {}),
     ...(Object.keys(was).length ? { was } : {}),
+    ...(Object.keys(previousDays).length ? { previousDays } : {}),
     ...extra,
   };
 }

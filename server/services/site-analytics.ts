@@ -92,21 +92,23 @@ export function withoutSales(r: SiteAnalytics): SiteAnalytics {
   };
 }
 
-/** What visits from Google's unpaid results earned per landing page, cached as the report; null: no property chosen. Sales figures: the caller checks crm.read. */
-export async function googleLandings(scope: Scope, range: DateRange) {
+/** What visits from Google's unpaid results earned per landing page over the report's days (`range`), cached as the report; null: no property chosen. Sales figures: the caller checks crm.read. */
+export async function googleLandings(scope: Scope, asked: DateRange) {
   const choice = await getTransient<Choice>(choiceKey(scope.brandId));
   if (!choice) return null;
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  return cachedRead(`read:google-landings2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+  const { range } = await wholeDays(scope, conn, choice.propertyId, asked);
+  const read = await cachedRead(`read:google-landings2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
     await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
     return live(scope, conn, (token) => readGoogleLandings(token, choice.propertyId, range));
   });
+  return { ...read, range };
 }
 
 /**
- * Where the property's data starts, and its zone: read once a day. Only words and the end of the range depend on it, so
- * a failed read is null (tried again after 15 minutes) and never costs the page its figures.
+ * Where the property's data starts, and its zone: read once a day. A failed read is null (tried again
+ * after 15 minutes) and never costs the page its figures: only the comparison, which can't be checked then.
  */
 const siteStart = (scope: Scope, conn: IntegrationConnection, propertyId: string) =>
   cachedRead(`read:site-start:${scope.brandId}:${propertyId}`, REPORT_TTL_MS, () =>
@@ -114,6 +116,12 @@ const siteStart = (scope: Scope, conn: IntegrationConnection, propertyId: string
       await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
       return live(scope, conn, (token) => readSiteStart(token, propertyId));
     }).catch(() => null));
+
+/** The days asked for, ending yesterday in the property's own zone when that is known. */
+async function wholeDays(scope: Scope, conn: IntegrationConnection, propertyId: string, asked: DateRange) {
+  const start = await siteStart(scope, conn, propertyId);
+  return { start, range: start?.timeZone ? endingBy(asked, addDays(zoneToday(start.timeZone), -1)) : asked };
+}
 
 /**
  * The chosen property's report, cached 15 minutes per property and range for everyone who may see the brand (the sales
@@ -125,8 +133,7 @@ export async function siteAnalytics(scope: Scope, asked: DateRange, opts: { crmR
   if (!choice) return { property: null, report: null };
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
-  const start = await siteStart(scope, conn, choice.propertyId);
-  const range = start?.timeZone ? endingBy(asked, addDays(zoneToday(start.timeZone), -1)) : asked;
+  const { start, range } = await wholeDays(scope, conn, choice.propertyId, asked);
   const read = await cachedRead(`read:site-analytics2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
     await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
     return live(scope, conn, (token) => readSiteAnalytics(token, choice.propertyId, range));

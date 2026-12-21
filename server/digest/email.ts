@@ -19,16 +19,18 @@ function salesLine(c: DigestSales) {
 
 const DAY = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const adsFigures = (rows: DigestAds[]) => (rows.length ? rows.map((c) => `${c.spend} ${c.currency} spent, ${n(purchasesShown(c.purchases))} purchases`).join("; ") : "no spend");
+const daysBefore = (days: number) => (days === 1 ? "day before" : `${days} days before`);
 /**
  * One platform's week, currencies kept apart; `through` when it is synced only part of the week (owner N5); `was`:
- * the week before when its history covers it, null for a line saying why not (owner 2026-12-08).
+ * the week before (or as many days as are synced, `days`) when its history covers it, null for a line saying why not
+ * (owner 2026-12-08).
  */
-const adsLines = (label: string, rows: DigestAds[] | null, through?: string, was?: DigestAds[] | null): string[] => {
+const adsLines = (label: string, rows: DigestAds[] | null, through?: string, was?: DigestAds[] | null, days?: number): string[] => {
   const name = through && rows ? `${label} (through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : label;
   if (!rows) return [through ? `${label}: no data for this week yet (synced through ${DAY.format(new Date(`${through}T00:00:00Z`))})` : `${label}: no data yet`];
   return [
-    `${name}: ${adsFigures(rows)}${was ? ` (was ${adsFigures(was)})` : ""}`,
-    ...(was === null ? ["  - no comparison: the week before is before the synced ad history"] : []),
+    `${name}: ${adsFigures(rows)}${was ? ` (was ${adsFigures(was)}${days ? ` in the ${daysBefore(days)}` : ""})` : ""}`,
+    ...(was === null ? [`  - no comparison: the ${days ? `${daysBefore(days)} ${days === 1 ? "is" : "are"}` : "week before is"} before the synced ad history`] : []),
   ];
 };
 const searchFigures = (m: { clicks: number; impressions: number; ctr: number | null }) => `${n(m.clicks)} clicks, ${n(m.impressions)} impressions, CTR ${pct(m.ctr)}`;
@@ -57,8 +59,8 @@ function sectionLines(s: DigestSection): string[] {
       return [
         // Without a Google Ads account (and on digests built before it) the one block reads "Ads" as before.
         ...(s.google === undefined
-          ? adsLines("Ads", s.data, s.through?.META, s.was?.META)
-          : [...(s.hasMeta === false ? [] : adsLines(AD_PLATFORMS.META.label, s.data, s.through?.META, s.was?.META)), ...adsLines(AD_PLATFORMS.GOOGLE.label, s.google, s.through?.GOOGLE, s.was?.GOOGLE)]),
+          ? adsLines("Ads", s.data, s.through?.META, s.was?.META, s.previousDays?.META)
+          : [...(s.hasMeta === false ? [] : adsLines(AD_PLATFORMS.META.label, s.data, s.through?.META, s.was?.META, s.previousDays?.META)), ...adsLines(AD_PLATFORMS.GOOGLE.label, s.google, s.through?.GOOGLE, s.was?.GOOGLE, s.previousDays?.GOOGLE)]),
         // One line each: adAlertText cleaned the text (no line breaks, control or bidi characters) when it was built.
         ...(s.alerts ?? []).map((a) => `  - alert: ${a.text}`),
         ...(s.moreAlerts ? [`  - ${n(s.moreAlerts)} more alerts in the app`] : []),
