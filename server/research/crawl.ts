@@ -466,21 +466,33 @@ const ldTypes = (n: LdNode) => [n["@type"]].flat().map((t) => String(t).replace(
  */
 function productGaps(html: string): string[] | null {
   const nodes = jsonLdNodes(html);
-  // Capped (50 of a list, 200 products): lists shared between thousands of products must not multiply.
   const byId = new Map(nodes.filter((n) => typeof n["@id"] === "string" && Object.keys(n).length > 1).map((n) => [n["@id"], n]));
-  const objects = (v: unknown) => [v].flat().slice(0, 50).flatMap((x) => (x && typeof x === "object" ? [byId.get((x as LdNode)["@id"]) ?? (x as LdNode)] : []));
-  const has = (v: unknown) => [v].flat().some((x) => x !== undefined && x !== null && x !== "");
+  const objects = (v: unknown) =>
+    [...new Set([v].flat().flatMap((x) => (x && typeof x === "object" ? [byId.get((x as LdNode)["@id"]) ?? (x as LdNode)] : [])))];
+  const has = (v: unknown) => (Array.isArray(v) ? v.slice(0, 50) : [v]).some((x) => x !== undefined && x !== null && x !== "");
+  // Each answer is worked out once per node, so its lists are walked once however many products share them by @id: the
+  // work follows the page's size.
+  const once = <K, T>(work: (key: K) => T) => {
+    const known = new Map<K, T>();
+    return (key: K) => {
+      if (!known.has(key)) known.set(key, work(key));
+      return known.get(key)!;
+    };
+  };
+  const priced = once((n: LdNode) => ({ currency: has(n.priceCurrency), low: has(n.lowPrice), price: has(n.price) }));
+  const complete = once((o: LdNode) => {
+    const prices = [o, ...objects(o.priceSpecification)].map(priced);
+    return prices.some((p) => p.currency) && (prices.some((p) => p.low) || (prices.some((p) => p.price) && has(o.availability)));
+  });
+  const sells = once((o: LdNode) => complete(o) || objects(o.offers).some(complete));
+  const offered = once((offers: unknown) => objects(offers).some(sells));
+
   const groupOf = new Map(nodes.filter((n) => ldTypes(n).includes("ProductGroup")).flatMap((g) => objects(g.hasVariant).map((v) => [v, g] as const)));
   let best: string[] | null = null;
-  for (const n of nodes.filter((n) => ldTypes(n).includes("Product")).slice(0, 200)) {
+  for (const n of nodes) {
+    if (!ldTypes(n).includes("Product")) continue;
     const field = (k: string) => (has(n[k]) ? n[k] : groupOf.get(n)?.[k]);
-    const offers = objects(field("offers")).flatMap((o) => [o, ...objects(o.offers)]);
-    const complete = offers.some((o) => {
-      const prices = [o, ...objects(o.priceSpecification)];
-      const given = (...keys: string[]) => prices.some((p) => keys.some((k) => has(p[k])));
-      return given("priceCurrency") && (given("lowPrice") || (given("price") && has(o.availability)));
-    });
-    const gaps = [...["name", "image"].filter((k) => !has(field(k))), ...(complete ? [] : ["offer"])];
+    const gaps = [...["name", "image"].filter((k) => !has(field(k))), ...(offered(field("offers")) ? [] : ["offer"])];
     if (!best || gaps.length < best.length) best = gaps;
   }
   return best;

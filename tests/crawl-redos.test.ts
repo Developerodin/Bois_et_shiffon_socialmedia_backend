@@ -58,6 +58,7 @@ const timed = (run: () => unknown) =>
     return performance.now() - started;
   }));
 const base = new URL("https://example.com/");
+const ld = (data: unknown) => `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
 const times = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length));
 
 /**
@@ -75,6 +76,22 @@ describe("hostile input costs time in proportion to its size", () => {
     ["one tag with many > in its values", 200_000, (n) => { const html = `<meta ${times(`a=">" `, n)}>`; return () => extractPage(html, base); }],
     ["one tag that never ends", 200_000, (n) => { const html = `<meta ${times(` ="`, n)}`; return () => extractPage(html, base); }],
     ["products sharing one list of offers", 4_000, (n) => { const html = `<script type="application/ld+json">${JSON.stringify([{ "@id": "#o", offers: Array(n).fill({}) }, ...Array(n).fill({ "@type": "Product", offers: { "@id": "#o" } })])}</script>`; return () => extractPage(html, base); }],
+    ["products sharing nested offers and price specifications by @id", 500, (n) => {
+      const refs = (id: string) => Array(n).fill({ "@id": id });
+      const nodes = Array.from({ length: n }, (_, i) => ({ "@id": `#o${i}`, offers: Array.from({ length: 50 }, (_, j) => ({ "@id": `#o${(i + j) % n}` })), priceSpecification: refs("#p").slice(0, 50) }));
+      const html = ld([...nodes, { "@id": "#p", price: Array(50).fill(null) }, ...Array.from({ length: n }, (_, i) => ({ "@type": "Product", offers: Array.from({ length: 50 }, (_, j) => ({ "@id": `#o${(i * 7 + j) % n}` })) }))]);
+      return () => extractPage(html, base);
+    }],
+    ["offers and price specifications that refer to themselves", 5_000, (n) => {
+      const self = Array(n).fill({ "@id": "#o" });
+      const html = ld([{ "@id": "#o", offers: self, priceSpecification: self }, ...Array(n).fill({ "@type": "Product", offers: { "@id": "#o" } })]);
+      return () => extractPage(html, base);
+    }],
+    ["variants sharing their group's long lists of nulls", 10_000, (n) => {
+      const nulls = Array(n).fill(null);
+      const html = ld({ "@type": "ProductGroup", name: nulls, image: nulls, offers: nulls, hasVariant: Array(n).fill({ "@type": "Product" }) });
+      return () => extractPage(html, base);
+    }],
     ["unclosed comments", 200_000, (n) => { const html = times("<!-- ", n); return () => extractPage(html, base); }],
   ];
   it.each(inputs)("%s", (_label, n, make) => {
