@@ -212,6 +212,18 @@ describe("the account chosen again", () => {
     expect(historyOf((await fresh(s)).settings)).toEqual(history);
   });
 
+  it("changed and changed back before its first window ends: what was read is kept, unless its first sync starts elsewhere", async () => {
+    const s = await source({ history }, off);
+    await again();
+    expect((await fresh(s)).syncedThrough).toBeNull();
+    await prisma.dataSource.update({ where: { id: s.id }, data: off });
+    await again();
+    expect(historyOf((await fresh(s)).settings)).toEqual(history);
+    await prisma.dataSource.update({ where: { id: s.id }, data: off });
+    await again({ backfill: { ...plan, start: "2026-07-02" } });
+    expect(historyOf((await fresh(s)).settings)).toEqual({ through: "2026-07-02" });
+  });
+
   it("reads it again when days in between are missing, or the currency is another", async () => {
     const s = await source({ history }, { ...off, syncedThrough: at("2026-06-29") });
     await again();
