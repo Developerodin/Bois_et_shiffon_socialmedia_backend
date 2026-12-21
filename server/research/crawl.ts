@@ -4,7 +4,7 @@ import { isIP, type LookupFunction } from "node:net";
 import { Agent, fetch } from "undici";
 
 /**
- * Brand-website crawler for the Research agent (design §5.1).
+ * Website reader for Research, the SEO and GEO agents, competitor audits and the catalogue.
  * Untrusted URLs → SSRF guard on every hop: http(s) only, default ports, no
  * credentials, every resolved address must be public. Respects robots.txt (our own group, else `*`).
  * The connection itself goes through PINNED, whose lookup re-checks the addresses it connects to, so DNS
@@ -14,7 +14,13 @@ export const USER_AGENT = "BrandpilotResearchBot/0.1 (+brand onboarding)";
 /** Our product token as robots.txt names it (`User-agent: BrandpilotResearchBot`). */
 export const ROBOTS_AGENT = USER_AGENT.split("/")[0];
 const MAX_PAGES = 8;
+/** Pages tried in one crawl: failures count, so a site of dead or slow links can't keep it going. */
+const MAX_TRIES = 24;
+/** A crawl's overall limit, whatever the site does (each fetch alone may take 4 redirect hops of TIMEOUT_MS). */
+export const CRAWL_MS = 120_000;
 const MAX_BYTES = 1_000_000;
+/** What a web page may weigh: past 1 MB the end (headings, structured data) would be cut and look missing. */
+export const PAGE_BYTES = 3_000_000;
 const MAX_TEXT = 8_000;
 const TIMEOUT_MS = 10_000;
 
@@ -94,9 +100,9 @@ export const pinnedLookup: LookupFunction = (hostname, options, callback) => {
 const PINNED = new Agent({ connect: { lookup: pinnedLookup } });
 
 /** Fetch with SSRF check on each redirect hop, timeout and size cap. */
-export async function safeFetch(raw: string, accept = "text/html", signal?: AbortSignal): Promise<{ url: URL; status: number; body: string; contentType: string }> {
-  const { url, status, bytes, contentType } = await safeFetchBytes(raw, accept, MAX_BYTES, signal);
-  return { url, status, body: Buffer.from(bytes).toString("utf8"), contentType };
+export async function safeFetch(raw: string, accept = "text/html", signal?: AbortSignal, maxBytes = MAX_BYTES) {
+  const { bytes, ...res } = await safeFetchBytes(raw, accept, maxBytes, signal);
+  return { ...res, body: Buffer.from(bytes).toString("utf8") };
 }
 
 /**
@@ -678,48 +684,68 @@ export async function fetchRobots(origin: string, signal?: AbortSignal): Promise
 
 const PRIORITY = /about|a-propos|histoire|story|qui-sommes|collection|produit|product|shop|boutique|catalog|materi|savoir/i;
 
-export type CrawledPage = { url: string; title: string | null; description: string | null; text: string; seo?: PageSeo; assets?: PageAssets };
+export type CrawledPage = {
+  url: string; title: string | null; description: string | null; text: string; seo?: PageSeo; assets?: PageAssets;
+  /** The page was larger than PAGE_BYTES and its end wasn't read: something not found may still be there. */
+  truncated?: true;
+};
 
-export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => Promise<void>) {
+/** A page a crawl didn't read, and why ("HTTP 404 text/html", ROBOTS_REFUSED, a network error). */
+export type CrawlFailure = { url: string; error: string };
+export const ROBOTS_REFUSED = "disallowed by robots.txt";
+
+/** One page fetched and read. Throws a CrawlError ("HTTP 404 …") when it doesn't answer 200 with HTML. */
+export async function readPage(raw: string, signal?: AbortSignal): Promise<{ page: CrawledPage; url: URL; links: string[] }> {
+  const res = await safeFetch(raw, "text/html", signal, PAGE_BYTES);
+  if (res.status !== 200 || !res.contentType.includes("html")) throw new CrawlError(`HTTP ${res.status} ${res.contentType}`);
+  const { links, ...page } = extractPage(res.body, res.url);
+  return { page: { url: res.url.toString(), ...page, ...(res.truncated && { truncated: true as const }) }, url: res.url, links };
+}
+
+/** At most MAX_PAGES pages read, MAX_TRIES tried and, unless the caller gives its own `signal`, CRAWL_MS in all. */
+export async function crawlSite(startUrl: string, onPage?: (p: CrawledPage) => Promise<void>, signal = AbortSignal.timeout(CRAWL_MS)) {
   const start = await assertPublicUrl(startUrl);
   // Lenient on purpose: a robots.txt that fails (5xx, unreachable) reads as no rules here, so one bad answer doesn't
   // leave Research and the site checks with no pages. The product-page reader, which comes back daily, is strict.
-  const { txt: robotsTxt } = await fetchRobots(start.origin);
+  const { txt: robotsTxt, disallowAll: robotsUnavailable } = await fetchRobots(start.origin, signal);
   const rules = robotsRules(robotsTxt ?? "", ROBOTS_AGENT);
   const allowed = (u: string) => robotsAllows(rules, new URL(u).pathname + new URL(u).search);
 
   const queue = [start.toString()];
   const seen = new Set(queue);
+  const read = new Set<string>(); // final addresses: several links can redirect to one page
   const discovered = new Set<string>(); // every same-origin link seen, for callers that need more than MAX_PAGES
   const pages: CrawledPage[] = [];
-  const failures: Array<{ url: string; error: string }> = [];
+  const failures: CrawlFailure[] = [];
 
-  while (queue.length && pages.length < MAX_PAGES) {
+  for (let tries = 0; queue.length && pages.length < MAX_PAGES && tries < MAX_TRIES && !signal.aborted; ) {
     const next = queue.shift()!;
     if (!allowed(next)) {
-      failures.push({ url: next, error: "disallowed by robots.txt" });
+      failures.push({ url: next, error: ROBOTS_REFUSED });
       continue;
     }
+    tries++;
     try {
-      const res = await safeFetch(next);
-      if (res.status !== 200 || !res.contentType.includes("html")) {
-        failures.push({ url: next, error: `HTTP ${res.status} ${res.contentType}` });
-        continue;
-      }
-      const page = extractPage(res.body, res.url);
-      const crawled = { url: res.url.toString(), title: page.title, description: page.description, text: page.text, seo: page.seo, assets: page.assets };
-      pages.push(crawled);
-      await onPage?.(crawled);
-      page.links.forEach((l) => discovered.add(l));
-      const fresh = page.links.filter((l) => !seen.has(l));
+      const { page, url, links } = await readPage(next, signal);
+      if (read.has(page.url)) continue;
+      // The first page read decides the site (the address typed may have moved); a link that leaves it isn't the brand's page.
+      if (pages.length && !sameSite(url.hostname, new URL(pages[0].url).hostname)) throw new CrawlError("Redirected to another site");
+      read.add(page.url);
+      seen.add(page.url);
+      pages.push(page);
+      await onPage?.(page);
+      links.forEach((l) => discovered.add(l));
+      const fresh = links.filter((l) => !seen.has(l));
       fresh.sort((a, b) => Number(PRIORITY.test(b)) - Number(PRIORITY.test(a)) || a.length - b.length);
       for (const l of fresh.slice(0, 30)) {
         seen.add(l);
         queue.push(l);
       }
     } catch (error) {
-      failures.push({ url: next, error: String(error instanceof Error ? error.message : error) });
+      const message = String(error instanceof Error ? error.message : error);
+      failures.push({ url: next, error: message });
+      if (message.startsWith("HTTP 429")) break; // asked to slow down
     }
   }
-  return { pages, failures, robotsTxt, links: [...discovered] };
+  return { pages, failures, robotsTxt, robotsUnavailable, links: [...discovered] };
 }

@@ -165,6 +165,81 @@ describe("crawlSite", () => {
   });
 });
 
+describe("crawlSite limits", () => {
+  const PAGE = { "content-type": "text/html" };
+  /** Seven good pages; every other link behaves as `rest` says. */
+  const serve = (rest: (url: URL) => Response) => {
+    const asked: string[] = [];
+    m.fetch = async (raw) => {
+      const url = new URL(String(raw));
+      asked.push(url.pathname);
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (url.pathname === "/" || /^\/good/.test(url.pathname)) {
+        const links = Array.from({ length: 30 }, (_, i) => `<a href="/bad${asked.length}-${i}">x</a>`).join("");
+        return new Response(`<title>${url.pathname}</title><a href="/good${asked.length}">g</a>${links}`, { headers: PAGE });
+      }
+      return rest(url);
+    };
+    return asked;
+  };
+
+  it("stops after 24 pages tried, however many links fail", async () => {
+    const asked = serve(() => new Response("", { status: 404, headers: PAGE }));
+    const res = await crawlSite("https://shop.example/");
+    expect(asked.filter((p) => p !== "/robots.txt").length).toBeLessThanOrEqual(24);
+    expect(res.pages.length).toBeGreaterThan(0);
+  });
+
+  it("stops at the first 429 and keeps the pages read", async () => {
+    const asked = serve(() => new Response("", { status: 404, headers: PAGE }));
+    const first = m.fetch!;
+    m.fetch = async (raw, init) => (asked.length >= 3 ? new Response("", { status: 429, headers: PAGE }) : first(raw, init));
+    const res = await crawlSite("https://shop.example/");
+    expect(res.failures.filter((f) => f.error.startsWith("HTTP 429"))).toHaveLength(1);
+    expect(res.pages.length).toBeGreaterThan(0);
+  });
+
+  it("one time limit ends it, keeping the pages read", async () => {
+    const stop = new AbortController();
+    const asked = serve(() => {
+      stop.abort();
+      throw new Error("aborted");
+    });
+    const res = await crawlSite("https://shop.example/", undefined, stop.signal);
+    expect(res.pages.length).toBeGreaterThan(0);
+    expect(asked.at(-1)).toMatch(/^\/bad/); // nothing asked for after the limit
+  });
+
+  it("reads a redirecting home page once, and never another site's page", async () => {
+    m.fetch = async (raw) => {
+      const url = new URL(String(raw));
+      if (url.pathname === "/robots.txt") return new Response("", { status: 404 });
+      if (url.hostname === "shop.example") return new Response(null, { status: 301, headers: { location: `https://www.shop.example${url.pathname}` } });
+      if (url.hostname === "other.example") return new Response("<title>theirs</title>", { headers: PAGE });
+      if (url.pathname === "/away") return new Response(null, { status: 302, headers: { location: "https://other.example/x" } });
+      return new Response(`<title>${url.pathname}</title><a href="/">h</a><a href="/a">a</a><a href="/away">b</a>`, { headers: PAGE });
+    };
+    const res = await crawlSite("https://shop.example/");
+    expect(res.pages.map((p) => p.url)).toEqual(["https://www.shop.example/", "https://www.shop.example/a"]);
+    expect(res.failures).toEqual([{ url: "https://www.shop.example/away", error: "Redirected to another site" }]);
+  });
+
+  it("reads a page past 1 MB to its end, and marks one past 3 MB as cut", async () => {
+    let size = 1_200_000;
+    m.fetch = async (raw) =>
+      String(raw).endsWith("robots.txt") ? new Response("", { status: 404 }) : new Response(new Blob([" ".repeat(size), "<h1>End</h1>"]).stream(), { headers: PAGE });
+    const [whole] = (await crawlSite("https://shop.example/")).pages;
+    expect([whole!.seo!.h1Count, whole!.truncated]).toEqual([1, undefined]);
+    size = 3_100_000;
+    expect((await crawlSite("https://shop.example/")).pages[0]!.truncated).toBe(true);
+  });
+
+  it("says when robots.txt couldn't be read", async () => {
+    m.fetch = async (raw) => new Response("<title>x</title>", { status: String(raw).endsWith("robots.txt") ? 503 : 200, headers: PAGE });
+    expect((await crawlSite("https://shop.example/")).robotsUnavailable).toBe(true);
+  });
+});
+
 describe("jsonLdNodes", () => {
   it("flattens @graph and skips broken blocks", () => {
     const html = `<script type="application/ld+json">{"@graph":[{"@type":"Product","name":"Table"}]}</script><script type="application/ld+json">{bad</script>`;
