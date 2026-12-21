@@ -214,13 +214,16 @@ it("a campaign Meta's answer leaves out keeps the days held of it; one it gives 
 
 describe("a week Meta always refuses", () => {
   const refused = { days: [], currency: "EUR", timeZone: "Europe/Paris", stoppedReason: "failed" as const };
+  /** The daily sync, before the history's hour: it reads the same way, and worked that day. */
+  const dailyOk = (s: DataSource) => prisma.dataSource.update({ where: { id: s.id }, data: { lastResult: { ...LAST, okAt: new Date(Date.now() - 5 * 3_600_000).toISOString() } } });
   /** One day's try and the queue's own second one. */
-  const tryOn = async (s: DataSource, day: string) => {
+  const tryOn = async (s: DataSource, day: string, daily = true) => {
     vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+    if (daily) await dailyOk(s);
     await expect(runHistory({ dataSourceId: s.id, ...scope() }, { jobId: day, leasedBy: "w" })).rejects.toThrow();
     await expect(runHistory({ dataSourceId: s.id, ...scope() }, { jobId: day, leasedBy: "w" })).rejects.toThrow();
   };
-  const sixDays = async (s: DataSource) => { for (let i = 0; i < 6; i++) await tryOn(s, addDays("2026-12-21", i)); vi.setSystemTime(new Date("2026-12-27T10:00:00Z")); };
+  const sixDays = async (s: DataSource) => { for (let i = 0; i < 6; i++) await tryOn(s, addDays("2026-12-21", i)); vi.setSystemTime(new Date("2026-12-27T10:00:00Z")); await dailyOk(s); };
   const next = (s: DataSource) => runHistory({ dataSourceId: s.id, ...scope() }, { jobId: "last", leasedBy: "w" });
 
   it("older than the days held: skipped on its seventh day, said as missing, and the history goes on", async () => {
@@ -256,6 +259,42 @@ describe("a week Meta always refuses", () => {
     expect(h.through).toBe(PLAN.start);
     expect(h.skipped).toBeUndefined();
     expect((await prisma.adDay.findMany()).map((r) => r.spend.toFixed(2))).toEqual(["5.00"]);
+  });
+
+  it("a week that always answers 500 while the daily sync works is skipped in the end", async () => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-10" } });
+    meta.fetchAdWindow.mockResolvedValue({ ...refused, problem: "provider-down" });
+    await sixDays(s);
+    await next(s);
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-06-03", skipped: [{ from: "2026-06-03", to: "2026-06-09" }] });
+  });
+
+  it.each([
+    ["an outage or a timeout", { problem: "provider-down" }],
+    ["no data list, or rows in another currency", {}],
+    ["Application limit reached", { problem: "provider-busy" }],
+    ["App not active", { problem: "ours" }],
+  ])("%s, the daily sync failing too: never skipped, and read once it is over", async (_what, why) => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-10" } });
+    meta.fetchAdWindow.mockResolvedValue({ ...refused, ...why });
+    for (let i = 0; i < 12; i++) await tryOn(s, addDays("2026-12-21", i), false);
+    // The history's own failures are not the daily sync's: its last result stands.
+    expect(quiet(await fresh(s))).toEqual(quiet(s));
+    // The daily sync is back, the history's first try after it isn't yet.
+    await tryOn(s, "2027-01-02");
+    expect(historyOf((await fresh(s)).settings)).toMatchObject({ through: "2026-06-10" });
+    meta.fetchAdWindow.mockImplementation(async (_t: string, _a: string, from: string, to: string) => answer(from, to));
+    await next(s);
+    const h = historyOf((await fresh(s)).settings)!;
+    expect(h.through).toBe("2026-06-03");
+    expect(h.skipped).toBeUndefined();
+  });
+
+  it.each(["provider-busy", "ours"])("%s never counts, even while the daily sync works", async (problem) => {
+    const s = await source({ history: { start: PLAN.start, through: "2026-06-10" } });
+    meta.fetchAdWindow.mockResolvedValue({ ...refused, problem });
+    for (let i = 0; i < 9; i++) await tryOn(s, addDays("2026-12-21", i));
+    expect(historyOf((await fresh(s)).settings)).toEqual({ start: PLAN.start, through: "2026-06-10" });
   });
 
   it("read in the end: the next week starts its own count", async () => {
