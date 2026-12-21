@@ -380,6 +380,29 @@ describe("search reads", () => {
     expect(await (await summary("from=2026-11-08&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-05", previousCovered: false });
   });
 
+  it("ends on the last day Google has reported and compares as many days; a reported day without clicks, or an old one never shown, stays a 0", async () => {
+    const s = await searchSource("sc-a", (await connection("sc-a")).id);
+    const synced = (d: string) => prisma.dataSource.update({ where: { id: s.id }, data: { syncedThrough: new Date(d) } });
+    // 100 clicks a day, the last two not reported yet: stored as 0.
+    for (let d = 1; d <= 14; d++) await seed("sc-a", SITE, `2026-11-${String(d).padStart(2, "0")}`, d > 12 ? 0 : 100, d > 12 ? 0 : 1000, 0);
+    await synced("2026-11-14");
+    const week = await (await summary("from=2026-11-08&to=2026-11-14")).json();
+    expect(week).toMatchObject({ range: { from: "2026-11-08", to: "2026-11-12" }, previousRange: { from: "2026-11-03", to: "2026-11-07" }, totals: { clicks: 500 }, previous: { clicks: 500 }, previousCovered: true });
+    expect(week.days).toHaveLength(5);
+    const listed = async () => (await (await getSources(new Request("http://x/api"), { params })).json()).sources[0];
+    expect(await listed()).toMatchObject({ syncedThrough: "2026-11-14", reportedThrough: "2026-11-12" });
+    // Only days still to come: nothing to show or compare.
+    expect(await (await summary("from=2026-11-13&to=2026-11-14")).json()).toMatchObject({ days: [], previousCovered: false });
+    // Shown on the 13th without a click: reported, a real 0.
+    await prisma.searchDay.updateMany({ where: { day: new Date("2026-11-13") }, data: { impressions: 40 } });
+    expect(await (await summary("from=2026-11-08&to=2026-11-14")).json()).toMatchObject({ range: { to: "2026-11-13" }, totals: { clicks: 500 }, previous: { clicks: 600 } });
+    // Synced a week further, never shown again: Google owes the last 3 days at most, the rest are real zeros.
+    for (let d = 15; d <= 21; d++) await seed("sc-a", SITE, `2026-11-${d}`, 0, 0, 0);
+    await synced("2026-11-21");
+    expect(await listed()).toMatchObject({ reportedThrough: "2026-11-18" });
+    expect((await (await summary("from=2026-11-15&to=2026-11-21")).json()).days).toHaveLength(4);
+  });
+
   it("top pages summed over the range, 50 a page with a cursor, this brand only", async () => {
     await searchSource("sc-a", (await connection("sc-a")).id);
     for (let i = 0; i < 55; i++) await seed("sc-a", SITE, "2026-11-08", 100 - i, 1000, 1000, `https://a.test/p${String(i).padStart(2, "0")}`);

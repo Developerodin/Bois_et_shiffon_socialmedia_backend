@@ -57,6 +57,6 @@ export async function brandedPages(scope: Scope, range: DateRange) {
 
 /** The site in Google's generative AI results. */
 export async function searchAi(scope: Scope, range: DateRange): Promise<SearchAiDto> {
-  const read = await liveSite(scope, "search-ai", range, (token, site) => fetchSearchAi(token, site, range));
+  const read = await liveSite(scope, "search-ai2", range, (token, site) => fetchSearchAi(token, site, range));
   return { hasSite: !!read, report: read?.v ?? null };
 }

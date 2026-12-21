@@ -3,15 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The post and Search Console tools over stubbed readers: access, ranking, caps, cleaning and notes. The readers'
 // SQL is checked in tests/db/post-metrics.db.test.ts and tests/db/search-day.db.test.ts.
 const perms = vi.hoisted(() => ({ set: new Set(["analytics.read"]) }));
-const data = vi.hoisted(() => ({ postsWithMetrics: vi.fn(), searchSummary: vi.fn(), searchPages: vi.fn(), searchQueries: vi.fn(), liveSources: vi.fn(), listSeoAlerts: vi.fn() }));
+const data = vi.hoisted(() => ({ postsWithMetrics: vi.fn(), searchSummary: vi.fn(), searchPages: vi.fn(), searchQueries: vi.fn(), searchThrough: vi.fn(), listSeoAlerts: vi.fn() }));
 
 vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
 vi.mock("@/server/auth/permissions", () => ({ effectivePermissions: vi.fn(async () => perms.set) }));
 vi.mock("@/server/services/audit-reports", () => ({ latestAuditReports: vi.fn() }));
 vi.mock("@/server/services/context-docs", () => ({ CONTEXT_DOC_KINDS: [{ kind: "brand-voice" }], listContextDocs: vi.fn() }));
-vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), liveSources: data.liveSources, brandTimeZone: async () => "Europe/Paris" }));
+vi.mock("@/server/data/sources", async (orig) => ({ ...(await orig<object>()), brandTimeZone: async () => "Europe/Paris" }));
 vi.mock("@/server/data/post-metrics-read", async (orig) => ({ ...(await orig<object>()), postsWithMetrics: data.postsWithMetrics }));
-vi.mock("@/server/data/search-read", async (orig) => ({ ...(await orig<object>()), searchSummary: data.searchSummary, searchPages: data.searchPages, searchQueries: data.searchQueries }));
+vi.mock("@/server/data/search-read", async (orig) => ({ ...(await orig<object>()), searchSummary: data.searchSummary, searchPages: data.searchPages, searchThrough: data.searchThrough, searchQueries: data.searchQueries }));
 vi.mock("@/server/seo/declines", () => ({ listSeoAlerts: data.listSeoAlerts }));
 
 import { chatTools } from "@/server/chat/tools";
@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   perms.set = new Set(["analytics.read"]);
   data.postsWithMetrics.mockResolvedValue([]);
-  data.liveSources.mockResolvedValue({ externalIds: ["sc-domain:x"], syncedThrough: "2026-11-23", offCount: 0 });
+  data.searchThrough.mockResolvedValue("2026-11-23");
   data.searchSummary.mockResolvedValue({ hasSite: true, daysIn: "America/Los_Angeles", range, previousRange: range, totals: metric, previous: metric, days: [{ day: "2026-11-01", ...metric }], dataFrom: "2026-01-01", previousCovered: true });
   data.searchPages.mockResolvedValue({ pages: [], nextCursor: null });
   data.searchQueries.mockResolvedValue({ queries: [], nextCursor: null, coverage: { clicks: null, impressions: null }, since: null });
@@ -111,9 +111,11 @@ describe("postPerformance", () => {
 });
 
 describe("searchPerformance", () => {
-  it("defaults to the 28 days ending at the site's synced day", async () => {
+  it("defaults to the 28 days ending on the last day Google has reported", async () => {
+    data.searchSummary.mockResolvedValueOnce({ ...(await data.searchSummary()), range: { from: "2026-10-27", to: "2026-11-23" } });
+    data.searchSummary.mockClear();
     const out = await run(chatTools(scope).searchPerformance, {});
-    expect(data.liveSources).toHaveBeenCalledWith(scope, "SEARCH_CONSOLE");
+    expect(data.searchThrough).toHaveBeenCalledWith(scope);
     expect(data.searchSummary).toHaveBeenCalledWith(scope, { from: "2026-10-27", to: "2026-11-23" }, { manage: false });
     expect(out).toMatchObject({ from: "2026-10-27", to: "2026-11-23", hasSite: true });
   });
@@ -127,7 +129,7 @@ describe("searchPerformance", () => {
   });
 
   it("no site: hasSite false with a note", async () => {
-    data.liveSources.mockResolvedValue({ externalIds: [], syncedThrough: null, offCount: 0 });
+    data.searchThrough.mockResolvedValue(null);
     expect(await run(chatTools(scope).searchPerformance, {})).toEqual({ note: "Search Console isn't connected or hasn't finished its first sync." });
     data.searchSummary.mockResolvedValue({ hasSite: false, daysIn: "America/Los_Angeles", range, previousRange: range, totals: metric, previous: metric, days: [] });
     expect(await run(chatTools(scope).searchPerformance, range)).toMatchObject({ hasSite: false, note: expect.stringContaining("isn't connected") });

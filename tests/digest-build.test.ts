@@ -7,7 +7,7 @@ const db = vi.hoisted(() => ({
 vi.mock("@/server/db/prisma", () => ({ prisma: db }));
 vi.mock("@/server/data/sales-read", () => ({ salesSummary: vi.fn() }));
 vi.mock("@/server/data/ads-read", () => ({ adsSummary: vi.fn() }));
-vi.mock("@/server/data/search-read", () => ({ searchSummary: vi.fn() }));
+vi.mock("@/server/data/search-read", () => ({ searchSummary: vi.fn(), searchThrough: vi.fn(async () => "2026-11-20") }));
 vi.mock("@/server/data/post-metrics-read", () => ({ postsWithMetrics: vi.fn() }));
 vi.mock("@/server/ads/alerts", () => ({ listAlerts: vi.fn(async () => ({ alerts: [], more: 0 })) }));
 vi.mock("@/server/seo/declines", () => ({ listSeoAlerts: vi.fn(async () => ({ alerts: [], more: 0 })) }));
@@ -17,7 +17,7 @@ import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { adsSummary } from "@/server/data/ads-read";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { salesSummary } from "@/server/data/sales-read";
-import { searchSummary } from "@/server/data/search-read";
+import { searchSummary, searchThrough } from "@/server/data/search-read";
 import { zoneToday } from "@/server/data/sources";
 import { brandSections, brandWeek, clearSectionMemo, endedWeek, refilterDigest, sweepAt } from "@/server/digest/build";
 
@@ -81,7 +81,7 @@ describe("brandSections", () => {
     expect(kinds).toEqual(["content", "seo", "posts"]);
   });
 
-  it("SEO reads the 7 complete days ending at the last synced day", async () => {
+  it("SEO reads the 7 days ending on the last one Google has reported", async () => {
     const seo = (await brandSections(scope, MANAGER, WEEK, "UTC", NOW)).find((s) => s.kind === "seo");
     expect(searchSummary).toHaveBeenCalledWith(scope, { from: "2026-11-14", to: "2026-11-20" }, { manage: false });
     expect(seo).toMatchObject({ data: { range: { from: "2026-11-14", to: "2026-11-20" } } });
@@ -89,6 +89,7 @@ describe("brandSections", () => {
 
   it("a never-synced source is No data yet (null), not 0", async () => {
     db.dataSource.findFirst.mockResolvedValue(null);
+    vi.mocked(searchThrough).mockResolvedValueOnce(null);
     const sections = await brandSections(scope, MANAGER, WEEK, "UTC", NOW);
     expect(sections.find((s) => s.kind === "sales")).toMatchObject({ data: null });
     expect(sections.find((s) => s.kind === "seo")).toMatchObject({ data: null });

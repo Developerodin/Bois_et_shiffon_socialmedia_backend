@@ -113,6 +113,20 @@ describe("GET seo/url: search", () => {
   });
 });
 
+describe("GET seo/url: days Google hasn't reported", () => {
+  it("ends on the last day it has, for the default range and one asked for, and compares as many days", async () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 10, n));
+    const row = (n: number) => ({ workspaceId: ws, brandId: "uh-a", siteUrl: SITE, day: at(n), clicks: n > 5 ? 0 : 10, impressions: n > 5 ? 0 : 100, positionSum: 0 });
+    const days = Array.from({ length: 20 }, (_, i) => i - 12); // 20 Oct to 7 Nov
+    await prisma.searchDay.createMany({ data: days.flatMap((n) => [{ ...row(n), dimension: "SITE" as const, page: "" }, ...(n > 5 ? [] : [{ ...row(n), dimension: "PAGE" as const, page: PAGE }])]) });
+    await prisma.dataSource.updateMany({ where: { brandId: "uh-a" }, data: { syncedThrough: at(7) } });
+    const out = await body();
+    expect(out).toMatchObject({ range: { from: "2026-11-01", to: "2026-11-05" }, search: { totals: { clicks: 50 }, previous: { clicks: 50 }, previousCovered: true } });
+    expect((await body(PAGE, "")).range.to).toBe("2026-11-05");
+    await prisma.dataSource.updateMany({ where: { brandId: "uh-a" }, data: { syncedThrough: null } });
+  });
+});
+
 describe("GET seo/url: findings", () => {
   it("raised, listed again, then cleared by the first report that re-read the page without listing it", async () => {
     const other = "https://a.test/other";

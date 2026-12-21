@@ -94,6 +94,8 @@ export type DataSourceDto = {
   sync: DataSyncRun;
   /** "YYYY-MM-DD", the last provider day held contiguously */
   syncedThrough: string | null;
+  /** SEARCH_CONSOLE's chosen site only: the last of those days Google has reported (it is 2 to 3 days late), where its report ranges end. */
+  reportedThrough?: string | null;
   /** The zone the provider's days are in (Google: Pacific; Meta Ads: the account's), when it says */
   reportsInZone: string | null;
   /** SHOPIFY_ORDERS only (null when there is nothing to say). */
@@ -214,7 +216,8 @@ export const SEARCH_PAGES_LIMIT = 50;
 /**
  * GET search/summary?from&to (inclusive "YYYY-MM-DD", Google's days). `hasSite` false: no site chosen yet (all zero).
  * `siteUrl` only for people with integrations.manage (else absent).
- * `previous`: the equal-length range just before. `days`: the SITE rows held in the range (a day not synced yet is
+ * `range`: the one asked for, ending at the last day Google has reported when that is earlier (it is 2 to 3 days late).
+ * `previous`: the equal-length range just before it. `days`: the SITE rows held in the range (a day not synced yet is
  * missing).
  */
 export type SearchSummaryDto = {
@@ -230,7 +233,7 @@ export type SearchSummaryDto = {
   dataFrom: string | null;
   /** All the days Google still has are read: nothing older will come. False while they are being read in the background. */
   historyRead: boolean;
-  /** False when the previous period starts before dataFrom: its "was" figures would compare against missing days, so they are hidden (owner). */
+  /** False when the previous period starts before dataFrom, or Google has reported no day of the range: its "was" figures would compare against missing days, so they are hidden (owner). */
   previousCovered: boolean;
 };
 
@@ -305,13 +308,15 @@ export type SearchAiDto = {
   report: {
     /** The first day counted: later than asked when the range starts before SEARCH_AI_SINCE. */
     from: string;
+    /** The last one: earlier than asked when Google hasn't reported the last days yet. */
     to: string;
     totals: SearchAiFigures;
     /** The equal-length range just before; null when Google has no AI data for all of it. */
     previous: SearchAiFigures | null;
+    previousRange: DateRange;
     /** All web search clicks of the same days, AI results included. */
     allClicks: number;
-    /** Every day from `from` to `to`, 0 where Google has no row (its last 2 to 3 days come late). */
+    /** Every day from `from` to `to`, 0 where Google has no row. */
     days: (SearchAiFigures & { day: string })[];
     /** Most shown first. Pages are URLs; countries ISO alpha-2 (or Google's own code when unknown); devices "MOBILE" etc. */
     pages: SearchAiRow[];

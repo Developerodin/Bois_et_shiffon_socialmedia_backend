@@ -3,7 +3,7 @@ import {
   type SearchPagesDto, type SearchQueriesDto, type SearchSummaryDto,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { dayOf, historyOf, previousRange } from "@/server/data/sources";
+import { dayOf, historyOf, previousRange, searchReportedThrough } from "@/server/data/sources";
 import { sameSite } from "@/server/research/crawl";
 
 /**
@@ -49,6 +49,15 @@ export async function siteDataFrom(scope: Scope, siteUrl: string): Promise<strin
 /** `range` without the days before `dataFrom`: the lists add up the same days as the totals. */
 export const coveredRange = (range: DateRange, dataFrom: string | null): DateRange => (dataFrom && dataFrom > range.from ? { from: dataFrom, to: range.to } : range);
 
+/** The last day Google has reported for the brand's chosen site; null with no site or before its first sync. */
+export async function searchThrough(scope: Scope): Promise<string | null> {
+  const source = await chosenSource(scope);
+  return source && searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough);
+}
+
+/** `range` without the days at its end Google hasn't reported (as asked when that is all of them), so the period before is as long. */
+export const reportedRange = (range: DateRange, through: string | null): DateRange => (through && through < range.to && through >= range.from ? { from: range.from, to: through } : range);
+
 /** The brand's chosen site (its source that isn't OFF), or null. */
 export async function chosenSite(scope: Scope) {
   return (await chosenSource(scope))?.siteUrl ?? null;
@@ -59,10 +68,12 @@ const rowsOf = (scope: Scope, siteUrl: string, r: DateRange, dimension: "SITE" |
   ({ brandId: scope.brandId, siteUrl, dimension, day: { gte: asDate(r.from), lte: asDate(r.to) } });
 
 /** `manage` (integrations.manage): only they see the site's URL; everyone else gets `hasSite`. */
-export async function searchSummary(scope: Scope, range: DateRange, opts: { manage: boolean }): Promise<SearchSummaryDto> {
+export async function searchSummary(scope: Scope, asked: DateRange, opts: { manage: boolean }): Promise<SearchSummaryDto> {
+  const source = await chosenSource(scope);
+  const through = source && (await searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough));
+  const range = reportedRange(asked, through);
   const prev = previousRange(range);
   const base = { daysIn: SEARCH_CONSOLE_ZONE, range, previousRange: prev } as const;
-  const source = await chosenSource(scope);
   if (!source) {
     const zero = metrics({ clicks: 0, impressions: 0, positionSum: 0 });
     return { hasSite: false, ...(opts.manage ? { siteUrl: null } : {}), ...base, totals: zero, previous: zero, days: [], dataFrom: null, historyRead: false, previousCovered: false };
@@ -74,7 +85,7 @@ export async function searchSummary(scope: Scope, range: DateRange, opts: { mana
     siteDataFrom(scope, siteUrl),
   ]);
   // Days left from before a gap are out: the totals are then of the days from `dataFrom` on, as the page says.
-  const days = stored.filter((d) => !dataFrom || d.day >= asDate(dataFrom));
+  const days = stored.filter((d) => (!dataFrom || d.day >= asDate(dataFrom)) && (!through || d.day <= asDate(through)));
   // The range's totals are the sum of its days (at most 366 rows), so they never disagree with the chart.
   const sum = days.reduce((t, d) => ({ clicks: t.clicks + d.clicks, impressions: t.impressions + d.impressions, positionSum: t.positionSum + d.positionSum }), { clicks: 0, impressions: 0, positionSum: 0 });
   return {
@@ -86,7 +97,7 @@ export async function searchSummary(scope: Scope, range: DateRange, opts: { mana
     days: days.map((d) => ({ day: d.day.toISOString().slice(0, 10), ...metrics(d) })),
     dataFrom,
     historyRead,
-    previousCovered: !!dataFrom && dataFrom <= prev.from,
+    previousCovered: !!dataFrom && dataFrom <= prev.from && !(through && through < range.from),
   };
 }
 

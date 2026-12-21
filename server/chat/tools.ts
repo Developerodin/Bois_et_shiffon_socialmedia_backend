@@ -9,11 +9,11 @@ import {
   BREAKDOWNS, hasOrderLines, MAX_ANALYSIS_ROWS, MAX_RISK_ROWS, PRODUCT_GROUPS, productSales, salesBreakdown, stockRisk, TIME_BREAKDOWNS, topProducts, truncatedOrders,
 } from "@/server/data/sales-analysis";
 import { MAX_SALES_DAYS, missedDays, orderStores, salesSummary } from "@/server/data/sales-read";
-import { addDays, badRangeDetail, brandTimeZone, liveAds, liveSources, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
+import { addDays, badRangeDetail, brandTimeZone, liveAds, previousRange, rangeDays, utcToday, zoneToday, type LiveAds, type LiveSources } from "@/server/data/sources";
 import { ADS_MAX_DAYS, adsCampaigns, adsDays, foldAdsDays, previousCoverage, purchaseCount, shopRevenueOverSpend, syncedWindows, totalsOf, type AdsDayRow } from "@/server/data/ads-read";
 import { currentMonth, listBudgets, MonthSchema } from "@/server/data/budgets";
 import { MAX_POSTS, POSTS_MAX_DAYS, postsWithMetrics } from "@/server/data/post-metrics-read";
-import { searchPages, searchQueries, searchSummary } from "@/server/data/search-read";
+import { searchPages, searchQueries, searchSummary, searchThrough } from "@/server/data/search-read";
 import { listSeoAlerts } from "@/server/seo/declines";
 import { CHAT_DATA_TOOLS, hiddenFor, MAX_DATA_CALLS, MAX_GROUP_CALLS, type ToolGroup } from "@/server/chat/turn";
 import { AGENTS } from "@/server/agents/registry";
@@ -79,7 +79,7 @@ const POST_NOTES = [
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
 ];
 const SEARCH_NOTES = [
-  "Days are Google's (Pacific time) and lag 2–3 days.",
+  "Days are Google's (Pacific time) and lag 2–3 days: the figures end on the last day Google has reported (`to`), and the period before is as long.",
   "Only site totals, the top 500 pages and the top 500 queries per day are stored. Page sums sit below the site total.",
   "Queries come from Search Console, the top 500 a day; Google also hides rare queries for privacy, so query sums are below the site total (queryCoverage). Queries are stored from queriesSince on.",
   "decliningPages: pages found losing search traffic (open alerts, newest first): CLICKS_DOWN compares clicks, POSITION_DOWN average position, over the 28 days ending 3 days before the last synced day vs the 28 before; SITE_DOWN means the whole site fell, not one page.",
@@ -818,7 +818,7 @@ export function chatTools(scope: ChatScope) {
       execute: async ({ pageSort, pages, queries, ...input }) => {
         const refused = await gate("searchPerformance");
         if (refused) return refused;
-        const range = await rangeOf(input, SEARCH_RANGE_MAX_DAYS, async () => (await liveSources(scope, "SEARCH_CONSOLE")).syncedThrough ?? NO_SEARCH, 28);
+        const range = await rangeOf(input, SEARCH_RANGE_MAX_DAYS, async () => (await searchThrough(scope)) ?? NO_SEARCH, 28);
         if (!("from" in range)) return range;
         // manage: false, so the site's URL never reaches the model (only integrations.manage sees it on screen).
         const [summary, top, topQueries, declines] = await Promise.all([
@@ -829,7 +829,7 @@ export function chatTools(scope: ChatScope) {
         ]);
         if (!summary.hasSite) return { ...range, hasSite: false, ...NO_SEARCH };
         return {
-          ...range,
+          ...summary.range, // ends on the last day Google has reported
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,

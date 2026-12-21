@@ -614,6 +614,24 @@ export async function requestSourceSync(scope: Scope, kind: DataSourceKind): Pro
   return { found: sources.length > 0, queued, limited: limited && !queued };
 }
 
+/** Google reports a day 2 to 3 days late: only the last ones the sync asked for can still be to come. */
+export const SEARCH_LATE_DAYS = 3;
+/**
+ * The last day Google has reported for a Search Console site, of the `synced` ones (null before the first sync). Google
+ * sends no row for a day it hasn't reported nor for one the site wasn't shown on, and both are stored as 0 (search-sync.ts
+ * replaceDays). Told apart so: a day the site was shown on is reported, and so are all before it (Google goes in order),
+ * clicks or not; a day over SEARCH_LATE_DAYS before the last synced one is a real 0 too. Only days without a single
+ * impression after both are left out. Ceiling: a site really not shown on its last days ends up to 3 days early.
+ */
+export async function searchReportedThrough(brandId: string, siteUrl: string, synced: string | null): Promise<string | null> {
+  if (!synced) return null;
+  const settled = addDays(synced, -SEARCH_LATE_DAYS);
+  const shown = await prisma.searchDay.findFirst({
+    where: { brandId, siteUrl, dimension: "SITE", day: { gt: dayDate(settled), lte: dayDate(synced) }, impressions: { gt: 0 } }, orderBy: { day: "desc" }, select: { day: true },
+  });
+  return shown ? dayOf(shown.day) : settled;
+}
+
 // ---- reading ------------------------------------------------------------------------------------------------------
 
 /**
@@ -633,6 +651,8 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
     syncRuns(scope),
     prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } }),
   ]);
+  const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
+  const reportedThrough = site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough)));
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);
@@ -648,6 +668,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       sync: job ? { state: job.state, since: job.state === "running" ? (last?.runningSince ?? null) : job.runAt.toISOString(), backfill: job.backfill } : null,
       syncedThrough: dayOf(r.syncedThrough),
       reportsInZone: typeof zone === "string" ? zone : null,
+      ...(r === site ? { reportedThrough } : {}),
       ...(r.kind === "SHOPIFY_ORDERS" ? { history: orderHistory(r) } : {}),
     };
   });
