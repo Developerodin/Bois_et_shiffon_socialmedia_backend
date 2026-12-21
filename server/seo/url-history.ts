@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { SEARCH_CONSOLE_ZONE, urlKey, urlPath, urlVariants, type DateRange, type PermissionKey, type UrlHistoryDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { metrics, chosenSite, searchQueries, siteDataFrom } from "@/server/data/search-read";
+import { metrics, chosenSite, coveredRange, searchQueries, siteDataFrom } from "@/server/data/search-read";
 import { addDays, liveSources, previousRange, zoneToday } from "@/server/data/sources";
 import { taskViewer, visibleTaskSql } from "@/server/tasks/access";
 import { pageSeoAlerts } from "@/server/seo/declines";
@@ -41,12 +41,12 @@ async function searchSection(scope: Scope, url: string, range: DateRange): Promi
   const where = (r: DateRange) => ({ brandId: scope.brandId, siteUrl, dimension: "PAGE" as const, page: { in: pages }, day: { gte: asDate(r.from), lte: asDate(r.to) } });
   const prev = previousRange(range);
   const sum = { clicks: true, impressions: true, positionSum: true } as const;
-  const [days, previous, queries, dataFrom] = await Promise.all([
+  const dataFrom = await siteDataFrom(scope, siteUrl);
+  const [days, previous, queries] = await Promise.all([
     // Summed across the spellings: one row per day.
-    prisma.searchDay.groupBy({ by: ["day"], where: where(range), _sum: sum, orderBy: { day: "asc" } }),
+    prisma.searchDay.groupBy({ by: ["day"], where: where(coveredRange(range, dataFrom)), _sum: sum, orderBy: { day: "asc" } }),
     prisma.searchDay.aggregate({ where: where(prev), _sum: sum }),
     searchQueries(scope, range, { sort: "clicks", offset: 0, page: url }),
-    siteDataFrom(scope, siteUrl),
   ]);
   const total = days.reduce((t, d) => ({ clicks: t.clicks + (d._sum.clicks ?? 0), impressions: t.impressions + (d._sum.impressions ?? 0), positionSum: t.positionSum + (d._sum.positionSum ?? 0) }), { clicks: 0, impressions: 0, positionSum: 0 });
   return {

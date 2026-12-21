@@ -141,12 +141,10 @@ async function reportProbe(token: string, act: string) {
   };
   // 7 days ending yesterday (UTC; the account's own days differ by hours at most).
   const week = await timed("7 days, both levels", () => fetchAdWindow(token, act, day(7), day(1)));
-  const filtered = await timed("7 days, ARCHIVED/DELETED filter", () => fetchAdWindow(token, act, day(7), day(1), { withDeleted: true }));
   await timed("ad set reach, 30 days", () => fetchAdReach(token, act, { from: day(30), to: day(1) }, Date.now() + 25_000));
   await timed("ad set reach, 366 days", () => fetchAdReach(token, act, { from: day(366), to: day(1) }, Date.now() + 60_000));
   globalThis.fetch = realFetch;
 
-  const key = (d: string, c: string) => `${d}|${c}`;
   if (week) {
     lines.push(`window stop: ${week.stoppedReason ?? "none"}; days ${week.days.length}; campaign days ${week.days.reduce((n, d) => n + d.campaigns.length, 0)}; ad set days ${week.days.reduce((n, d) => n + (d.adSets?.length ?? 0), 0)}`);
     // Ad set sums against the campaign level, per campaign day, on every figure the report shows.
@@ -164,12 +162,6 @@ async function reportProbe(token: string, act: string) {
     }
     lines.push(`campaign days whose ad set sums differ: ${differ}; campaign days with no ad set rows: ${onlyCampaign}`);
     lines.push(`campaign days with no funnel action at all: ${week.days.reduce((n, d) => n + d.campaigns.filter((c) => !c.addsToCart && !c.paymentInfo).length, 0)}`);
-  }
-  if (week && filtered) {
-    const spend = (w: NonNullable<typeof week>) => new Map(w.days.flatMap((d) => d.campaigns.map((c) => [key(d.day, c.campaignId), Number(c.spend)] as const)));
-    const [a, b] = [spend(week), spend(filtered)];
-    const keys = new Set([...a.keys(), ...b.keys()]);
-    lines.push(`filter: campaign days differing in spend ${[...keys].filter((k) => Math.abs((a.get(k) ?? 0) - (b.get(k) ?? 0)) >= 0.005).length}; only with the filter ${[...b.keys()].filter((k) => !a.has(k)).length}`);
   }
   const actionNames = new Set(calls.flatMap((c) => [...c.actions]));
   lines.push(`add-to-cart action types: ${[...actionNames].filter((n) => /cart/i.test(n)).sort().join(", ") || "none"}`);

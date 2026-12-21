@@ -10,6 +10,7 @@ import { accessToken, renewed } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { enqueueSeoDeclines } from "@/server/seo/declines";
+import { readSearchHistory } from "./search-history";
 
 /**
  * Search Console's side of the data sync (docs/superpowers/plans/2026-11-23-phase-2-data.md, Task 2): the SEARCH_CONSOLE
@@ -33,7 +34,7 @@ async function readSites(conn: IntegrationConnection) {
 /** Query rows (SearchQueryDay) older than this many days are deleted by housekeeping (13 months: same month last year). */
 export const QUERY_RETENTION_DAYS = 400;
 
-/** Backfill on a new site: 90 Google days, read 30 at a time, oldest first. */
+/** Backfill on a new site: 90 Google days, read 30 at a time, oldest first. Older days follow in the background (search-history.ts). */
 export const BACKFILL_DAYS = 90;
 export const BACKFILL_WINDOW_DAYS = 30;
 
@@ -44,24 +45,27 @@ const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
  * Replaces each given (complete) day of a site: per day and dimension, delete then insert. A repeated or overlapping
  * run writes the same rows; a page Google dropped for a day is gone. A day's query rows (SearchQueryDay) are replaced
  * only when its query calls succeeded (`queriesComplete`): a failed query call never wipes rows an earlier run stored.
+ * `queriesOnly`: the SITE and PAGE rows stay as they are (the history read's days that lack only queries).
  * Call inside a transaction.
  */
-export async function replaceDays(tx: Prisma.TransactionClient, source: SourceKey, days: SearchDayResult[]) {
+export async function replaceDays(tx: Prisma.TransactionClient, source: SourceKey, days: SearchDayResult[], { queriesOnly = false } = {}) {
   const { workspaceId, brandId, externalId: siteUrl } = source;
   let count = 0;
   for (const d of days) {
     const day = asDate(d.day);
-    for (const dimension of ["SITE", "PAGE"] as const) {
-      await tx.searchDay.deleteMany({ where: { brandId, siteUrl, dimension, day, workspaceId } });
-    }
     const base = { workspaceId, brandId, siteUrl, day };
-    // The SITE row is written even at zero: it marks the day as read.
-    const rows: Prisma.SearchDayCreateManyInput[] = [
-      { ...base, dimension: "SITE", page: "", ...d.site },
-      ...d.pages.map((p) => ({ ...base, dimension: "PAGE" as const, page: p.page, clicks: p.clicks, impressions: p.impressions, positionSum: p.positionSum })),
-    ];
-    await tx.searchDay.createMany({ data: rows });
-    count += rows.length;
+    if (!queriesOnly) {
+      for (const dimension of ["SITE", "PAGE"] as const) {
+        await tx.searchDay.deleteMany({ where: { brandId, siteUrl, dimension, day, workspaceId } });
+      }
+      // The SITE row is written even at zero: it marks the day as read.
+      const rows: Prisma.SearchDayCreateManyInput[] = [
+        { ...base, dimension: "SITE", page: "", ...d.site },
+        ...d.pages.map((p) => ({ ...base, dimension: "PAGE" as const, page: p.page, clicks: p.clicks, impressions: p.impressions, positionSum: p.positionSum })),
+      ];
+      await tx.searchDay.createMany({ data: rows });
+      count += rows.length;
+    }
     if (!d.queriesComplete) continue;
     // Per dimension, as SearchDay above: (brandId, siteUrl, dimension, day) is then a range on the unique index.
     for (const dimension of ["QUERY", "QUERY_PAGE"] as const) {
@@ -105,7 +109,8 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   // After the write: a failed stop throws here (retried) with the finished days already kept.
   const reason = stopReason(stop, problem);
   return { count, complete: !stop && complete.length === days.length, reason, ...(ctx.window ? {} : { window: { from, to } }) };
-}, { halveOnCap: true, afterRun: enqueueSeoDeclines });
+  // An arrow: search-history.ts imports this module, so it may still be loading here.
+}, { halveOnCap: true, afterRun: enqueueSeoDeclines, history: (ctx) => readSearchHistory(ctx) });
 
 // ---- site picker -------------------------------------------------------------------------------------------------
 

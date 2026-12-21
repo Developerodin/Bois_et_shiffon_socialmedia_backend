@@ -117,12 +117,12 @@ describe("fx.sync", () => {
     expect(calls.filter((c) => c.from < "2026-11-01")).toEqual([]);
   });
 
-  it("back-fill never reaches past 3 years", async () => {
+  it("back-fill never reaches past what Meta keeps (37 months)", async () => {
     await adSource("fx-a", "act_1", "INR");
     await adDay("fx-a", "2020-01-06", "INR");
     await run();
     const back = calls.find((c) => c.from < "2026-11-01")!;
-    expect(back.from).toBe("2023-11-27");
+    expect(back.from).toBe("2023-10-06");
     calls = [];
     await run();
     expect(calls.filter((c) => c.from < "2026-11-01")).toEqual([]);

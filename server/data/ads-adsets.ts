@@ -24,7 +24,7 @@ type Scope = { workspaceId: string; brandId: string };
 /** The live Meta branch as SQL over "AdSetDay"; null when Meta has no live account synced yet. */
 function metaBranch(live: Partial<LiveAds>) {
   const meta = liveAdBranches(live, true).find((b) => b.platform === "META");
-  return meta ? Prisma.sql`"accountId" IN (${Prisma.join(meta.accountId.in)}) AND "day" <= ${meta.day!.lte}::date` : null;
+  return meta ? Prisma.sql`"accountId" IN (${Prisma.join(meta.accountId.in)}) AND "day" <= ${meta.day!.lte}::date${meta.day!.gte ? Prisma.sql` AND "day" >= ${meta.day!.gte}::date` : Prisma.empty}` : null;
 }
 
 type SetRow = {
@@ -139,7 +139,7 @@ export const ADSET_EXPORT_COLUMNS: XlsxColumn[] = [
 export async function adSetExportRows(scope: Scope, range: DateRange, live: Partial<LiveAds>): Promise<Record<string, string | number | null>[]> {
   const meta = liveAdBranches(live, true).find((b) => b.platform === "META");
   if (!meta) return [];
-  const where = { workspaceId: scope.workspaceId, brandId: scope.brandId, accountId: { in: meta.accountId.in }, day: { gte: dayDate(range.from), lte: meta.day!.lte < dayDate(range.to) ? meta.day!.lte : dayDate(range.to) } };
+  const where = { workspaceId: scope.workspaceId, brandId: scope.brandId, accountId: { in: meta.accountId.in }, day: { gte: dayDate(range.from), lte: dayDate(range.to) }, AND: [{ day: meta.day! }] };
   const rows = await prisma.adSetDay.findMany({
     where,
     orderBy: [{ day: "asc" }, { accountId: "asc" }, { spend: "desc" }, { adSetId: "asc" }],

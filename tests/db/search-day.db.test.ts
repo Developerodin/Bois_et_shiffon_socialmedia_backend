@@ -340,6 +340,7 @@ describe("search reads", () => {
     await seed("sc-a", SITE, "2026-11-08", 10, 100, 200); // position 2
     await seed("sc-a", SITE, "2026-11-09", 30, 300, 3000); // position 10
     await seed("sc-a", SITE, "2026-11-02", 5, 50, 250); // previous range
+    for (let d = 3; d <= 7; d++) await seed("sc-a", SITE, `2026-11-0${d}`, 0, 0, 0);
     await seed("sc-a", "https://old.test/", "2026-11-08", 999, 999, 999);
     await seed("sc-b", SITE, "2026-11-08", 777, 777, 777);
     const res = await summary("from=2026-11-08&to=2026-11-14");
@@ -370,11 +371,13 @@ describe("search reads", () => {
 
   it("the previous range is covered once the site's history starts on or before its first day", async () => {
     await searchSource("sc-a", (await connection("sc-a")).id);
-    await seed("sc-a", SITE, "2026-11-01", 5, 50, 250);
-    await seed("sc-a", SITE, "2026-11-08", 10, 100, 200);
+    for (let d = 1; d <= 8; d++) await seed("sc-a", SITE, `2026-11-0${d}`, 5, 50, 250);
     expect(await (await summary("from=2026-11-08&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-01", previousCovered: true });
     expect(await (await summary("from=2026-11-07&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-01", previousCovered: false });
     expect(await (await summary("from=2026-01-01&to=2026-11-14")).json()).toMatchObject({ previousCovered: false }); // a long range
+    // A day missing in between: only the days after it count as history.
+    await prisma.searchDay.deleteMany({ where: { day: new Date("2026-11-04") } });
+    expect(await (await summary("from=2026-11-08&to=2026-11-14")).json()).toMatchObject({ dataFrom: "2026-11-05", previousCovered: false });
   });
 
   it("top pages summed over the range, 50 a page with a cursor, this brand only", async () => {

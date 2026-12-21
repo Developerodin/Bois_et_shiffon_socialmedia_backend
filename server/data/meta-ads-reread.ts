@@ -7,7 +7,7 @@ import { ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { adSettingsOf, chunks } from "./ad-sync";
 import type { AdDayResult } from "./ad-window";
 import { CHUNK_DAYS, fetchAdWindow, META_ATTRIBUTION_DAYS } from "./meta-ads";
-import { addDays, chainStart, DATA_SYNC_JOB, dayOf, enqueueSourceSync, spreadSecs, type DayWindow } from "./sources";
+import { addDays, chainStart, DATA_SYNC_JOB, dayOf, enqueueSourceSync, monthsBefore, spreadSecs, zoneToday, type DayWindow } from "./sources";
 
 /**
  * The one-time, quiet re-read of a Meta ad account's history (ads report redesign R3): it fills the funnel columns
@@ -56,6 +56,8 @@ const WAIT_MS = 7 * 60_000;
 
 /** Every key of a source's re-read jobs starts with this (and so with `data:<id>:backfill:`). */
 export const rereadPrefix = (sourceId: string) => `data:${sourceId}:backfill:reread:`;
+/** The oldest account day Meta gives: it refuses a start beyond 37 months ago (error 3018). A day less, as a job can wait past midnight. */
+export const oldestMetaDay = (zone: string | undefined, now: Date) => addDays(monthsBefore(zoneToday(zone ?? "UTC", now), 37), 1);
 const stampOf = (settings: Prisma.JsonValue | null) => (settings as { reread?: RereadStamp } | null)?.reread;
 const minDay = (a: string, b: string) => (a < b ? a : b);
 const maxDay = (a: string, b: string) => (a > b ? a : b);
@@ -94,8 +96,9 @@ export async function startMetaReread(s: SweepSource, now = new Date()) {
   if (alive) return;
   const day = now.toISOString().slice(0, 10);
   const runAt = chainStart(s.id, now.getTime());
+  const oldest = oldestMetaDay(adSettingsOf(s).reportsIn, now);
   if (mine) {
-    const from = mine.through ? addDays(mine.through, 1) : mine.start;
+    const from = maxDay(oldest, mine.through ? addDays(mine.through, 1) : mine.start);
     if (from > mine.end) return void (await stampSet(prisma, s, mine, "doneAt", now.toISOString()));
     // Keyed by the sweep's day: a FAILED or dropped job never blocks it, and a double sweep queues one.
     await enqueueWindow(s, mine.id, { from, to: minDay(addDays(from, REREAD_WINDOW_DAYS - 1), mine.end), end: mine.end }, `restart:${day}`, runAt);
@@ -105,9 +108,9 @@ export async function startMetaReread(s: SweepSource, now = new Date()) {
   const [first] = await prisma.$queryRaw<{ first: Date | null; unread: boolean }[]>`
     SELECT MIN("day") AS "first",
            EXISTS (SELECT 1 FROM "AdDay" WHERE "workspaceId" = ${s.workspaceId} AND "brandId" = ${s.brandId} AND "platform" = 'META'
-                     AND "accountId" = ${s.externalId} AND "addsToCart" IS NULL AND "day" <= ${end}::date) AS "unread"
+                     AND "accountId" = ${s.externalId} AND "addsToCart" IS NULL AND "day" BETWEEN ${oldest}::date AND ${end}::date) AS "unread"
     FROM "AdDay" WHERE "workspaceId" = ${s.workspaceId} AND "brandId" = ${s.brandId} AND "platform" = 'META' AND "accountId" = ${s.externalId}`;
-  const start = first?.first ? dayOf(first.first) : null;
+  const start = first?.first ? maxDay(oldest, dayOf(first.first)) : null;
   const id = randomBytes(8).toString("hex");
   const stamp: RereadStamp = start && first.unread && start <= end
     ? { id, account: s.externalId, start, end, through: null }
@@ -164,7 +167,7 @@ export async function runMetaReread(p: Payload, source: DataSource, lease: Lease
       throw e;
     }
 
-    const read = await fetchAdWindow(token, source.externalId, from, to, { withDeleted: true });
+    const read = await fetchAdWindow(token, source.externalId, from, to);
     const settings = adSettingsOf(source);
     if ((read.currency && settings.currency && read.currency !== settings.currency) || (read.timeZone && settings.reportsIn && read.timeZone !== settings.reportsIn)) {
       throw new Error("ad account currency or time zone changed at Meta");

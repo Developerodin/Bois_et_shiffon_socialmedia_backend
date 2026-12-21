@@ -226,8 +226,10 @@ export type SearchSummaryDto = {
   totals: SearchMetrics;
   previous: SearchMetrics;
   days: SearchDayRow[];
-  /** The site's first stored day (null: none yet). The tab says "Search Console data from <day>". */
+  /** The first day from which every day is stored (null: none yet). A range starting earlier has totals from this day on, and the tab says so. */
   dataFrom: string | null;
+  /** All the days Google still has are read: nothing older will come. False while they are being read in the background. */
+  historyRead: boolean;
   /** False when the previous period starts before dataFrom: its "was" figures would compare against missing days, so they are hidden (owner). */
   previousCovered: boolean;
 };
@@ -599,8 +601,8 @@ export type AdsGridDay = { day: string; state: AdsDayState; missing: AdBudgetPla
 /** A Monday week (`day` is the Monday): `days` of it inside the range (under 7 for a cut first or last week). */
 export type AdsGridWeek = AdsGridDay & { days: number };
 
-/** The days each connected platform has read in full: from its history's first day through its syncedThrough. */
-export type AdsSyncedWindow = { from: string; through: string };
+/** The days each connected platform has read in full: from its history's first day through its syncedThrough. `historyRead`: the platform gives nothing older. `skipped`: weeks in between that it never gave, so not read. */
+export type AdsSyncedWindow = { from: string; through: string; historyRead?: true; skipped?: { from: string; to: string }[] };
 
 /**
  * GET ads/days. `currencies`: one entry per currency with rows, most spend first (the chart's default). `totals` the

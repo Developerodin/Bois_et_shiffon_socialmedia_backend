@@ -3,7 +3,7 @@ import { z } from "zod";
 import { AD_PLATFORM_OF, AD_SOURCE_KINDS, adAccountShown, type AdAlertKind, type PacingDto } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
-import { D } from "@/server/data/ads-read";
+import { D, STATUS_KEPT_MS } from "@/server/data/ads-read";
 import { currentMonth, listBudgets } from "@/server/data/budgets";
 import { rateTable, type Converted } from "@/server/data/fx";
 import type { AdSettings } from "@/server/data/ad-sync";
@@ -84,7 +84,7 @@ export type AccountContext = {
   rates: { convert(amount: Prisma.Decimal.Value, from: string, to: string, day: string): Converted | null } | null;
   /** Days between S and the conversion rules' day: the platform's LAG_DAYS (Meta's when left out). */
   lagDays?: number;
-  /** Campaign ids whose objective is known not to be sales (notSalesObjective): NO_PURCHASES skips them. */
+  /** Campaign ids whose objective is known not to be sales (notSalesObjective), or that are archived or deleted: NO_PURCHASES skips them. */
   notSales?: ReadonlySet<string>;
 };
 
@@ -96,8 +96,8 @@ export type AccountContext = {
  *   already needs (google-ads.ts counts only those as purchases) stands in for a purchase goal.
  * - Everything else listed here never raises it, even with purchases (an app campaign's in-app purchases, a Display
  *   campaign's view-through ones).
- * - Unknown, so checked as before and nothing goes silent: a campaign not read yet (no AdCampaign row), no objective,
- *   UNSPECIFIED / UNKNOWN, and a name a platform adds later. A new non-sales name alerts until it is added here.
+ * - Unknown, so checked as before and nothing goes silent: a campaign not read yet (no AdCampaign row; on Meta
+ *   only while the list wasn't read lately), no objective, UNSPECIFIED / UNKNOWN, and a name a platform adds later. A new non-sales name alerts until it is added here.
  */
 const NOT_SALES: Record<AdPlatform, ReadonlySet<string>> = {
   META: new Set([
@@ -395,9 +395,18 @@ export async function runAdAlerts(payload: unknown) {
   // The read name where the campaign was read (ads-read.ts header), else the days' own.
   const names = await campaignNames(scope, [{ platform, accountId: source.externalId }]);
   const notSales = new Set((await prisma.adCampaign.findMany({
-    where: { ...scope, platform, accountId: source.externalId, objective: { in: [...NOT_SALES[platform]] } },
+    where: { ...scope, platform, accountId: source.externalId, OR: [{ objective: { in: [...NOT_SALES[platform]] } }, { status: "REMOVED" }] },
     select: { campaignId: true },
   })).map((c) => c.campaignId));
+  // Meta's days hold archived campaigns too, and its campaign list never did: once that list was read lately, a campaign
+  // without a row in it is one of those.
+  if (platform === "META") {
+    const listed = await prisma.adCampaign.findMany({ where: { ...scope, platform, accountId: source.externalId }, select: { campaignId: true, readAt: true } });
+    if (listed.some((c) => c.readAt.getTime() > Date.now() - STATUS_KEPT_MS)) {
+      const known = new Set(listed.map((c) => c.campaignId));
+      for (const r of rows) if (!known.has(r.campaignId)) notSales.add(r.campaignId);
+    }
+  }
   const named = rows.map((r) => ({ ...r, campaignName: names.get(campaignKey({ platform, accountId: source.externalId, campaignId: r.campaignId })) ?? r.campaignName }));
   const { candidates, noRate } = evaluateAccount(named.map((r) => ({ ...r, day: dayOf(r.day) })), {
     brandId: source.brandId,

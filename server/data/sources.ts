@@ -1,4 +1,5 @@
 import type { SyncStop } from "./sync-stop";
+import type { HistoryStep } from "./history";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AdsCampaignRef } from "./ads-read";
@@ -45,6 +46,10 @@ const switchedOffKinds = (): DataSourceKind[] => AD_SOURCE_KINDS.filter((k) => !
  * a running job's `runningSince` stamp.
  */
 export const DATA_SYNC_JOB = "data.sync";
+/** The quiet read of a source's older days (history.ts): its own type, so nothing here takes it for a sync. */
+export const DATA_HISTORY_JOB = "data.history";
+/** Every key of a source's history jobs starts with this. */
+export const historyPrefix = (sourceId: string) => `data:${sourceId}:history:`;
 /**
  * `DataSource.lastResult` as stored: the shared result plus `runningSince`, stamped when a run starts and dropped when
  * recordSync replaces the whole value. Server-only: the screens get it as `sync.since`. A source's first run stamps a
@@ -122,10 +127,12 @@ export type SyncRunner = (ctx: SyncContext) => Promise<SyncOutcome>;
  * afterRun: called after a complete daily or manual run is recorded (never a backfill, partial, permission-stopped or
  * stopChain run, nor for a source that is OFF), with the syncedThrough the run left. Its error is logged, never
  * rethrown, so it neither fails nor retries the sync. META_ADS queues its alerts job here.
+ * history: reads one window of the days before the backfill (history.ts); the sweep starts it once the backfill is complete.
  */
 type SyncOptions = {
   halveOnCap?: boolean;
   afterRun?: (source: DataSource, outcome: SyncOutcome, syncedThrough: string | null) => Promise<void>;
+  history?: HistoryStep;
 };
 
 const RUNNERS: Partial<Record<DataSourceKind, SyncRunner>> = {};
@@ -134,6 +141,8 @@ export const registerSync = (kind: DataSourceKind, runner: SyncRunner, options: 
   RUNNERS[kind] = runner;
   OPTIONS[kind] = options;
 };
+
+export const historyStepOf = (kind: DataSourceKind) => OPTIONS[kind]?.history;
 
 export async function runSync(kind: DataSourceKind, ctx: SyncContext): Promise<SyncOutcome> {
   const runner = RUNNERS[kind];
@@ -177,6 +186,12 @@ export const badRangeDetail = (maxDays: number) => `from and to must be YYYY-MM-
 /** The one answer to a range parseDayRange refused (or another bad query, with its own detail). */
 export const badRange = (maxDays: number, detail = badRangeDetail(maxDays)) =>
   problemResponse({ type: "https://api.brandpilot/errors/invalid-range", title: "Invalid range", status: 422, detail });
+/** The same date `months` months before (a day the month lacks runs into the next one). */
+export function monthsBefore(day: string, months: number) {
+  const d = dayDate(day);
+  d.setUTCMonth(d.getUTCMonth() - months);
+  return dayOf(d);
+}
 /** How many days `range` covers, both ends counted. */
 export const rangeDays = (range: DateRange) => (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000 + 1;
 /** The same number of days right before `range`. */
@@ -286,9 +301,49 @@ export function backfillPlan(today: string, total: number, windowDays: number): 
 }
 export const planOf = (settings: unknown) => (settings as { backfill?: BackfillPlan } | null)?.backfill;
 
-/** Drops the source's queued backfill windows (a running one finishes; its source is then OFF or restarted). */
-export const dropPendingBackfill = (tx: Prisma.TransactionClient, id: string) =>
-  tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+/** Drops the source's queued backfill and history windows (a running one finishes; its source is then OFF or restarted). */
+export async function dropPendingBackfill(tx: Prisma.TransactionClient, id: string) {
+  await tx.job.deleteMany({ where: { type: DATA_SYNC_JOB, status: "PENDING", idempotencyKey: { startsWith: `data:${id}:backfill:` } } });
+  await tx.job.deleteMany({ where: { type: DATA_HISTORY_JOB, status: "PENDING", idempotencyKey: { startsWith: historyPrefix(id) } } });
+}
+
+/** How far a source's older days are read (history.ts). */
+export type HistoryStamp = {
+  /** Every day from this one to the plan's start (or `start`) is read. */
+  through?: string;
+  /** Meta: the first day already held when it began; the read goes over those days again first. */
+  start?: string;
+  /** Meta: on how many days the window below `through` was refused ("" before the first one), and the last of them. */
+  failed?: { through: string; days: number; on: string };
+  /** Meta: older weeks it always refused, so never read (meta-ads-history.ts). */
+  skipped?: { from: string; to: string }[];
+  /** Nothing older is left. */
+  doneAt?: string;
+};
+export const historyOf = (settings: unknown) => (settings as { history?: HistoryStamp } | null)?.history;
+/** The first day an ad source with a history stamp holds in full; null without one (its plan and rows say, ads-read.ts). */
+export function historyFrom(settings: unknown): string | null {
+  const h = historyOf(settings);
+  return h?.through ? (h.start && h.start < h.through ? h.start : h.through) : null;
+}
+
+export function enqueueHistory(s: Pick<DataSource, "id" | "workspaceId" | "brandId">, key: string, runAt: Date) {
+  return enqueueJob({
+    type: DATA_HISTORY_JOB, workspaceId: s.workspaceId, brandId: s.brandId, runAt, maxAttempts: 3,
+    payload: { dataSourceId: s.id, workspaceId: s.workspaceId, brandId: s.brandId },
+    idempotencyKey: `${historyPrefix(s.id)}${key}`,
+  });
+}
+
+/** Sweep step for a source whose backfill is complete: starts its history read, or a chain of it that died; no query once it is done. */
+async function startHistory(s: Pick<DataSource, "id" | "workspaceId" | "brandId" | "kind" | "settings">, now: Date) {
+  if (!historyStepOf(s.kind) || historyOf(s.settings)?.doneAt) return;
+  const alive = await prisma.job.findFirst({
+    where: { type: DATA_HISTORY_JOB, status: { in: ["PENDING", "RUNNING"] }, brandId: s.brandId, idempotencyKey: { startsWith: historyPrefix(s.id) } },
+    select: { id: true },
+  });
+  if (!alive) await enqueueHistory(s, now.toISOString().slice(0, 10), chainStart(s.id, now.getTime()));
+}
 
 /** Queues the next window of a source's backfill (the first, when nothing is held yet); null once it's done. */
 export function enqueueBackfill(source: SourceRef & { syncedThrough: Date | null }, plan: BackfillPlan, opts: { key?: string; runAt?: Date } = {}) {
@@ -318,6 +373,7 @@ export async function enqueueDailyDataSyncs(now = new Date()) {
     const held = dayOf(s.syncedThrough);
     // A Meta account whose backfill is complete: its one-time history re-read (meta-ads-reread.ts; no query once done).
     if (s.kind === "META_ADS" && plan && held !== null && held >= plan.end) await (await rereadModule()).startMetaReread(s, now);
+    if (plan && held !== null && held >= plan.end) await startHistory(s, now);
     if (!plan || (held !== null && held >= plan.end)) continue;
     const alive = await prisma.job.findFirst({
       where: { type: DATA_SYNC_JOB, status: { in: ["PENDING", "RUNNING"] }, idempotencyKey: { startsWith: `data:${s.id}:backfill:` } },
@@ -456,9 +512,11 @@ export async function runDataSync(payload: unknown, lease: Lease) {
     ? Math.max(1, Math.floor(windowDays / 2)) : 0;
   // A complete daily run that starts after a gap (switched off for longer than its re-read): syncedThrough can't
   // move, so the gap is read again as a new backfill from syncedThrough to the run's last day, saved as the plan so
-  // the sweep restarts it if it dies. Any kind that reports its window (ads, Search Console); a plan's window length.
+  // the sweep restarts it if it dies. The plan keeps its first day: it also says how far back the days go (the Ads
+  // pages, the alert rules), and the chain goes on from syncedThrough anyway. Any kind that reports its window (ads,
+  // Search Console); a plan's window length.
   const gap = !window && outcome.complete && !outcome.stopChain && outcome.window && held !== null && outcome.window.from > addDays(held, 1)
-    ? { start: addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
+    ? { start: plan && plan.start <= held ? plan.start : addDays(held, 1), end: outcome.window.to, days: plan?.days ?? GAP_WINDOW_DAYS } : null;
   const settings = halve && plan
     ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: { ...plan, days: halve } } }
     : gap ? { ...outcome.settings, set: { ...outcome.settings?.set, backfill: gap } } : outcome.settings;
@@ -663,6 +721,8 @@ async function syncRuns(scope: { workspaceId: string; brandId: string }) {
 export type LiveSources = {
   externalIds: string[];
   syncedThrough: string | null;
+  /** The first day every live source holds in full, where a history stamp says (historyFrom). Older rows lie beyond a gap. */
+  from?: string;
   offCount: number;
   /**
    * The oldest last good sync among the live sources (an ISO time), whatever their status; null when one in ERROR
@@ -683,19 +743,21 @@ export async function liveSources(scope: { workspaceId: string; brandId: string 
 export async function liveAdSources<K extends DataSourceKind>(scope: { workspaceId: string; brandId: string }, kinds: readonly K[]): Promise<Record<K, LiveSources>> {
   const all = await prisma.dataSource.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: [...kinds] } },
-    select: { kind: true, status: true, externalId: true, syncedThrough: true, lastResult: true },
+    select: { kind: true, status: true, externalId: true, syncedThrough: true, lastResult: true, settings: true },
   });
   const out = {} as Record<K, LiveSources>;
   for (const kind of kinds) {
     const mine = all.filter((s) => s.kind === kind);
     const on = mine.filter((s) => s.status !== "OFF");
     const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
+    const from = on.flatMap((s) => historyFrom(s.settings) ?? []).sort().at(-1);
     const okAts = on.map((s) => ({ okAt: (s.lastResult as DataSyncResult | null)?.okAt ?? null, error: s.status === "ERROR" }));
     const known = okAts.flatMap((o) => (o.okAt ? [o.okAt] : []));
     const neverOk = okAts.some((o) => o.okAt === null && o.error);
     out[kind] = {
       externalIds: on.map((s) => s.externalId),
       syncedThrough,
+      ...(from && { from }),
       offCount: mine.length - on.length,
       ...(neverOk ? { oldestOkAt: null } : known.length ? { oldestOkAt: known.sort()[0] } : {}),
     };
@@ -731,15 +793,16 @@ export function askedAds(live: LiveAds, params: URLSearchParams): Partial<LiveAd
 
 /**
  * AdDay filters for live ad accounts: one OR branch per platform with accounts on, its accounts only, and with `clip`
- * no day past that platform's own syncedThrough (a platform with none yet gets no branch then), so a stalled platform
+ * no day past that platform's own syncedThrough (a platform with none yet gets no branch then) nor before its `from`, so
+ * figures add up the very days the pages say they cover, and a stalled platform
  * never cuts another's days. Empty when no branch is left: callers return nothing rather than query. Callers also put
  * `platform: { in: [...] }` naming the branches' platforms at the top, so Postgres uses the (brandId, platform, day) index.
  */
 export function liveAdBranches(live: Partial<LiveAds>, clip = false) {
-  const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { lte: Date } }[] = [];
+  const branches: { platform: AdBudgetPlatform; accountId: { in: string[] }; day?: { gte?: Date; lte: Date } }[] = [];
   for (const [platform, l] of Object.entries(live) as [AdBudgetPlatform, LiveSources | undefined][]) {
     if (!l?.externalIds.length || (clip && !l.syncedThrough)) continue;
-    branches.push({ platform, accountId: { in: l.externalIds }, ...(clip ? { day: { lte: dayDate(l.syncedThrough!) } } : {}) });
+    branches.push({ platform, accountId: { in: l.externalIds }, ...(clip ? { day: { ...(l.from && { gte: dayDate(l.from) }), lte: dayDate(l.syncedThrough!) } } : {}) });
   }
   return branches;
 }

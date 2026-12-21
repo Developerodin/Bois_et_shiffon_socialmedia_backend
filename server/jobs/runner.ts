@@ -13,7 +13,7 @@ import { AiProviderError } from "@/server/ai/provider";
 import { runCatalogPages } from "@/server/catalog/page-reader";
 import { CATALOG_PAGES_JOB, CATALOG_SYNC_JOB, enqueueDailyCatalogSyncs, runCatalogSync } from "@/server/catalog/sync";
 import { ADS_ALERTS_JOB, runAdAlerts } from "@/server/ads/alerts";
-import { DATA_SYNC_JOB, enqueueDailyDataSyncs, runDataSync } from "@/server/data/sources";
+import { DATA_HISTORY_JOB, DATA_SYNC_JOB, enqueueDailyDataSyncs, runDataSync } from "@/server/data/sources";
 import { DIGEST_JOB, enqueueWeeklyDigests, runDigest } from "@/server/digest/job";
 import { enqueueFxSync, FX_SYNC_JOB, runFxSync } from "@/server/data/fx";
 import { enqueueMissedStoryReads, runStoryRead, STORY_READ_JOB } from "@/server/data/story-metrics";
@@ -41,6 +41,7 @@ import { advanceRender, failRender, REEL_RENDER_JOB } from "@/server/reels/rende
 import { onAssetFailure, REEL_ASSET_JOB, runAsset } from "@/server/reels/assets";
 import "@/server/reels/templates"; // registers its asset kind
 import "@/server/reels/presenters"; // registers its asset kind
+import { runHistory } from "@/server/data/history";
 import { QUERY_RETENTION_DAYS } from "@/server/data/search-sync"; // also registers the SEARCH_CONSOLE sync
 import { purgeOldRecordings } from "@/server/reels/recordings";
 import { clearFindings, FINDING_CLEAR_JOB, FINDING_TASKS_JOB, tasksFromReport } from "@/server/seo/finding-tasks";
@@ -76,6 +77,7 @@ const HANDLERS: Record<string, Handler> = {
   [CATALOG_SYNC_JOB]: { run: catalogueSynced(runCatalogSync) },
   [CLEAR_LOGIN_JOB]: { run: clearLogin },
   [DAILY_SWEEP_JOB]: { run: dailySweep },
+  [DATA_HISTORY_JOB]: { run: runHistory },
   [DATA_SYNC_JOB]: { run: runDataSync },
   [DIGEST_JOB]: { run: runDigest },
   [EMAIL_SEND_JOB]: { run: sendOutboxEmail },

@@ -625,12 +625,20 @@ export function chatTools(scope: ChatScope) {
         // No previous figures where the period before lies outside the synced history (owner 2026-12-08), else the
         // model reads days that were never synced as zeros ("spend up from 0").
         const { covers, all } = previousCoverage(windows, prev);
+        const partial = AD_BUDGET_PLATFORMS.flatMap((p) => {
+          const from = windows[p]?.from;
+          if (!from || from <= range.from) return [];
+          return [from > range.to
+            ? `${AD_PLATFORMS[p].label}: no days of this period are read (its data starts ${from}), so it isn't in the totals.`
+            : `${AD_PLATFORMS[p].label}: only the days from ${from} on are read, so its totals leave out the ones before.`];
+        });
         const roas = (r: AdsDayRow) => totalsOf(r.currency, r.spend, r.purchases, r.purchaseValue).roas;
         const platforms = AD_BUDGET_PLATFORMS.filter((p) => live[p]);
         return {
           ...range,
           syncedThrough,
           totals: foldAds(now),
+          ...(partial.length > 0 && { totalsNote: partial }),
           previousRange: prev,
           previous: all ? foldAds(before) : null,
           ...(!all && { previousNote: "The period before starts before the synced ads history, so it isn't compared." }),
@@ -825,9 +833,9 @@ export function chatTools(scope: ChatScope) {
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,
-          // Only when stored history covers the period before (owner 2026-12-08); Search Console keeps 90 days back.
+          // Only when stored history covers the period before (owner 2026-12-08).
           previous: summary.previousCovered ? summary.previous : null,
-          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so there's no comparison with the period before.` }),
+          ...(!summary.previousCovered && { previousNote: `Search Console data starts ${summary.dataFrom ?? range.from}, so ${!summary.dataFrom || summary.dataFrom <= range.from ? "" : summary.dataFrom > range.to ? "no days of this period are read and " : "the totals cover only the days from then on and "}there's no comparison with the period before.` }),
           ...(rangeDays(range) <= 31 && {
             days: { columns: ["day", "clicks", "impressions", "ctr", "position"], rows: summary.days.map((d) => [d.day, d.clicks, d.impressions, d.ctr, d.position]) },
           }),

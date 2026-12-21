@@ -13,7 +13,7 @@ const Body = z.object({ connectionId: z.string().min(1).max(100), siteUrl: z.str
 
 /**
  * Choose the brand's Search Console site: integrations.manage; the connection must be this brand's Google one (else
- * 404) and the site in its live list (else 400). Starts syncing it: 90 days back, then daily.
+ * 404) and the site in its live list (else 400). Starts syncing it: 90 days back, then daily; older days follow in the background.
  */
 export async function PUT(request: Request, context: { params: Promise<BrandRouteParams> }) {
   try {

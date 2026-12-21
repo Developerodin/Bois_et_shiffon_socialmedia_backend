@@ -4,7 +4,7 @@ import { markReconnect } from "@/server/services/connections";
 import { reportFault } from "@/server/services/our-faults";
 import { KnownFailure, loginProblem } from "@/server/services/reconnect-needed";
 import type { AdDayResult, AdWindow } from "./ad-window";
-import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type SyncContext, type SyncRunner } from "./sources";
+import { addDays, backfillPlan, dailyWindow, enqueueBackfill, stopReason, zoneToday, type BackfillPlan, type DayWindow, type HistoryStamp, type SyncContext, type SyncRunner } from "./sources";
 
 /**
  * The ad-platform sync, shared by META_ADS (meta-ads-sync.ts) and GOOGLE_ADS (google-ads-sync.ts). Each platform
@@ -37,6 +37,8 @@ export type AdSettings = {
   currency?: string; reportsIn?: string; loginCustomerId?: string; backfill?: BackfillPlan; campaignsTriedAt?: string;
   /** Google: the products read's last attempt (throttle only) and last complete read (google-ads-products.ts). */
   productsTriedAt?: string; productsReadAt?: string;
+  /** How far back every day is read (history.ts). Google: only the new plan's start, when chosen (ad-sources.ts). */
+  history?: HistoryStamp;
 };
 export const adSettingsOf = (s: Pick<DataSource, "settings">) => (s.settings ?? {}) as AdSettings;
 
@@ -54,9 +56,9 @@ export function chunks(days: AdDayResult[], size: number): AdDayResult[][] {
 /**
  * Replaces one chunk's days for this account and platform in one transaction (AdDay, and for Meta AdSetDay too).
  * Workspace, brand and account come from the source row only, never from the platform's answer. Returns the AdDay
- * rows written.
+ * rows written. `keepMissing` (the history read): a campaign with no row in the chunk keeps the ones held of it.
  */
-export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "brandId" | "externalId">, platform: AdPlatform, currency: string, chunk: AdDayResult[]) {
+export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "brandId" | "externalId">, platform: AdPlatform, currency: string, chunk: AdDayResult[], opts: { keepMissing?: boolean } = {}) {
   const from = new Date(`${chunk[0].day}T00:00:00Z`);
   const to = new Date(`${chunk[chunk.length - 1].day}T00:00:00Z`);
   const rows: Prisma.AdDayCreateManyInput[] = chunk.flatMap((d) =>
@@ -79,7 +81,7 @@ export async function replaceAdDays(source: Pick<DataSource, "workspaceId" | "br
       paymentInfo: platform === "META" ? (c.paymentInfo ?? 0) : null,
     })),
   );
-  const scope = { workspaceId: source.workspaceId, brandId: source.brandId, accountId: source.externalId, day: { gte: from, lte: to } };
+  const scope = { workspaceId: source.workspaceId, brandId: source.brandId, accountId: source.externalId, day: { gte: from, lte: to }, ...(opts.keepMissing && { campaignId: { in: [...new Set(rows.map((r) => r.campaignId))] } }) };
   const adSets: Prisma.AdSetDayCreateManyInput[] = platform === "META"
     ? chunk.flatMap((d) => (d.adSets ?? []).map((a) => ({
         workspaceId: source.workspaceId,
