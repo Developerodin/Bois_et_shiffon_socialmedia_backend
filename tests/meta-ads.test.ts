@@ -130,6 +130,15 @@ describe("fetchAdWindow", () => {
     expect(urls).toHaveLength(2);
   });
 
+  it.each([
+    ["no data list", [200, {}] as Reply],
+    ["a next page but no cursor", [200, { data: [], paging: { next: "https://graph.facebook.com/x" } }] as Reply],
+  ])("an OK answer with %s is a failed read, never days without ads", async (_what, reply) => {
+    stub([ACCOUNT, reply]);
+    const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-07");
+    expect(w).toMatchObject({ days: [], stoppedReason: "failed" });
+  });
+
   it("asks to reconnect on 190", async () => {
     stub([graphError(400, 190, `Error validating access token ${TOKEN}`)]);
     const w = await fetchAdWindow(TOKEN, ACCT, "2026-11-01", "2026-11-02");

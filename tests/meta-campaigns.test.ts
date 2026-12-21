@@ -73,10 +73,9 @@ describe("fetchMetaCampaigns", () => {
 });
 
 describe("fetchAdWindow through the shared pager", () => {
-  it("still reads an insights page without a data array as empty", async () => {
+  it("fails an insights page without a data array, as the lists do: its days would be written as days without ads", async () => {
     stub([[200, { id: "act_1", currency: "EUR", timezone_name: "Europe/Paris", account_status: 1 }], [200, { paging: {} }], [200, { paging: {} }]]);
     const r = await fetchAdWindow(TOKEN, "1", "2026-12-01", "2026-12-01");
-    expect(r.stoppedReason).toBeUndefined();
-    expect(r.days).toEqual([{ day: "2026-12-01", campaigns: [], adSets: [] }]);
+    expect(r).toMatchObject({ stoppedReason: "failed", days: [] });
   });
 });
