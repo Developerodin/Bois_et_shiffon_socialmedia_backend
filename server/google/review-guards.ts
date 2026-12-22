@@ -42,6 +42,7 @@ export type ReplyFlag =
   | "symbol"
   | "caps"
   | "link"
+  | "script" // a letter that isn't a–z once folded (look-alikes: ᴄᴏᴅᴇ, ɡ)
   | "code" // a lone letter that is no word: "X fünfzig"
   | "copy" // 4+ words in a row copied from the review
   | "language" // the review's language is not a brand language, or the reply reads as another language
@@ -52,7 +53,15 @@ export type GuardHit = { category: GuardCategory; language: ReviewLanguage; term
 
 // --- Matching ----------------------------------------------------------------------------------------------------
 
-type Matcher = { category: GuardCategory; language: ReviewLanguage; term: string; words?: string[]; test?: (w: string) => boolean };
+type Matcher = {
+  category: GuardCategory;
+  language: ReviewLanguage;
+  term: string;
+  words?: string[];
+  test?: (w: string) => boolean;
+  /** For neighbours joined ("co de"): the term must start where the first word starts, else "déco de" is "*code*". */
+  testJoined?: (w: string) => boolean;
+};
 
 function compile(term: string, category: GuardCategory, language: ReviewLanguage): Matcher {
   const t = fold(term);
@@ -63,7 +72,8 @@ function compile(term: string, category: GuardCategory, language: ReviewLanguage
     : t.startsWith("*") ? (w: string) => w.endsWith(core)
     : t.endsWith("*") ? (w: string) => w.startsWith(core)
     : (w: string) => w === core;
-  return { category, language, term: t, test };
+  const testJoined = t.endsWith("*") ? (w: string) => w.startsWith(core) : (w: string) => w === core;
+  return { category, language, term: t, test, testJoined };
 }
 
 const MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) =>
@@ -83,10 +93,11 @@ export function listSizes(): Record<ReviewLanguage, Record<GuardCategory, number
 const INVISIBLE = /[\p{Cf}\u034f\u115f\u1160\u3164\uffa0]/gu;
 
 /**
- * The words a text is checked as: its own words, then letters spelled out one by one joined ("G u t s c h e i n",
- * "c.o.d.e"), then each pair of neighbours joined ("Gut schein", "pro mo"). Over-matching only sends a text to a person.
+ * The words a text is checked as: its own words plus letters spelled out one by one joined ("G u t s c h e i n",
+ * "c.o.d.e") as `candidates`, and each pair and triple of neighbours joined ("Gut schein", "gra tu ite") as `joined`.
+ * Over-matching only sends a text to a person.
  */
-function variants(text: string): { list: string[]; candidates: string[] } {
+function variants(text: string): { list: string[]; candidates: string[]; joined: string[] } {
   const list = words(text.replace(INVISIBLE, ""));
   const candidates = [...list];
   for (let i = 0; i < list.length; ) {
@@ -95,17 +106,21 @@ function variants(text: string): { list: string[]; candidates: string[] } {
     if (j - i >= 3) candidates.push(list.slice(i, j).join(""));
     i = j > i ? j : i + 1;
   }
-  for (let i = 0; i + 1 < list.length; i++) candidates.push(list[i] + list[i + 1]);
-  return { list, candidates };
+  const joined: string[] = [];
+  for (let i = 0; i + 1 < list.length; i++) {
+    joined.push(list[i] + list[i + 1]);
+    if (i + 2 < list.length) joined.push(list[i] + list[i + 1] + list[i + 2]);
+  }
+  return { list, candidates, joined };
 }
 
 /** Every guard term of every language found in the text. */
 export function findGuardWords(text: string): GuardHit[] {
-  const { list, candidates } = variants(text);
-  const joined = ` ${list.join(" ")} `;
+  const { list, candidates, joined } = variants(text);
+  const inRow = ` ${list.join(" ")} `;
   const hits: GuardHit[] = [];
   for (const m of MATCHERS) {
-    const found = m.words ? joined.includes(` ${m.words.join(" ")} `) : candidates.some(m.test!);
+    const found = m.words ? inRow.includes(` ${m.words.join(" ")} `) : candidates.some(m.test!) || joined.some(m.testJoined!);
     if (found) hits.push({ category: m.category, language: m.language, term: m.term });
   }
   return hits;
@@ -129,7 +144,8 @@ function hasCode(text: string): boolean {
   return tokens.some((t) => /\p{L}/u.test(t) && /\p{N}/u.test(t) && !NOT_A_CODE.test(t));
 }
 
-const hasOtherScript = (text: string) => /(?![\p{Script=Latin}])\p{L}/u.test(text.normalize("NFKC"));
+// Any letter that isn't a–z once folded: other scripts (Cyrillic "о" in "cоde") and Latin look-alikes (ᴄᴏᴅᴇ, ɡ, ʀ).
+const hasOtherScript = (text: string) => /[^\P{L}a-z]/u.test(fold(text));
 
 /**
  * Google puts "(Translated by Google) …" and "(Original) …" in the text of a translated review. The language is the
@@ -165,7 +181,8 @@ export function checkReviewText(input: { text: string | null | undefined; displa
   const hits = findGuardWords(both);
   for (const h of hits) flags.add(h.category);
   const staff = new Set((input.staffNames ?? []).flatMap((n) => words(n)).filter((w) => w.length >= 2));
-  if (staff.size && variants(both).candidates.some((w) => staff.has(w))) flags.add("staff");
+  const v = variants(both);
+  if (staff.size && [...v.candidates, ...v.joined].some((w) => staff.has(w))) flags.add("staff");
 
   const folded = fold(both.replace(INVISIBLE, ""));
   if (LINK.test(folded)) flags.add("link");
@@ -233,7 +250,9 @@ export function checkAutoReply(input: {
   if (reply.length > MAX_AUTO_REPLY_CHARS || Buffer.byteLength(reply, "utf8") > MAX_REPLY_BYTES) flags.add("too-long");
   if (/\p{N}/u.test(reply)) flags.add("digit");
   if (!ALLOWED.test(reply)) flags.add("symbol");
-  if (LINK.test(fold(reply))) flags.add("link");
+  // Any letter-dot-letter is a link in a reply ("boisetchiffons.paris"): a thank-you has a space after its full stops.
+  if (LINK.test(fold(reply)) || /\p{L}\.\p{L}/u.test(reply)) flags.add("link");
+  if (hasOtherScript(reply)) flags.add("script");
   if (loneLetterCode(reply)) flags.add("code");
 
   const brandWords = new Set(words(input.brandName));

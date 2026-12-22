@@ -21,7 +21,11 @@ export type DetectedLanguage = ReviewLanguage | "unknown";
 
 const MIN_HITS = 3;
 
-/** Lower case, accents and other marks off, ligatures and ß spelled out, compatibility forms (full-width) folded. */
+/**
+ * Lower case, accents and other marks off, ligatures and ß spelled out, compatibility forms (full-width) folded, dotless
+ * ı and ȷ as i and j. Other Latin look-alikes (small capitals ᴄᴏᴅᴇ, IPA ɡ) stay as they are; the guards flag any letter
+ * left outside a–z (review-guards.ts).
+ */
 export function fold(text: string): string {
   return text
     .normalize("NFKD")
@@ -33,6 +37,8 @@ export function fold(text: string): string {
     .replace(/ø/g, "o")
     .replace(/ł/g, "l")
     .replace(/đ/g, "d")
+    .replace(/ı/g, "i")
+    .replace(/ȷ/g, "j")
     .normalize("NFKC");
 }
 
