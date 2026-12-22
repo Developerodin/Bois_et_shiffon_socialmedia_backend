@@ -6,6 +6,8 @@ const db = vi.hoisted(() => {
     integrationConnection: { updateMany: vi.fn(), findUnique: vi.fn(async () => null), findMany: vi.fn(async (): Promise<unknown[]> => []) },
     publicationAttempt: { findMany: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     contentItem: { updateMany: vi.fn(async () => ({ count: 1 })) },
+    // disconnectIn's Business Profile step: no source on these connections
+    dataSource: { findMany: vi.fn(async () => []) },
     auditEvent: { create: vi.fn(async () => ({})) },
     brandProfile: { findFirst: vi.fn<(args?: unknown) => Promise<unknown>>(async () => null) },
   };

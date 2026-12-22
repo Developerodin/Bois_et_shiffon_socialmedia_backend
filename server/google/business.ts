@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { contentLanguageOf } from "@/server/research/brand-summary";
 import type { IntegrationConnection } from "@prisma/client";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
-import { businessApis } from "@/server/integrations/google-business-api";
+import { PAGE_TOKEN, REVIEW_ID, reviewsUrl } from "@/server/data/google-business";
+import { businessApis, businessSyncEnabled } from "@/server/integrations/google-business-api";
 import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
 import { accessToken, markReconnect, renewed } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -23,7 +25,7 @@ type Scope = { workspaceId: string; brandId: string; userId: string };
 const READS_PER_MIN = 30;
 const WRITES_PER_HOUR = 30;
 
-const businessConnection = (scope: Scope) =>
+export const businessConnection = (scope: Pick<Scope, "workspaceId" | "brandId">) =>
   prisma.integrationConnection.findFirst({
     // The first connected location. The website connects one (services/login-choice.ts); the phone app's connect, and
     // brands from before that, can have several.
@@ -31,7 +33,7 @@ const businessConnection = (scope: Scope) =>
     orderBy: { createdAt: "asc" },
   });
 
-async function limit(scope: Scope, kind: "read" | "write") {
+export async function limit(scope: Pick<Scope, "brandId">, kind: "read" | "write") {
   const [max, windowMs] = kind === "read" ? [READS_PER_MIN, 60_000] : [WRITES_PER_HOUR, 3_600_000];
   if (!(await hitRateLimit(`google:${kind}:${scope.brandId}`, max, windowMs)).allowed) {
     throw new PublishingError(kind === "read" ? "Google is being asked too often. Wait a minute and try again." : "That's a lot of Google updates this hour. Try again later.", 429);
@@ -45,7 +47,7 @@ async function limit(scope: Scope, kind: "read" | "write") {
 const REFUSED: Record<string, AccountProblemId> = { ACCESS_TOKEN_SCOPE_INSUFFICIENT: "google-scope-missing", forbidden: "google-business-access" };
 
 /** Google's own error text stays in the logs (it can name the cloud project and quotas); people get a fixed message. */
-async function google<T>(conn: IntegrationConnection, url: string, init?: { method: string; body: unknown }): Promise<T> {
+export async function google<T>(conn: IntegrationConnection, url: string, init?: { method: string; body: unknown }): Promise<T> {
   let token = await accessToken(conn);
   const ask = () =>
     call<T>(url, {
@@ -135,29 +137,42 @@ export function originalReviewText(comment: string) {
   return comment.split(/\n\n\(Translated by Google\)/)[0].trim();
 }
 
-/** Reviews screen: newest first, with the business's reply when there is one, and the shareable review link. Cached 45 s per brand. */
-export function businessReviews(scope: Scope) {
-  return cachedRead(readKey.googleReviews(scope.brandId), READ_TTL_MS, () => loadReviews(scope));
+/**
+ * Reviews screen: newest first, with the business's reply when there is one, and the shareable review link. Cached 45 s
+ * per brand (a later page per page token). With GOOGLE_BUSINESS_SYNC_ENABLED on, the answer also carries `nextCursor`
+ * (Google's page token) and `cursor` reads that page: no location read and no `reviewUrl` there. A later page Google
+ * refuses or doesn't answer is a 409 "reload": its token may have died, and page 1 then shows the real error.
+ */
+export function businessReviews(scope: Scope, cursor?: string | null) {
+  if (!cursor) return cachedRead(readKey.googleReviews(scope.brandId), READ_TTL_MS, () => loadReviews(scope));
+  return cachedRead(`read:google-reviews:${scope.brandId}:${createHash("sha256").update(cursor).digest("hex")}`, READ_TTL_MS, () => loadReviews(scope, cursor));
 }
 
-async function loadReviews(scope: Scope) {
+type ReviewsPage = {
+  averageRating?: number;
+  totalReviewCount?: number;
+  nextPageToken?: string;
+  reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: { comment: string; updateTime: string } }[];
+};
+
+async function loadReviews(scope: Scope, cursor?: string) {
   const conn = await businessConnection(scope);
   if (!conn) return { connected: false as const, reviews: [] };
   await limit(scope, "read");
-  // ponytail: newest 50 (Google's page maximum); page with nextPageToken when someone needs older reviews in the app.
-  const [r, loc] = await Promise.all([
-    google<{
-      averageRating?: number;
-      totalReviewCount?: number;
-      reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: { comment: string; updateTime: string } }[];
-    }>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews?pageSize=50&orderBy=updateTime%20desc`),
-    location(conn),
-  ]);
+  const page = cursor
+    ? google<ReviewsPage>(conn, reviewsUrl(conn.externalAccountId, cursor)).catch((e: unknown) => {
+        if (e instanceof PublishingError && e.status === 502) throw new PublishingError("The list changed or Google didn't answer. Reload to see the newest reviews.", 409);
+        throw e;
+      })
+    : google<ReviewsPage>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews?pageSize=50&orderBy=updateTime%20desc`);
+  // ponytail: newest 50 (Google's page maximum) a page; later pages only with the sync switch on.
+  const [r, loc] = await Promise.all([page, cursor ? null : location(conn)]);
+  const next = businessSyncEnabled() ? { nextCursor: r.nextPageToken && PAGE_TOKEN.test(r.nextPageToken) ? r.nextPageToken : null } : {};
   return {
     connected: true as const,
     average: r.averageRating ?? null,
     total: r.totalReviewCount ?? 0,
-    reviewUrl: loc.metadata?.newReviewUri ?? null,
+    ...(loc ? { reviewUrl: loc.metadata?.newReviewUri ?? null } : {}),
     reviews: (r.reviews ?? []).map((v) => ({
       id: v.reviewId,
       author: v.reviewer?.isAnonymous ? null : (v.reviewer?.displayName ?? null),
@@ -166,15 +181,18 @@ async function loadReviews(scope: Scope) {
       createdAt: v.createTime,
       reply: v.reviewReply ? { comment: v.reviewReply.comment, updatedAt: v.reviewReply.updateTime } : null,
     })),
+    ...next,
   };
 }
 
 export const ReplyRequest = z.object({ comment: z.string().trim().min(1).max(4000) });
-const REVIEW_ID = /^[A-Za-z0-9_-]{1,300}$/;
+/** Google keeps a reply of at most this many bytes (ReviewReply.comment). */
+export const REPLY_MAX_BYTES = 4_096;
 
 /** "Post reply" on a review: creates or replaces the business's public reply. Only from the person's tap. */
 export async function replyToReview(scope: Scope, reviewId: string, comment: string) {
   if (!REVIEW_ID.test(reviewId)) throw new PublishingError("Unknown review", 404);
+  if (Buffer.byteLength(comment, "utf8") > REPLY_MAX_BYTES) throw new PublishingError("This reply is too long for Google. Shorten it and try again.", 422);
   const conn = await requireConnection(scope);
   await limit(scope, "write");
   const r = await google<{ comment: string; updateTime: string }>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });

@@ -22,6 +22,8 @@ import { ensurePostMetricSources } from "@/server/data/post-metric-sync"; // als
 import "@/server/data/shopify-orders-sync"; // registers the SHOPIFY_ORDERS runner
 import "@/server/data/meta-ads-sync"; // registers the META_ADS sync
 import "@/server/data/google-ads-sync"; // registers the GOOGLE_ADS sync
+import { KEEP_DAYS } from "@/server/data/google-business-sync"; // also registers the GOOGLE_BUSINESS sync
+import { BUSINESS_DAYS_SOURCE, ensureBusinessSources } from "@/server/data/google-business-source";
 import { crmDailySweep } from "@/server/crm/sweep";
 import "@/server/quotes/status-sync"; // registers the SHOPIFY_QUOTES runner (quote status, expiry, reminders)
 import { prisma } from "@/server/db/prisma";
@@ -214,11 +216,12 @@ async function dailySweep() {
   // Last, and each on its own: a failing step is logged and never blocks the steps above (billing renewals).
   const now = new Date();
   // "data" only queues each data source's sync (no provider calls), spread over the next two hours; "post-metric
-  // sources" first gives each brand with published posts its POST_METRICS source. "fx" queues the day's exchange-rate
+  // sources" first gives each brand with published posts its POST_METRICS source, "business sources" each brand with a
+  // Business Profile connection its GOOGLE_BUSINESS source (switch on only). "fx" queues the day's exchange-rate
   // read (server/data/fx.ts), one short job outside the data cap; "story reads" queues reads the publish paths missed.
   // "digest" queues Monday's digests for after those syncs, last: a workspace-wide insert that must never hold up the
   // steps before it.
-  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["people's drafts", settlePersonDrafts], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
+  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["business sources", ensureBusinessSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["people's drafts", settlePersonDrafts], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
     try {
       await step(now);
     } catch (e) {
@@ -298,7 +301,25 @@ export async function pruneOldRows() {
   await prisma.agentEvent.deleteMany({ where: { createdAt: { lt: ago(LOG_KEPT_DAYS.events) } } });
   await prisma.pageView.deleteMany({ where: { createdAt: { lt: ago(180) } } });
   await prisma.searchQueryDay.deleteMany({ where: { day: { lt: ago(QUERY_RETENTION_DAYS) } } });
+  await pruneBusinessProfile(ago);
   await pruneBeats();
+}
+
+/**
+ * Google Business Profile content (API policy: at most 30 days), whatever GOOGLE_BUSINESS_SYNC_ENABLED says: the review
+ * copy at 28 days by updateTime, the stored daily numbers at 28 days by day, and, at 29 days, the review id and the
+ * reply's text in the reply audit (who and when stay). REVIEW_ALERT notices go in pruneNotifications.
+ * A missed sweep is the one way past the margin; the morning check (scripts/check-google-business.ts) looks.
+ * Ceiling: one statement each (about 5,000 copy rows a day at 1,000 locations); upgrade path: a chunked loop. No index
+ * covers AuditEvent.action, so the strip scans it once a day; upgrade path: an index on (action, createdAt).
+ */
+async function pruneBusinessProfile(ago: (days: number) => Date) {
+  await prisma.googleReview.deleteMany({ where: { updateTime: { lt: ago(KEEP_DAYS) } } });
+  await prisma.analyticsDay.deleteMany({ where: { source: BUSINESS_DAYS_SOURCE, day: { lt: new Date(`${ago(KEEP_DAYS).toISOString().slice(0, 10)}T00:00:00Z`) } } });
+  await prisma.$executeRaw`
+    UPDATE "AuditEvent" SET metadata = metadata - 'reviewId' - 'comment'
+    WHERE action = 'google.review.replied' AND "createdAt" < (${ago(KEEP_DAYS + 1).toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      AND (metadata ? 'reviewId' OR metadata ? 'comment')`;
 }
 
 export async function enqueueDailySweep() {

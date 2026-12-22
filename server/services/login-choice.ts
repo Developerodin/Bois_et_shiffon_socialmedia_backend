@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireBrandAccess } from "@/server/auth/access";
 import { hashToken } from "@/server/auth/tokens";
 import { decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
+import { startBusinessSync } from "@/server/data/google-business-source";
 import { prisma } from "@/server/db/prisma";
 import { chooseMetaAdAccount, shownMetaAdAccount } from "@/server/integrations/meta-ads";
 import { MAX_LINKEDIN_PAGES } from "@/server/integrations/linkedin-api";
@@ -95,6 +96,7 @@ export async function receiveLogin(input: { provider: OAuthProvider; state: stri
       ...scope, provider, userId, accounts, ...keepRule(provider),
       after: async (tx) => void (await tx.oAuthStateTransaction.update({ where: { id: st.id }, data: finished() })),
     });
+    if (provider === "GOOGLE_BUSINESS") await startBusinessSync(scope, userId);
     if (provider !== "META_ADS") return { ...scope, connections };
     const id = accounts[0].externalAccountId;
     const shown = await shownMetaAdAccount(scope);
@@ -236,6 +238,7 @@ export async function saveChoice(scope: Scope, state: string, choice: { accountI
       if (max === 1 && (await tx.integrationConnection.count({ where: { ...connected, externalAccountId: { in: [...listed].filter((id) => !ticked.has(id)) } } }))) throw changed();
     },
   });
+  if (provider === "GOOGLE_BUSINESS") await startBusinessSync(scope, scope.userId);
   const analytics = choice.analytics === undefined ? {} : { analytics: await showInAnalytics(scope, choice.analytics) };
   return { connected: saved.length, kept: saved.kept.length, disconnected, cancelledPosts, ...analytics };
 }

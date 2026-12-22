@@ -1,0 +1,2 @@
+{ "title": "Bois Test", "websiteUri": "https://shop.test", "storefrontAddress": { "addressLines": ["12 rue X"], "postalCode": "75011", "locality": "Paris", "regionCode": "FR" },
+  "regularHours": { "periods": [{}] }, "metadata": { "newReviewUri": "https://g.page/r/test/review", "hasVoiceOfMerchant": true } }
