@@ -140,6 +140,12 @@ export type NotificationDto = {
    */
   review?: { reviewId: string; rating: number; changed: boolean } | null;
   /**
+   * REVIEW_REPLY notices (null or absent for the others): what it is about (drafts waiting for approval, drafts not
+   * written, replies with problems) and its count for the day, as stored. Counts only. Optional: servers before this
+   * field don't send it.
+   */
+  reviewReply?: { event: "drafts" | "ai_failed" | "problems"; count: number } | null;
+  /**
    * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
    * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
    * it" window (one this version may not know), `since` when it was first noticed. `attempt`: a connect this person

@@ -158,8 +158,9 @@ function toDto(r: Row): NotificationDto {
   const disconnected = disconnectedOf(r);
   const problem = r.kind === "ACCOUNT_PROBLEM" ? problemOfNotice(r.workflowData) : null;
   const review = reviewOf(r);
+  const reviewReply = reviewReplyOf(r);
   const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem, review });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, review, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, review, reviewReply, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -203,6 +204,13 @@ function reviewOf(r: Row): NotificationDto["review"] {
   const d = r.workflowData as unknown as { reviewId?: unknown; rating?: unknown; changed?: unknown } | null;
   if (r.kind !== "REVIEW_ALERT" || !d || typeof d.reviewId !== "string" || typeof d.rating !== "number") return null;
   return { reviewId: d.reviewId, rating: d.rating, changed: d.changed === true };
+}
+
+/** A REVIEW_REPLY notice's event and count, as stored when written (server/google/review-drafts.ts): counts only. */
+function reviewReplyOf(r: Row): NotificationDto["reviewReply"] {
+  const d = r.workflowData as unknown as { event?: unknown; count?: unknown } | null;
+  if (r.kind !== "REVIEW_REPLY" || !d || (d.event !== "drafts" && d.event !== "ai_failed" && d.event !== "problems")) return null;
+  return { event: d.event, count: typeof d.count === "number" ? d.count : 0 };
 }
 
 /**
