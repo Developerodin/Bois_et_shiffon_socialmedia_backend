@@ -1,6 +1,7 @@
 import { Prisma, type ReviewReplySettings } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
+import { brandReviewLanguages } from "@/server/google/review-guards";
 import { PublishingError } from "@/server/services/publishing";
 
 /**
@@ -23,14 +24,31 @@ export const REPLY_MODES = ["OFF", "APPROVAL", "AUTO"] as const;
 export type ReplyMode = (typeof REPLY_MODES)[number];
 
 /**
- * The consent text shown in Reply settings. NEEDS THE OWNER'S WORDING BEFORE SWITCH-ON (plan choice 18). Changing what it
- * means bumps CONSENT_VERSION, which makes every earlier consent invalid: AUTO brands then run as APPROVAL until a person
- * consents again.
+ * The consent text shown in Reply settings, as approved by the owner on 2026-12-22 (plan choice 18). One version covers
+ * both languages: a brand whose first language is French sees the French text, every other brand the English one.
+ * Changing what it means bumps CONSENT_VERSION, which makes every earlier consent invalid: AUTO brands then run as
+ * APPROVAL until a person consents again. Version 1 was the draft wording.
  */
-export const CONSENT_VERSION = 1;
-export const CONSENT_TEXT =
-  "I confirm that this business gives its prior consent for replies to its Google reviews to be written by AI and " +
-  "posted automatically, without a person approving each one, for reviews with the star ratings chosen here.";
+export const CONSENT_VERSION = 2;
+export const CONSENT_APPROVED = true;
+export const CONSENT_TEXT = {
+  en:
+    "We agree that the app may post replies to our Google reviews without a person approving each one. The replies are " +
+    "written by AI, only for reviews with the star ratings chosen above, and only after the hold time, during which team " +
+    "members who can publish can stop them. We can turn this off at any time.",
+  fr:
+    "Nous acceptons que l'application publie des réponses à nos avis Google sans qu'une personne valide chacune d'elles. " +
+    "Les réponses sont rédigées par une IA, uniquement pour les avis ayant le nombre d'étoiles choisi ci-dessus, et " +
+    "seulement après le délai d'attente, pendant lequel les membres de l'équipe autorisés à publier peuvent les arrêter. " +
+    "Nous pouvons désactiver cette option à tout moment.",
+} as const;
+export type ConsentLanguage = keyof typeof CONSENT_TEXT;
+
+/** French when the brand's first reply language is French (as review drafting picks it), else English. */
+export const consentLanguage = (locales: unknown): ConsentLanguage => {
+  const tags = Array.isArray(locales) ? locales.filter((l): l is string => typeof l === "string") : [];
+  return brandReviewLanguages(tags)[0] === "fr" ? "fr" : "en";
+};
 
 export const DEFAULTS = { mode: "OFF" as ReplyMode, autoStars: [4, 5], ratingOnly: true, signature: null as string | null, holdMinutes: 60, dailyCap: 10 };
 
@@ -59,13 +77,13 @@ export type ReplySettingsDto = {
   /** 0 while there is no row yet: the first PUT sends 0. */
   version: number;
   consent: { valid: boolean; at: string | null; version: number | null; by: { id: string; name: string | null } | null };
-  consentText: { version: number; text: string };
+  consentText: { version: number; text: string; language: ConsentLanguage; approved: boolean };
 };
 
 const withConsent = { consent: { select: { id: true, name: true } } } as const;
 type Row = Prisma.ReviewReplySettingsGetPayload<{ include: typeof withConsent }>;
 
-function toDto(row: Row | null): ReplySettingsDto {
+function toDto(row: Row | null, language: ConsentLanguage): ReplySettingsDto {
   const s = row ?? { ...DEFAULTS, since: null, version: 0, consentAt: null, consentVersion: null, consent: null };
   return {
     mode: (row ? row.mode : DEFAULTS.mode) as ReplyMode,
@@ -78,12 +96,21 @@ function toDto(row: Row | null): ReplySettingsDto {
     since: s.since?.toISOString() ?? null,
     version: s.version,
     consent: { valid: consentValid(s), at: s.consentAt?.toISOString() ?? null, version: s.consentVersion, by: s.consent ? { id: s.consent.id, name: s.consent.name } : null },
-    consentText: { version: CONSENT_VERSION, text: CONSENT_TEXT },
+    consentText: { version: CONSENT_VERSION, text: CONSENT_TEXT[language], language, approved: CONSENT_APPROVED },
   };
 }
 
+async function brandConsentLanguage(db: Prisma.TransactionClient, scope: Scope): Promise<ConsentLanguage> {
+  const brand = await db.brand.findFirst({ where: { id: scope.brandId, workspaceId: scope.workspaceId }, select: { profile: { select: { locales: true } } } });
+  return consentLanguage(brand?.profile?.locales);
+}
+
 export async function readReplySettings(scope: Scope): Promise<ReplySettingsDto> {
-  return toDto(await prisma.reviewReplySettings.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId }, include: withConsent }));
+  const [row, language] = await Promise.all([
+    prisma.reviewReplySettings.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId }, include: withConsent }),
+    brandConsentLanguage(prisma, scope),
+  ]);
+  return toDto(row, language);
 }
 
 /** Only these fields; anything else (consentBy, consentAt, since, …) is a 400. */
@@ -115,6 +142,7 @@ export async function updateReplySettings(scope: Scope & { userId: string }, bod
     return await prisma.$transaction(async (tx) => {
       const old = await tx.reviewReplySettings.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId } });
       if ((old?.version ?? 0) !== body.version) throw stale();
+      const language = await brandConsentLanguage(tx, scope);
       const before = old ?? { ...DEFAULTS, since: null, consentAt: null, consentVersion: null, consentBy: null };
 
       const consent =
@@ -153,12 +181,12 @@ export async function updateReplySettings(scope: Scope & { userId: string }, bod
 
       const audits: Prisma.AuditEventCreateManyInput[] = [];
       const base = { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, entityType: "Brand", entityId: scope.brandId };
-      if (body.consent !== undefined) audits.push({ ...base, action: "google.review.autoreply_consent", metadata: { given: body.consent, version: body.consent ? CONSENT_VERSION : null } });
+      if (body.consent !== undefined) audits.push({ ...base, action: "google.review.autoreply_consent", metadata: { given: body.consent, version: body.consent ? CONSENT_VERSION : null, language: body.consent ? language : null } });
       const changed = Object.keys(body).filter((k) => !["version", "consent", "consentVersion"].includes(k));
       if (changed.length || mode !== before.mode) audits.push({ ...base, action: "google.review.reply_settings", metadata: { fields: changed, mode, from: before.mode } });
       if (audits.length) await tx.auditEvent.createMany({ data: audits });
 
-      return toDto(await tx.reviewReplySettings.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId }, include: withConsent }));
+      return toDto(await tx.reviewReplySettings.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId }, include: withConsent }), language);
     });
   } catch (e) {
     // Two first PUTs at once: the loser's insert hits the unique brand.
