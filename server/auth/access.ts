@@ -9,6 +9,8 @@ import { rolePermissions } from "@/server/auth/permissions.catalog";
 export type BrandAccessOptions = {
   /** Allow read-style access when brand is archived (AT-024 history). */
   allowArchived?: boolean;
+  /** Records the member's activity; default touchLastActive. authorizeBrandRoute defers it until the session is checked. */
+  touch?: (member: Parameters<typeof touchLastActive>[0]) => void;
 };
 
 /**
@@ -63,7 +65,7 @@ export async function brandAccess(
   if (!found) {
     throw new AccessDeniedError("Not a workspace member");
   }
-  touchLastActive(found.member);
+  (options?.touch ?? touchLastActive)(found.member);
 
   if (!brand) {
     throw new AccessDeniedError("Brand not found in workspace");

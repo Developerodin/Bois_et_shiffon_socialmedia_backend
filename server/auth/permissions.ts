@@ -9,6 +9,7 @@ import {
   type PermissionKey,
 } from "@/server/auth/permissions.catalog";
 import { prisma } from "@/server/db/prisma";
+import { memoRead } from "@/server/auth/read-memo";
 import { READ_KEY, type DataSourceKind } from "@/shared";
 
 /**
@@ -37,6 +38,11 @@ export async function ensureSystemRoles(workspaceId: string, db: Db = prisma) {
  * connection, and enough transactions at once then wait for each other.
  */
 export async function memberRole(workspaceId: string, userId: string, db: Db = prisma) {
+  // Inside withReadMemo (/me/shell) one read per workspace and user serves every helper; a transaction's db never shares.
+  return db === prisma ? memoRead(`memberRole:${workspaceId}:${userId}`, () => readMemberRole(workspaceId, userId, db)) : readMemberRole(workspaceId, userId, db);
+}
+
+async function readMemberRole(workspaceId: string, userId: string, db: Db) {
   const member = await db.workspaceMember.findUnique({
     where: { workspaceId_userId: { workspaceId, userId } },
     include: { roleRef: true },
@@ -79,7 +85,8 @@ export async function permissionsOf(
 
 /** The user's project grant on a brand (BrandMember + its role), or null. */
 export function brandGrant(workspaceId: string, brandId: string, userId: string, db: Db = prisma) {
-  return db.brandMember.findFirst({ where: { brandId, workspaceId, userId }, include: { role: true } });
+  const read = () => db.brandMember.findFirst({ where: { brandId, workspaceId, userId }, include: { role: true } });
+  return db === prisma ? memoRead(`brandGrant:${workspaceId}:${brandId}:${userId}`, read) : read();
 }
 
 /** The built-in Client reviewer role (a custom role that happens to use the slug isn't one). */
