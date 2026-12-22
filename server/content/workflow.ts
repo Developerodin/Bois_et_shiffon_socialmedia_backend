@@ -751,7 +751,8 @@ export async function approveStage(
  * Products are checked as keepIdeas checks an idea's (manual: only the workflow's; "none": none); the account must be
  * an ACTIVE connection of this brand for the post's channel, or null (draft only; the channel stays).
  * A post moves only to an account the workflow was started with, or to draft only, and never where the same idea (or the
- * same campaign post) already has one on this channel: two copies would go out on one account. Both rules wait for
+ * same campaign post) already has one on this channel: two copies would go out on one account. Nor to draft only while
+ * the idea has an account's copy on this channel, or from draft only to an account while it has a draft only copy. Both rules wait for
  * several accounts to be on, so until then a one-account workflow takes any active account, as it always did.
  * Removing the last post leaves the plan empty: approving it is refused ("No posts are left to approve") and the person
  * cancels instead, as when a gate's posts were cancelled some other way. An idea left with no post but cancelled ones
@@ -790,24 +791,28 @@ export async function editPlannedPost(scope: Scope, workflowId: string, edit: Pl
           ? await tx.integrationConnection.findFirst({ where: { id: edit.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId, provider }, select: { status: true } })
           : null;
         if (!account) throw new WorkflowError("That account isn't connected to this brand for this post's channel", 422);
-        if (account.status !== "ACTIVE") throw new WorkflowError("That account needs reconnecting: choose another, or draft only", 422);
+        if (account.status !== "ACTIVE") throw new WorkflowError("That account needs reconnecting: choose another", 422);
       }
       const { targets } = wf.input as WorkflowInput;
       if (edit.connectionId !== undefined && edit.connectionId !== post.connectionId && (multiAccountOn() || severalAccounts(targets))) {
         if (edit.connectionId && !targets.some((t) => t.connectionId === edit.connectionId)) {
-          throw new WorkflowError("That account isn't one this workflow was started with: choose one of those, or draft only", 422);
+          throw new WorkflowError("That account isn't one this workflow was started with: choose one of those", 422);
         }
         const there = await tx.contentItem.findMany({
-          where: {
-            id: { not: edit.postId }, workflowId, brandId: scope.brandId, channel: post.channel, connectionId: edit.connectionId, status: { not: "CANCELLED" },
-            opportunityId: post.opportunityId,
-          },
-          select: { id: true, title: true },
+          where: { id: { not: edit.postId }, workflowId, brandId: scope.brandId, channel: post.channel, status: { not: "CANCELLED" }, opportunityId: post.opportunityId },
+          select: { id: true, title: true, connectionId: true },
         });
         // Without an idea, copies are the posts planned with one title; a person may have renamed either since.
         const titles = post.opportunityId ? null : await plannedTitles(tx, [{ id: edit.postId, title: post.title }, ...there]);
-        const twin = there.some((p) => !titles || titles.get(p.id) === titles.get(edit.postId));
-        if (twin) throw new WorkflowError(edit.connectionId ? "That account already has its copy of this post" : "This post already has a draft only copy", 422);
+        const copies = there.filter((p) => !titles || titles.get(p.id) === titles.get(edit.postId));
+        if (copies.some((p) => p.connectionId === edit.connectionId)) {
+          throw new WorkflowError(edit.connectionId ? "That account already has its copy of this post" : "This post already has a draft only copy", 422);
+        }
+        // As at the start (validate): no draft only copy beside an account's copy of one idea on a channel. Only a move
+        // between draft only and an account can make that pair, so a workflow started before keeps its other moves.
+        if (!post.connectionId !== !edit.connectionId && copies.some((p) => !p.connectionId !== !edit.connectionId)) {
+          throw new WorkflowError("Choose accounts or draft only for a channel, not both", 422);
+        }
       }
       if (edit.connectionId !== undefined) data.connectionId = edit.connectionId;
     }
