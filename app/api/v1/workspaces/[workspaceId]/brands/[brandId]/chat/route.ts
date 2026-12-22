@@ -17,7 +17,7 @@ import { modelConfig } from "@/server/ai/model-config";
 import { modelFor, ModelNotConfiguredError, type Tier } from "@/server/ai/models";
 import { isOutOfCreditsText, logRun, OUT_OF_CREDITS } from "@/server/ai/provider";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
-import { ChatBody, chatSystemPrompt, CHAT_PROMPT_VERSION, withPage, withPageNotes } from "@/server/chat/prompt";
+import { ChatBody, chatSystemPrompt, CHAT_PROMPT_VERSION, userTextOnly, withPage, withPageNotes } from "@/server/chat/prompt";
 import { chatTools } from "@/server/chat/tools";
 import { activeTools, askedToSearch, hideOutputs, historyWindow } from "@/server/chat/turn";
 import { prisma } from "@/server/db/prisma";
@@ -42,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       select: { id: true, messages: true },
     });
     // A person who has lost a key since (crm.read, ads.read, analytics.read) keeps the thread but not the figures in it.
-    if (thread) return Response.json({ thread: { ...thread, messages: hideOutputs(thread.messages as unknown as UIMessage[], scope.perms) } });
+    if (thread) return Response.json({ thread: { ...thread, messages: hideOutputs(userTextOnly(thread.messages as unknown as UIMessage[]), scope.perms) } });
     return Response.json({ thread });
   } catch (error) {
     return fromAccessError(error);
@@ -75,7 +75,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     });
     const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
     const tools = { ...chatTools(scope), webSearch: openai.tools.webSearch() };
-    const stored = (existing?.messages ?? []) as unknown as UIMessage[];
+    // Text-only user parts, also in threads saved before ChatBody checked them (userTextOnly); the next save keeps them so.
+    const stored = userTextOnly((existing?.messages ?? []) as unknown as UIMessage[]);
     // Regenerate resends a message we already have: answer it again from that point, don't append a copy.
     const resent = stored.findIndex((m) => m.id === (body.data.message as { id?: unknown }).id);
     const previous = resent === -1 ? stored : stored.slice(0, resent);
@@ -111,6 +112,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
         return active ? { activeTools: active } : undefined;
       },
       stopWhen: isStepCount(6),
+      // Never fetch a file on our server: anything left as a URL goes to OpenAI as a URL (or is refused there).
+      experimental_download: async (files) => files.map(() => null),
       onFinish: async ({ text, totalUsage, steps }) => {
         const findings = grade({
           workflowId: "chat.turn",
