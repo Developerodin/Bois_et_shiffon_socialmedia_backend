@@ -53,6 +53,12 @@ export const MAX_AI_ATTEMPTS = 3;
 export const DRAFTS_PER_DAY = 50;
 /** How far back the repeat check looks at this location's automatic replies. */
 const REPEAT_DAYS = 28;
+/**
+ * Reviews read from the copy per run before the worked-on ones (waiting, skipped) are left out, so those never use up
+ * the run's DRAFTS_PER_DAY. Ceiling: a location with more than this many unanswered reviews worked on in PICK_DAYS
+ * would stop picking new ones; upgrade path: leave them out in the query (NOT EXISTS on ReviewReply).
+ */
+const PICK_SCAN = 500;
 const LIVE_PAGES = 2;
 const MAX_GETS = 10;
 const DAY_MS = 86_400_000;
@@ -110,7 +116,7 @@ async function pickCandidates(source: DataSource, since: Date, now: Date): Promi
     where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId, replied: false, createTime: { gte: from } },
     select: { reviewId: true, rating: true, createTime: true, updateTime: true, replyState: true },
     orderBy: { createTime: "asc" },
-    take: DRAFTS_PER_DAY,
+    take: PICK_SCAN,
   });
   if (!reviews.length) return [];
   const rows = await prisma.reviewReply.findMany({
@@ -124,7 +130,7 @@ async function pickCandidates(source: DataSource, since: Date, now: Date): Promi
     if (!row) return [{ ...r, row: null }];
     const retry = (row.status === "FAILED" && row.reason === "ai" && row.aiAttempts < MAX_AI_ATTEMPTS) || (row.status === "DRAFTING" && row.updatedAt.getTime() < stale);
     return retry ? [{ ...r, row }] : [];
-  });
+  }).slice(0, DRAFTS_PER_DAY);
 }
 
 /** Step 2: the candidates live. Missing from the map: not read this run; null: gone. */
@@ -185,12 +191,18 @@ async function save(scope: { workspaceId: string; brandId: string }, row: Claime
   return prisma.$transaction(async (tx) => {
     let final = route;
     let hold = 0;
+    // Locked against a settings PUT and a disconnect (C6, N6): they wait for this, or ran first and this sees them.
+    // Settings first, then the row: the order the PUT and the disconnect take them in, so no deadlock.
+    const [s] = await tx.$queryRaw<{ mode: string; consentAt: Date | null; consentVersion: number | null; holdMinutes: number; since: Date | null }[]>`
+      SELECT mode, "consentAt", "consentVersion", "holdMinutes", since FROM "ReviewReplySettings"
+      WHERE "brandId" = ${scope.brandId} AND "workspaceId" = ${scope.workspaceId} FOR SHARE`;
+    if (!s?.since) {
+      // Disconnected (or another location) while drafting: its rows were deleted, so this one goes too, draft unsaved.
+      await tx.reviewReply.deleteMany({ where: { id: row.id, ...scope, status: "DRAFTING", attempt: row.attempt } });
+      return null;
+    }
     if (route === "AUTO") {
-      // Locked against a settings PUT (C6, N6): it waits for this, or it ran first and this sees its mode.
-      const [s] = await tx.$queryRaw<{ mode: string; consentAt: Date | null; consentVersion: number | null; holdMinutes: number }[]>`
-        SELECT mode, "consentAt", "consentVersion", "holdMinutes" FROM "ReviewReplySettings"
-        WHERE "brandId" = ${scope.brandId} AND "workspaceId" = ${scope.workspaceId} FOR SHARE`;
-      if (effectiveMode(s) === "AUTO") hold = s!.holdMinutes;
+      if (effectiveMode(s) === "AUTO") hold = s.holdMinutes;
       else final = "APPROVAL";
     }
     const next = row.attempt + 1;

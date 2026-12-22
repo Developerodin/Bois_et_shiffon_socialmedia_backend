@@ -28,8 +28,9 @@ export async function turnOffBusinessSource(tx: Prisma.TransactionClient, source
     WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`;
   await tx.googleReview.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId } });
   await tx.analyticsDay.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, source: BUSINESS_DAYS_SOURCE, accountId: source.externalId } });
-  await tx.reviewReply.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId } });
+  // Settings before rows: the draft job's save locks them in that order (review-drafts.ts), so the two never deadlock.
   await resetReplySettings(tx, source);
+  await tx.reviewReply.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId } });
 }
 
 /**
@@ -104,7 +105,7 @@ export async function disconnectBusinessSources(tx: Prisma.TransactionClient, in
   for (const s of sources) await turnOffBusinessSource(tx, s);
   const conn = await tx.integrationConnection.findFirst({ where: { id: input.connectionId, workspaceId: input.workspaceId, brandId: input.brandId, provider: "GOOGLE_BUSINESS" }, select: { externalAccountId: true } });
   if (conn) {
-    await tx.reviewReply.deleteMany({ where: { workspaceId: input.workspaceId, brandId: input.brandId, locationId: conn.externalAccountId } });
     await resetReplySettings(tx, input);
+    await tx.reviewReply.deleteMany({ where: { workspaceId: input.workspaceId, brandId: input.brandId, locationId: conn.externalAccountId } });
   }
 }

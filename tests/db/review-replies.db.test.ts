@@ -5,13 +5,17 @@ vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => 
 const google = vi.hoisted(() => ({ fetchLiveReviewPage: vi.fn(), fetchLiveReview: vi.fn(), fetchReviewPage: vi.fn(), fetchDailyMetrics: vi.fn() }));
 vi.mock("@/server/data/google-business", async (orig) => ({ ...(await orig<object>()), ...google }));
 // `ai.fail`: the next AI drafts throw (the provider down); `ai.calls` counts every draft asked for.
-const ai = vi.hoisted(() => ({ fail: false, calls: 0 }));
+// `ai.during`: runs inside the next AI call (something happening while the model writes).
+const ai = vi.hoisted(() => ({ fail: false, calls: 0, during: null as null | (() => Promise<void>) }));
 vi.mock("@/server/customers/drafts", async (orig) => {
   const real = await orig<typeof import("@/server/customers/drafts")>();
   return {
     ...real,
     draftReviewReply: async (...a: Parameters<typeof real.draftReviewReply>) => {
       ai.calls++;
+      const during = ai.during;
+      ai.during = null;
+      if (during) await during();
       if (ai.fail) throw new Error("AI provider down");
       return real.draftReviewReply(...a);
     },
@@ -91,6 +95,7 @@ beforeEach(async () => {
   vi.stubEnv("GOOGLE_REVIEW_REPLIES_ENABLED", "true");
   ai.fail = false;
   ai.calls = 0;
+  ai.during = null;
   for (const t of ["reviewReply", "reviewReplySettings", "googleReview", "notification", "job", "dataSource", "integrationConnection", "rateLimitBucket", "aiWorkflowRun", "auditEvent"] as const) {
     await (prisma[t] as unknown as { deleteMany: (a: object) => Promise<unknown> }).deleteMany({});
   }
@@ -290,6 +295,20 @@ describe("the draft job", () => {
     expect(await prisma.reviewReply.count({ where: { reviewId: "eight-days" } })).toBe(0);
   });
 
+  it("reviews already worked on don't use up the run's picks", async () => {
+    await setUp("APPROVAL", 3 * DAY);
+    await prisma.reviewReply.createMany({
+      data: Array.from({ length: DRAFTS_PER_DAY }, (_, i) => ({ workspaceId: ws, brandId: B, locationId: LOC, reviewId: `w${String(i).padStart(2, "0")}`, reviewCreateTime: ago(2 * DAY), status: "SKIPPED", reason: "person", mode: "APPROVAL" })),
+    });
+    await prisma.googleReview.createMany({
+      data: Array.from({ length: DRAFTS_PER_DAY }, (_, i) => ({ workspaceId: ws, brandId: B, locationId: LOC, reviewId: `w${String(i).padStart(2, "0")}`, rating: 4, createTime: ago(2 * DAY), updateTime: ago(2 * DAY), replied: false })),
+    });
+    await copy("new", 4, ago(1000));
+    pageOf([live("new", 4)]);
+    await run();
+    expect(await prisma.reviewReply.findFirst({ where: { reviewId: "new" } })).toMatchObject({ status: "DRAFTED" });
+  });
+
   it("a review gone on Google is skipped; one answered meanwhile is left alone; one not on the page is read by id", async () => {
     await setUp("APPROVAL");
     await copy("gone", 4, ago(3000));
@@ -400,6 +419,20 @@ describe("sync, prune and disconnect", () => {
     await prisma.$transaction((tx) => disconnectBusinessSources(tx, { workspaceId: ws, brandId: B, connectionId: conn.id }));
     expect(await rows()).toEqual([]);
     expect(await prisma.reviewReplySettings.findFirstOrThrow({ where: { brandId: B } })).toMatchObject({ mode: "OFF", since: null, consentAt: null, consentBy: null, consentVersion: null });
+  });
+
+  it("a disconnect while a draft is being written: the draft isn't saved and no row is left", async () => {
+    await setUp("APPROVAL");
+    await copy("r1", 4, ago(2000));
+    await copy("r2", 4, ago(1000));
+    pageOf([live("r1", 4), live("r2", 4)]);
+    const conn = await prisma.integrationConnection.findFirstOrThrow({ where: { brandId: B } });
+    ai.during = () => prisma.$transaction((tx) => disconnectBusinessSources(tx, { workspaceId: ws, brandId: B, connectionId: conn.id }));
+    await run();
+    // r1's row went with the disconnect; r2 was claimed after it, and its draft is dropped at the save.
+    expect(ai.calls).toBe(2);
+    expect(await rows()).toEqual([]);
+    expect(await replyNotices()).toEqual([]);
   });
 
   it("a deleted consenting user leaves consent in place", async () => {
