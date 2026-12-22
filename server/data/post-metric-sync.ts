@@ -104,7 +104,9 @@ function outcomeReason(stops: SyncStop[]): SyncOutcome["reason"] {
 
 export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signal?: AbortSignal }, now = new Date()): Promise<SyncOutcome> {
   const scope = { workspaceId: ctx.source.workspaceId, brandId: ctx.source.brandId };
-  const due = await duePosts(scope, now);
+  // One row past the limit says whether more are waiting than this run reads.
+  const fetched = await duePosts(scope, now, DUE_LIMIT + 1);
+  const due = fetched.slice(0, DUE_LIMIT);
   const byConnection = new Map<string, Due[]>();
   for (const d of due) byConnection.set(d.connectionId, [...(byConnection.get(d.connectionId) ?? []), d]);
 
@@ -115,7 +117,7 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   const connections = found.filter((c) => c.status === "ACTIVE");
   const toRead: ConnectionToRead[] = [];
   // More posts due than one run reads: the rest go the next runs, and the page says some days are still loading.
-  const stops: SyncStop[] = due.length >= DUE_LIMIT ? ["capped"] : [];
+  const stops: SyncStop[] = fetched.length > DUE_LIMIT ? ["capped"] : [];
   const ours: CredentialsUnavailable[] = [];
   let notNow: ProviderError | null = null;
   let skipped = found.length > connections.length && (await duePosts(scope, now, 1, "ERROR")).length > 0;

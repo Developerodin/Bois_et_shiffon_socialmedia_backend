@@ -91,6 +91,13 @@ async function approve(itemId: string) {
   await prisma.contentItem.update({ where: { id: itemId }, data: { status: "APPROVED", scheduledFor: new Date(Date.now() + 5 * 86_400_000) } });
   await autoPublish({ workspaceId: ws, brandId: brand, userId: who.userId }, itemId);
 }
+/** A workflow started before draft only beside an account was refused (2026-12-22): its targets as stored then. */
+async function legacy(targets: unknown[]) {
+  const wf = await started(await post(targets.filter((t) => (t as { connectionId: string | null }).connectionId)));
+  const input = (await prisma.contentWorkflow.findUniqueOrThrow({ where: { id: wf.id } })).input as object;
+  await prisma.contentWorkflow.update({ where: { id: wf.id }, data: { input: { ...input, targets } as never } });
+  return wf;
+}
 const bookedOn = () => booked.mock.calls.map(([b]) => [(b as { itemId: string }).itemId, (b as { connectionId: string }).connectionId]);
 
 describe("starting", () => {
@@ -100,8 +107,10 @@ describe("starting", () => {
     expect(await prisma.contentWorkflow.count({ where: { brandId: brand } })).toBe(0);
   });
 
-  it("with it on, takes several accounts and draft only, but not the same one twice nor another brand's", async () => {
-    expect((await started(await post([fb(pageA), fb(pageB), DRAFT]))).input.targets).toEqual([fb(pageA), fb(pageB), DRAFT]);
+  it("with it on, takes several accounts, but not the same one twice, nor draft only beside an account, nor another brand's", async () => {
+    expect((await started(await post([fb(pageA), fb(pageB)]))).input.targets).toEqual([fb(pageA), fb(pageB)]);
+    expect((await started(await post([DRAFT, { channel: "PINTEREST_PIN", connectionId: pin }]))).input.targets).toHaveLength(2);
+    for (const targets of [[fb(pageA), DRAFT], [DRAFT, fb(pageA), fb(pageB)]]) expect(await refused(await post(targets))).toBe("Choose accounts or draft only for a channel, not both");
     const twice = "Choose each account, or draft only, once per channel";
     expect(await refused(await post([fb(pageA), fb(pageA)]))).toBe(twice);
     expect(await refused(await post([DRAFT, fb(null, { draftOnly: false })]))).toBe(twice);
@@ -110,15 +119,15 @@ describe("starting", () => {
 
   it("takes 9 accounts and networks, not channels, and refuses a tenth in plain words", async () => {
     const igs = await Promise.all(Array.from({ length: 7 }, (_, i) => prisma.integrationConnection.create({ data: { workspaceId: ws, brandId: brand, provider: "INSTAGRAM", externalAccountId: `ig${i}`, displayName: `@${i}`, scopes: [], credentialKeyVersion: 1, connectedByUserId: who.userId } })));
-    const nine = [...igs.flatMap((c) => ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_STORY"].map((channel) => ({ channel, connectionId: c.id }))), fb(pageA), DRAFT];
+    const nine = [...igs.flatMap((c) => ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_STORY"].map((channel) => ({ channel, connectionId: c.id }))), fb(pageA), { channel: "PINTEREST_PIN", connectionId: pin }];
     expect((await started(await post(nine))).input.targets).toHaveLength(23);
     expect(await refused(await post([...nine, fb(pageB)]))).toBe("Choose at most 9 accounts and networks for one workflow");
   });
 });
 
 describe("planning and approving", () => {
-  it("one idea on two Pages and draft only: three posts; only the Pages' own posts are booked, each on its Page", async () => {
-    const wf = await started(await post([fb(pageA), fb(pageB), DRAFT]));
+  it("started before the rule, one idea on two Pages and draft only: three posts; only the Pages' own posts are booked, each on its Page", async () => {
+    const wf = await legacy([fb(pageA), fb(pageB), DRAFT]);
     const posts = await plan(wf.id);
     expect(posts.map((p) => p.connectionId)).toEqual([pageA, pageB, null]);
     expect(new Set(posts.map((p) => p.scheduledFor!.getTime())).size).toBe(1);
@@ -172,7 +181,7 @@ describe("changing the plan", () => {
   const move = async (wf: string, postId: string, connectionId: string | null) => act(wf, { action: "change-post", postId, connectionId });
 
   it("refuses an account outside the workflow and one that has the idea's post already; a removed copy frees its account", async () => {
-    const wf = await started(await post([fb(pageA), fb(pageB), DRAFT]));
+    const wf = await legacy([fb(pageA), fb(pageB), DRAFT]);
     const [a, b, none] = await plan(wf.id);
     expect(await refused(await move(wf.id, a!.id, pageC))).toContain("isn't one this workflow was started with");
     expect(await refused(await move(wf.id, a!.id, pageB))).toBe("That account already has its copy of this post");
