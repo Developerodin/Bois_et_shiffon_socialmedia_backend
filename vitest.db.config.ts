@@ -40,6 +40,9 @@ export default defineConfig({
           // Blank, or .env's real AWS key would win over the storage below and reach the real bucket.
           AWS_ACCESS_KEY_ID: "",
           AWS_SECRET_ACCESS_KEY: "",
+          // Blank, or this PC's real LinkedIn app reaches the tests (a connect check counts as an outside call).
+          LINKEDIN_CLIENT_ID: "",
+          LINKEDIN_CLIENT_SECRET: "",
           STORAGE_ACCESS_KEY_ID: "test",
           STORAGE_SECRET_ACCESS_KEY: "test",
           STORAGE_ENDPOINT: "http://127.0.0.1:9",
