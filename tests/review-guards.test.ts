@@ -392,6 +392,12 @@ describe("spelled-out numbers in automatic replies (I-2)", () => {
     for (const [l, t] of cases) expect(reply(t, { reviewLanguage: l, modelLanguage: l }).flags, t).toContain("number");
   });
 
+  it("finds numbers written as one compound word", () => {
+    for (const t of ["fünfhundert", "zweitausend", "einunddreißig", "eins", "tweehonderd", "eenentwintig", "drieëntwintig", "tweeduizend", "duecento", "duemila", "doscientos", "quinientos", "seiscentos", "duzentos", "quinhentos"]) {
+      expect(findNumberWords(t), t).not.toEqual([]);
+    }
+  });
+
   it("keeps everyday words that are also numbers out of the list", () => {
     for (const t of ["Grazie mille, Marie!", "Mil gracias, Marie.", "Thanks once again, Marie!", "Merci pour une si belle note.", "Bedankt namens onze winkel!", "Obrigado dos nossos clientes."]) {
       expect(findNumberWords(t), t).toEqual([]);

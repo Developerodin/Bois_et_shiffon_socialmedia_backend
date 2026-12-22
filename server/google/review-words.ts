@@ -117,6 +117,8 @@ export const GUARD_WORDS: Record<ReviewLanguage, Record<GuardCategory, string>> 
  * um/uma/een" (a, an), "mille/mil" ("grazie mille", "mil gracias"), Spanish "once" (English "once"), "dos" (Portuguese
  * "of the"), "doce" (Portuguese "sweet"), "onze" (Dutch "our"), "tres" (French "très"), and Dutch "*tien" as a
  * suffix (Spanish "también").
+ * Compounds are matched inside the word ("zweihundert", "eenentwintig", "duecento", "doscientos", "seiscentos"); Italian
+ * thousands are listed one by one, as "*mila" would also catch the name "Camila".
  */
 export const NUMBER_WORDS: Record<ReviewLanguage, string> = {
   fr: `zero, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, douze, treize, quatorze, quinze, seize, vingt*,
@@ -125,17 +127,19 @@ export const NUMBER_WORDS: Record<ReviewLanguage, string> = {
   en: `zero, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen,
     seventeen, eighteen, nineteen, twenty*, thirty*, forty*, fifty*, sixty*, seventy*, eighty*, ninety*, hundred*,
     thousand*, million*, number*`,
-  de: `null, zwei, drei, vier, funf, sechs, sieben, acht, neun, zehn, elf, zwolf, *zehn, *zig, dreissig*, hundert*,
-    tausend*, million*, nummer*`,
+  de: `null, eins, zwei, drei, vier, funf, sechs, sieben, acht, neun, zehn, elf, zwolf, *zehn, *zig, *dreissig*,
+    *hundert*, *tausend*, million*, nummer*`,
   es: `cero, cuatro, cinco, seis, siete, ocho, nueve, diez, trece, catorce, quince, dieci*, veint*, treinta*,
-    cuarenta*, cincuenta*, sesenta*, setenta*, ochenta*, noventa*, cien, ciento*, millon*`,
+    cuarenta*, cincuenta*, sesenta*, setenta*, ochenta*, noventa*, cien, ciento*, *cientos, *cientas, quinient*,
+    millon*`,
   it: `zero, due, tre, quattro, cinque, sei, sette, otto, nove, dieci, undici, dodici, tredici, quattordici, quindici,
     sedici, diciassette, diciotto, diciannove, venti*, trent*, quarant*, cinquant*, sessant*, settant*, ottant*,
-    novant*, cento, milion*`,
+    novant*, cento*, *cento, duemila, tremila, quattromila, cinquemila, seimila, settemila, ottomila, novemila,
+    diecimila, milion*`,
   nl: `nul, twee, drie, vier, vijf, zes, zeven, acht, negen, tien, elf, twaalf, dertien, veertien, vijftien, zestien,
-    zeventien, achttien, negentien, twintig*, dertig*, veertig*, vijftig*, zestig*, zeventig*, tachtig*, negentig*,
-    honderd*, duizend*, miljoen*`,
+    zeventien, achttien, negentien, *twintig*, *dertig*, *veertig*, *vijftig*, *zestig*, *zeventig*, *tachtig*,
+    *negentig*, *honderd*, *duizend*, miljoen*`,
   pt: `zero, dois, duas, quatro, cinco, seis, sete, oito, nove, dez, doze, treze, catorze, quatorze, quinze, dezas*,
     dezes*, dezoito, dezanove, dezenove, vinte*, trinta*, quarenta*, cinquenta*, sessenta*, setenta*, oitenta*,
-    noventa*, cem, cento*, milhao, milhoes`,
+    noventa*, cem, cento*, *centos, *centas, duzent*, trezent*, quinhent*, milhao, milhoes`,
 };
