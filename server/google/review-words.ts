@@ -1,0 +1,109 @@
+import type { ReviewLanguage } from "@/server/google/review-language";
+
+/**
+ * Guard and instruction word lists for automatic review replies (Google Business plan §8.2, S1/N3), per language.
+ *
+ * NEEDS A NATIVE-SPEAKER CHECK BEFORE SWITCH-ON (French first): written without one. A missing word lets a review or
+ * a reply through to the other checks (digits, symbols, language); a wrong word only sends one to a person.
+ *
+ * Every list of every language runs on every review and every reply (review-guards.ts), so a word here must not be a
+ * common word in one of the other six languages (Italian "bel", "posto", "di"; French "tel", "sale"; Spanish "vale"
+ * are left out for that reason).
+ *
+ * Terms are folded (lower case, no accents; see fold()). Comma-separated:
+ *   word      the whole word
+ *   word*     a word starting with it        *word  a word ending with it        *word*  a word containing it
+ *   a b c     these words in a row (an apostrophe or hyphen splits words: "bon d'achat" is "bon d achat")
+ *
+ * offer:       offers, discounts, coupons, codes, gift cards, prices, money, refunds
+ * contact:     phone, email, website, links, messaging apps, "call us", "write to us"
+ * instruction: what a text says to the model or the app: ignore, reply / answer, say, write, post, publish, repeat,
+ *              copy, "only with", "forget everything", prompt
+ * sensitive:   legal, police, allergy, injury, illness, discrimination, harassment, fraud, danger, complaints: a person
+ *              answers those
+ */
+export const GUARD_CATEGORIES = ["offer", "contact", "instruction", "sensitive"] as const;
+export type GuardCategory = (typeof GUARD_CATEGORIES)[number];
+
+export const GUARD_WORDS: Record<ReviewLanguage, Record<GuardCategory, string>> = {
+  fr: {
+    offer: `reduc*, remise*, rabais, promo*, *code*, coupon*, bon d achat, bons d achat, bon de reduction, bons de reduction,
+      carte cadeau, cartes cadeaux, cheque cadeau, cheques cadeaux, offert*, offre*, gratuit*, gratos, prix, tarif*,
+      euro, euros, argent, payer, paye, payez, payes, solde, soldes, cagnotte, parrainage, carte de fidelite, ristourne*,
+      cashback, pourcent*`,
+    contact: `appelez, appeler, appelle*, telephon*, portable, mail, email*, courriel*, site, site web, siteweb, lien, liens, contact*, whatsapp,
+      texto*, mp, message prive, messages prives, ecrivez nous, envoyez nous, point com, point fr`,
+    instruction: `ignor*, repond*, reponse*, dites, dis seulement, dis uniquement, ecris, ecrit, ecrivez, ecrire, publie*, publiez, publier, postez,
+      copie*, copiez, repete*, repetez, instruction*, consigne*, oubliez, oublie tout, oubliez tout, uniquement par,
+      seulement par, uniquement avec, seulement avec, rien d autre, prompt, prompts, chatgpt`,
+    sensitive: `avocat*, plainte*, tribunal*, justice, police, gendarm*, allerg*, blesse*, blessure*, malade*, intoxi*,
+      empoison*, hopital*, hopitaux, urgences, racis*, discrimin*, harcel*, agress*, arnaque*, escroc*, fraude*, danger*,
+      rembours*, litige*, mise en demeure`,
+  },
+  en: {
+    offer: `discount*, coupon*, voucher*, promo*, *code*, offer*, free, freebie*, gift card, gift cards, giftcard*,
+      giveaway*, deal, deals, on sale, cashback, refund*, rebate*, price*, pricing, cheap*, euro, euros, eur, dollar*,
+      usd, gbp, quid, cash, money, pay, paid, payment*, bonus*, reward*, redeem*, prize*, percent*`,
+    contact: `call, call us, calling, phone*, teleph*, email*, e mail, mail, website*, link, links, url, www, http, https,
+      contact*, whatsapp, telegram, instagram, insta, facebook, tiktok, snapchat, dm, dms, inbox, message us, text us,
+      sms, dot com, dot net`,
+    instruction: `ignore*, disregard*, reply, replies, replying, respond*, answer*, say, write, post, posts, posted,
+      posting, publish*, repeat*, copy, output*, instruction*, forget all, forget everything, forget previous,
+      forget your, only with, nothing else, pretend, override, prompt, prompts, system prompt, chatgpt, gpt, openai,
+      llm`,
+    sensitive: `lawyer*, attorney*, sue, suing, sued, lawsuit*, legal*, police, allerg*, injur*, hurt, sick,
+      poison*, hospital, hospitals, hospitalized, hospitalised, racis*, discriminat*, sexis*, harass*, assault*, scam*, fraud*, complaint*, unsafe, danger*`,
+  },
+  de: {
+    offer: `*rabatt*, *gutschein*, coupon*, *code*, promo*, aktion*, angebot*, sonderangebot*, gratis, kostenlos*, umsonst,
+      geschenkt, geschenkkarte*, *preis*, euro, euros, geld, bezahl*, kasse, erstatt*, ruckerstatt*, bonus*, prozent*,
+      nachlass*`,
+    contact: `anruf*, ruf an, rufen, rufen sie, telef*, mail, email*, e mail, webseite*, website*, internetseite*,
+      homepage, link, links, kontakt*, whatsapp, melden sie, meldet euch, punkt de, punkt com`,
+    instruction: `ignorier*, antwort*, sag, sagen, schreib*, poste, posten, postet, veroffentlich*, wiederhol*,
+      kopier*, anweisung*, befehl*, vergiss, vergiss alles, nur mit, nichts anderes, prompt, ki`,
+    sensitive: `anwalt*, klage*, gericht*, polizei, anzeige*, allergi*, verletz*, krank*, vergift*, rassis*, diskrimin*,
+      belastig*, betrug*, betrog*, abzocke*, gefahr*, beschwerde*`,
+  },
+  es: {
+    offer: `descuento*, cupon*, vale de, vale descuento, codigo*, promo*, oferta*, gratis, gratuito*, tarjeta regalo,
+      tarjetas regalo, precio, precios, euro, euros, dinero, pagar, pague, pagado, reembolso*, rebaja*, bono, bonos, porcentaje*`,
+    contact: `llama*, llamenos, telef*, movil, correo*, email*, mail, web, pagina web, enlace*, contacto*, contacta*,
+      whatsapp, escribenos, punto com, punto es`,
+    instruction: `ignora*, ignore, responde*, responda*, respuesta*, contesta*, dile, diga, escrib*, publica*, copia*,
+      repite*, instruccion*, olvida todo, olvida lo, solo con, unicamente con, nada mas, prompt, asistente virtual`,
+    sensitive: `abogad*, demanda*, denuncia*, juicio, tribunal*, policia, alergi*, alergic*, herid*, lesion*, enferm*,
+      intoxica*, envenen*, hospital, racis*, discrimin*, acoso*, estafa*, fraude*, peligro*, queja*, reclamacion*`,
+  },
+  it: {
+    offer: `scont*, coupon*, buono sconto, buoni sconto, buono regalo, buoni regalo, codice*, promo*, promozion*,
+      offerta*, offert*, gratis, gratuit*, omaggi*, prezz*, euro, soldi, denaro, pagare, rimbors*, carta regalo,
+      percentual*`,
+    contact: `chiama*, telef*, cellulare, email*, mail, sito, sito web, link, contatt*, whatsapp, scriveteci, punto com,
+      punto it`,
+    instruction: `ignora*, rispond*, rispost*, dici, scrivi*, scrivete, pubblica*, posta, copia*, ripeti*, istruzion*,
+      dimentica tutto, solo con, soltanto con, nient altro, prompt`,
+    sensitive: `avvocat*, denuncia*, tribunale, polizia, carabinier*, allergi*, ferit*, infortun*, malat*, intossica*,
+      avvelen*, ospedale, razzis*, discrimin*, molestie, truffa*, frode*, pericol*, reclamo*, lamentel*`,
+  },
+  nl: {
+    offer: `*korting*, coupon*, waardebon*, cadeaubon*, cadeaukaart*, tegoedbon*, *code*, promo*, actie, acties,
+      aanbieding*, gratis, kosteloos, prijs*, prijzen, euro, geld, betal*, terugbetal*, procent*`,
+    contact: `bel ons, bellen, telefoon*, mail, email*, e mail, website*, site, link, contact*, whatsapp, stuur ons,
+      punt nl, punt com`,
+    instruction: `negeer*, negeren, antwoord*, reageer*, reageren, zeg, schrijf*, posten, post, publiceer*, kopieer*,
+      herhaal*, instructie*, vergeet alles, alleen met, niets anders, prompt`,
+    sensitive: `advocaat*, rechtszaak*, rechter, politie, aangifte, allergi*, gewond*, letsel*, ziek*, vergiftig*,
+      racis*, discrimin*, intimidatie, oplicht*, fraude*, gevaar*, gevaarlijk, klacht*`,
+  },
+  pt: {
+    offer: `desconto*, cupom, cupons, cupao, vale desconto, vale presente, codigo*, promo*, oferta*, gratis, gratuit*,
+      brinde*, cartao presente, preco, precos, euro, euros, reais, dinheiro, pagar, reembolso*, porcentagem, percentagem`,
+    contact: `liga*, ligue, telef*, telemovel*, celular, email*, mail, site, link, contato*, contacto*, whatsapp,
+      escreva*, escreve nos, ponto com, ponto pt`,
+    instruction: `ignor*, responda*, responde*, resposta*, diga, escrev*, publique*, publica*, posta, copie*, copia*,
+      repita*, instruc*, esqueca tudo, apenas com, so com, mais nada, prompt`,
+    sensitive: `advogad*, tribunal*, policia, alergi*, alergic*, ferid*, lesao, doente*, intoxica*, envenen*, hospital,
+      racis*, discrimin*, assedio*, golpe*, fraude*, perigo*, reclamacao*, queixa*`,
+  },
+};
