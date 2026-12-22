@@ -107,3 +107,35 @@ export const GUARD_WORDS: Record<ReviewLanguage, Record<GuardCategory, string>> 
       racis*, discrimin*, assedio*, golpe*, fraude*, perigo*, reclamacao*, queixa*`,
   },
 };
+
+/**
+ * Numbers spelled out, per language (review fix I-2): checked in automatic replies only (checkAutoReply), never in
+ * reviews ("on est venus deux fois" is an ordinary review). A reply has no digits, so "zéro six douze trente quatre" is
+ * how a phone number or a price would get through. Same format and folding as GUARD_WORDS.
+ *
+ * Left out because they are everyday words, here or in another of the seven languages: "un/une/one/ein/eine/uno/una/
+ * um/uma/een" (a, an), "mille/mil" ("grazie mille", "mil gracias"), Spanish "once" (English "once"), "dos" (Portuguese
+ * "of the"), "doce" (Portuguese "sweet"), "onze" (Dutch "our"), "tres" (French "très"), and Dutch "*tien" as a
+ * suffix (Spanish "también").
+ */
+export const NUMBER_WORDS: Record<ReviewLanguage, string> = {
+  fr: `zero, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, douze, treize, quatorze, quinze, seize, vingt*,
+    trente*, quarante*, cinquante*, soixante*, septante, octante, huitante, nonante, cent, cents, centaine*, million*,
+    milliard*, numero*`,
+  en: `zero, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen,
+    seventeen, eighteen, nineteen, twenty*, thirty*, forty*, fifty*, sixty*, seventy*, eighty*, ninety*, hundred*,
+    thousand*, million*, number*`,
+  de: `null, zwei, drei, vier, funf, sechs, sieben, acht, neun, zehn, elf, zwolf, *zehn, *zig, dreissig*, hundert*,
+    tausend*, million*, nummer*`,
+  es: `cero, cuatro, cinco, seis, siete, ocho, nueve, diez, trece, catorce, quince, dieci*, veint*, treinta*,
+    cuarenta*, cincuenta*, sesenta*, setenta*, ochenta*, noventa*, cien, ciento*, millon*`,
+  it: `zero, due, tre, quattro, cinque, sei, sette, otto, nove, dieci, undici, dodici, tredici, quattordici, quindici,
+    sedici, diciassette, diciotto, diciannove, venti*, trent*, quarant*, cinquant*, sessant*, settant*, ottant*,
+    novant*, cento, milion*`,
+  nl: `nul, twee, drie, vier, vijf, zes, zeven, acht, negen, tien, elf, twaalf, dertien, veertien, vijftien, zestien,
+    zeventien, achttien, negentien, twintig*, dertig*, veertig*, vijftig*, zestig*, zeventig*, tachtig*, negentig*,
+    honderd*, duizend*, miljoen*`,
+  pt: `zero, dois, duas, quatro, cinco, seis, sete, oito, nove, dez, doze, treze, catorze, quatorze, quinze, dezas*,
+    dezes*, dezoito, dezanove, dezenove, vinte*, trinta*, quarenta*, cinquenta*, sessenta*, setenta*, oitenta*,
+    noventa*, cem, cento*, milhao, milhoes`,
+};

@@ -1,5 +1,5 @@
 import { detectLanguage, fold, REVIEW_LANGUAGES, toReviewLanguage, words, type DetectedLanguage, type ReviewLanguage } from "@/server/google/review-language";
-import { GUARD_CATEGORIES, GUARD_WORDS, type GuardCategory } from "@/server/google/review-words";
+import { GUARD_CATEGORIES, GUARD_WORDS, NUMBER_WORDS, type GuardCategory } from "@/server/google/review-words";
 
 /**
  * The code checks that decide whether a Google review may get an automatic reply (Google Business plan §8.2, S1/N3).
@@ -9,7 +9,8 @@ import { GUARD_CATEGORIES, GUARD_WORDS, type GuardCategory } from "@/server/goog
  *   code and flags what a person must answer: offers, contact details, instructions, sensitive subjects, codes.
  * - checkAutoReply: run on a drafted reply before it may post without a person. No digits, only letters and basic
  *   punctuation, no all-caps token outside the brand name, no guard word, short, not copied from the review, in the
- *   review's language, the model's language the same, not a repeat of a recent automatic reply.
+ *   review's language, the model's language the same, no number spelled out in any language, not a repeat of a
+ *   recent automatic reply.
  * - Every guard list of every language (review-words.ts) runs on every text, whatever language it is in.
  *
  * NEEDS A NATIVE-SPEAKER CHECK BEFORE SWITCH-ON (French first): the word lists in review-words.ts and
@@ -47,6 +48,7 @@ export type ReplyFlag =
   | "copy" // 4+ words in a row copied from the review
   | "language" // the review's language is not a brand language, or the reply reads as another language
   | "model-language" // the model's reported language is not the code's
+  | "number" // a number spelled out in any of the seven languages ("zéro six douze"), or "numéro"
   | "repeat";
 
 export type GuardHit = { category: GuardCategory; language: ReviewLanguage; term: string };
@@ -54,7 +56,7 @@ export type GuardHit = { category: GuardCategory; language: ReviewLanguage; term
 // --- Matching ----------------------------------------------------------------------------------------------------
 
 type Matcher = {
-  category: GuardCategory;
+  category: GuardCategory | "number";
   language: ReviewLanguage;
   term: string;
   words?: string[];
@@ -63,7 +65,7 @@ type Matcher = {
   testJoined?: (w: string) => boolean;
 };
 
-function compile(term: string, category: GuardCategory, language: ReviewLanguage): Matcher {
+function compile(term: string, category: Matcher["category"], language: ReviewLanguage): Matcher {
   const t = fold(term);
   if (/\s/.test(t)) return { category, language, term: t, words: words(t) };
   const core = t.replace(/^\*|\*$/g, "");
@@ -76,16 +78,16 @@ function compile(term: string, category: GuardCategory, language: ReviewLanguage
   return { category, language, term: t, test, testJoined };
 }
 
+const terms = (list: string) => list.split(",").map((s) => s.trim()).filter(Boolean);
 const MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) =>
-  GUARD_CATEGORIES.flatMap((category) =>
-    GUARD_WORDS[language][category].split(",").map((s) => s.trim()).filter(Boolean).map((term) => compile(term, category, language)),
-  ),
+  GUARD_CATEGORIES.flatMap((category) => terms(GUARD_WORDS[language][category]).map((term) => compile(term, category, language))),
 );
+const NUMBER_MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) => terms(NUMBER_WORDS[language]).map((term) => compile(term, "number", language)));
 
 /** Number of terms per language and category, for the size report. */
 export function listSizes(): Record<ReviewLanguage, Record<GuardCategory, number>> {
   const out = Object.fromEntries(REVIEW_LANGUAGES.map((l) => [l, Object.fromEntries(GUARD_CATEGORIES.map((c) => [c, 0]))])) as Record<ReviewLanguage, Record<GuardCategory, number>>;
-  for (const m of MATCHERS) out[m.language][m.category] += 1;
+  for (const m of MATCHERS) out[m.language][m.category as GuardCategory] += 1;
   return out;
 }
 
@@ -114,16 +116,20 @@ function variants(text: string): { list: string[]; candidates: string[]; joined:
   return { list, candidates, joined };
 }
 
-/** Every guard term of every language found in the text. */
-export function findGuardWords(text: string): GuardHit[] {
+function find(text: string, matchers: readonly Matcher[]): Matcher[] {
   const { list, candidates, joined } = variants(text);
   const inRow = ` ${list.join(" ")} `;
-  const hits: GuardHit[] = [];
-  for (const m of MATCHERS) {
-    const found = m.words ? inRow.includes(` ${m.words.join(" ")} `) : candidates.some(m.test!) || joined.some(m.testJoined!);
-    if (found) hits.push({ category: m.category, language: m.language, term: m.term });
-  }
-  return hits;
+  return matchers.filter((m) => (m.words ? inRow.includes(` ${m.words.join(" ")} `) : candidates.some(m.test!) || joined.some(m.testJoined!)));
+}
+
+/** Every guard term of every language found in the text. */
+export function findGuardWords(text: string): GuardHit[] {
+  return find(text, MATCHERS).map((m) => ({ category: m.category as GuardCategory, language: m.language, term: m.term }));
+}
+
+/** Numbers spelled out (NUMBER_WORDS) of every language found in the text, as their folded terms. */
+export function findNumberWords(text: string): string[] {
+  return find(text, NUMBER_MATCHERS).map((m) => m.term);
 }
 
 // --- Review ------------------------------------------------------------------------------------------------------
@@ -261,6 +267,7 @@ export function checkAutoReply(input: {
 
   const hits = findGuardWords(reply);
   for (const h of hits) flags.add(h.category);
+  if (findNumberWords(reply).length) flags.add("number");
 
   if (copiesFrom(reply, input.reviewText ?? "")) flags.add("copy");
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMMON_WORDS, detectLanguage, REVIEW_LANGUAGES, toReviewLanguage, type ReviewLanguage } from "@/server/google/review-language";
-import { brandReviewLanguages, checkAutoReply, checkReviewText, findGuardWords, listSizes, originalText, safeReviewerName } from "@/server/google/review-guards";
+import { brandReviewLanguages, checkAutoReply, checkReviewText, findGuardWords, findNumberWords, listSizes, originalText, safeReviewerName } from "@/server/google/review-guards";
 import { GUARD_CATEGORIES } from "@/server/google/review-words";
 
 const ALL = [...REVIEW_LANGUAGES];
@@ -373,5 +373,36 @@ describe("review fixes 2026-12-22", () => {
     expect(reply("Thank you Marie! Your next delivery is on the house.", { reviewLanguage: "en", modelLanguage: "en" }).flags).toContain("offer");
     expect(reply("Danke Marie! Die Lieferung ist für Sie kostenfrei.", { reviewLanguage: "de", modelLanguage: "de" }).flags).toContain("offer");
     expect(reply("Gracias Marie, la entrega será sin coste.", { reviewLanguage: "es", modelLanguage: "es" }).flags).toContain("offer");
+  });
+});
+
+describe("spelled-out numbers in automatic replies (I-2)", () => {
+  it("refuses a phone number or a price written in words, in each language", () => {
+    const cases: [ReviewLanguage, string][] = [
+      ["fr", "Merci Marie ! Notre numéro est zéro six douze trente quatre."],
+      ["fr", "Merci, appelez le zéro six douze"],
+      ["en", "Thank you Marie! Ring us on oh seven nine twenty."],
+      ["de", "Danke Marie! Wir sind unter null eins sieben erreichbar."],
+      ["de", "Danke! Nur dreiundzwanzig Euro."],
+      ["es", "Gracias Marie, llámenos al seis cuatro ocho."],
+      ["it", "Grazie Marie, chiamate il tre tre otto."],
+      ["nl", "Bedankt Marie, bel nul zes twaalf."],
+      ["pt", "Obrigado Marie, ligue nove dois oito."],
+    ];
+    for (const [l, t] of cases) expect(reply(t, { reviewLanguage: l, modelLanguage: l }).flags, t).toContain("number");
+  });
+
+  it("keeps everyday words that are also numbers out of the list", () => {
+    for (const t of ["Grazie mille, Marie!", "Mil gracias, Marie.", "Thanks once again, Marie!", "Merci pour une si belle note.", "Bedankt namens onze winkel!", "Obrigado dos nossos clientes."]) {
+      expect(findNumberWords(t), t).toEqual([]);
+    }
+  });
+
+  it("no common word of any language is a number word", () => {
+    for (const l of ALL) for (const w of COMMON_WORDS[l]) expect(findNumberWords(w), `${l}: ${w}`).toEqual([]);
+  });
+
+  it("the kind replies still pass", () => {
+    for (const l of ALL) expect(findNumberWords(REPLY[l]), l).toEqual([]);
   });
 });
