@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => {
   const d = {
     $transaction: vi.fn(async (f: (tx: unknown) => unknown): Promise<unknown> => f(d)),
-    integrationConnection: { updateMany: vi.fn(), findUnique: vi.fn(async () => null), findMany: vi.fn(async (): Promise<unknown[]> => []) },
+    integrationConnection: { updateMany: vi.fn(), findUnique: vi.fn(async () => null), findMany: vi.fn(async (): Promise<unknown[]> => []), findFirst: vi.fn(async () => null) },
     publicationAttempt: { findMany: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     contentItem: { updateMany: vi.fn(async () => ({ count: 1 })) },
     // disconnectIn's Business Profile step: no source on these connections

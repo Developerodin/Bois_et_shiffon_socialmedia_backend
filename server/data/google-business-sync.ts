@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { googleAccess } from "@/server/integrations/google-ads";
 import { businessSyncEnabled } from "@/server/integrations/google-business-api";
+import { enqueueReviewDrafts } from "@/server/google/review-drafts";
 import { ringLowReviews } from "@/server/notifications/reviews";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { BusinessStop, fetchDailyMetrics, fetchReviewPage, type BusinessDay, type CopiedReview } from "./google-business";
@@ -22,7 +23,8 @@ import { addDays, brandTimeZone, dayDate, dayOf, DEADLINE_MS, registerSync, stop
  *    run: the reviews are kept and the run still counts as complete.
  * 3. The first complete walk (no `copySyncedAt`) seeds `alertedAt` on the low reviews it found, so turning on or
  *    reconnecting never rings for reviews the owner already has; `copySyncedAt` is then set.
- * 4. After a complete run (afterRun): the low-review bell (notifications/reviews.ts), from the first walk's own run on.
+ * 4. After a complete run (afterRun): the low-review bell (notifications/reviews.ts), from the first walk's own run on,
+ *    and the review-reply draft job (google/review-drafts.ts, replies switch on only), queued even if the bell failed.
  *
  * Google's policy allows this content for at most 30 days: the daily prune (jobs/runner.ts pruneOldRows) deletes the copy
  * at 28 days by updateTime and the numbers at 28 days by day, whatever the switch.
@@ -168,10 +170,17 @@ export async function runBusinessSync(ctx: { source: DataSource; connection: { i
   return { count: walk.count + (numbers ?? 0), complete: true, reason: null, window: { from: today, to: today }, ...(settings && { settings }) };
 }
 
-/** The bell, once the copy was first whole: this run's new copySyncedAt (the first walk's, not saved yet) or the stored one. */
+/**
+ * The bell, once the copy was first whole: this run's new copySyncedAt (the first walk's, not saved yet) or the stored
+ * one. Then the reply drafts (their own job, P1), whatever the bell did.
+ */
 async function afterRun(source: DataSource, outcome: SyncOutcome) {
   const since = copySyncedAtOf(outcome.settings?.set) ?? copySyncedAtOf(source.settings);
-  if (since) await ringLowReviews(source, new Date(since));
+  try {
+    if (since) await ringLowReviews(source, new Date(since));
+  } finally {
+    await enqueueReviewDrafts(source);
+  }
 }
 
 registerSync("GOOGLE_BUSINESS", runBusinessSync, { afterRun });

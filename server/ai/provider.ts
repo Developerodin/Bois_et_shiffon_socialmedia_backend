@@ -20,6 +20,8 @@ export type AiCallContext = {
   userId?: string;
   workflowId: string;
   promptVersion: string;
+  /** Called with each AiWorkflowRun row's id as it is written; the last call is the attempt whose answer was used. */
+  onLogged?: (runId: string) => void;
 };
 
 export type GenerateObjectInput<T extends z.ZodType> = {
@@ -317,7 +319,8 @@ export async function logRun(
   /** Online eval of an answer; undefined when there was no answer to grade (an error, or the mock). */
   findings?: Finding[],
 ) {
-  await prisma.aiWorkflowRun.create({
+  const row = await prisma.aiWorkflowRun.create({
+    select: { id: true },
     data: {
       workspaceId: ctx.workspaceId,
       brandId: ctx.brandId,
@@ -343,4 +346,5 @@ export async function logRun(
       evalFindings: findings?.length ? findings.map((f) => ({ ...f, note: customerData(ctx.workflowId) ? "" : f.note.slice(0, 300) })) : undefined,
     },
   });
+  ctx.onLogged?.(row.id);
 }
