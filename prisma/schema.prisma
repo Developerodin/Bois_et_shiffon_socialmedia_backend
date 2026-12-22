@@ -63,6 +63,7 @@ model User {
   notifications   Notification[]
   digests         Digest[]
   supportRequests SupportRequest[]
+  reviewReplyConsents ReviewReplySettings[] @relation("ReviewReplyConsent")
 }
 
 /// A phone that gets push notifications (reel ready / couldn't be made). messages: the notification texts in the
@@ -277,6 +278,8 @@ model Brand {
   searchQueryDays      SearchQueryDay[]
   analyticsDays        AnalyticsDay[]
   googleReviews        GoogleReview[]
+  reviewReplies        ReviewReply[]
+  reviewReplySettings  ReviewReplySettings[]
   siteCrawls           SiteCrawl[]
   seoAlerts            SeoAlert[]
   adDays               AdDay[]
@@ -1658,6 +1661,9 @@ enum NotificationKind {
   /// a Google review at 1–2 stars (Notification.data { rating, reviewId, changed }); added in 20261222100000, unused
   /// there; deleted at 29 days (Business Profile API policy: content kept at most 30 days)
   REVIEW_ALERT
+  /// review replies: drafts waiting or drafts that couldn't be written (Notification.data { event, count }: counts only,
+  /// no review id); added in 20261222110000, unused there
+  REVIEW_REPLY
 }
 
 enum TaskAttachmentRole {
@@ -2145,6 +2151,89 @@ model GoogleReview {
   @@unique([brandId, locationId, reviewId])
   /// the prune
   @@index([updateTime])
+}
+
+/// Automatic review replies, one row per brand (Google Business plan §5, R4a). A missing row reads as OFF. Typed
+/// columns (not Automations): a bad row here can't touch auto-publish. DB checks: mode in OFF | APPROVAL | AUTO, AUTO
+/// only with consentAt, autoStars a subset of {4,5}, signature ≤ 80, holdMinutes 0–1440, dailyCap 1–50.
+model ReviewReplySettings {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  brandId        String    @unique
+  /// OFF | APPROVAL | AUTO (owner choice 26a: no DRAFT mode)
+  mode           String    @default("OFF")
+  /// stars that may auto-post: a subset of {4,5}
+  autoStars      Int[]     @default([4, 5])
+  /// a 4–5 star review with no text may auto-reply (choice 6a)
+  ratingOnly     Boolean   @default(true)
+  /// appended by code to every drafted reply
+  signature      String?
+  holdMinutes    Int       @default(60)
+  dailyCap       Int       @default(10)
+  /// set by the server when mode leaves OFF; cleared on disconnect. Only reviews created after it are picked
+  since          DateTime?
+  /// who consented to automatic replies (stamped by the server); null after that user is deleted (the audit keeps who)
+  consentBy      String?
+  consentAt      DateTime?
+  /// the consent text's version consented to; consent is valid only for the current one (review-reply-settings.ts)
+  consentVersion Int?
+  /// optimistic lock: every PUT sends the version it read
+  version        Int       @default(1)
+  updatedBy      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  brand   Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  consent User? @relation("ReviewReplyConsent", fields: [consentBy], references: [id], onDelete: SetNull)
+
+  @@index([consentBy])
+}
+
+/// Our own work on one Google review (Google Business plan §5, §8): the draft and where it is. No reviewer name; the
+/// draft text goes with the row, deleted 29 days after the review was created (runner.ts pruneBusinessProfile).
+/// status: DRAFTING | DRAFTED | APPROVED | POSTING | POSTED | SKIPPED | FAILED | UNKNOWN; mode: APPROVAL | AUTO | MANUAL.
+/// `attempt` is the row's version: every claim and move that queues a job adds 1 (plan §8.3, N2).
+model ReviewReply {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  brandId          String
+  /// = GoogleReview.locationId ("accounts/…/locations/…")
+  locationId       String
+  reviewId         String
+  reviewCreateTime DateTime
+  reviewUpdateTime DateTime?
+  rating           Int?
+  /// the review's language, decided by code (review-language.ts); null when it couldn't be placed
+  language         String?
+  draft            String?
+  status           String
+  /// why SKIPPED or FAILED: ai, gone, answered, … (fixed words, never Google's text)
+  reason           String?
+  mode             String
+  attempt          Int       @default(0)
+  aiAttempts       Int       @default(0)
+  busyTries        Int       @default(0)
+  checks           Int       @default(0)
+  resends          Int       @default(0)
+  dueAt            DateTime?
+  claimedAt        DateTime?
+  /// Google's reviewReplyState after posting: PENDING | APPROVED | REJECTED
+  googleState      String?
+  decidedBy        String?
+  decidedAt        DateTime?
+  postedAt         DateTime?
+  /// the AiWorkflowRun that wrote the draft
+  aiRunId          String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @default(now()) @updatedAt
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  @@unique([brandId, locationId, reviewId])
+  /// the queue
+  @@index([brandId, status])
+  /// the prune
+  @@index([reviewCreateTime])
 }
 
 enum SearchQueryDimension {
