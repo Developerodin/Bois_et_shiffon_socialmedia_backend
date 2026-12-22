@@ -1,4 +1,4 @@
-import { detectLanguage, fold, REVIEW_LANGUAGES, toReviewLanguage, words, type DetectedLanguage, type ReviewLanguage } from "@/server/google/review-language";
+import { detectLanguage, fold, INVISIBLE, letterRuns, REVIEW_LANGUAGES, toReviewLanguage, words, type DetectedLanguage, type ReviewLanguage } from "@/server/google/review-language";
 import { DATE_WORDS, GUARD_CATEGORIES, GUARD_WORDS, NUMBER_WORDS, type GuardCategory } from "@/server/google/review-words";
 
 /**
@@ -93,9 +93,6 @@ export function listSizes(): Record<ReviewLanguage, Record<GuardCategory, number
   return out;
 }
 
-// Format and invisible characters (zero-width, bidi, soft hyphen) go before matching, so "Gut\u200bschein" is one word.
-const INVISIBLE = /[\p{Cf}\u034f\u115f\u1160\u3164\uffa0]/gu;
-
 /**
  * The words a text is checked as: its own words plus letters spelled out one by one joined ("G u t s c h e i n",
  * "c.o.d.e") as `candidates`, and each pair and triple of neighbours joined ("Gut schein", "gra tu ite") as `joined`.
@@ -103,13 +100,7 @@ const INVISIBLE = /[\p{Cf}\u034f\u115f\u1160\u3164\uffa0]/gu;
  */
 function variants(text: string): { list: string[]; candidates: string[]; joined: string[] } {
   const list = words(text.replace(INVISIBLE, ""));
-  const candidates = [...list];
-  for (let i = 0; i < list.length; ) {
-    let j = i;
-    while (j < list.length && list[j].length === 1) j++;
-    if (j - i >= 3) candidates.push(list.slice(i, j).join(""));
-    i = j > i ? j : i + 1;
-  }
+  const candidates = [...list, ...letterRuns(list).map(([i, j]) => list.slice(i, j).join(""))];
   const joined: string[] = [];
   for (let i = 0; i + 1 < list.length; i++) {
     joined.push(list[i] + list[i + 1]);
