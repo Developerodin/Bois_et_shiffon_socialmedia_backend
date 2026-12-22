@@ -1,4 +1,5 @@
 import { detectLanguage, toReviewLanguage, type ReviewLanguage } from "@/server/google/review-language";
+import { workLanguageFor } from "@/server/research/brand-summary";
 import { aimedInstructionRequest, findRequest, type RequestKind } from "@/server/google/review-requests";
 
 /**
@@ -58,4 +59,13 @@ export function refusalLanguage(text: string, ...hints: (string | null | undefin
     if (l) return l;
   }
   return "en";
+}
+
+/**
+ * refusalLanguage for a brand's own surfaces (owner 2026-12-22): a text that can't be placed is answered in the brand's
+ * working language, before `hints` (browser language) and English. The brand is read only then.
+ */
+export async function brandRefusalLanguage(text: string, brand: { workspaceId: string; brandId: string }, ...hints: (string | null | undefined)[]): Promise<ReviewLanguage> {
+  const own = detectLanguage(text);
+  return own !== "unknown" ? own : refusalLanguage(text, await workLanguageFor(brand.workspaceId, brand.brandId), ...hints);
 }

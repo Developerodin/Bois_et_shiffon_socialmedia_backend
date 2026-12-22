@@ -38,6 +38,11 @@ export const workLanguageOf = (preferences: unknown): ContentLanguage | null => 
   const v = (preferences as { workLanguage?: unknown } | null)?.workLanguage;
   return isContentLanguage(v) ? v : null;
 };
+/** The brand's team working language, read on its own (one query). */
+export async function workLanguageFor(workspaceId: string, brandId: string): Promise<ContentLanguage | null> {
+  const p = await prisma.brandProfile.findFirst({ where: { workspaceId, brandId }, select: { preferences: true } });
+  return workLanguageOf(p?.preferences);
+}
 
 export const MAX = { tagline: 120, tag: 40, audience: 240, strengths: 240 } as const;
 /** One line of plain text: control/format characters and newlines out, whitespace collapsed, capped at a word with "…". */

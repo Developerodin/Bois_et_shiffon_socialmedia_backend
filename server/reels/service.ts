@@ -3,7 +3,8 @@ import type { Prisma } from "@prisma/client";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { registerManualPost } from "@/server/services/manual-post";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
-import { CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { brandRefusalLanguage, CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { toReviewLanguage } from "@/server/google/review-language";
 import { startAgentRun } from "@/server/agents/engine";
 import { kickRunner } from "@/server/jobs/runner";
 import { brandKnowledge, productPhotos } from "@/server/content/knowledge";
@@ -91,7 +92,9 @@ const chatOf = (brief: unknown) => ((brief as { reelChat?: ChatTurn[] } | null)?
  * Owner's refusal rule (server/ai/refusal.ts): the person's own words asking to reveal or ignore the scriptwriter's
  * instructions never reach it. Asking for a promo or discount reel is ordinary work and passes. Null: not refused.
  */
-const refusal = (message: string | undefined, language: string | undefined) => (refusedRequest(message, "team") ? CANT_HELP[refusalLanguage(message!, language)] : null);
+// The reel's own language (the person's choice) comes before the brand's working language.
+const refusal = async (scope: Scope, message: string | undefined, language: string | undefined) =>
+  refusedRequest(message, "team") ? CANT_HELP[toReviewLanguage(language) ? refusalLanguage(message!, language) : await brandRefusalLanguage(message!, scope)] : null;
 /** The chat as the scriptwriter reads it: a refused message and the fixed answer after it left out. */
 function withoutRefused(chat: ChatTurn[]) {
   return chat.filter((t, i) => !(t.role === "user" && refusedRequest(t.text, "team")) && !(t.role === "assistant" && chat[i - 1]?.role === "user" && refusedRequest(chat[i - 1]!.text, "team")));
@@ -185,7 +188,7 @@ async function reelForRequest(scope: Scope, requestId: string) {
  * answers by polling the reel list for that id.
  */
 export async function createReel(scope: Scope, input: { opportunityId?: string; prompt?: string; language?: string; templateId?: string; requestId?: string }, emit?: Emit) {
-  const refused = input.templateId ? null : refusal(input.prompt, input.language);
+  const refused = input.templateId ? null : await refusal(scope, input.prompt, input.language);
   if (refused) throw new PublishingError(refused, 400, "ai.refused");
   if (!input.requestId) {
     await planGate(scope);
@@ -268,7 +271,7 @@ async function planTurn(scope: Scope, itemId: string, input: ChatInput, emit?: E
   }
   if ((latest?.version ?? 0) !== input.version) throw new PublishingError("This plan changed in the meantime. Reload and try again.", 409, "reel.changed");
   // A template or presenter sends our own ask; only the person's free text can be refused. Nothing is counted or spent.
-  const refused = input.templateId || input.presenterId ? null : refusal(input.message, input.language);
+  const refused = input.templateId || input.presenterId ? null : await refusal(scope, input.message, input.language);
   if (refused) {
     if (!isStudioPlan(latest?.body)) throw new PublishingError(refused, 400, "ai.refused");
     const now = new Date().toISOString();

@@ -3,7 +3,7 @@ import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { ModelNotConfiguredError } from "@/server/ai/models";
 import { AiProviderError } from "@/server/ai/provider";
-import { CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { brandRefusalLanguage, CANT_HELP, refusedRequest } from "@/server/ai/refusal";
 import { taskViewer } from "@/server/tasks/access";
 import { TaskError, taskProblem } from "@/server/tasks/errors";
 import { NOTE_MAX, proposeTasks } from "@/server/tasks/from-note";
@@ -19,7 +19,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     if (!body.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid note", status: 400, detail: body.error.issues[0]?.message });
     // Owner's refusal rule (server/ai/refusal.ts): a note asking to reveal or ignore the instructions never reaches the
     // model. A note about discounts or promos is work for tasks: it passes.
-    if (refusedRequest(body.data.text, "team")) throw new TaskError(CANT_HELP[refusalLanguage(body.data.text, request.headers.get("accept-language")?.split(",")[0])], 400, "ai.refused");
+    if (refusedRequest(body.data.text, "team")) throw new TaskError(CANT_HELP[await brandRefusalLanguage(body.data.text, scope, request.headers.get("accept-language")?.split(",")[0])], 400, "ai.refused");
     return Response.json(await proposeTasks(scope, taskViewer(scope), body.data.text));
   } catch (error) {
     // The same AI failures the translate route maps: no model set (503), the model failed or answered badly (502).

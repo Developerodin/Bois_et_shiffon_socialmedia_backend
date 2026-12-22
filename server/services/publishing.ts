@@ -34,7 +34,7 @@ import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import { CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { brandRefusalLanguage, CANT_HELP, refusedRequest } from "@/server/ai/refusal";
 import { listProjectPeople } from "@/server/services/project-members";
 import { personName, TEAM_MEMBER } from "@/server/content/person-name";
 import { getMediaBytes, getMediaRange, mediaExists, mediaSize, signedMediaUrl } from "@/server/storage/media";
@@ -1203,7 +1203,7 @@ export async function decide(input: {
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);
   // Owner's refusal rule (server/ai/refusal.ts): a change request asking the writer to reveal or ignore its
   // instructions is refused here, before anything is spent. Asking for a discount or promo in the post passes.
-  if (input.verdict === "CHANGES_REQUESTED" && refusedRequest(note, "team")) throw new PublishingError(CANT_HELP[refusalLanguage(note!)], 400, "ai.refused");
+  if (input.verdict === "CHANGES_REQUESTED" && refusedRequest(note, "team")) throw new PublishingError(CANT_HELP[await brandRefusalLanguage(note!, input)], 400, "ai.refused");
   if (input.override && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can go past an issue", 400);
   if (input.override && (!note || note.length > 500)) throw new PublishingError("Say why it can go out anyway (500 characters at most)", 400);
   if (input.switchProducts && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can ask for another product", 400);

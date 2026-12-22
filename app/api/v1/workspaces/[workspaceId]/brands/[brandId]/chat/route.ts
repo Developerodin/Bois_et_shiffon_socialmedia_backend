@@ -15,6 +15,7 @@ import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { grade } from "@/server/ai/graders";
 import { CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { workLanguageOf } from "@/server/research/brand-summary";
 import { modelConfig } from "@/server/ai/model-config";
 import { modelFor, ModelNotConfiguredError, type Tier } from "@/server/ai/models";
 import { isOutOfCreditsText, logRun, OUT_OF_CREDITS } from "@/server/ai/provider";
@@ -73,7 +74,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
 
     const brand = await prisma.brand.findFirstOrThrow({
       where: { id: scope.brandId, workspaceId: scope.workspaceId },
-      select: { displayName: true, profile: { select: { websiteUrl: true } } },
+      select: { displayName: true, profile: { select: { websiteUrl: true, preferences: true } } },
     });
     const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
     const tools = { ...chatTools(scope), webSearch: openai.tools.webSearch() };
@@ -107,7 +108,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     // the model; the fixed answer is streamed and saved as the reply. Promo and discount work is the team's job: it passes.
     const asked = body.data.message.parts.map((p) => p.text).join("\n");
     if (refusedRequest(asked, "team")) {
-      const answer = CANT_HELP[refusalLanguage(asked, request.headers.get("accept-language")?.split(",")[0])];
+      const answer = CANT_HELP[refusalLanguage(asked, workLanguageOf(brand.profile?.preferences), request.headers.get("accept-language")?.split(",")[0])];
       return createUIMessageStreamResponse({
         stream: createUIMessageStream({
           originalMessages: messages,

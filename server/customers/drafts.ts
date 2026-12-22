@@ -82,7 +82,7 @@ function refusedDraft(req: DraftRequest, brand: Pick<BrandContext, "workLanguage
   if (!refusedRequest(asked, "outside")) return null;
   // In the customer's language: their latest words, else the whole conversation, else the brand's language.
   const latest = detectLanguage(asked);
-  const language = latest !== "unknown" ? latest : refusalLanguage(req.text, brand.contentLanguage);
+  const language = latest !== "unknown" ? latest : refusalLanguage(req.text, brand.workLanguage, brand.contentLanguage);
   return (req.kind === "review" ? REFUSAL_REPLIES : CANT_HELP_MESSAGE)[language];
 }
 
