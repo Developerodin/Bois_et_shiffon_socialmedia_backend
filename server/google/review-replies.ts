@@ -85,10 +85,15 @@ export const sameText = (a: string | null | undefined, b: string | null | undefi
 /** Why a row FAILED after Google rejected it: `rejected`, or `rejected:<Google's word>` (enum words only). */
 const rejectedReason = (violation: string | null | undefined) => (violation ? `rejected:${violation}` : "rejected");
 
-/** A counts-only notice for a reply that needs a person (not for a person's own reply box: they saw it there). */
-async function tellProblem(row: Pick<ReviewReply, "workspaceId" | "brandId" | "mode">, n = 1) {
-  if (row.mode === "MANUAL") return;
-  await notifyReviewReplies({ workspaceId: row.workspaceId, brandId: row.brandId }, "problems", n);
+/**
+ * A counts-only notice for a reply that needs a person. A person's own reply (MANUAL) tells only the person who sent
+ * it, and only when it fails or is rejected later (`inline` false: a check, a resend, the walk or the sweep); a failure
+ * in their own request shows in the reply box instead (owner answer 2026-12-22).
+ */
+async function tellProblem(row: Pick<ReviewReply, "workspaceId" | "brandId" | "mode" | "decidedBy">, n = 1, inline = false) {
+  const scope = { workspaceId: row.workspaceId, brandId: row.brandId };
+  if (row.mode !== "MANUAL") return notifyReviewReplies(scope, "problems", n);
+  if (!inline && row.decidedBy) await notifyReviewReplies(scope, "problems", n, new Date(), row.decidedBy);
 }
 
 const businessConn = (row: Pick<ReviewReply, "workspaceId" | "brandId" | "locationId">, db: Db = prisma) =>
@@ -99,7 +104,7 @@ const businessConn = (row: Pick<ReviewReply, "workspaceId" | "brandId" | "locati
  * when Google already rejected it (§8.5). The copy, the audit and the row move in one transaction: if it fails, the
  * row stays as it was and its check settles it.
  */
-async function markPosted(row: Row, from: string, attempt: number, conn: Pick<IntegrationConnection, "id" | "externalAccountId">, reply: ReviewReplyDto, actor: string | null, now = new Date()) {
+async function markPosted(row: Row, from: string, attempt: number, conn: Pick<IntegrationConnection, "id" | "externalAccountId">, reply: ReviewReplyDto, actor: string | null, now = new Date(), inline = false) {
   const rejected = reply.state === "REJECTED";
   const moved = await prisma.$transaction(async (tx) => {
     const { count } = await tx.reviewReply.updateMany({
@@ -118,7 +123,7 @@ async function markPosted(row: Row, from: string, attempt: number, conn: Pick<In
   });
   if (!moved) return false;
   await forgetRead(readKey.googleReviews(row.brandId));
-  if (rejected) await tellProblem(row);
+  if (rejected) await tellProblem(row, 1, inline);
   return true;
 }
 
@@ -136,35 +141,35 @@ async function later(row: Row, from: string, attempt: number, dueAt: Date, data:
 
 const toDrafted = (row: Row, from: string, attempt: number, db: Db = prisma) => move(row, from, attempt, { status: "DRAFTED", dueAt: null, attempt: attempt + 1 }, db);
 
-async function fail(row: Row, from: string | string[], attempt: number, reason: string) {
-  if (await move(row, from, attempt, { status: "FAILED", reason, dueAt: null })) await tellProblem(row);
+async function fail(row: Row, from: string | string[], attempt: number, reason: string, inline = false) {
+  if (await move(row, from, attempt, { status: "FAILED", reason, dueAt: null })) await tellProblem(row, 1, inline);
 }
 
 /** Google busy (429), or not reachable before anything was sent: again in a minute, FAILED busy at MAX_BUSY. */
-async function busy(row: Row, attempt: number, now: Date) {
-  if (row.mode === "MANUAL") return fail(row, "POSTING", attempt, "busy");
+async function busy(row: Row, attempt: number, now: Date, inline = false) {
+  if (row.mode === "MANUAL") return fail(row, "POSTING", attempt, "busy", inline);
   if (row.busyTries + 1 >= MAX_BUSY) return fail(row, "POSTING", attempt, "busy");
   await later(row, "POSTING", attempt, new Date(now.getTime() + BUSY_WAIT_MS), { busyTries: { increment: 1 } });
 }
 
-/** The PUT's class as the row's next state (§8.4). `attempt`: the claim's. */
-async function settlePut(row: Row, attempt: number, conn: IntegrationConnection, out: ReplyOutcome, actor: string | null, now: Date) {
+/** The PUT's class as the row's next state (§8.4). `attempt`: the claim's. `inline`: the person's own request (no notice). */
+async function settlePut(row: Row, attempt: number, conn: IntegrationConnection, out: ReplyOutcome, actor: string | null, now: Date, inline = false) {
   switch (out.kind) {
     case "sent":
-      return markPosted(row, "POSTING", attempt, conn, toReplyDto(out.reply), actor, now);
+      return markPosted(row, "POSTING", attempt, conn, toReplyDto(out.reply), actor, now, inline);
     case "unknown":
       // For a person's reply this returns the check already queued with the claim (same key).
       return prisma.$transaction(async (tx) => {
         if (await move(row, "POSTING", attempt, { status: "UNKNOWN" }, tx)) await queueCheck(tx, row, attempt, 1, new Date(now.getTime() + FIRST_CHECK_MS));
       });
     case "refused":
-      return fail(row, "POSTING", attempt, "refused");
+      return fail(row, "POSTING", attempt, "refused", inline);
     case "gone":
       return move(row, "POSTING", attempt, { status: "SKIPPED", reason: "gone", dueAt: null });
     case "reconnect":
-      return fail(row, "POSTING", attempt, "reconnect");
+      return fail(row, "POSTING", attempt, "reconnect", inline);
     case "busy":
-      return busy(row, attempt, now);
+      return busy(row, attempt, now, inline);
   }
 }
 
@@ -372,7 +377,7 @@ export async function manualReply(scope: Scope & { userId: string }, conn: Integ
   if (!copy) return null;
   const claimed = await claimManual(scope, conn.externalAccountId, copy, comment, now);
   const out = await putReviewReply(googleAccess(conn, "GOOGLE_BUSINESS"), conn.externalAccountId, reviewId, comment);
-  await settlePut(claimed.row, claimed.attempt, conn, out, scope.userId, now);
+  await settlePut(claimed.row, claimed.attempt, conn, out, scope.userId, now, true);
   if (out.kind === "sent") {
     const reply = toReplyDto(out.reply);
     return { reply };
@@ -424,10 +429,12 @@ export async function settleWalkedReplies(source: Scope & { externalId: string }
   if (!replied.length) return;
   const rows = await prisma.reviewReply.findMany({
     where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId, status: "POSTED", reviewId: { in: replied.map((r) => r.reviewId) } },
-    select: { id: true, reviewId: true, attempt: true, googleState: true, mode: true },
+    select: { id: true, reviewId: true, attempt: true, googleState: true, mode: true, decidedBy: true },
   });
   const byId = new Map(replied.map((r) => [r.reviewId, r]));
   let rejected = 0;
+  // A person's own replies that Google rejected: each sender's count, for their own notice.
+  const senders = new Map<string, number>();
   for (const row of rows) {
     const r = byId.get(row.reviewId)!;
     if (r.replyState === row.googleState) continue;
@@ -435,9 +442,12 @@ export async function settleWalkedReplies(source: Scope & { externalId: string }
     // The copy keeps no policyViolation: the walk's reason is "rejected"; the reply's live read shows Google's word.
     const data = r.replyState === "REJECTED" ? { status: "FAILED", reason: rejectedReason(null), googleState: "REJECTED" } : { googleState: r.replyState };
     const { count } = await prisma.reviewReply.updateMany({ where, data });
-    if (count && r.replyState === "REJECTED" && row.mode !== "MANUAL") rejected++;
+    if (!count || r.replyState !== "REJECTED") continue;
+    if (row.mode !== "MANUAL") rejected++;
+    else if (row.decidedBy) senders.set(row.decidedBy, (senders.get(row.decidedBy) ?? 0) + 1);
   }
   if (rejected) await notifyReviewReplies(source, "problems", rejected);
+  for (const [userId, n] of senders) await notifyReviewReplies(source, "problems", n, new Date(), userId);
 }
 
 /**
@@ -446,7 +456,7 @@ export async function settleWalkedReplies(source: Scope & { externalId: string }
  */
 export async function sweepStuckReplies(now = new Date()) {
   const dayAgo = Prisma.sql`(${new Date(now.getTime() - SWEEP_AFTER_MS).toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
-  const lost = await prisma.$queryRaw<{ workspaceId: string; brandId: string; mode: string; n: number }[]>`
+  const lost = await prisma.$queryRaw<{ workspaceId: string; brandId: string; mode: string; decidedBy: string | null; n: number }[]>`
     WITH moved AS (
       UPDATE "ReviewReply" SET
         status = 'FAILED',
@@ -454,8 +464,8 @@ export async function sweepStuckReplies(now = new Date()) {
         "dueAt" = NULL, "updatedAt" = now()
       WHERE (status IN ('POSTING', 'UNKNOWN') AND "updatedAt" < ${dayAgo})
          OR (status = 'APPROVED' AND "dueAt" < ${dayAgo})
-      RETURNING "workspaceId", "brandId", mode
+      RETURNING "workspaceId", "brandId", mode, CASE WHEN mode = 'MANUAL' THEN "decidedBy" END AS "decidedBy"
     )
-    SELECT "workspaceId", "brandId", mode, count(*)::int AS n FROM moved GROUP BY 1, 2, 3`;
+    SELECT "workspaceId", "brandId", mode, "decidedBy", count(*)::int AS n FROM moved GROUP BY 1, 2, 3, 4`;
   for (const g of lost) await tellProblem(g, g.n);
 }

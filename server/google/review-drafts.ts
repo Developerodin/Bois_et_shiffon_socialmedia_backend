@@ -342,10 +342,11 @@ export type ReviewReplyNoticeData = { event: "drafts" | "ai_failed" | "problems"
 
 /**
  * One grouped notice a day per recipient, brand and event (choice 16a): a later run the same brand-local day adds to its
- * count and marks it unread again. Recipients: REVIEW_REPLY_KEYS holders (checked again when the bell reads it).
+ * count and marks it unread again. Recipients: REVIEW_REPLY_KEYS holders (checked again when the bell reads it); with
+ * `onlyUserId`, just that person, if they still hold them (a person's own reply that failed later: review-replies.ts).
  */
-export async function notifyReviewReplies(scope: { workspaceId: string; brandId: string }, event: ReviewReplyNoticeData["event"], count: number, now = new Date()) {
-  const to = await alertRecipients(scope, REVIEW_REPLY_KEYS);
+export async function notifyReviewReplies(scope: { workspaceId: string; brandId: string }, event: ReviewReplyNoticeData["event"], count: number, now = new Date(), onlyUserId?: string) {
+  const to = (await alertRecipients(scope, REVIEW_REPLY_KEYS)).filter((u) => onlyUserId === undefined || u === onlyUserId);
   if (!to.length) return;
   const day = zoneToday(await brandTimeZone(scope), now);
   const rows = to.map((userId) => {
