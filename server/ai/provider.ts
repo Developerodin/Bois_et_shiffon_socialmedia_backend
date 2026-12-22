@@ -222,6 +222,8 @@ export async function callOpenAi<T extends z.ZodType>(
       ...(breakpoints ? { prompt_cache_options: { mode: "explicit" } } : {}),
       // Same brand + agent share a prompt start: this keeps them on one cache (routing; no guarantee of a hit).
       prompt_cache_key: `${ctx.brandId}:${ctx.workflowId.split(".")[0]}`,
+      // Customer text (CRM, reviews) isn't kept at OpenAI after the answer: no stored response to read back later.
+      ...(customerData(ctx.workflowId) ? { store: false } : {}),
       ...(input.webSearch ? { tools: [{ type: "web_search", ...(input.searchContext ? { search_context_size: input.searchContext } : {}) }] } : {}),
       ...(input.reasoningEffort ? { reasoning: { effort: input.reasoningEffort } } : {}),
       ...(input.onText ? { stream: true } : {}),
