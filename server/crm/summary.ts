@@ -86,7 +86,9 @@ export async function draftConversationReply(s: CrmScope, conversationId: string
   const kept: string[] = [];
   let size = 0;
   for (const m of messages) {
-    const l = `${m.fromCustomer ? "Customer" : "Us"}: ${plain(m.text)}`;
+    // One line per message: a customer's own "Us: …" line would otherwise end their turn early, and the refusal
+    // rule (customers/drafts.ts unansweredCustomerText) would skip the request written before it.
+    const l = `${m.fromCustomer ? "Customer" : "Us"}: ${plain(m.text).replace(/\s*\n\s*/g, " ")}`;
     if (size + l.length + 1 > DRAFT_CHARS) {
       if (!kept.length) kept.push(l.slice(0, DRAFT_CHARS));
       break;
