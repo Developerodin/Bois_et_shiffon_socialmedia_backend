@@ -8,12 +8,21 @@
 // Answers, under one origin:
 // - GET /v4/accounts/<a>/locations/<l>/reviews[?pageToken=page-2]   reviews-page-1.json, then reviews-page-2.json.
 //   Their times are moved so the newest is a day old: one review stays past the 28-day line.
-// - PUT /v4/accounts/<a>/locations/<l>/reviews/<id>/reply           { comment, updateTime } (an upsert, as Google's)
+// - GET /v4/accounts/<a>/locations/<l>/reviews/<id>                 one review (404 once removed)
+// - PUT /v4/accounts/<a>/locations/<l>/reviews/<id>/reply           { comment, updateTime, reviewReplyState: PENDING }
+//   (an upsert, as Google's; the reviews it answers for show the reply from then on)
 // - GET /info/v1/locations/<l>                                       location.json
 // - GET /performance/v1/locations/<l>:fetchMultiDailyMetricsTimeSeries  made-up values for every asked day but each
 //   7th (a gap), a value left out on even days (a 0).
 // - Every call can be made to fail: POST /__fail?status=<400|401|403|404|429|500> ("none" clears); GET /__calls
-//   counts the API calls answered.
+//   counts the API calls answered and the reply PUTs received (`puts`, with the last text).
+// - Reply PUTs only: POST /__reply?mode=<ok|slow|timeout|accept-then-500|lose>[&ms=<n>]: slow answers after ms
+//   (default 3000); timeout keeps the reply and never answers (the client gives up); accept-then-500 keeps it and
+//   answers 500; lose answers 500 and keeps nothing.
+// - Google's moderation: POST /__moderate?state=<APPROVED|REJECTED>[&violation=REPETITIVE][&after=<ms>] moves every
+//   PENDING reply to that state, now or after ms.
+// - Reviews: POST /__review?id=<reviewId>&do=<edit|remove|add>[&stars=FIVE][&comment=…][&name=…]: edit moves its
+//   updateTime and text, remove makes it 404, add puts a new review (created now) at the top of page 1.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -54,9 +63,88 @@ const send = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 
+// The reviews as they are now: the two pages, moved once, then changed by the calls below.
+const pages = [moved("reviews-page-1.json"), moved("reviews-page-2.json")];
+const allReviews = () => pages.flatMap((p) => p.reviews ?? []);
+const findReview = (id) => allReviews().find((r) => r.reviewId === id);
+const removed = new Set();
+let replyMode = { mode: "ok", ms: 3000 };
+let puts = 0;
+let lastPut = null;
+
+function moderate(state, violation) {
+  for (const r of allReviews()) {
+    if (r.reviewReply?.reviewReplyState !== "PENDING") continue;
+    r.reviewReply.reviewReplyState = state;
+    if (state === "REJECTED" && violation) r.reviewReply.policyViolation = violation;
+  }
+}
+
+function reviewControl(q) {
+  const id = q.get("id");
+  const what = q.get("do");
+  if (what === "add") {
+    const now = new Date().toISOString();
+    const r = { reviewId: id, reviewer: { displayName: q.get("name") ?? "Claire Martin" }, starRating: q.get("stars") ?? "FIVE", comment: q.get("comment") ?? "", createTime: now, updateTime: now };
+    pages[0].reviews = [r, ...(pages[0].reviews ?? [])];
+    return r;
+  }
+  const r = findReview(id);
+  if (!r) return null;
+  if (what === "remove") removed.add(id);
+  if (what === "edit") {
+    r.updateTime = new Date().toISOString();
+    r.comment = q.get("comment") ?? `${r.comment ?? ""} (edited)`;
+  }
+  return r;
+}
+
+const visiblePage = (i) => ({ ...pages[i], reviews: (pages[i].reviews ?? []).filter((r) => !removed.has(r.reviewId)) });
+
+function putReply(req, res, id) {
+  let raw = "";
+  req.on("data", (c) => (raw += c));
+  req.on("end", () => {
+    let comment;
+    try {
+      comment = JSON.parse(raw).comment;
+    } catch {}
+    if (typeof comment !== "string" || !comment) return send(res, 400, ERRORS["400"]);
+    puts++;
+    lastPut = comment;
+    const review = findReview(id);
+    if (!review || removed.has(id)) return send(res, 404, ERRORS["404"]);
+    const reply = { comment, updateTime: new Date().toISOString(), reviewReplyState: "PENDING" };
+    const { mode, ms } = replyMode;
+    if (mode === "lose") return send(res, 500, ERRORS["500"]);
+    review.reviewReply = reply;
+    if (mode === "timeout") return; // kept, never answered
+    if (mode === "accept-then-500") return send(res, 500, ERRORS["500"]);
+    if (mode === "slow") return void setTimeout(() => send(res, 200, reply), ms);
+    send(res, 200, reply);
+  });
+}
+
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
-  if (url.pathname === "/__calls") return send(res, 200, { calls });
+  if (url.pathname === "/__calls") return send(res, 200, { calls, puts, lastPut });
+  if (url.pathname === "/__reply" && req.method === "POST") {
+    replyMode = { mode: url.searchParams.get("mode") ?? "ok", ms: Number(url.searchParams.get("ms") ?? 3000) };
+    return send(res, 200, replyMode);
+  }
+  if (url.pathname === "/__moderate" && req.method === "POST") {
+    const state = url.searchParams.get("state");
+    if (state !== "APPROVED" && state !== "REJECTED") return send(res, 400, { error: "state is APPROVED or REJECTED" });
+    const after = Number(url.searchParams.get("after") ?? 0);
+    const go = () => moderate(state, url.searchParams.get("violation"));
+    if (after > 0) setTimeout(go, after);
+    else go();
+    return send(res, 200, { state, after });
+  }
+  if (url.pathname === "/__review" && req.method === "POST") {
+    const r = reviewControl(url.searchParams);
+    return r ? send(res, 200, r) : send(res, 404, { error: "no such review" });
+  }
   if (url.pathname === "/__fail" && req.method === "POST") {
     const status = url.searchParams.get("status");
     fail = status && status !== "none" && ERRORS[status] ? status : null;
@@ -68,21 +156,14 @@ const server = createServer((req, res) => {
   if (req.method === "GET" && /^\/v4\/accounts\/\d+\/locations\/\d+\/reviews$/.test(url.pathname)) {
     const token = url.searchParams.get("pageToken");
     if (token && token !== "page-2") return send(res, 400, ERRORS["400"]);
-    return send(res, 200, moved(token ? "reviews-page-2.json" : "reviews-page-1.json"));
+    return send(res, 200, visiblePage(token ? 1 : 0));
   }
-  if (req.method === "PUT" && /^\/v4\/accounts\/\d+\/locations\/\d+\/reviews\/[\w-]+\/reply$/.test(url.pathname)) {
-    let raw = "";
-    req.on("data", (c) => (raw += c));
-    req.on("end", () => {
-      let comment;
-      try {
-        comment = JSON.parse(raw).comment;
-      } catch {}
-      if (typeof comment !== "string" || !comment) return send(res, 400, ERRORS["400"]);
-      send(res, 200, { comment, updateTime: new Date().toISOString(), reviewReplyState: "PENDING" });
-    });
-    return;
+  const one = url.pathname.match(/^\/v4\/accounts\/\d+\/locations\/\d+\/reviews\/([\w-]+)(\/reply)?$/);
+  if (one && req.method === "GET" && !one[2]) {
+    const r = findReview(one[1]);
+    return r && !removed.has(one[1]) ? send(res, 200, r) : send(res, 404, ERRORS["404"]);
   }
+  if (one && req.method === "PUT" && one[2]) return putReply(req, res, one[1]);
   if (req.method === "GET" && /^\/info\/v1\/locations\/\d+$/.test(url.pathname)) return send(res, 200, fixture("location.json"));
   if (req.method === "GET" && /^\/performance\/v1\/locations\/\d+:fetchMultiDailyMetricsTimeSeries$/.test(url.pathname)) {
     const [status, body] = metrics(url.searchParams);

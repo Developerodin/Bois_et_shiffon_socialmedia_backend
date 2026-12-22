@@ -40,6 +40,7 @@
     "probe:meta": "tsx --conditions=react-server --env-file=.env scripts/probe-meta-data.ts",
     "probe:google-business": "tsx --conditions=react-server --env-file=.env scripts/probe-google-business.ts",
     "check:google-business": "tsx --conditions=react-server --env-file=.env scripts/check-google-business.ts",
+    "purge:review-replies": "tsx --conditions=react-server --env-file=.env scripts/purge-review-replies.ts",
     "worker:dev": "tsx --conditions=react-server --env-file=.env worker/main.ts",
     "credentials:key-check": "tsx --conditions=react-server --env-file=.env scripts/credentials-key-check.ts",
     "build:key-check": "esbuild scripts/credentials-key-check.ts --bundle --platform=node --target=node22 --outfile=dist/credentials-key-check.js --external:@prisma/client --conditions=react-server --alias:@=.",

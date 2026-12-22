@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { googleAccess } from "@/server/integrations/google-ads";
 import { businessSyncEnabled } from "@/server/integrations/google-business-api";
 import { enqueueReviewDrafts } from "@/server/google/review-drafts";
+import { settleWalkedReplies } from "@/server/google/review-replies";
 import { ringLowReviews } from "@/server/notifications/reviews";
 import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/reconnect-needed";
 import { BusinessStop, fetchDailyMetrics, fetchReviewPage, type BusinessDay, type CopiedReview } from "./google-business";
@@ -16,7 +17,8 @@ import { addDays, brandTimeZone, dayDate, dayOf, DEADLINE_MS, registerSync, stop
  * 1. The review copy (GoogleReview): from page 1, newest change first, until a review changed before the 28-day line,
  *    the last page, MAX_PAGES, or less than DEADLINE_MARGIN_MS of the run's deadline. Only ids, stars, times and the
  *    reply's flag and state are written (google-business.ts drops the rest); a review past the line is never written.
- *    Each page is one INSERT … ON CONFLICT … WHERE … IS DISTINCT FROM, so a re-read writes nothing.
+ *    Each page is one INSERT … ON CONFLICT … WHERE … IS DISTINCT FROM, so a re-read writes nothing. Google's moderation
+ *    of our posted replies on the page updates their rows (review-replies.ts settleWalkedReplies).
  * 2. The daily numbers (AnalyticsDay source "business-profile"): one Performance call from 3 days before the last
  *    stored day (late numbers settle) or the 28-day line, to yesterday, in the brand's zone. One row per day Google
  *    returned; a day older than KEEP_DAYS is never written. A failing Performance read is logged and left for the next
@@ -90,6 +92,7 @@ async function walkReviews(source: DataSource, access: ReturnType<typeof googleA
     skipped += read.skipped;
     const inside = read.reviews.filter((r) => r.updateTime.getTime() >= line);
     count += await savePage(source, inside);
+    await settleWalkedReplies(source, inside);
     if (inside.length < read.reviews.length || !read.nextPageToken) {
       if (skipped) console.warn("[google-business] reviews left out (unreadable id or time)", source.brandId, skipped);
       return { count, complete: true, stop: null };

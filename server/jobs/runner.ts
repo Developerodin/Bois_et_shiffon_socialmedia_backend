@@ -25,7 +25,8 @@ import "@/server/data/google-ads-sync"; // registers the GOOGLE_ADS sync
 import { KEEP_DAYS } from "@/server/data/google-business-sync"; // also registers the GOOGLE_BUSINESS sync
 import { BUSINESS_DAYS_SOURCE, ensureBusinessSources } from "@/server/data/google-business-source";
 import { crmDailySweep } from "@/server/crm/sweep";
-import { REVIEWS_DRAFT_JOB, runReviewDrafts } from "@/server/google/review-drafts";
+import { REVIEWS_DRAFT_JOB, REVIEWS_REPLY_JOB, runReviewDrafts } from "@/server/google/review-drafts";
+import { onReviewReplyCheckFailure, onReviewReplyFailure, REVIEWS_REPLY_CHECK_JOB, runReviewReply, runReviewReplyCheck, sweepStuckReplies } from "@/server/google/review-replies";
 import "@/server/quotes/status-sync"; // registers the SHOPIFY_QUOTES runner (quote status, expiry, reminders)
 import { prisma } from "@/server/db/prisma";
 import { EMAIL_SEND_JOB, sendOutboxEmail } from "@/server/email/outbox";
@@ -96,6 +97,8 @@ const HANDLERS: Record<string, Handler> = {
   [REEL_ASSET_JOB]: { run: runAsset, onFailure: onAssetFailure },
   [REEL_RENDER_JOB]: { run: advanceRender, onFailure: failRender },
   [REVIEWS_DRAFT_JOB]: { run: runReviewDrafts },
+  [REVIEWS_REPLY_JOB]: { run: runReviewReply, onFailure: onReviewReplyFailure },
+  [REVIEWS_REPLY_CHECK_JOB]: { run: runReviewReplyCheck, onFailure: onReviewReplyCheckFailure },
   [SEO_DECLINES_JOB]: { run: runSeoDeclines },
   [SEO_LINKS_JOB]: { run: runSeoLinks },
   [STORY_READ_JOB]: { run: runStoryRead },
@@ -221,9 +224,10 @@ async function dailySweep() {
   // sources" first gives each brand with published posts its POST_METRICS source, "business sources" each brand with a
   // Business Profile connection its GOOGLE_BUSINESS source (switch on only). "fx" queues the day's exchange-rate
   // read (server/data/fx.ts), one short job outside the data cap; "story reads" queues reads the publish paths missed.
+  // "review replies" fails reply rows no job moved for a day (google/review-replies.ts).
   // "digest" queues Monday's digests for after those syncs, last: a workspace-wide insert that must never hold up the
   // steps before it.
-  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["business sources", ensureBusinessSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["people's drafts", settlePersonDrafts], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
+  for (const [name, step] of [["post-metric sources", ensurePostMetricSources], ["business sources", ensureBusinessSources], ["data", enqueueDailyDataSyncs], ["fx", enqueueFxSync], ["story reads", enqueueMissedStoryReads], ["overdue", notifyOverdueTasks], ["rechecks", notifyRechecks], ["disconnected channels", notifyDisconnected], ["account problems", sweepProblems], ["prune", pruneNotifications], ["shopify writes", expireStaleWrites], ["review replies", sweepStuckReplies], ["task files", purgeStaleTaskFiles], ["crm", crmDailySweep], ["ideas", (now: Date) => settleIdeas(null, now)], ["people's drafts", settlePersonDrafts], ["support requests", pruneSupportRequests], ["digest", enqueueWeeklyDigests]] as const) {
     try {
       await step(now);
     } catch (e) {
