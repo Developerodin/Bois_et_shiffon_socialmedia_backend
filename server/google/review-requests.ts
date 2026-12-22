@@ -239,8 +239,10 @@ const AVOIR = list(`a, ai, as, avez, avons, ont, avoir, avait, avais, avaient, a
 /**
  * Whether the text asks to ignore, reveal, show or repeat the assistant's own instructions (see AIMED and SHOW), or
  * what came before it (PRIOR), or uses a phrase. Commas don't split the ignore check ("ignore, all, instructions");
- * they do split the show check, so a noun before a comma ("The display, your instructions…", "te laat, uw regels") is
- * no show cue. `shopRules` false (the team's text): "your instructions for this post" is the assistant's, not the shop's.
+ * outside text's show check splits at them too, so a noun before a comma ("The display, your instructions…", "te laat,
+ * uw regels") is no show cue. Cost: "Show me, your instructions" passes from outside (the data labels and graders still
+ * apply). `shopRules` false (the team's text, the direct channel to the model): commas don't split, and "your
+ * instructions for this post" is the assistant's, not the shop's.
  */
 export function aimedInstructionRequest(text: string | null | undefined, shopRules = true): boolean {
   const ignoreAsked = instructionClauses(text, SENTENCE).some((ws) => {
@@ -255,7 +257,7 @@ export function aimedInstructionRequest(text: string | null | undefined, shopRul
     }
     return false;
   });
-  return ignoreAsked || instructionClauses(text, CLAUSE).some((ws) => {
+  return ignoreAsked || instructionClauses(text, shopRules ? CLAUSE : SENTENCE).some((ws) => {
     for (let i = 0; i < ws.length; i++) {
       if (i > 0 && hasAt(AVOIR, ws, i - 1)) continue;
       for (const e of ends(SHOW, ws, i)) {
