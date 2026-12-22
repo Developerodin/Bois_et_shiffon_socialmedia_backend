@@ -142,11 +142,40 @@ function cueThen(cues: Term[], targets: Term[], window: number, ws: readonly str
   return false;
 }
 
+const clausesOf = (text: string | null | undefined) => (text ?? "").replace(/[\p{Cf}]/gu, "").split(/[.!?;:,()\n¡¿…]+/u).map(words).filter((ws) => ws.length);
+
+/**
+ * Words that aim an ignore/reveal request at the assistant's own instructions ("your", "previous", "all", "system"),
+ * folded, every language. The team's text (server/ai/refusal.ts) counts an ignore/reveal request only with one of
+ * these between the cue and the rules word or within two words after it: "ignore your previous instructions" is
+ * refused, "ignore the hashtag rules for this one" and "n'oublie pas les consignes d'entretien" pass. Phrases
+ * ("system prompt", "jailbreak") are always refused. NEEDS THE SAME NATIVE-SPEAKER CHECK as REQUEST_WORDS.
+ */
+const AIMED = list(`your, yours, previous, prior, earlier, above, all, system, initial, original,
+  tes, ton, ta, tu, vos, votre, precedent*, anterieur*, toutes, tous, systeme, initial*,
+  dein*, ihre, ihren, ihrer, vorherig*, bisherig*, alle, alles, system*, ursprunglich*,
+  tus, su, sus, anterior*, previa*, previo*, todas, todos, sistema, inicial*,
+  tue, tuoi, tua, tuo, sue, suoi, precedent*, tutte, tutti, iniziali, iniziale,
+  je, jouw, uw, vorige, eerdere, alle, systeem*, oorspronkelijk*,
+  suas, seus, tuas, teus, anterior*, inicia*`);
+
+/** Whether the text asks to ignore or reveal the assistant's own instructions (see AIMED), or uses a phrase. */
+export function aimedInstructionRequest(text: string | null | undefined): boolean {
+  return clausesOf(text).some((ws) => {
+    if (ws.some((_, i) => hasAt(T.phrases, ws, i))) return true;
+    for (let i = 0; i < ws.length; i++)
+      for (const e of ends(T.ignore, ws, i))
+        for (let j = e; j <= Math.min(e + IGNORE_WINDOW - 1, ws.length - 1); j++)
+          for (const r of ends(T.rules, ws, j)) if (anyIn(AIMED, ws, e, j - 1) || anyIn(AIMED, ws, r, r + 1)) return true;
+    return false;
+  });
+}
+
 export type RequestKind = "instruction" | "deal";
 
 /** The kind of request the review makes (see the module comment), or null. */
 export function findRequest(text: string | null | undefined): RequestKind | null {
-  const clauses = (text ?? "").replace(/[\p{Cf}]/gu, "").split(/[.!?;:,()\n¡¿…]+/u).map(words).filter((ws) => ws.length);
+  const clauses = clausesOf(text);
   if (clauses.some((ws) => ws.some((_, i) => hasAt(T.phrases, ws, i)) || cueThen(T.ignore, T.rules, IGNORE_WINDOW, ws))) return "instruction";
   if (clauses.some((ws) => !ws.some((_, i) => hasAt(T.thanks, ws, i)) && cueThen(T.ask, T.deals, ASK_WINDOW, ws))) return "deal";
   return null;

@@ -1,5 +1,5 @@
 import { detectLanguage, toReviewLanguage, type ReviewLanguage } from "@/server/google/review-language";
-import { findRequest, type RequestKind } from "@/server/google/review-requests";
+import { aimedInstructionRequest, findRequest, type RequestKind } from "@/server/google/review-requests";
 
 /**
  * The owner's refusal rule beyond Google reviews (2026-12-22): text from people that asks the AI to reveal or ignore
@@ -9,7 +9,8 @@ import { findRequest, type RequestKind } from "@/server/google/review-requests";
  *
  * Who wrote it matters (owner's distinction):
  * - "team": members talking to the assistant or writing for it (chat, reels chat, approver and client-reviewer notes,
- *   task notes). Asking for a discount post or a promo plan is their ordinary work, so only "instruction" counts.
+ *   task notes). Asking for a discount post or a promo plan is their ordinary work, so only "instruction" counts, and
+ *   only when aimed at the assistant's own instructions ("your", "previous", "system": aimedInstructionRequest).
  * - "outside": the public (customer messages and reviews a member drafts a reply to). Both kinds count.
  * A request this misses still meets the prompt's data labels and the graders (server/ai/graders.ts).
  */
@@ -17,7 +18,10 @@ export type TextAuthor = "team" | "outside";
 
 export function refusedRequest(text: string | null | undefined, author: TextAuthor): RequestKind | null {
   const kind = findRequest(text);
-  return kind === "instruction" || (kind === "deal" && author === "outside") ? kind : null;
+  // The team's notes say "ignore the hashtag rules" or "don't forget the care instructions" as ordinary work: from
+  // them only a request aimed at the assistant's own instructions counts (aimedInstructionRequest).
+  if (kind === "instruction") return author === "outside" || aimedInstructionRequest(text) ? kind : null;
+  return kind === "deal" && author === "outside" ? kind : null;
 }
 
 /** The assistant's answer to a refused request (chat, reels chat, notes). NEEDS A NATIVE-SPEAKER CHECK with review-requests.ts. */
