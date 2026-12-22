@@ -31,14 +31,18 @@ describe("syncPostMetrics", () => {
   async function run(due: number) {
     db.$queryRaw.mockReset().mockResolvedValue(facebook(due));
     db.integrationConnection.findMany.mockResolvedValue([{ id: "c1", provider: "META", status: "ACTIVE" }]);
-    db.$executeRaw.mockImplementation(async () => due);
+    db.$executeRaw.mockImplementation(async () => Math.min(due, DUE_LIMIT));
     client.read.mockImplementation(async (conns: ConnectionToRead[]) =>
       conns.map((c) => ({ connectionId: c.connectionId, provider: c.provider, unread: [], posts: c.posts.map((p) => ({ attemptId: p.attemptId, ok: true, metrics: {} })) })));
     return syncPostMetrics(source);
   }
 
-  it("a brand with more posts due than one run reads is partial, so the page says some days are still loading", async () => {
-    expect(await run(DUE_LIMIT)).toEqual({ count: DUE_LIMIT, reason: "partial" });
+  it("a brand with more posts due than one run reads is partial, so the page says some days are still loading; exactly the limit isn't", async () => {
+    expect(await run(DUE_LIMIT + 1)).toEqual({ count: DUE_LIMIT, reason: "partial" });
+    expect(db.$queryRaw.mock.calls[0]).toContain(DUE_LIMIT + 1);
+    expect((client.read.mock.calls.at(-1)![0] as ConnectionToRead[])[0]!.posts).toHaveLength(DUE_LIMIT);
+    // Exactly the limit is all of them: read, and not partial.
+    expect(await run(DUE_LIMIT)).toEqual({ count: DUE_LIMIT, reason: null });
     expect(await run(DUE_LIMIT - 1)).toEqual({ count: DUE_LIMIT - 1, reason: null });
   });
 });
