@@ -55,9 +55,9 @@ export class WorkflowError extends Error {
 
 /**
  * Whether a workflow may post to several accounts of one channel. A server on older code sharing this database plans
- * and books such a workflow by channel alone, so it stays off until every one of them reads the accounts.
+ * and books such a workflow by channel alone. On by default (owner, 2026-12-22); "false" turns it off.
  */
-const multiAccountOn = () => process.env.MULTI_ACCOUNT_WORKFLOWS_ENABLED === "true";
+const multiAccountOn = () => !["false", "0", "off", "no"].includes((process.env.MULTI_ACCOUNT_WORKFLOWS_ENABLED ?? "").trim().toLowerCase());
 
 const id = z.string().trim().min(1).max(100);
 const DAY = 86_400_000;

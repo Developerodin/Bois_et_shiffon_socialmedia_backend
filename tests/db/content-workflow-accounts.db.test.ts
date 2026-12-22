@@ -95,7 +95,7 @@ const bookedOn = () => booked.mock.calls.map(([b]) => [(b as { itemId: string })
 
 describe("starting", () => {
   it("with the switch off, refuses a second destination on a channel as before, and starts nothing", async () => {
-    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "");
+    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "false");
     for (const targets of [[fb(pageA), fb(pageB)], [fb(pageA), DRAFT]]) expect(await refused(await post(targets))).toBe("One destination per channel for now");
     expect(await prisma.contentWorkflow.count({ where: { brandId: brand } })).toBe(0);
   });
@@ -226,7 +226,7 @@ describe("changing the plan", () => {
     expect(await refused(await move(wf.id, only!.id, pageB))).toContain("isn't one this workflow was started with");
     expect((await move(wf.id, only!.id, null)).status).toBe(200);
     expect((await move(wf.id, only!.id, pageA)).status).toBe(200);
-    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "");
+    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "false");
     expect((await move(wf.id, only!.id, pageB)).status).toBe(200);
   });
 });
@@ -247,7 +247,7 @@ describe("carrying on waiting posts", () => {
   });
 
   it("with the switch off, one target per channel and the post without an account on the first active one, as before", async () => {
-    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "");
+    vi.stubEnv("MULTI_ACCOUNT_WORKFLOWS_ENABLED", "false");
     const items = await waiting();
     const wf = await carryOn();
     expect(wf.input.targets).toEqual([fb(pageA)]);
