@@ -66,10 +66,10 @@ const review = async (id: string) =>
   ((await (await read(new Request(`${base()}/content-workflows/${id}`), params(id))).json()) as { workflow: { status: string; review?: { posts: { id: string; productIds: string[]; connectionId: string | null }[]; products: { id: string }[] } } }).workflow;
 
 let n = 0;
-/** A workflow waiting at REVIEW_PLAN after a Planner run, with `count` planned Instagram posts from one idea. */
+/** A workflow on two Instagram accounts waiting at REVIEW_PLAN after a Planner run, with `count` planned posts from one idea on the first. */
 async function planned(over: { productMode?: string; productIds?: string[]; count?: number; status?: "REVIEW_PLAN" | "RUNNING" | "CANCELLED" | "REVIEW_BRIEFS" } = {}) {
   const requestId = `plan-edit-${++n}`;
-  const input = { requestId, source: "web-wizard", start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: ig }], productMode: over.productMode ?? "catalogue", productIds: over.productIds ?? [] };
+  const input = { requestId, source: "web-wizard", start: "planner", targets: [{ channel: "INSTAGRAM_POST", connectionId: ig }, { channel: "INSTAGRAM_POST", connectionId: ig2 }], productMode: over.productMode ?? "catalogue", productIds: over.productIds ?? [] };
   const wf = await prisma.contentWorkflow.create({ data: { workspaceId: ws, brandId: brand, requestId, source: "web-wizard", status: over.status ?? "REVIEW_PLAN", input, createdByUserId: owner.id } });
   await prisma.agentRun.create({ data: { workspaceId: ws, brandId: brand, agentKey: "planner", trigger: "manual", status: "SUCCEEDED", workflowId: wf.id, input: { chain: true, workflowId: wf.id } } });
   const idea = (await prisma.opportunity.create({ data: { workspaceId: ws, brandId: brand, dedupeKey: requestId, title: "Care for oak", summary: "s", angle: "a", channels: ["INSTAGRAM_POST"], decision: "RECOMMEND", reason: "r", score: 50, status: "PLANNED" } })).id;
@@ -113,19 +113,41 @@ describe("removing a planned post", () => {
 });
 
 describe("changing a planned post", () => {
-  it("sets its products (stored once, at most three) and its account, or draft only", async () => {
+  it("sets its products (stored once, at most three) and its account, or draft only when the idea has no account's copy", async () => {
     const wf = await planned();
     const res = await act(wf.id, { action: "change-post", postId: wf.posts[0], productIds: [products[1], products[2]], connectionId: ig2 });
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await item(wf.posts[0])).toMatchObject({ status: "PLANNED", productIds: [products[1], products[2]], connectionId: ig2 });
     // The review names the new products.
     expect((await review(wf.id)).review!.products.map((p) => p.id).sort()).toEqual([products[0], products[1], products[2]].sort());
-    expect((await act(wf.id, { action: "change-post", postId: wf.posts[0], connectionId: null })).status).toBe(200);
-    expect(await item(wf.posts[0])).toMatchObject({ productIds: [products[1], products[2]], connectionId: null });
+    // The idea's other post is on an account: draft only beside it is refused, as at the start.
+    const beside = await act(wf.id, { action: "change-post", postId: wf.posts[0], connectionId: null });
+    expect(beside.status).toBe(422);
+    expect(((await beside.json()) as { detail: string }).detail).toBe("Choose accounts or draft only for a channel, not both");
+    expect(await item(wf.posts[0])).toMatchObject({ connectionId: ig2 });
     expect((await act(wf.id, { action: "change-post", postId: wf.posts[0], productIds: [] })).status).toBe(200);
     expect((await item(wf.posts[0])).productIds).toEqual([]);
     // The other post is untouched.
     expect(await item(wf.posts[1])).toMatchObject({ productIds: [products[0]], connectionId: ig });
+    // The idea's only post can go to draft only, and back.
+    const one = await planned({ count: 1 });
+    expect((await act(one.id, { action: "change-post", postId: one.posts[0], connectionId: null })).status).toBe(200);
+    expect(await item(one.posts[0])).toMatchObject({ connectionId: null });
+    expect((await act(one.id, { action: "change-post", postId: one.posts[0], connectionId: ig2 })).status).toBe(200);
+  });
+
+  it("started before the rule with an account and draft only: no move makes a draft only copy beside an account's", async () => {
+    const wf = await planned();
+    const input = (await prisma.contentWorkflow.findUniqueOrThrow({ where: { id: wf.id } })).input as { targets: unknown[] };
+    await prisma.contentWorkflow.update({ where: { id: wf.id }, data: { input: { ...input, targets: [{ channel: "INSTAGRAM_POST", connectionId: ig }, { channel: "INSTAGRAM_POST", connectionId: null }] } } });
+    await prisma.contentItem.updateMany({ where: { id: { in: wf.posts } }, data: { connectionId: null } });
+    // Both copies draft only: moving one to the account would leave the other beside it.
+    const res = await act(wf.id, { action: "change-post", postId: wf.posts[0], connectionId: ig });
+    expect(((await res.json()) as { detail: string }).detail).toBe("Choose accounts or draft only for a channel, not both");
+    expect(await item(wf.posts[0])).toMatchObject({ connectionId: null });
+    // Once the other copy is removed, it can.
+    expect((await act(wf.id, { action: "remove-post", postId: wf.posts[1] })).status).toBe(200);
+    expect((await act(wf.id, { action: "change-post", postId: wf.posts[0], connectionId: ig })).status).toBe(200);
   });
 
   it("refuses another brand's product or account, the wrong network, a broken account, and too many products", async () => {
