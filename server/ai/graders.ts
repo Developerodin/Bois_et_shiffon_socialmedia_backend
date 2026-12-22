@@ -23,7 +23,8 @@ export const TRANSLATE_WORKFLOW = "translate";
 export type GradeInput = { workflowId: string; system: string; prompt: string; webSearch: boolean; output: unknown; links?: LinkAllowance };
 export type Finding = { check: string; note: string; security?: boolean };
 
-const URL_RE = /https?:\/\/[^\s"'<>)\]]+/gi;
+// A backslash ends a link too: in a dataBlock's JSON a line break is "\n", which would otherwise glue onto the link.
+const URL_RE = /https?:\/\/[^\s"'<>)\]\\]+/gi;
 /** Same page, ignoring scheme, www., query (search adds ?utm_source=openai), fragment and trailing slash. */
 export const pageKey = (url: string) => {
   try {

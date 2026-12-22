@@ -50,9 +50,14 @@ export function pageNote(page: string | null | undefined, channel?: string | nul
 }
 
 // The client sends only the person's newest message; assistant and tool turns come from our database.
+// Text parts only, as the web sends: a file part with a URL would be downloaded by the AI SDK on our server (up to
+// 2 GiB) on this and every later turn. Unknown keys (metadata, providerMetadata) are dropped, so the message saved is
+// rebuilt from these fields alone.
 export const ChatBody = z.object({
   id: z.string().min(8).max(100),
-  message: z.object({ role: z.literal("user") }).passthrough().refine((m) => JSON.stringify(m).length <= 20_000, "Message too long"),
+  message: z
+    .object({ id: z.string().max(100).optional(), role: z.literal("user"), parts: z.array(z.object({ type: z.literal("text"), text: z.string() })).max(20) })
+    .refine((m) => JSON.stringify(m).length <= 20_000, "Message too long"),
   // The page the person has open (a CHAT_PAGES id). Anything else is dropped, never refused: an older or newer web
   // build must still be able to send a message.
   page: z.string().max(40).optional().catch(undefined),
@@ -73,6 +78,14 @@ export const withPage = <M extends object>(m: M, page: string | undefined, chann
     channel: page === "calendar" && isChatChannel(channel) ? channel : undefined,
   },
 });
+
+/**
+ * A saved thread with only text parts on the person's messages, each just its type and text: a thread saved before
+ * ChatBody checked parts may hold a file part, which would be downloaded again on every turn. Assistant and tool
+ * turns came from our own stream and are kept as they are.
+ */
+export const userTextOnly = (messages: UIMessage[]): UIMessage[] =>
+  messages.map((m) => (m.role === "user" ? { ...m, parts: m.parts.flatMap((p) => (p.type === "text" ? [{ type: "text" as const, text: p.text }] : [])) } : m));
 
 /**
  * The history the model reads: each user message gains its page note as a first text part. Rebuilt the same way from
