@@ -122,6 +122,12 @@ async function validate(scope: Scope, body: z.infer<typeof StartWorkflowBody>, n
   const channels = body.targets.map((t) => t.channel);
   if (!multiAccountOn() && severalAccounts(body.targets)) throw new WorkflowError("One destination per channel for now", 422);
   if (new Set(body.targets.map((t) => `${t.channel}|${t.connectionId ?? ""}`)).size !== channels.length) throw new WorkflowError("Choose each account, or draft only, once per channel", 422);
+  // Draft only beside an account on one channel is refused (owner, 2026-12-22): the draft-only copy could later be
+  // scheduled on the account that already has its copy of the idea. Workflows started before keep their targets.
+  const draftChannels = new Set(body.targets.filter((t) => !t.connectionId).map((t) => t.channel));
+  if (body.targets.some((t) => t.connectionId && draftChannels.has(t.channel))) {
+    throw new WorkflowError("Choose accounts or draft only for a channel, not both", 422);
+  }
   const destinations = new Set(body.targets.map(destinationOf)).size;
   if (destinations > MAX_WORKFLOW_TARGETS) throw new WorkflowError(`Choose at most ${MAX_WORKFLOW_TARGETS} accounts and networks for one workflow`, 422);
   const plannable = plannableChannels();
