@@ -276,6 +276,7 @@ model Brand {
   searchDays           SearchDay[]
   searchQueryDays      SearchQueryDay[]
   analyticsDays        AnalyticsDay[]
+  googleReviews        GoogleReview[]
   siteCrawls           SiteCrawl[]
   seoAlerts            SeoAlert[]
   adDays               AdDay[]
@@ -1654,6 +1655,9 @@ enum NotificationKind {
   CHANNEL_DISCONNECTED
   /// a connection or a sync that fails, and why; added in 20261216100000, unused there
   ACCOUNT_PROBLEM
+  /// a Google review at 1–2 stars (Notification.data { rating, reviewId, changed }); added in 20261222100000, unused
+  /// there; deleted at 29 days (Business Profile API policy: content kept at most 30 days)
+  REVIEW_ALERT
 }
 
 enum TaskAttachmentRole {
@@ -1901,6 +1905,9 @@ enum DataSourceKind {
   SHOPIFY_QUOTES
   /// a Google Ads account: externalId the 10-digit customer id, settings.loginCustomerId its manager's
   GOOGLE_ADS
+  /// a Business Profile location (server/data/google-business-sync.ts): externalId "accounts/…/locations/…", cursor
+  /// unused, settings { copySyncedAt? }; fills GoogleReview and AnalyticsDay source "business-profile"
+  GOOGLE_BUSINESS
 }
 
 enum DataSourceStatus {
@@ -2092,9 +2099,10 @@ model SearchDay {
 model AnalyticsDay {
   workspaceId String
   brandId     String
-  /// "search-ai" (Google's generative AI results); text, so another source needs no migration
+  /// "search-ai" (Google's generative AI results); "business-profile" (a Business Profile location's 7 daily
+  /// numbers, kept 28 days: Google's 30-day storage rule); text, so another source needs no migration
   source      String
-  /// The account at the provider: for "search-ai" the Search Console site
+  /// The account at the provider: for "search-ai" the Search Console site, for "business-profile" "locations/…"
   accountId   String
   /// The provider's own day
   day         DateTime @db.Date
@@ -2105,6 +2113,38 @@ model AnalyticsDay {
   brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
 
   @@id([brandId, source, accountId, day])
+}
+
+/// A copy of a Business Profile location's recent Google reviews, for the low-review bell, the 28-day count and the
+/// reply work (server/data/google-business-sync.ts). No reviewer name, review text or reply text: Business Profile API
+/// policy allows limited content for at most 30 days. Deleted at the first daily prune after updateTime turns 28 days
+/// old, and with its source when that goes OFF (disconnect, another location).
+model GoogleReview {
+  id              String    @id @default(cuid())
+  workspaceId     String
+  brandId         String
+  /// = DataSource.externalId ("accounts/…/locations/…")
+  locationId      String
+  /// Google's id
+  reviewId        String
+  /// 1–5; null when Google gives none
+  rating          Int?
+  createTime      DateTime
+  updateTime      DateTime
+  /// the bell rang for it, or the first complete walk seeded it
+  alertedAt       DateTime?
+  /// Google shows a reply that isn't REJECTED
+  replied         Boolean   @default(false)
+  replyUpdateTime DateTime?
+  /// the reply's reviewReplyState: PENDING | APPROVED | REJECTED (null: no reply, or Google gave none)
+  replyState      String?
+
+  brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+
+  /// also serves the bell and the count (a few hundred rows a location)
+  @@unique([brandId, locationId, reviewId])
+  /// the prune
+  @@index([updateTime])
 }
 
 enum SearchQueryDimension {
