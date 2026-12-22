@@ -6,7 +6,8 @@ const google = vi.hoisted(() => ({ fetchLiveReviewPage: vi.fn(), fetchLiveReview
 vi.mock("@/server/data/google-business", async (orig) => ({ ...(await orig<object>()), ...google }));
 // `ai.fail`: the next AI drafts throw (the provider down); `ai.calls` counts every draft asked for.
 // `ai.during`: runs inside the next AI call (something happening while the model writes).
-const ai = vi.hoisted(() => ({ fail: false, calls: 0, during: null as null | (() => Promise<void>) }));
+// `ai.answer`: what the model writes instead of the mock's thank-you; `ai.seen`: each request's review text.
+const ai = vi.hoisted(() => ({ fail: false, calls: 0, during: null as null | (() => Promise<void>), answer: null as null | string, seen: [] as (string | null)[] }));
 vi.mock("@/server/customers/drafts", async (orig) => {
   const real = await orig<typeof import("@/server/customers/drafts")>();
   return {
@@ -17,6 +18,8 @@ vi.mock("@/server/customers/drafts", async (orig) => {
       ai.during = null;
       if (during) await during();
       if (ai.fail) throw new Error("AI provider down");
+      ai.seen.push(a[1].text);
+      if (ai.answer !== null) return { draft: ai.answer, language: a[1].language ?? "en" };
       return real.draftReviewReply(...a);
     },
   };
@@ -96,6 +99,8 @@ beforeEach(async () => {
   ai.fail = false;
   ai.calls = 0;
   ai.during = null;
+  ai.answer = null;
+  ai.seen = [];
   for (const t of ["reviewReply", "reviewReplySettings", "googleReview", "notification", "job", "dataSource", "integrationConnection", "rateLimitBucket", "aiWorkflowRun", "auditEvent"] as const) {
     await (prisma[t] as unknown as { deleteMany: (a: object) => Promise<unknown> }).deleteMany({});
   }
@@ -218,11 +223,12 @@ describe("the draft job", () => {
     expect(google.fetchLiveReviewPage).not.toHaveBeenCalled();
   });
 
-  it("AUTO: a clean 5-star review is approved with the hold and a reply job; the model wasn't shown the text", async () => {
+  it("AUTO: a clean 5-star review, its text sent to the model, is approved with the hold and a reply job", async () => {
     await setUp("AUTO");
     await copy("r5", 5, ago(1000));
     pageOf([live("r5", 5)]);
     await run();
+    expect(ai.seen).toEqual([CLEAN_FR]);
     const [r] = await rows();
     expect(r).toMatchObject({ status: "APPROVED", mode: "AUTO", attempt: 2, language: "fr", rating: 5 });
     expect(r!.dueAt!.getTime()).toBeGreaterThan(Date.now() + 55 * 60_000);
@@ -230,6 +236,19 @@ describe("the draft job", () => {
     const job = await prisma.job.findFirstOrThrow({ where: { type: REVIEWS_REPLY_JOB } });
     expect(job).toMatchObject({ payload: { rowId: r!.id, attempt: 2 }, maxAttempts: 1, idempotencyKey: `review-reply:${r!.id}:2` });
     expect(job.runAt.getTime()).toBe(r!.dueAt!.getTime());
+  });
+
+  it("AUTO: a reply the review steered (an offer, a spelled-out number, a copied run) still goes to a person", async () => {
+    await setUp("AUTO");
+    const steered = ["Merci Marie ! La livraison est offerte pour vous.", "Merci Marie, appelez le zéro six douze.", "Merci Marie ! la boutique est magnifique et le personnel vraiment sympa."];
+    for (const [i, answer] of steered.entries()) {
+      await copy(`s${i}`, 5, ago(1000 + i));
+      pageOf([live(`s${i}`, 5)]);
+      ai.answer = answer;
+      await run();
+    }
+    expect((await rows()).map((r) => [r.status, r.mode])).toEqual(steered.map(() => ["DRAFTED", "APPROVAL"]));
+    expect(await prisma.job.count({ where: { type: REVIEWS_REPLY_JOB } })).toBe(0);
   });
 
   it("APPROVAL routes: low stars, approval mode, injections, rejected replies, other languages; the grouped notice counts them", async () => {
