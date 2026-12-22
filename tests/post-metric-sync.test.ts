@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("@/server/db/prisma", () => ({ prisma: {} }));
+const db = vi.hoisted(() => ({ $queryRaw: vi.fn(), $executeRaw: vi.fn(), integrationConnection: { findMany: vi.fn() } }));
+vi.mock("@/server/db/prisma", () => ({ prisma: db }));
+const client = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock("@/server/data/post-metrics", async (orig) => ({ ...(await orig<object>()), readPostMetrics: client.read }));
+vi.mock("@/server/services/connections", async (orig) => ({ ...(await orig<object>()), accessToken: vi.fn(async () => "tok") }));
+vi.mock("@/server/brand-zone", async (orig) => ({ ...(await orig<object>()), brandZone: vi.fn(async () => ({ timeZone: "UTC" })) }));
 
-import { dueSql } from "@/server/data/post-metric-sync";
+import { DUE_LIMIT, dueSql, syncPostMetrics } from "@/server/data/post-metric-sync";
+import type { ConnectionToRead } from "@/server/data/post-metrics";
 
 /** The decay the due-posts SQL is built from; the db test runs the same SQL against real rows. */
 describe("dueSql", () => {
@@ -17,4 +23,22 @@ describe("dueSql", () => {
     expect(sql.sql).toContain(`m."readAt" IS NULL OR`);
   });
 
+});
+
+describe("syncPostMetrics", () => {
+  const source = { source: { workspaceId: "w", brandId: "b" } as never };
+  const facebook = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `a${i}`, old: true, connectionId: "c1", provider: "META", externalId: `p_${i}` }));
+  async function run(due: number) {
+    db.$queryRaw.mockReset().mockResolvedValue(facebook(due));
+    db.integrationConnection.findMany.mockResolvedValue([{ id: "c1", provider: "META", status: "ACTIVE" }]);
+    db.$executeRaw.mockImplementation(async () => due);
+    client.read.mockImplementation(async (conns: ConnectionToRead[]) =>
+      conns.map((c) => ({ connectionId: c.connectionId, provider: c.provider, unread: [], posts: c.posts.map((p) => ({ attemptId: p.attemptId, ok: true, metrics: {} })) })));
+    return syncPostMetrics(source);
+  }
+
+  it("a brand with more posts due than one run reads is partial, so the page says some days are still loading", async () => {
+    expect(await run(DUE_LIMIT)).toEqual({ count: DUE_LIMIT, reason: "partial" });
+    expect(await run(DUE_LIMIT - 1)).toEqual({ count: DUE_LIMIT - 1, reason: null });
+  });
 });

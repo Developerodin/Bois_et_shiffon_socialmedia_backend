@@ -114,7 +114,8 @@ export async function syncPostMetrics(ctx: Pick<SyncContext, "source"> & { signa
   });
   const connections = found.filter((c) => c.status === "ACTIVE");
   const toRead: ConnectionToRead[] = [];
-  const stops: SyncStop[] = [];
+  // More posts due than one run reads: the rest go the next runs, and the page says some days are still loading.
+  const stops: SyncStop[] = due.length >= DUE_LIMIT ? ["capped"] : [];
   const ours: CredentialsUnavailable[] = [];
   let notNow: ProviderError | null = null;
   let skipped = found.length > connections.length && (await duePosts(scope, now, 1, "ERROR")).length > 0;
