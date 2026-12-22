@@ -3,7 +3,7 @@ import { SEARCH_CONSOLE_ZONE, type SearchSitesDto } from "@/shared";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult } from "@/server/data/search-console";
-import { backfillPlan, dailyWindow, dropPendingBackfill, enqueueBackfill, registerSync, stopReason, zoneToday } from "@/server/data/sources";
+import { backfillPlan, dailyWindow, enqueueBackfill, registerSync, stopReason, switchSource, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
 import { accessToken, renewed } from "@/server/services/connections";
@@ -180,20 +180,12 @@ export async function chooseSearchSite(scope: Scope, body: { connectionId: strin
   if (!sites.some((s) => s.siteUrl === body.siteUrl)) throw new SearchSiteError(400, "That site isn't one this Google account can read.");
   const where = { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE" as const };
   const plan = backfillPlan(zoneToday(SEARCH_CONSOLE_ZONE, now), BACKFILL_DAYS, BACKFILL_WINDOW_DAYS);
-  const fields = { connectionId: conn.id, label: body.siteUrl, settings: { reportsIn: SEARCH_CONSOLE_ZONE, backfill: plan }, status: "ACTIVE" as const, syncedThrough: null };
+  const fields = { connectionId: conn.id, label: body.siteUrl, settings: { reportsIn: SEARCH_CONSOLE_ZONE, backfill: plan } };
   const { source, restarted } = await prisma.$transaction(async (tx) => {
-    const on = await tx.dataSource.findMany({ where: { ...where, status: { not: "OFF" } } });
-    const others = on.filter((s) => s.externalId !== body.siteUrl);
-    const same = on.find((s) => s.externalId === body.siteUrl);
-    await tx.dataSource.updateMany({ where: { id: { in: others.map((s) => s.id) } }, data: { status: "OFF" } });
-    for (const s of others) await dropPendingBackfill(tx, s.id);
-    if (same?.connectionId === conn.id) return { source: same, restarted: false };
-    if (same) await dropPendingBackfill(tx, same.id);
-    const source = await tx.dataSource.upsert({
-      where: { brandId_kind_externalId: { brandId: scope.brandId, kind: "SEARCH_CONSOLE", externalId: body.siteUrl } },
-      create: { ...where, externalId: body.siteUrl, ...fields },
-      update: fields,
-    });
+    const isSame = (s: DataSource) => s.status !== "OFF" && s.connectionId === conn.id;
+    const { source, changed, others, existing } = await switchSource(tx, where, body.siteUrl, isSame, () => fields);
+    if (!changed) return { source, restarted: false };
+    const same = existing && existing.status !== "OFF" ? existing : null;
     await tx.auditEvent.create({
       data: {
         workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId,

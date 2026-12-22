@@ -314,6 +314,38 @@ export async function dropPendingBackfill(tx: Prisma.TransactionClient, id: stri
   await tx.job.deleteMany({ where: { type: DATA_HISTORY_JOB, status: "PENDING", idempotencyKey: { startsWith: historyPrefix(id) } } });
 }
 
+/**
+ * Makes `externalId` the brand's one live source of `where.kind`. Every other non-OFF source of the kind goes OFF (rows
+ * kept) and its queued backfill and history windows are dropped. Then, if the row for `externalId` passes
+ * `isSame(existing)` (the caller says what "same" is, its status included), nothing more is written; otherwise its own
+ * queued windows are dropped (so the old chain can't advance syncedThrough past the new one) and it is created or
+ * restarted: `fields(existing)`, ACTIVE, syncedThrough unset. Audit and the first job stay with the caller, which reads
+ * `others` and `existing` for the source before. Runs in the caller's transaction.
+ * ponytail: two people switching in the same instant can leave two on; the next switch settles it.
+ */
+export async function switchSource(
+  tx: Prisma.TransactionClient,
+  where: { workspaceId: string; brandId: string; kind: DataSourceKind },
+  externalId: string,
+  isSame: (existing: DataSource) => boolean,
+  fields: (existing: DataSource | null) => { connectionId: string; label: string; settings: Prisma.InputJsonValue },
+): Promise<{ source: DataSource; changed: boolean; others: DataSource[]; existing: DataSource | null }> {
+  const on = { ...where, externalId: { not: externalId }, status: { not: "OFF" as const } };
+  const others = await tx.dataSource.findMany({ where: on });
+  await tx.dataSource.updateMany({ where: on, data: { status: "OFF" } });
+  for (const o of others) await dropPendingBackfill(tx, o.id);
+  const existing = await tx.dataSource.findFirst({ where: { ...where, externalId } });
+  if (existing && isSame(existing)) return { source: existing, changed: false, others, existing };
+  if (existing) await dropPendingBackfill(tx, existing.id);
+  const data = { ...fields(existing), status: "ACTIVE" as const, syncedThrough: null };
+  const source = await tx.dataSource.upsert({
+    where: { brandId_kind_externalId: { brandId: where.brandId, kind: where.kind, externalId } },
+    create: { ...where, externalId, ...data },
+    update: data,
+  });
+  return { source, changed: true, others, existing };
+}
+
 /** How far a source's older days are read (history.ts). */
 export type HistoryStamp = {
   /** Every day from this one to the plan's start (or `start`) is read. */
