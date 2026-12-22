@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { contentLanguageOf } from "@/server/research/brand-summary";
 import type { IntegrationConnection } from "@prisma/client";
@@ -138,24 +137,73 @@ export function originalReviewText(comment: string) {
 }
 
 /**
- * Reviews screen: newest first, with the business's reply when there is one, and the shareable review link. Cached 45 s
- * per brand (a later page per page token). With GOOGLE_BUSINESS_SYNC_ENABLED on, the answer also carries `nextCursor`
- * (Google's page token) and `cursor` reads that page: no location read and no `reviewUrl` there. A later page Google
- * refuses or doesn't answer is a 409 "reload": its token may have died, and page 1 then shows the real error.
+ * Reviews screen: newest first, with the business's reply when there is one. Page 1 is cached 45 s per brand. With
+ * GOOGLE_BUSINESS_SYNC_ENABLED on, the answer also carries `nextCursor` (Google's page token) and `cursor` reads that
+ * page: no location read there. A later page Google refuses or doesn't answer is a 409 "reload": its token may have
+ * died, and page 1 then shows the real error.
+ * A later page is not cached: it holds reviewers' names and texts, and an expired cache row stays in Postgres until the
+ * daily prune. Load more is one tap per page and goes through the read limit (READS_PER_MIN).
  */
-export function businessReviews(scope: Scope, cursor?: string | null) {
+export function businessReviews(scope: Scope, cursor?: string | null): Promise<ReviewsAnswer> {
   if (!cursor) return cachedRead(readKey.googleReviews(scope.brandId), READ_TTL_MS, () => loadReviews(scope));
-  return cachedRead(`read:google-reviews:${scope.brandId}:${createHash("sha256").update(cursor).digest("hex")}`, READ_TTL_MS, () => loadReviews(scope, cursor));
+  return loadReviews(scope, cursor);
 }
 
+/** Google's moderation of a reply (v4 ReviewReply.reviewReplyState). */
+export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
+export type ReviewReplyDto = {
+  comment: string;
+  updatedAt: string;
+  /** Google's reviewReplyState; null when Google sends none or one we don't know. */
+  state: ReplyState | null;
+  /** Google's policyViolation (e.g. "REPETITIVE") when the reply is REJECTED; null otherwise. Google adds new values. */
+  policyViolation: string | null;
+};
+export type ReviewDto = { id: string; author: string | null; rating: number | null; comment: string; createdAt: string; reply: ReviewReplyDto | null };
+/**
+ * GET google/reviews. Page 1 (no cursor) carries Google's totals and the profile card's details; a later page carries
+ * none of them (Google's numbers there aren't page 1's): keep page 1's. `nextCursor` only while the sync switch is on.
+ */
+export type ReviewsAnswer =
+  | { connected: false; reviews: [] }
+  | ({ connected: true; reviews: ReviewDto[]; nextCursor?: string | null } & (
+      | {
+          average: number | null;
+          total: number;
+          /** The link to send customers to "Write a review". Null until Google verifies the profile. */
+          reviewUrl: string | null;
+          /** The location's name and address, for the profile card (so it needs no GET google). */
+          name: string;
+          address: string | null;
+          verified: boolean;
+        }
+      | Record<never, never>
+    ));
+
+type GoogleReply = { comment: string; updateTime: string; reviewReplyState?: string; policyViolation?: string };
 type ReviewsPage = {
   averageRating?: number;
   totalReviewCount?: number;
   nextPageToken?: string;
-  reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: { comment: string; updateTime: string } }[];
+  reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: GoogleReply }[];
 };
 
-async function loadReviews(scope: Scope, cursor?: string) {
+const REPLY_STATES = new Set<string>(["PENDING", "APPROVED", "REJECTED"]);
+/** Google's enum words only (it is shown through a fixed text per reason, never as Google's own wording). */
+const VIOLATION = /^[A-Z_]{1,64}$/;
+
+export function toReplyDto(r: GoogleReply): ReviewReplyDto {
+  const state = r.reviewReplyState && REPLY_STATES.has(r.reviewReplyState) ? (r.reviewReplyState as ReplyState) : null;
+  const v = r.policyViolation;
+  return {
+    comment: r.comment,
+    updatedAt: r.updateTime,
+    state,
+    policyViolation: state === "REJECTED" && v && VIOLATION.test(v) && v !== "POLICY_VIOLATION_UNSPECIFIED" ? v : null,
+  };
+}
+
+async function loadReviews(scope: Scope, cursor?: string): Promise<ReviewsAnswer> {
   const conn = await businessConnection(scope);
   if (!conn) return { connected: false as const, reviews: [] };
   await limit(scope, "read");
@@ -168,37 +216,47 @@ async function loadReviews(scope: Scope, cursor?: string) {
   // ponytail: newest 50 (Google's page maximum) a page; later pages only with the sync switch on.
   const [r, loc] = await Promise.all([page, cursor ? null : location(conn)]);
   const next = businessSyncEnabled() ? { nextCursor: r.nextPageToken && PAGE_TOKEN.test(r.nextPageToken) ? r.nextPageToken : null } : {};
+  const first = loc
+    ? {
+        average: r.averageRating ?? null,
+        total: r.totalReviewCount ?? 0,
+        reviewUrl: loc.metadata?.newReviewUri ?? null,
+        name: loc.title ?? conn.displayName,
+        address: addressLine(loc.storefrontAddress),
+        verified: loc.metadata?.hasVoiceOfMerchant ?? false,
+      }
+    : {};
   return {
     connected: true as const,
-    average: r.averageRating ?? null,
-    total: r.totalReviewCount ?? 0,
-    ...(loc ? { reviewUrl: loc.metadata?.newReviewUri ?? null } : {}),
+    ...first,
     reviews: (r.reviews ?? []).map((v) => ({
       id: v.reviewId,
       author: v.reviewer?.isAnonymous ? null : (v.reviewer?.displayName ?? null),
       rating: STARS[v.starRating ?? ""] ?? null,
       comment: originalReviewText(v.comment ?? ""),
       createdAt: v.createTime,
-      reply: v.reviewReply ? { comment: v.reviewReply.comment, updatedAt: v.reviewReply.updateTime } : null,
+      reply: v.reviewReply ? toReplyDto(v.reviewReply) : null,
     })),
     ...next,
   };
 }
 
-export const ReplyRequest = z.object({ comment: z.string().trim().min(1).max(4000) });
 /** Google keeps a reply of at most this many bytes (ReviewReply.comment). */
 export const REPLY_MAX_BYTES = 4_096;
+const TOO_LONG = "This reply is too long for Google. Shorten it and try again.";
+export const ReplyRequest = z.object({ comment: z.string().trim().min(1).max(4000).refine((c) => Buffer.byteLength(c, "utf8") <= REPLY_MAX_BYTES, TOO_LONG) });
 
 /** "Post reply" on a review: creates or replaces the business's public reply. Only from the person's tap. */
 export async function replyToReview(scope: Scope, reviewId: string, comment: string) {
   if (!REVIEW_ID.test(reviewId)) throw new PublishingError("Unknown review", 404);
-  if (Buffer.byteLength(comment, "utf8") > REPLY_MAX_BYTES) throw new PublishingError("This reply is too long for Google. Shorten it and try again.", 422);
+  // The route refuses this first (ReplyRequest, a validation problem); kept for other callers.
+  if (Buffer.byteLength(comment, "utf8") > REPLY_MAX_BYTES) throw new PublishingError(TOO_LONG, 422);
   const conn = await requireConnection(scope);
   await limit(scope, "write");
-  const r = await google<{ comment: string; updateTime: string }>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });
+  const r = await google<GoogleReply>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });
   await forgetRead(readKey.googleReviews(scope.brandId));
   await audit(scope, conn, "google.review.replied", { reviewId, comment });
-  return { comment: r.comment, updatedAt: r.updateTime };
+  return toReplyDto(r);
 }
 
 /** Posts tab: what's already on the profile. Cached 45 s per brand. */

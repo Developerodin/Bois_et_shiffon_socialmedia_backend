@@ -7,6 +7,6 @@
       "reviewReply": { "comment": "Merci Marie !", "updateTime": "2026-12-21T09:00:00Z", "reviewReplyState": "APPROVED" } },
     { "name": "accounts/1/locations/2/reviews/r-one", "reviewId": "r-one", "reviewer": { "isAnonymous": true }, "starRating": "ONE", "comment": "Late delivery.", "createTime": "2026-12-19T09:00:00Z", "updateTime": "2026-12-19T09:00:00Z" },
     { "name": "accounts/1/locations/2/reviews/r-rejected", "reviewId": "r-rejected", "reviewer": { "displayName": "Paul" }, "starRating": "TWO", "comment": "Meh", "createTime": "2026-12-18T09:00:00Z", "updateTime": "2026-12-18T10:00:00Z",
-      "reviewReply": { "comment": "Call us on 0123", "updateTime": "2026-12-18T10:00:00Z", "reviewReplyState": "REJECTED" } }
+      "reviewReply": { "comment": "Call us on 0123", "updateTime": "2026-12-18T10:00:00Z", "reviewReplyState": "REJECTED", "policyViolation": "ADVERTISING_AND_SOLICITATION" } }
   ]
 }

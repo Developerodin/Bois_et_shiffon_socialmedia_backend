@@ -51,7 +51,7 @@ function fakeGoogle(input: string | URL | Request, init?: RequestInit) {
     }
     return json(200, { multiDailyMetricTimeSeries: [{ dailyMetricTimeSeries: BUSINESS_METRICS.map((m) => ({ dailyMetric: m, timeSeries: { datedValues } })) }] });
   }
-  if (url.pathname.endsWith("/reply")) return json(200, { comment: JSON.parse(String(init?.body)).comment, updateTime: "2026-12-22T10:00:00Z" });
+  if (url.pathname.endsWith("/reply")) return json(200, { comment: JSON.parse(String(init?.body)).comment, updateTime: "2026-12-22T10:00:00Z", reviewReplyState: "PENDING" });
   if (url.pathname.endsWith("/reviews")) return json(200, url.searchParams.get("pageToken") ? fixture("reviews-page-2.json") : fixture("reviews-page-1.json"));
   if (url.pathname.includes("/locations/")) return json(200, fixture("location.json"));
   return json(404, {});
@@ -213,9 +213,37 @@ describe("reviews list and reply", () => {
     expect((await reviews(get("google/reviews"), { params })).status).toBe(502);
   });
 
-  it("a reply over 4,096 bytes is 422 and never sent", async () => {
+  it("a reply over 4,096 bytes is a 422 validation problem and never sent", async () => {
     const res = await reply(new Request("http://x", { method: "PUT", body: JSON.stringify({ comment: "é".repeat(2049) }) }), { params: Promise.resolve({ workspaceId: "w", brandId: "b", reviewId: "r-one" }) });
     expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ type: "https://api.brandpilot/errors/validation", detail: "This reply is too long for Google. Shorten it and try again." });
     expect(asked).toEqual([]);
+  });
+
+  it("page 1 carries the profile card and totals; replies carry Google's state and its reason only when rejected", async () => {
+    const one = await (await reviews(get("google/reviews"), { params })).json();
+    expect(one).toMatchObject({ average: 4.3, total: 4, name: "Bois Test", address: "12 rue X, 75011 Paris", verified: true, reviewUrl: "https://g.page/r/test/review" });
+    const replies = Object.fromEntries(one.reviews.map((r: { id: string; reply: unknown }) => [r.id, r.reply]));
+    expect(replies["r-five"]).toEqual({ comment: "Merci Marie !", updatedAt: "2026-12-21T09:00:00Z", state: "APPROVED", policyViolation: null });
+    expect(replies["r-rejected"]).toMatchObject({ state: "REJECTED", policyViolation: "ADVERTISING_AND_SOLICITATION" });
+    expect(replies["r-one"]).toBeNull();
+  });
+
+  it("a later page has no totals or profile details, and is read from Google each time (not cached)", async () => {
+    const read = async () => (await reviews(get("google/reviews?cursor=page-2"), { params })).json();
+    const two = await read();
+    for (const k of ["average", "total", "reviewUrl", "name", "address", "verified"]) expect(two).not.toHaveProperty(k);
+    expect(two.reviews[0].reply).toMatchObject({ state: "PENDING", policyViolation: null });
+    await read();
+    expect(asked.filter((a) => a.url.searchParams.get("pageToken") === "page-2")).toHaveLength(2);
+    expect(await prisma.transientEntry.count({ where: { key: { startsWith: `read:google-reviews:${B}:` } } })).toBe(0);
+  });
+
+  it("a reply answers with Google's state and drops the cached page 1", async () => {
+    await reviews(get("google/reviews"), { params });
+    expect(await prisma.transientEntry.count({ where: { key: `read:google-reviews:${B}` } })).toBe(1);
+    const res = await reply(new Request("http://x", { method: "PUT", body: JSON.stringify({ comment: "Thanks" }) }), { params: Promise.resolve({ workspaceId: "w", brandId: "b", reviewId: "r-one" }) });
+    expect(await res.json()).toEqual({ reply: { comment: "Thanks", updatedAt: "2026-12-22T10:00:00Z", state: "PENDING", policyViolation: null } });
+    expect(await prisma.transientEntry.count({ where: { key: `read:google-reviews:${B}` } })).toBe(0);
   });
 });
