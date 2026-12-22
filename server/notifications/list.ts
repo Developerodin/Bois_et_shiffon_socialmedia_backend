@@ -157,8 +157,9 @@ function toDto(r: Row): NotificationDto {
   const publishProblem = publishProblemOf(r);
   const disconnected = disconnectedOf(r);
   const problem = r.kind === "ACCOUNT_PROBLEM" ? problemOfNotice(r.workflowData) : null;
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const review = reviewOf(r);
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem, review });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, review, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -195,6 +196,13 @@ function disconnectedOf(r: Row): NotificationDto["disconnected"] {
   const d = r.workflowData as unknown as { provider?: unknown; count?: unknown } | null;
   if (r.kind !== "CHANNEL_DISCONNECTED" || !d || typeof d.provider !== "string") return null;
   return { provider: d.provider, count: typeof d.count === "number" ? d.count : 0 };
+}
+
+/** A REVIEW_ALERT notice's review, as stored when written (server/notifications/reviews.ts): Google's id and stars only. */
+function reviewOf(r: Row): NotificationDto["review"] {
+  const d = r.workflowData as unknown as { reviewId?: unknown; rating?: unknown; changed?: unknown } | null;
+  if (r.kind !== "REVIEW_ALERT" || !d || typeof d.reviewId !== "string" || typeof d.rating !== "number") return null;
+  return { reviewId: d.reviewId, rating: d.rating, changed: d.changed === true };
 }
 
 /**

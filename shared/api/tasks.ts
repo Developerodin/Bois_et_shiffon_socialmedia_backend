@@ -134,6 +134,12 @@ export type NotificationDto = {
    */
   disconnected?: { provider: string; count: number } | null;
   /**
+   * REVIEW_ALERT notices (null or absent for the others): the Google review's id and its stars when it rang, and
+   * whether it had changed since it was written (an edit or a reply moved it). No name or text. Optional: servers
+   * before this field don't send it.
+   */
+  review?: { reviewId: string; rating: number; changed: boolean } | null;
+  /**
    * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
    * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
    * it" window (one this version may not know), `since` when it was first noticed. `attempt`: a connect this person
