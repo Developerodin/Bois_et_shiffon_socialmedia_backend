@@ -2113,6 +2113,8 @@ model AnalyticsDay {
   brand Brand @relation(fields: [brandId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
 
   @@id([brandId, source, accountId, day])
+  /// The daily prune of one source's old days (business-profile at 28 days)
+  @@index([source, day])
 }
 
 /// A copy of a Business Profile location's recent Google reviews, for the low-review bell, the 28-day count and the
