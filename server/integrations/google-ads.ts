@@ -1,4 +1,4 @@
-import type { IntegrationConnection } from "@prisma/client";
+import type { IntegrationConnection, IntegrationProvider } from "@prisma/client";
 import { saveAdSource } from "@/server/data/ad-sources";
 import { adsBackfillPlan } from "@/server/data/ad-sync";
 import { GoogleAdsStop, listGoogleAdAccounts, MAX_SEEDS, MAX_SUB_MANAGERS, MAX_WINDOW_DAYS, readCustomer, TooManyGoogleAdAccounts, type GoogleAccess, type GoogleAdAccount } from "@/server/data/google-ads";
@@ -51,12 +51,13 @@ async function dailyBudget(scope: Scope, calls: number) {
 /**
  * A Google Ads connection's access for the client: read again before each use (accessToken refreshes it 5 minutes
  * before it expires) and refreshed whatever its expiry after a 401. A refresh Google refuses marks the connection for
- * reconnect (accessToken); a disconnect midway stops the read. Scoped by brand and workspace.
+ * reconnect (accessToken); a disconnect midway stops the read. Scoped by brand, workspace and `provider` (another
+ * Google login, such as GOOGLE_BUSINESS, reads its own connection the same way).
  */
-export function googleAccess(conn: Pick<IntegrationConnection, "id" | "workspaceId" | "brandId">): GoogleAccess {
+export function googleAccess(conn: Pick<IntegrationConnection, "id" | "workspaceId" | "brandId">, provider: IntegrationProvider = "GOOGLE_ADS"): GoogleAccess {
   const fresh = async (force: boolean) => {
-    const c = await prisma.integrationConnection.findFirst({ where: { id: conn.id, workspaceId: conn.workspaceId, brandId: conn.brandId, provider: "GOOGLE_ADS", status: "ACTIVE" } });
-    if (!c?.encryptedCredentials) throw new ReconnectNeeded("The Google Ads login was disconnected");
+    const c = await prisma.integrationConnection.findFirst({ where: { id: conn.id, workspaceId: conn.workspaceId, brandId: conn.brandId, provider, status: "ACTIVE" } });
+    if (!c?.encryptedCredentials) throw new ReconnectNeeded(`The ${provider === "GOOGLE_ADS" ? "Google Ads" : "Google"} login was disconnected`);
     return accessToken(c, { force });
   };
   return { current: () => fresh(false), renew: () => fresh(true) };

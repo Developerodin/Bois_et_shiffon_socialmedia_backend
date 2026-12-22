@@ -4,7 +4,7 @@ import { MAX_AUDIENCES, MAX_THEMES, mergeGroups, mergeKey, openGroup, placesOf, 
 import type { AccountProblemId, AdsPlace, AdsSignals, AdsTargetingGroup, AgeSpan } from "@/shared";
 import { DAY_MS, dayStart, WallTimeError, zonedInstant } from "@/server/content/offer-checks";
 import { googleAdsApi, GOOGLE_ADS_VERSION } from "@/server/integrations/google-ads-api";
-import { ReconnectNeeded } from "@/server/services/reconnect-needed";
+import { googleFetch, type GoogleAccess, type GoogleFetchRules } from "./google-call";
 import { cleanText } from "@/server/text";
 import { handleOf } from "@/shared";
 
@@ -31,7 +31,8 @@ import { handleOf } from "@/shared";
  * - A stream element carrying `error`, JSON that won't parse, a 400 (our query) or anything unknown → "failed".
  */
 
-export type GoogleAccess = { current(): Promise<string>; renew(): Promise<string> };
+export type { GoogleAccess } from "./google-call";
+export { RETRY_WAITS_MS } from "./google-call";
 
 export class GoogleAdsStop extends Error {
   constructor(
@@ -44,11 +45,6 @@ export class GoogleAdsStop extends Error {
     super(`google ads ${reason}`);
   }
 }
-
-const TIMEOUT_MS = 15_000;
-const RETRIES = 2;
-/** Waits before each retry. Tests set them to 0. */
-export const RETRY_WAITS_MS = [1_000, 4_000];
 
 export const CUSTOMER_ID = /^\d{10}$/;
 export const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -125,20 +121,8 @@ export function assertReadUrl(url: string) {
   if (query || !/^\/v\d+\/customers(:listAccessibleCustomers|\/\d{10}\/googleAds:searchStream)$/.test(pathname)) throw new Error("google ads: only read calls are allowed");
 }
 
-/** Waits `ms`, or less if `signal` aborts first (a live read's deadline must not wait out a retry pause). */
-const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((r) => {
-    const t = setTimeout(done, ms);
-    function done() {
-      clearTimeout(t);
-      signal?.removeEventListener("abort", done);
-      r();
-    }
-    signal?.addEventListener("abort", done, { once: true });
-  });
-
 /**
- * Per-call options, all optional; the defaults are TIMEOUT_MS, RETRIES and no byte cap, so callers that pass none are
+ * Per-call options, all optional; the defaults are googleFetch's (15 s, 2 retries) and no byte cap, so callers that pass none are
  * unchanged. `maxBytes`: an answer whose text is longer stops as "capped" (checked after reading; logged with its
  * length only).
  */
@@ -149,85 +133,42 @@ export type CallOptions = { timeoutMs?: number; retries?: number; maxBytes?: num
  * for searchStream). Throws GoogleAdsStop for every stop, a plain Error for a bug (bad id, bad URL).
  */
 export async function googleAdsCall(access: GoogleAccess, req: Request, signal?: AbortSignal, opts: CallOptions = {}): Promise<unknown> {
-  const timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
-  const maxRetries = opts.retries ?? RETRIES;
   if (!("list" in req)) {
     if (!CUSTOMER_ID.test(req.customerId)) throw new Error("customerId must be 10 digits");
     if (req.loginCustomerId != null && !CUSTOMER_ID.test(req.loginCustomerId)) throw new Error("loginCustomerId must be 10 digits");
   }
   const url = urlOf(req);
   assertReadUrl(url);
-  let token: string;
-  try {
-    token = await access.current();
-  } catch (e) {
-    if (e instanceof ReconnectNeeded) throw new GoogleAdsStop("reconnect");
-    throw e;
+  let init: { method: string; headers?: Record<string, string>; body?: string };
+  if ("list" in req) init = { method: "GET" };
+  else {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (req.loginCustomerId) headers["login-customer-id"] = req.loginCustomerId;
+    init = { method: "POST", headers, body: JSON.stringify({ query: req.query }) };
   }
-  let renewed = false;
-  let retries = 0;
-  for (;;) {
-    let status = 0;
-    let body: unknown = null;
-    try {
-      const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-      let init: RequestInit;
-      if ("list" in req) init = { method: "GET", headers };
-      else {
-        headers["content-type"] = "application/json";
-        if (req.loginCustomerId) headers["login-customer-id"] = req.loginCustomerId;
-        init = { method: "POST", headers, body: JSON.stringify({ query: req.query }) };
-      }
-      const timeout = AbortSignal.timeout(timeoutMs);
-      // redirect "error": an answer that redirects elsewhere never gets the token sent on.
-      const res = await fetch(url, { ...init, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-      status = res.status;
-      const text = await res.text();
-      if (opts.maxBytes !== undefined && text.length > opts.maxBytes) {
-        console.error("[google-ads] capped", status, text.length);
-        throw new GoogleAdsStop("capped", {}, "too_many_bytes");
-      }
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = undefined; // not JSON
-      }
-    } catch (e) {
-      if (e instanceof GoogleAdsStop) throw e;
-      if (signal?.aborted) throw new GoogleAdsStop("failed", {}, "deadline");
-      status = 0;
-    }
-    if (status >= 200 && status < 300 && body === undefined) return fail("failed", status, "bad_json");
-    const outcome = classify(status, body);
-    if (outcome === null) return body;
-    if (outcome === "auth") {
-      if (renewed) {
-        const code = errorCode(body);
-        return fail("failed", status, "unauthenticated_after_renew", code ? PROBLEMS[`${code.group}.${code.name}`] : undefined);
-      }
-      renewed = true;
-      try {
-        token = await access.renew();
-      } catch (e) {
-        if (e instanceof ReconnectNeeded) return fail("reconnect", status, "renew_refused");
-        throw e;
-      }
-      continue;
-    }
-    if (outcome === "retry") {
-      if (retries < maxRetries) {
-        await sleep(RETRY_WAITS_MS[retries] ?? 0, signal);
-        if (signal?.aborted) throw new GoogleAdsStop("failed", {}, "deadline");
-        retries++;
-        continue;
-      }
-      return fail("failed", status, errorCode(body) ? `${errorCode(body)!.group}.${errorCode(body)!.name}` : null, "provider-down");
-    }
-    const delay = errorCode(body)?.retryDelay;
-    console.error("[google-ads]", outcome.reason, status, outcome.code, ...(delay ? [`retry ${delay}`] : []));
-    throw outcome;
-  }
+  return googleFetch(access, url, init, signal, { ...ADS_RULES, ...opts });
 }
+
+const codeName = (body: unknown) => {
+  const code = errorCode(body);
+  return code ? `${code.group}.${code.name}` : null;
+};
+
+/** googleFetch's rules for Google Ads: its classify, stops as GoogleAdsStop, and the code names it logs. */
+const ADS_RULES: GoogleFetchRules<GoogleAdsStop> = {
+  log: "[google-ads]",
+  classify,
+  stop: (reason, code, problem) => new GoogleAdsStop(reason, {}, code, problem),
+  codeOf: codeName,
+  authProblem: (body) => {
+    const name = codeName(body);
+    return name ? PROBLEMS[name] : undefined;
+  },
+  logExtra: (body) => {
+    const delay = errorCode(body)?.retryDelay;
+    return delay ? [`retry ${delay}`] : [];
+  },
+};
 
 function fail(reason: StopReason, status: number, code: string | null, problem?: AccountProblemId): never {
   console.error("[google-ads]", reason, status, code);
