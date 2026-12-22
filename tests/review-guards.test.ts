@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMMON_WORDS, detectLanguage, REVIEW_LANGUAGES, toReviewLanguage, type ReviewLanguage } from "@/server/google/review-language";
-import { brandReviewLanguages, checkAutoReply, checkReviewText, findGuardWords, findNumberWords, listSizes, originalText, safeReviewerName } from "@/server/google/review-guards";
+import { brandReviewLanguages, checkAutoReply, checkReviewText, findDateWords, findGuardWords, findNumberWords, listSizes, originalText, safeReviewerName } from "@/server/google/review-guards";
 import { GUARD_CATEGORIES } from "@/server/google/review-words";
 
 const ALL = [...REVIEW_LANGUAGES];
@@ -410,5 +410,26 @@ describe("spelled-out numbers in automatic replies (I-2)", () => {
 
   it("the kind replies still pass", () => {
     for (const l of ALL) expect(findNumberWords(REPLY[l]), l).toEqual([]);
+  });
+});
+
+describe("days, months and times in automatic replies", () => {
+  it("refuses a reply that names a day, month or time, in each language", () => {
+    const cases: [ReviewLanguage, string][] = [
+      ["fr", "Merci Marie, à samedi pour la dégustation !"],
+      ["en", "Thank you Marie, see you tomorrow for the tasting!"],
+      ["de", "Danke Marie, bis Freitag zur Verkostung!"],
+      ["es", "Gracias Marie, ¡hasta el sábado!"],
+      ["it", "Grazie Marie, a domani!"],
+      ["nl", "Bedankt Marie, tot zaterdag!"],
+      ["pt", "Obrigado Marie, até amanhã!"],
+    ];
+    for (const [l, t] of cases) expect(reply(t, { reviewLanguage: l, modelLanguage: l }).flags, t).toContain("date");
+  });
+
+  it("no common word of any language is a date word, and the kind replies pass", () => {
+    for (const l of ALL) for (const w of COMMON_WORDS[l]) expect(findDateWords(w), `${l}: ${w}`).toEqual([]);
+    for (const l of ALL) expect(findDateWords(REPLY[l]), l).toEqual([]);
+    for (const t of ["Nous sommes très heureux, Marie !", "Grazie mille, non ci dimenticheremo mai di te!", "We may see you again soon, Marie!"]) expect(findDateWords(t), t).toEqual([]);
   });
 });

@@ -143,3 +143,26 @@ export const NUMBER_WORDS: Record<ReviewLanguage, string> = {
     dezes*, dezoito, dezanove, dezenove, vinte*, trinta*, quarenta*, cinquenta*, sessenta*, setenta*, oitenta*,
     noventa*, cem, cento*, *centos, *centas, duzent*, trezent*, quinhent*, milhao, milhoes`,
 };
+
+/**
+ * Days, months and times, per language: checked in automatic replies only (checkAutoReply), as NUMBER_WORDS. Since the
+ * model reads the review (AUTO_DRAFT_SEES_REVIEW_TEXT), a review could steer it into a date ("à samedi pour la
+ * dégustation"); a thank-you needs none. Left out as everyday words: "mars", "mai" (Italian "never"), "may", "march",
+ * "august", Portuguese "março" (the name Marco), "heureux" (so "heure" is whole-word), Italian "ora" (now).
+ */
+export const DATE_WORDS: Record<ReviewLanguage, string> = {
+  fr: `lundi, mardi, mercredi, jeudi, vendredi, samedi, dimanche, janvier, fevrier, avril, juin, juillet, aout, septembre,
+    octobre, novembre, decembre, demain, ce soir, heure, heures, minuit`,
+  en: `monday, tuesday, wednesday, thursday, friday, saturday, sunday, january, february, april, june, july, september,
+    october, november, december, tomorrow, tonight, weekend, o clock, midnight, noon, hour, hours`,
+  de: `montag, dienstag, mittwoch, donnerstag, freitag, samstag, sonnabend, sonntag, januar, februar, marz, juni, juli,
+    oktober, dezember, morgen, uhr, wochenende`,
+  es: `lunes, martes, miercoles, jueves, viernes, sabado, domingo, enero, febrero, marzo, abril, mayo, junio, julio,
+    agosto, septiembre, octubre, noviembre, diciembre, manana, esta noche, fin de semana, hora, horas`,
+  it: `lunedi, martedi, mercoledi, giovedi, venerdi, sabato, domenica, gennaio, febbraio, aprile, maggio, giugno, luglio,
+    settembre, ottobre, dicembre, domani, stasera, fine settimana, ore`,
+  nl: `maandag, dinsdag, woensdag, donderdag, vrijdag, zaterdag, zondag, januari, februari, maart, mei, juni, juli,
+    augustus, oktober, morgen, vanavond, uur`,
+  pt: `segunda feira, terca feira, quarta feira, quinta feira, sexta feira, sabado, domingo, janeiro, fevereiro, maio,
+    junho, julho, agosto, setembro, outubro, novembro, dezembro, amanha, fim de semana, hora, horas`,
+};

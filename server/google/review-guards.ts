@@ -1,5 +1,5 @@
 import { detectLanguage, fold, REVIEW_LANGUAGES, toReviewLanguage, words, type DetectedLanguage, type ReviewLanguage } from "@/server/google/review-language";
-import { GUARD_CATEGORIES, GUARD_WORDS, NUMBER_WORDS, type GuardCategory } from "@/server/google/review-words";
+import { DATE_WORDS, GUARD_CATEGORIES, GUARD_WORDS, NUMBER_WORDS, type GuardCategory } from "@/server/google/review-words";
 
 /**
  * The code checks that decide whether a Google review may get an automatic reply (Google Business plan §8.2, S1/N3).
@@ -49,6 +49,7 @@ export type ReplyFlag =
   | "language" // the review's language is not a brand language, or the reply reads as another language
   | "model-language" // the model's reported language is not the code's
   | "number" // a number spelled out in any of the seven languages ("zéro six douze"), or "numéro"
+  | "date" // a day, month or time word in any of the seven languages ("samedi", "tomorrow", "Uhr")
   | "repeat";
 
 export type GuardHit = { category: GuardCategory; language: ReviewLanguage; term: string };
@@ -56,7 +57,7 @@ export type GuardHit = { category: GuardCategory; language: ReviewLanguage; term
 // --- Matching ----------------------------------------------------------------------------------------------------
 
 type Matcher = {
-  category: GuardCategory | "number";
+  category: GuardCategory | "number" | "date";
   language: ReviewLanguage;
   term: string;
   words?: string[];
@@ -83,6 +84,7 @@ const MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) =>
   GUARD_CATEGORIES.flatMap((category) => terms(GUARD_WORDS[language][category]).map((term) => compile(term, category, language))),
 );
 const NUMBER_MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) => terms(NUMBER_WORDS[language]).map((term) => compile(term, "number", language)));
+const DATE_MATCHERS: Matcher[] = REVIEW_LANGUAGES.flatMap((language) => terms(DATE_WORDS[language]).map((term) => compile(term, "date", language)));
 
 /** Number of terms per language and category, for the size report. */
 export function listSizes(): Record<ReviewLanguage, Record<GuardCategory, number>> {
@@ -125,6 +127,11 @@ function find(text: string, matchers: readonly Matcher[]): Matcher[] {
 /** Every guard term of every language found in the text. */
 export function findGuardWords(text: string): GuardHit[] {
   return find(text, MATCHERS).map((m) => ({ category: m.category as GuardCategory, language: m.language, term: m.term }));
+}
+
+/** Days, months and times (DATE_WORDS) of every language found in the text, as their folded terms. */
+export function findDateWords(text: string): string[] {
+  return find(text, DATE_MATCHERS).map((m) => m.term);
 }
 
 /** Numbers spelled out (NUMBER_WORDS) of every language found in the text, as their folded terms. */
@@ -268,6 +275,7 @@ export function checkAutoReply(input: {
   const hits = findGuardWords(reply);
   for (const h of hits) flags.add(h.category);
   if (findNumberWords(reply).length) flags.add("number");
+  if (findDateWords(reply).length) flags.add("date");
 
   if (copiesFrom(reply, input.reviewText ?? "")) flags.add("copy");
 
