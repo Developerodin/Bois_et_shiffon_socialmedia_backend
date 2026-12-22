@@ -16,8 +16,17 @@ export const googleAdsEnabled = () => process.env.GOOGLE_ADS_ENABLED === "true";
 
 export function googleAdsApi(): string {
   // Read by name (not process.env[name]) so Next's bundles see it.
-  const raw = process.env.GOOGLE_ADS_API_BASE?.trim();
-  if (!raw) return GOOGLE_ADS_PRODUCTION;
+  return checkedBase("GOOGLE_ADS_API_BASE", process.env.GOOGLE_ADS_API_BASE, GOOGLE_ADS_PRODUCTION);
+}
+
+/**
+ * An API base from the environment: `production` (Google's origin) when unset; else exactly that origin, or outside
+ * production a local mock over http (localhost / 127.0.0.1, any port). No credentials, path, query or fragment. Anything
+ * else throws, naming `name`. Returns the origin, without a trailing slash.
+ */
+export function checkedBase(name: string, value: string | undefined, production: string): string {
+  const raw = value?.trim();
+  if (!raw) return production;
   let u: URL | null = null;
   try {
     u = new URL(raw);
@@ -25,10 +34,10 @@ export function googleAdsApi(): string {
     u = null;
   }
   const clean = !!u && !u.username && !u.password && !u.search && !u.hash && (u.pathname === "/" || u.pathname === "");
-  const google = clean && u!.origin === GOOGLE_ADS_PRODUCTION;
+  const google = clean && u!.origin === production;
   const local = clean && process.env.NODE_ENV !== "production" && u!.protocol === "http:" && (u!.hostname === "localhost" || u!.hostname === "127.0.0.1");
   if (!google && !local) {
-    throw new Error(`GOOGLE_ADS_API_BASE must be ${GOOGLE_ADS_PRODUCTION}${process.env.NODE_ENV === "production" ? "" : " or http://localhost:<port> / http://127.0.0.1:<port>"}`);
+    throw new Error(`${name} must be ${production}${process.env.NODE_ENV === "production" ? "" : " or http://localhost:<port> / http://127.0.0.1:<port>"}`);
   }
   return u!.origin;
 }

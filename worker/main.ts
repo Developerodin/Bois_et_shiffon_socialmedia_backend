@@ -11,6 +11,7 @@ import { startHeartbeat } from "@/server/jobs/heartbeat";
 import { enqueueDailySweep, runDueJobs } from "@/server/jobs/runner";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { googleAdsApi } from "@/server/integrations/google-ads-api";
+import { businessApis } from "@/server/integrations/google-business-api";
 import { assertProductionEnv } from "@/server/production-env";
 
 const SWEEP_HOUR_UTC = 5; // the old cron's 05:00
@@ -88,6 +89,7 @@ if (process.env.VITEST === undefined) {
   assertProductionEnv(); // the same checks the api runs at startup: email links from jobs need an https AUTH_URL
   pinterestApi(); // a bad PINTEREST_API_BASE stops the worker here, before any Pin goes out
   googleAdsApi(); // likewise GOOGLE_ADS_API_BASE, before any ad sync
+  businessApis(); // and GOOGLE_BUSINESS_API_BASE
   const ac = new AbortController();
   const stop = (name: string) => () => {
     console.log(`[worker] ${name}: finishing the jobs in flight, then exiting`);

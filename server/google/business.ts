@@ -4,6 +4,7 @@ import type { IntegrationConnection } from "@prisma/client";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
+import { businessApis } from "@/server/integrations/google-business-api";
 import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
 import { accessToken, markReconnect, renewed } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -19,8 +20,6 @@ import type { AccountProblemId } from "@/shared";
  */
 type Scope = { workspaceId: string; brandId: string; userId: string };
 
-const V4 = "https://mybusiness.googleapis.com/v4";
-const INFO = "https://mybusinessbusinessinformation.googleapis.com/v1";
 const READS_PER_MIN = 30;
 const WRITES_PER_HOUR = 30;
 
@@ -70,7 +69,7 @@ async function google<T>(conn: IntegrationConnection, url: string, init?: { meth
     if (status === 429) throw new PublishingError("Google is busy. Try again in a minute.", 503);
     // Only the location's own details, which anyone managing the profile may read: another call's 403 can be about that call.
     // And only in Google's own error (it has a code): a proxy's page says nothing about the account.
-    const gone = status === 403 && e.code !== undefined && url.startsWith(INFO) ? (e.reason ? REFUSED[e.reason] : "google-business-access") : undefined;
+    const gone = status === 403 && e.code !== undefined && url.startsWith(businessApis().info) ? (e.reason ? REFUSED[e.reason] : "google-business-access") : undefined;
     if (gone) await markReconnect(conn.id, gone, undefined, token);
     if (status === 403) throw new PublishingError("Google refused: this account can't manage this Business Profile any more.", 502);
     if (status === 404) throw new PublishingError("Google couldn't find this any more. Refresh and try again.", 404);
@@ -103,7 +102,7 @@ async function location(conn: IntegrationConnection) {
     storefrontAddress?: StorefrontAddress;
     regularHours?: { periods?: unknown[] };
     metadata?: { newReviewUri?: string; hasVoiceOfMerchant?: boolean };
-  }>(conn, `${INFO}/${locationId(conn)}?readMask=title,websiteUri,storefrontAddress,regularHours,metadata`);
+  }>(conn, `${businessApis().info}/${locationId(conn)}?readMask=title,websiteUri,storefrontAddress,regularHours,metadata`);
 }
 
 /** G13/G14 header + Profile tab: the location's public details, and whether the review link is ready. */
@@ -151,7 +150,7 @@ async function loadReviews(scope: Scope) {
       averageRating?: number;
       totalReviewCount?: number;
       reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: { comment: string; updateTime: string } }[];
-    }>(conn, `${V4}/${conn.externalAccountId}/reviews?pageSize=50&orderBy=updateTime%20desc`),
+    }>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews?pageSize=50&orderBy=updateTime%20desc`),
     location(conn),
   ]);
   return {
@@ -178,7 +177,7 @@ export async function replyToReview(scope: Scope, reviewId: string, comment: str
   if (!REVIEW_ID.test(reviewId)) throw new PublishingError("Unknown review", 404);
   const conn = await requireConnection(scope);
   await limit(scope, "write");
-  const r = await google<{ comment: string; updateTime: string }>(conn, `${V4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });
+  const r = await google<{ comment: string; updateTime: string }>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });
   await forgetRead(readKey.googleReviews(scope.brandId));
   await audit(scope, conn, "google.review.replied", { reviewId, comment });
   return { comment: r.comment, updatedAt: r.updateTime };
@@ -194,7 +193,7 @@ async function loadPosts(scope: Scope) {
   if (!conn) return [];
   const r = await google<{ localPosts?: { name: string; summary?: string; state?: string; createTime: string; media?: { googleUrl?: string }[] }[] }>(
     conn,
-    `${V4}/${conn.externalAccountId}/localPosts?pageSize=10`,
+    `${businessApis().v4}/${conn.externalAccountId}/localPosts?pageSize=10`,
   );
   return (r.localPosts ?? []).map((p) => ({
     id: p.name.split("/").pop()!,
@@ -217,7 +216,7 @@ export async function createPost(scope: Scope, input: z.infer<typeof PostRequest
   await limit(scope, "write");
   const profile = await prisma.brandProfile.findFirst({ where: { brandId: scope.brandId, workspaceId: scope.workspaceId }, select: { websiteUrl: true, locales: true } });
   const language = contentLanguageOf(profile?.locales) ?? "en";
-  const post = await google<{ name: string }>(conn, `${V4}/${conn.externalAccountId}/localPosts`, {
+  const post = await google<{ name: string }>(conn, `${businessApis().v4}/${conn.externalAccountId}/localPosts`, {
     method: "POST",
     body: {
       languageCode: language,
