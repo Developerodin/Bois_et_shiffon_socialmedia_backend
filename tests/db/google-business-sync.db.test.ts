@@ -186,7 +186,8 @@ describe("the walk", () => {
     google.fetchReviewPage.mockResolvedValue(page([review("low", 2, t), review("high", 5, t), review("new-low", 1, ago(1000))]));
     await run(await source());
     const second = await copy();
-    expect(second.find((r) => r.reviewId === "new-low")!.alertedAt).toBeNull();
+    // Not seeded: the bell (afterRun, notifications/reviews.ts) rang it, after the first walk.
+    expect(second.find((r) => r.reviewId === "new-low")!.alertedAt!.getTime()).toBeGreaterThan(Date.parse(syncedAt));
     expect(second.filter((r) => r.reviewId !== "new-low")).toEqual(first);
     expect(((await source()).settings as { copySyncedAt: string }).copySyncedAt).toBe(syncedAt);
   });

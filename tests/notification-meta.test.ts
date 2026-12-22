@@ -44,7 +44,9 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["a sync of a kind it doesn't know", problem("SOMETHING" as ProblemPlace), "action", { label: "See what to do", href: "/connections" }],
   ["an account problem that is fixed", problem("PRODUCTS", "SHOPIFY", "2026-12-16T00:00:00.000Z"), "success", { label: "Open", href: "/products" }],
   ["an account problem it can't read", { ...problem("PRODUCTS"), problem: null }, "action", null],
-  ["a low Google review", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
+  ["a low Google review", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null, review: { reviewId: "AbC/1+=" } }, "action", { label: "Open review", href: "/reviews?review=AbC%2F1%2B%3D" }],
+  ["low Google reviews, grouped", { kind: "REVIEW_ALERT", count: 2, taskId: null, workflow: null, alert: null, review: { reviewId: "r1" } }, "action", { label: "Open reviews", href: "/reviews" }],
+  ["a low Google review without its id", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 

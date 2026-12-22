@@ -38,6 +38,8 @@ export type NotificationMetaInput = {
   publishProblem?: { itemId: string } | null;
   /** ACCOUNT_PROBLEM notices: whose account, where it is fixed, and whether it is (optional: older callers don't send it). */
   problem?: { provider: string; place: ProblemPlace; fixedAt: string | null } | null;
+  /** REVIEW_ALERT notices: the Google review it is about (optional: older callers don't send it). */
+  review?: { reviewId: string } | null;
 };
 
 const q = encodeURIComponent;
@@ -110,8 +112,11 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
   }
   // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
   if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };
-  // A Google review at 1–2 stars (written from R3 of the Business Profile plan): the reviews page.
-  if (n.kind === "REVIEW_ALERT") return { category: "action", action: { label: "Open reviews", href: "/reviews" } };
+  // A Google review at 1–2 stars: one opens the reviews page on that review (ringed, or "Load more" to find it), a group the page.
+  if (n.kind === "REVIEW_ALERT") {
+    const id = n.count === 1 ? n.review?.reviewId : null;
+    return { category: "action", action: id ? { label: "Open review", href: `/reviews?review=${q(id)}` } : { label: "Open reviews", href: "/reviews" } };
+  }
   // A connection or a sync that fails: `?problem=` names the provider whose row Connections points at.
   if (n.kind === "ACCOUNT_PROBLEM") {
     const category = n.problem?.fixedAt ? "success" : "action";

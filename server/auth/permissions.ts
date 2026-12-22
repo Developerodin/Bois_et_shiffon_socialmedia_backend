@@ -103,6 +103,11 @@ export const SEO_ALERT_KEYS = ["brand.read", "analytics.read"] as const satisfie
 export const WORKFLOW_NOTICE_KEYS = ["brand.read", "agents.read"] as const satisfies readonly PermissionKey[];
 /** The keys an ACCOUNT_PROBLEM notice needs on its brand, now (as AD_ALERT_KEYS): reconnecting an account. */
 export const PROBLEM_NOTICE_KEYS = ["brand.read", "integrations.manage"] as const satisfies readonly PermissionKey[];
+/**
+ * The keys a REVIEW_ALERT notice (a 1–2 star Google review) needs on its brand, now (as AD_ALERT_KEYS): the workspace's
+ * owners (workspace.manage, which no client grant carries) who may read reviews (/reviews needs inbox.read).
+ */
+export const REVIEW_ALERT_KEYS = ["brand.read", "inbox.read", "workspace.manage"] as const satisfies readonly PermissionKey[];
 /** The same for one shown on a sync's own page: that page's key too. `place`: a ProblemPlace. */
 export const problemNoticeKeys = (place: string): readonly PermissionKey[] => (place in READ_KEY ? [...PROBLEM_NOTICE_KEYS, READ_KEY[place as DataSourceKind]] : PROBLEM_NOTICE_KEYS);
 
