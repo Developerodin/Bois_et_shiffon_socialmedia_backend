@@ -3,6 +3,8 @@ import type { Prisma } from "@prisma/client";
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { registerManualPost } from "@/server/services/manual-post";
 import { hitRateLimit, limitKey } from "@/server/auth/rate-limit";
+import { brandRefusalLanguage, CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { toReviewLanguage } from "@/server/google/review-language";
 import { startAgentRun } from "@/server/agents/engine";
 import { kickRunner } from "@/server/jobs/runner";
 import { brandKnowledge, productPhotos } from "@/server/content/knowledge";
@@ -85,6 +87,18 @@ async function loadReel(scope: Scope, itemId: string, db: Prisma.TransactionClie
 }
 
 const chatOf = (brief: unknown) => ((brief as { reelChat?: ChatTurn[] } | null)?.reelChat ?? []);
+
+/**
+ * Owner's refusal rule (server/ai/refusal.ts): the person's own words asking to reveal or ignore the scriptwriter's
+ * instructions never reach it. Asking for a promo or discount reel is ordinary work and passes. Null: not refused.
+ */
+// The reel's own language (the person's choice) comes before the brand's working language.
+const refusal = async (scope: Scope, message: string | undefined, language: string | undefined) =>
+  refusedRequest(message, "team") ? CANT_HELP[toReviewLanguage(language) ? refusalLanguage(message!, language) : await brandRefusalLanguage(message!, scope)] : null;
+/** The chat as the scriptwriter reads it: a refused message and the fixed answer after it left out. */
+function withoutRefused(chat: ChatTurn[]) {
+  return chat.filter((t, i) => !(t.role === "user" && refusedRequest(t.text, "team")) && !(t.role === "assistant" && chat[i - 1]?.role === "user" && refusedRequest(chat[i - 1]!.text, "team")));
+}
 
 /** Keeps each scene's director output when the scene didn't change; directs again otherwise. */
 async function directed(scope: Scope, plan: ReelPlan, previous?: ReelPlan, emit?: Emit): Promise<ReelPlan> {
@@ -174,6 +188,8 @@ async function reelForRequest(scope: Scope, requestId: string) {
  * answers by polling the reel list for that id.
  */
 export async function createReel(scope: Scope, input: { opportunityId?: string; prompt?: string; language?: string; templateId?: string; requestId?: string }, emit?: Emit) {
+  const refused = input.templateId ? null : await refusal(scope, input.prompt, input.language);
+  if (refused) throw new PublishingError(refused, 400, "ai.refused");
   if (!input.requestId) {
     await planGate(scope);
     return planReel(scope, input, emit);
@@ -254,6 +270,16 @@ async function planTurn(scope: Scope, itemId: string, input: ChatInput, emit?: E
     if (repeat) return repeat;
   }
   if ((latest?.version ?? 0) !== input.version) throw new PublishingError("This plan changed in the meantime. Reload and try again.", 409, "reel.changed");
+  // A template or presenter sends our own ask; only the person's free text can be refused. Nothing is counted or spent.
+  const refused = input.templateId || input.presenterId ? null : await refusal(scope, input.message, input.language);
+  if (refused) {
+    if (!isStudioPlan(latest?.body)) throw new PublishingError(refused, 400, "ai.refused");
+    const now = new Date().toISOString();
+    const turns: ChatTurn[] = [...chatOf(item.brief), { role: "user", text: (input.message ?? "").slice(0, CHAT_MESSAGE_MAX), at: now, ...(input.requestId && { requestId: input.requestId }) }, { role: "assistant", text: refused, at: now }];
+    await prisma.contentItem.updateMany({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, data: { brief: { ...((item.brief as object | null) ?? {}), reelChat: turns.slice(-40) } as Prisma.InputJsonValue } });
+    const plan = ReelPlan.parse(latest!.body);
+    return { version: latest!.version, plan, price: reelPrice(plan), reply: refused, droppedRecordings: [] as number[] };
+  }
   const picked = input.presenterId ? await donePresenter(scope, input.presenterId) : null;
   if (input.presenterId && !picked) throw new PublishingError("Presenter not found", 404);
   const { ask, turn, template } = picked
@@ -270,7 +296,7 @@ async function planTurn(scope: Scope, itemId: string, input: ChatInput, emit?: E
   const [photos, { text: knowledge }] = await Promise.all([brandPhotos(scope, current), brandKnowledge(scope.workspaceId, scope.brandId, 3000)]);
   const chat = chatOf(item.brief);
   emit?.({ type: "stage", stage: "writing" });
-  const written = await writePlan(scope, { knowledge, photos, current, chat, message: ask, replyLanguage: input.language, onDraft: emit && ((d) => emit({ type: "draft", ...d })) });
+  const written = await writePlan(scope, { knowledge, photos, current, chat: withoutRefused(chat), message: ask, replyLanguage: input.language, onDraft: emit && ((d) => emit({ type: "draft", ...d })) });
   const { reply } = written;
   const settled = await settleRecordings(template ? { ...written.plan, template } : written.plan, current, itemId, true);
   const plan = settled.plan;

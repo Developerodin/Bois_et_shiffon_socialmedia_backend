@@ -2,6 +2,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { Prisma } from "@prisma/client";
 import {
   convertToModelMessages,
+  createUIMessageStream,
   createUIMessageStreamResponse,
   generateId,
   isStepCount,
@@ -13,6 +14,8 @@ import {
 import { fromAccessError, problemResponse } from "@/server/api/http-error";
 import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-route";
 import { grade } from "@/server/ai/graders";
+import { CANT_HELP, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
+import { workLanguageOf } from "@/server/research/brand-summary";
 import { modelConfig } from "@/server/ai/model-config";
 import { modelFor, ModelNotConfiguredError, type Tier } from "@/server/ai/models";
 import { isOutOfCreditsText, logRun, OUT_OF_CREDITS } from "@/server/ai/provider";
@@ -71,7 +74,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
 
     const brand = await prisma.brand.findFirstOrThrow({
       where: { id: scope.brandId, workspaceId: scope.workspaceId },
-      select: { displayName: true, profile: { select: { websiteUrl: true } } },
+      select: { displayName: true, profile: { select: { websiteUrl: true, preferences: true } } },
     });
     const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
     const tools = { ...chatTools(scope), webSearch: openai.tools.webSearch() };
@@ -82,6 +85,46 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const previous = resent === -1 ? stored : stored.slice(0, resent);
     // The page it was sent from is saved on the message (server-set, whitelisted): see withPageNotes.
     const messages = await validateUIMessages({ messages: [...previous, withPage(body.data.message, body.data.page, body.data.channel)], tools });
+
+    const firstText = messages.find((m) => m.role === "user")?.parts.find((p) => p.type === "text");
+    const title = (firstText && "text" in firstText ? firstText.text : "New chat").slice(0, 80);
+    const save = async ({ messages: all }: { messages: UIMessage[] }) => {
+      const data = { messages: all.slice(-STORED_HISTORY) as unknown as Prisma.InputJsonValue, title };
+      // Never an upsert on the id alone: it would overwrite another person's thread that has the same id.
+      const where = { id: body.data.id, userId: scope.userId, brandId: scope.brandId };
+      const mine = await prisma.chatThread.updateMany({ where, data });
+      if (mine.count === 0) {
+        try {
+          await prisma.chatThread.create({ data: { id: body.data.id, workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, ...data } });
+        } catch (e) {
+          // Two first saves raced: the other create won. Update ours if the thread is ours; someone else's id is dropped.
+          if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
+          await prisma.chatThread.updateMany({ where, data });
+        }
+      }
+    };
+
+    // Owner's refusal rule (server/ai/refusal.ts): a message asking to reveal or ignore the instructions never reaches
+    // the model; the fixed answer is streamed and saved as the reply. Promo and discount work is the team's job: it passes.
+    const asked = body.data.message.parts.map((p) => p.text).join("\n");
+    if (refusedRequest(asked, "team")) {
+      const answer = CANT_HELP[refusalLanguage(asked, workLanguageOf(brand.profile?.preferences), request.headers.get("accept-language")?.split(",")[0])];
+      return createUIMessageStreamResponse({
+        stream: createUIMessageStream({
+          originalMessages: messages,
+          generateId,
+          execute: ({ writer }) => {
+            const id = generateId();
+            writer.write({ type: "start" });
+            writer.write({ type: "text-start", id });
+            writer.write({ type: "text-delta", id, delta: answer });
+            writer.write({ type: "text-end", id });
+            writer.write({ type: "finish" });
+          },
+          onEnd: save,
+        }),
+      });
+    }
 
     let tier: Tier, model: string;
     try {
@@ -97,7 +140,9 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const system = chatSystemPrompt({ name: brand.displayName, website: brand.profile?.websiteUrl ?? null, x: (await xAllowedIn([scope.workspaceId])).size > 0 });
     // What the model reads: the saved data steps as GET shows them (hideOutputs, by the keys the person holds now). Only
     // this copy is redacted; `messages` keeps the figures, so the saved thread is never overwritten with the redactions.
-    const history = hideOutputs(historyWindow(messages), scope.perms);
+    // A refused message saved earlier, and the fixed answer after it, never reach the model either.
+    const refused = (m: UIMessage | undefined) => m?.role === "user" && refusedRequest(m.parts.map((p) => (p.type === "text" ? p.text : "")).join("\n"), "team");
+    const history = hideOutputs(historyWindow(messages).filter((m, i, all) => !refused(m) && !(m.role === "assistant" && refused(all[i - 1]))), scope.perms);
     const modelMessages = await convertToModelMessages(withPageNotes(history));
     // Web search off once the brand's data is in, data tools off past their per-turn caps: server/chat/turn.ts activeTools.
     const searchAsked = askedToSearch(messages.at(-1));
@@ -138,30 +183,13 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     });
     result.consumeStream(); // finish and save even if the browser disconnects
 
-    const firstText = messages.find((m) => m.role === "user")?.parts.find((p) => p.type === "text");
-    const title = (firstText && "text" in firstText ? firstText.text : "New chat").slice(0, 80);
-
     return createUIMessageStreamResponse({
       stream: toUIMessageStream({
         stream: result.stream,
         originalMessages: messages,
         // Without this the saved reply has an empty id, and two such replies share a React key.
         generateMessageId: generateId,
-        onEnd: async ({ messages: all }) => {
-          const data = { messages: all.slice(-STORED_HISTORY) as unknown as Prisma.InputJsonValue, title };
-          // Never an upsert on the id alone: it would overwrite another person's thread that has the same id.
-          const where = { id: body.data.id, userId: scope.userId, brandId: scope.brandId };
-          const mine = await prisma.chatThread.updateMany({ where, data });
-          if (mine.count === 0) {
-            try {
-              await prisma.chatThread.create({ data: { id: body.data.id, workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, ...data } });
-            } catch (e) {
-              // Two first saves raced: the other create won. Update ours if the thread is ours; someone else's id is dropped.
-              if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) throw e;
-              await prisma.chatThread.updateMany({ where, data });
-            }
-          }
-        },
+        onEnd: save,
         onError: (error) => {
           const text = error instanceof Error ? error.message : String(error);
           if (isOutOfCreditsText(text)) return `${OUT_OF_CREDITS}.`;
