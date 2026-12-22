@@ -37,6 +37,9 @@ export default defineConfig({
           OPENAI_API_KEY: "",
           CREDENTIALS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
           CREDENTIALS_KEY_VERSION: "1",
+          // Blank, or .env's real AWS key would win over the storage below and reach the real bucket.
+          AWS_ACCESS_KEY_ID: "",
+          AWS_SECRET_ACCESS_KEY: "",
           STORAGE_ACCESS_KEY_ID: "test",
           STORAGE_SECRET_ACCESS_KEY: "test",
           STORAGE_ENDPOINT: "http://127.0.0.1:9",

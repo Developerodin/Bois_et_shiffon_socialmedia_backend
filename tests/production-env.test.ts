@@ -40,8 +40,16 @@ describe("assertProductionEnv (api and worker startup)", () => {
     expect(() => assertProductionEnv()).toThrow(/AWS_SECRET_ACCESS_KEY/);
   });
 
-  it("STORAGE_ names win and never borrow from the AWS ones", () => {
+  it("AWS names win over STORAGE_ ones once their key is set, and neither borrows from the other", () => {
     const aws = { AWS_REGION: "eu-west-1", AWS_S3_BUCKET_NAME: "files", AWS_ACCESS_KEY_ID: "a", AWS_SECRET_ACCESS_KEY: "b" };
+    withEnv({ ...aws, STORAGE_REGION: "r", STORAGE_BUCKET: "x" });
+    expect(storageSettings()).toEqual({ endpoint: "https://s3.eu-west-1.amazonaws.com", region: "eu-west-1", bucket: "files", accessKeyId: "a", secretAccessKey: "b" });
+    withEnv({ ...aws, AWS_SECRET_ACCESS_KEY: "" });
+    expect(() => assertProductionEnv()).toThrow(/AWS_SECRET_ACCESS_KEY/);
+  });
+
+  it("STORAGE_ names are used without an AWS key and never borrow from the AWS ones", () => {
+    const aws = { AWS_REGION: "eu-west-1", AWS_S3_BUCKET_NAME: "files", AWS_ACCESS_KEY_ID: "", AWS_SECRET_ACCESS_KEY: "b" };
     withEnv({ ...aws, STORAGE_REGION: "r", STORAGE_BUCKET: "" });
     expect(storageSettings()).toEqual({ endpoint: "https://storage.example", region: "r", bucket: "media", accessKeyId: "k", secretAccessKey: "s" });
     withEnv({ ...aws, STORAGE_SECRET_ACCESS_KEY: "" });

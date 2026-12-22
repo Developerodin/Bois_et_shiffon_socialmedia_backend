@@ -1,11 +1,13 @@
 /**
- * Where files are stored. STORAGE_* names any S3-compatible storage and wins when its endpoint or key is set (tests and
- * test sites point it at a stand-in). Otherwise the usual AWS_* names mean AWS S3, whose endpoint follows from the
- * region. One set or the other, never a mix: half of each would sign one storage's requests with the other's key.
+ * Where files are stored. The usual AWS_* names mean AWS S3, whose endpoint follows from the region, and win whenever
+ * AWS_ACCESS_KEY_ID is set: a server that still carries the older STORAGE_* lines then moves to S3 on its own.
+ * Otherwise STORAGE_* names any S3-compatible storage (tests and test sites point it at a stand-in, and blank the AWS
+ * key so .env's real one can't win). One set or the other, never a mix: half of each would sign one storage's
+ * requests with the other's key.
  * Each variable is read by name, not process.env[name], so Next's edge bundle sees it (production-env.ts).
  */
 export function storageSettings() {
-  if (process.env.STORAGE_ENDPOINT || process.env.STORAGE_ACCESS_KEY_ID) {
+  if (!process.env.AWS_ACCESS_KEY_ID && (process.env.STORAGE_ENDPOINT || process.env.STORAGE_ACCESS_KEY_ID)) {
     return {
       endpoint: process.env.STORAGE_ENDPOINT,
       region: process.env.STORAGE_REGION,

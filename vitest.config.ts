@@ -10,8 +10,9 @@ export default defineConfig({
     // Real-database tests run only through npm run test:db (vitest.db.config.ts).
     exclude: [...configDefaults.exclude, "tests/db/**"],
     globals: false,
-    // Never the real model in tests, even if a module loads .env (which holds the real key).
-    env: { OPENAI_API_KEY: "" },
+    // Never the real model or the real S3 bucket in tests, even if a module loads .env (which holds both keys); a set
+    // AWS key would win over the stand-in storage the tests name (server/storage/settings.ts).
+    env: { OPENAI_API_KEY: "", AWS_ACCESS_KEY_ID: "", AWS_SECRET_ACCESS_KEY: "" },
   },
   resolve: {
     alias: {
