@@ -8,6 +8,7 @@ import { BusinessStop, fetchLiveReview, fetchLiveReviewPage, type LiveReview } f
 import { brandTimeZone, zoneToday } from "@/server/data/sources";
 import { brandReviewLanguages, checkAutoReply, checkReviewText, MAX_REPLY_BYTES, safeReviewerName, type ReviewCheck } from "@/server/google/review-guards";
 import type { ReviewLanguage } from "@/server/google/review-language";
+import { findRequest, REFUSAL_REPLIES } from "@/server/google/review-requests";
 import { effectiveMode, type ReplyMode } from "@/server/google/review-reply-settings";
 import { googleAccess } from "@/server/integrations/google-ads";
 import { reviewRepliesEnabled } from "@/server/integrations/google-business-api";
@@ -30,8 +31,10 @@ import { CredentialsUnavailable, ReconnectNeeded } from "@/server/services/recon
  *    then claim a text-free DRAFTING row before the AI call (N7), so two jobs never pay twice for one review.
  * 4. Route by code before the model (S1, N3): AUTO only for a brand in AUTO with valid consent, a rating in autoStars,
  *    text or rating-only allowed, a review the guards pass in a brand language, and no rejected reply. Else APPROVAL.
- * 5. Draft (draftReviewReply). AUTO: the model doesn't see the review text (AUTO_DRAFT_SEES_REVIEW_TEXT). Then the
- *    output checks (checkAutoReply): any hit moves AUTO → APPROVAL, never back.
+ * 5. Draft (draftReviewReply), from the review text fenced in the prompt (AUTO_DRAFT_SEES_REVIEW_TEXT). A review that
+ *    asks to ignore or reveal the instructions, or for offers or codes (findRequest), never reaches the model: it gets
+ *    the fixed REFUSAL_REPLIES text, and its route ignores only the guard hits that are that request. Then the output
+ *    checks (checkAutoReply) on either: any hit moves AUTO → APPROVAL, never back.
  * 6. Save: AUTO → APPROVED with dueAt = now + hold and a `reviews.reply` job (R4b runs it; until then an older worker
  *    hands it back), in a transaction that re-reads the settings FOR SHARE (a settings change waits, or wins and the row
  *    is DRAFTED). APPROVAL → DRAFTED and the grouped daily REVIEW_REPLY notice. AI failure → text-free FAILED reason
@@ -73,6 +76,12 @@ export async function enqueueReviewDrafts(source: Pick<DataSource, "id" | "works
 
 export type Route = "AUTO" | "APPROVAL";
 
+/**
+ * A review's flags that are the refused request itself: the fixed reply quotes and answers none of it. Language,
+ * sensitive subjects, staff names and other scripts still send it to a person.
+ */
+const REQUEST_FLAGS = new Set<string>(["offer", "contact", "instruction", "link", "email", "handle", "phone", "money", "code"]);
+
 /** Step 4: the route, by code only. The model's answer is never an input. */
 export function routeReview(input: {
   mode: ReplyMode;
@@ -84,13 +93,16 @@ export function routeReview(input: {
   /** The copy's and the live reply state: a REJECTED reply is never routed AUTO. */
   replyStates: readonly (string | null | undefined)[];
   brandLanguages: readonly string[];
+  /** The review asks for something refused (findRequest) and gets the fixed reply: the flags of that request don't count. */
+  refused?: boolean;
 }): { route: Route; check: ReviewCheck } {
   const check = checkReviewText({ text: input.text, displayName: input.displayName, brandLanguages: input.brandLanguages });
+  const clean = input.refused ? check.flags.every((f) => REQUEST_FLAGS.has(f)) : check.autoAllowed;
   const auto =
     input.mode === "AUTO" &&
     input.rating !== null && input.rating >= 4 && input.autoStars.includes(input.rating) &&
     (input.text.trim() !== "" || input.ratingOnly) &&
-    check.autoAllowed &&
+    clean &&
     !input.replyStates.includes("REJECTED");
   return { route: auto ? "AUTO" : "APPROVAL", check };
 }
@@ -280,7 +292,8 @@ export async function runReviewDrafts(payload: unknown, _lease?: unknown, now = 
     }
     if (lv.reply && lv.reply.state !== "REJECTED") continue;
 
-    const { route, check } = routeReview({ mode, autoStars: settings.autoStars, ratingOnly: settings.ratingOnly, rating: lv.rating ?? c.rating, text: lv.text, displayName: lv.displayName, replyStates: [c.replyState, lv.reply?.state], brandLanguages });
+    const refused = findRequest(lv.text) !== null;
+    const { route, check } = routeReview({ mode, autoStars: settings.autoStars, ratingOnly: settings.ratingOnly, rating: lv.rating ?? c.rating, text: lv.text, displayName: lv.displayName, replyStates: [c.replyState, lv.reply?.state], brandLanguages, refused });
     if (!(await hitRateLimit(capKey, DRAFTS_PER_DAY, DAY_MS)).allowed) break;
     const row = await claim(source, c, lv, route, now);
     if (!row) {
@@ -293,16 +306,20 @@ export async function runReviewDrafts(payload: unknown, _lease?: unknown, now = 
       continue;
     }
 
-    const language = check.language === "unknown" ? null : check.language;
+    // A refused request is answered in the review's language, else the brand's first one (owner's rule 2026-12-22).
+    const language = check.language === "unknown" ? (refused ? (brandLanguages[0] ?? "en") : null) : check.language;
     const reviewerName = safeReviewerName(lv.displayName);
     let aiRunId: string | null = null;
     let out: { draft: string; language: string };
-    try {
-      out = await draftReviewReply(scope, { auto: route === "AUTO", rating: lv.rating ?? c.rating, language, reviewerName, text: lv.text }, (id) => (aiRunId = id));
-    } catch (e) {
-      console.warn("[review-drafts] draft not written", scope.brandId, (e as Error)?.name ?? null);
-      if (await failAi(scope, row)) gaveUp++;
-      continue;
+    if (refused) out = { draft: REFUSAL_REPLIES[language!], language: language! };
+    else {
+      try {
+        out = await draftReviewReply(scope, { auto: route === "AUTO", rating: lv.rating ?? c.rating, language, reviewerName, text: lv.text }, (id) => (aiRunId = id));
+      } catch (e) {
+        console.warn("[review-drafts] draft not written", scope.brandId, (e as Error)?.name ?? null);
+        if (await failAi(scope, row)) gaveUp++;
+        continue;
+      }
     }
 
     let final = route;
