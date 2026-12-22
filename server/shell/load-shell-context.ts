@@ -5,6 +5,7 @@ import {
 } from "@/shared";
 import { listAccessibleBrands, listUserWorkspaces } from "@/server/services/brands";
 import { requireBrandAccess } from "@/server/auth/access";
+import { memberRole } from "@/server/auth/permissions";
 
 export type ShellContext = {
   workspaces: Awaited<ReturnType<typeof listUserWorkspaces>>;
@@ -15,10 +16,16 @@ export type ShellContext = {
 };
 
 export async function loadShellContext(userId: string): Promise<ShellContext> {
-  const workspaces = await listUserWorkspaces(userId);
   const cookieStore = await cookies();
   const cookieWorkspaceId = cookieStore.get(SHELL_COOKIE_WORKSPACE)?.value;
   const cookieBrandId = cookieStore.get(SHELL_COOKIE_BRAND)?.value;
+  // The cookie's workspace is nearly always one of theirs: its member read goes with the workspace list, and under
+  // /me/shell's withReadMemo the brand list, brand check and permissions below reuse it. If the cookie names a workspace
+  // they aren't in, that read finds nothing and is never used.
+  const [workspaces] = await Promise.all([
+    listUserWorkspaces(userId),
+    cookieWorkspaceId ? memberRole(cookieWorkspaceId, userId) : null,
+  ]);
 
   let activeWorkspaceId = workspaces.find((w) => w.id === cookieWorkspaceId)?.id ?? null;
   let brands: Awaited<ReturnType<typeof listAccessibleBrands>> = [];
