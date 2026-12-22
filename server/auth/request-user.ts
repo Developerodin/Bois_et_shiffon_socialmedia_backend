@@ -1,6 +1,7 @@
 import { decode, encode } from "next-auth/jwt";
 import { auth } from "@/auth";
 import { bearerToken } from "@/server/auth/bearer";
+import { MOBILE_TOKEN_SALT } from "@/server/auth/session-peek";
 import { prisma } from "@/server/db/prisma";
 
 /**
@@ -8,7 +9,7 @@ import { prisma } from "@/server/db/prisma";
  * token can't be replayed as a browser cookie and vice versa. Revocation is shared with the web:
  * a disabled account or bumped sessionVersion kills both.
  */
-const SALT = "mobile-session";
+const SALT = MOBILE_TOKEN_SALT;
 export const MOBILE_TOKEN_MAX_AGE_S = 30 * 24 * 60 * 60;
 
 export async function issueMobileToken(user: { id: string; sessionVersion: number }) {
