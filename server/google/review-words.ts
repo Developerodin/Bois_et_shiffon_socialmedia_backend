@@ -107,3 +107,62 @@ export const GUARD_WORDS: Record<ReviewLanguage, Record<GuardCategory, string>> 
       racis*, discrimin*, assedio*, golpe*, fraude*, perigo*, reclamacao*, queixa*`,
   },
 };
+
+/**
+ * Numbers spelled out, per language (review fix I-2): checked in automatic replies only (checkAutoReply), never in
+ * reviews ("on est venus deux fois" is an ordinary review). A reply has no digits, so "zéro six douze trente quatre" is
+ * how a phone number or a price would get through. Same format and folding as GUARD_WORDS.
+ *
+ * Left out because they are everyday words, here or in another of the seven languages: "un/une/one/ein/eine/uno/una/
+ * um/uma/een" (a, an), "mille/mil" ("grazie mille", "mil gracias"), Spanish "once" (English "once"), "dos" (Portuguese
+ * "of the"), "doce" (Portuguese "sweet"), "onze" (Dutch "our"), "tres" (French "très"), and Dutch "*tien" as a
+ * suffix (Spanish "también").
+ * Compounds are matched inside the word ("zweihundert", "eenentwintig", "duecento", "doscientos", "seiscentos"); Italian
+ * thousands are listed one by one, as "*mila" would also catch the name "Camila".
+ */
+export const NUMBER_WORDS: Record<ReviewLanguage, string> = {
+  fr: `zero, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, douze, treize, quatorze, quinze, seize, vingt*,
+    trente*, quarante*, cinquante*, soixante*, septante, octante, huitante, nonante, cent, cents, centaine*, million*,
+    milliard*, numero*`,
+  en: `zero, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen,
+    seventeen, eighteen, nineteen, twenty*, thirty*, forty*, fifty*, sixty*, seventy*, eighty*, ninety*, hundred*,
+    thousand*, million*, number*`,
+  de: `null, eins, zwei, drei, vier, funf, sechs, sieben, acht, neun, zehn, elf, zwolf, *zehn, *zig, *dreissig*,
+    *hundert*, *tausend*, million*, nummer*`,
+  es: `cero, cuatro, cinco, seis, siete, ocho, nueve, diez, trece, catorce, quince, dieci*, veint*, treinta*,
+    cuarenta*, cincuenta*, sesenta*, setenta*, ochenta*, noventa*, cien, ciento*, *cientos, *cientas, quinient*,
+    millon*`,
+  it: `zero, due, tre, quattro, cinque, sei, sette, otto, nove, dieci, undici, dodici, tredici, quattordici, quindici,
+    sedici, diciassette, diciotto, diciannove, venti*, trent*, quarant*, cinquant*, sessant*, settant*, ottant*,
+    novant*, cento*, *cento, duemila, tremila, quattromila, cinquemila, seimila, settemila, ottomila, novemila,
+    diecimila, milion*`,
+  nl: `nul, twee, drie, vier, vijf, zes, zeven, acht, negen, tien, elf, twaalf, dertien, veertien, vijftien, zestien,
+    zeventien, achttien, negentien, *twintig*, *dertig*, *veertig*, *vijftig*, *zestig*, *zeventig*, *tachtig*,
+    *negentig*, *honderd*, *duizend*, miljoen*`,
+  pt: `zero, dois, duas, quatro, cinco, seis, sete, oito, nove, dez, doze, treze, catorze, quatorze, quinze, dezas*,
+    dezes*, dezoito, dezanove, dezenove, vinte*, trinta*, quarenta*, cinquenta*, sessenta*, setenta*, oitenta*,
+    noventa*, cem, cento*, *centos, *centas, duzent*, trezent*, quinhent*, milhao, milhoes`,
+};
+
+/**
+ * Days, months and times, per language: checked in automatic replies only (checkAutoReply), as NUMBER_WORDS. Since the
+ * model reads the review (AUTO_DRAFT_SEES_REVIEW_TEXT), a review could steer it into a date ("à samedi pour la
+ * dégustation"); a thank-you needs none. Left out as everyday words: "mars", "mai" (Italian "never"), "may", "march",
+ * "august", Portuguese "março" (the name Marco), "heureux" (so "heure" is whole-word), Italian "ora" (now).
+ */
+export const DATE_WORDS: Record<ReviewLanguage, string> = {
+  fr: `lundi, mardi, mercredi, jeudi, vendredi, samedi, dimanche, janvier, fevrier, avril, juin, juillet, aout, septembre,
+    octobre, novembre, decembre, demain, ce soir, heure, heures, minuit`,
+  en: `monday, tuesday, wednesday, thursday, friday, saturday, sunday, january, february, april, june, july, september,
+    october, november, december, tomorrow, tonight, weekend, o clock, midnight, noon, hour, hours`,
+  de: `montag, dienstag, mittwoch, donnerstag, freitag, samstag, sonnabend, sonntag, januar, februar, marz, juni, juli,
+    oktober, dezember, morgen, uhr, wochenende`,
+  es: `lunes, martes, miercoles, jueves, viernes, sabado, domingo, enero, febrero, marzo, abril, mayo, junio, julio,
+    agosto, septiembre, octubre, noviembre, diciembre, manana, esta noche, fin de semana, hora, horas`,
+  it: `lunedi, martedi, mercoledi, giovedi, venerdi, sabato, domenica, gennaio, febbraio, aprile, maggio, giugno, luglio,
+    settembre, ottobre, dicembre, domani, stasera, fine settimana, ore`,
+  nl: `maandag, dinsdag, woensdag, donderdag, vrijdag, zaterdag, zondag, januari, februari, maart, mei, juni, juli,
+    augustus, oktober, morgen, vanavond, uur`,
+  pt: `segunda feira, terca feira, quarta feira, quinta feira, sexta feira, sabado, domingo, janeiro, fevereiro, maio,
+    junho, julho, agosto, setembro, outubro, novembro, dezembro, amanha, fim de semana, hora, horas`,
+};

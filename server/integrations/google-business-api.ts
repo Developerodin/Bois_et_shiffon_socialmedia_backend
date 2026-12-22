@@ -34,3 +34,11 @@ export function businessApis(): BusinessApis {
  * whatever it says. Never on where the database is shared with a server that doesn't know the kind yet.
  */
 export const businessSyncEnabled = () => process.env.GOOGLE_BUSINESS_SYNC_ENABLED === "true";
+
+/**
+ * GOOGLE_REVIEW_REPLIES_ENABLED=true turns on review replies (Google Business plan §8, §14): the draft job and, from R4b,
+ * the reply jobs. Off by default: no `reviews.draft` job is queued and one already queued exits at once. The settings
+ * routes still read and save (a brand can be set up before switch-on); the prune and the disconnect delete run whatever
+ * it says.
+ */
+export const reviewRepliesEnabled = () => process.env.GOOGLE_REVIEW_REPLIES_ENABLED === "true";

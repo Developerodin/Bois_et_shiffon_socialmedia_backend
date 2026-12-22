@@ -1,6 +1,7 @@
 import type { DataSource, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { businessConnection } from "@/server/google/business";
+import { resetReplySettings } from "@/server/google/review-reply-settings";
 import { businessSyncEnabled } from "@/server/integrations/google-business-api";
 import { enqueueSourceSync, switchSource } from "./sources";
 
@@ -10,8 +11,9 @@ import { enqueueSourceSync, switchSource } from "./sources";
  * (google-business-sync.ts) registers from server/jobs/runner.ts.
  *
  * - ensureBusinessSource (switch on only): makes that location the live source; any other goes OFF with its rows.
- * - turnOffBusinessSource (whatever the switch): OFF, `copySyncedAt` unset, and the location's review copy and stored
- *   numbers deleted, in the caller's transaction. So a disconnect or another location never leaves Google content.
+ * - turnOffBusinessSource (whatever the switch): OFF, `copySyncedAt` unset, and the location's review copy, stored
+ *   numbers and reply rows deleted, in the caller's transaction. So a disconnect or another location never leaves
+ *   Google content. The brand's reply settings go OFF with consent and `since` cleared (choice 23a).
  */
 
 /** AnalyticsDay.source of a location's stored daily numbers (accountId = the location's externalId). */
@@ -26,6 +28,9 @@ export async function turnOffBusinessSource(tx: Prisma.TransactionClient, source
     WHERE id = ${source.id} AND "workspaceId" = ${source.workspaceId} AND "brandId" = ${source.brandId}`;
   await tx.googleReview.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId } });
   await tx.analyticsDay.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, source: BUSINESS_DAYS_SOURCE, accountId: source.externalId } });
+  // Settings before rows: the draft job's save locks them in that order (review-drafts.ts), so the two never deadlock.
+  await resetReplySettings(tx, source);
+  await tx.reviewReply.deleteMany({ where: { workspaceId: source.workspaceId, brandId: source.brandId, locationId: source.externalId } });
 }
 
 /**
@@ -87,11 +92,20 @@ export async function ensureBusinessSources() {
   return brands.length;
 }
 
-/** disconnectIn's step (whatever the switch): the brand's live sources on this connection go OFF with their rows. */
+/**
+ * disconnectIn's step (whatever the switch): the brand's live sources on this connection go OFF with their rows. A
+ * Business Profile connection also takes its location's reply rows and the brand's reply settings (OFF, consent and
+ * `since` cleared) with it, even when no source was made (the sync switch off).
+ */
 export async function disconnectBusinessSources(tx: Prisma.TransactionClient, input: Scope & { connectionId: string }) {
   const sources = await tx.dataSource.findMany({
     where: { workspaceId: input.workspaceId, brandId: input.brandId, kind: "GOOGLE_BUSINESS", connectionId: input.connectionId, status: { not: "OFF" } },
     select: { id: true, workspaceId: true, brandId: true, externalId: true },
   });
   for (const s of sources) await turnOffBusinessSource(tx, s);
+  const conn = await tx.integrationConnection.findFirst({ where: { id: input.connectionId, workspaceId: input.workspaceId, brandId: input.brandId, provider: "GOOGLE_BUSINESS" }, select: { externalAccountId: true } });
+  if (conn) {
+    await resetReplySettings(tx, input);
+    await tx.reviewReply.deleteMany({ where: { workspaceId: input.workspaceId, brandId: input.brandId, locationId: conn.externalAccountId } });
+  }
 }

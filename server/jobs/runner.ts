@@ -25,6 +25,7 @@ import "@/server/data/google-ads-sync"; // registers the GOOGLE_ADS sync
 import { KEEP_DAYS } from "@/server/data/google-business-sync"; // also registers the GOOGLE_BUSINESS sync
 import { BUSINESS_DAYS_SOURCE, ensureBusinessSources } from "@/server/data/google-business-source";
 import { crmDailySweep } from "@/server/crm/sweep";
+import { REVIEWS_DRAFT_JOB, runReviewDrafts } from "@/server/google/review-drafts";
 import "@/server/quotes/status-sync"; // registers the SHOPIFY_QUOTES runner (quote status, expiry, reminders)
 import { prisma } from "@/server/db/prisma";
 import { EMAIL_SEND_JOB, sendOutboxEmail } from "@/server/email/outbox";
@@ -94,6 +95,7 @@ const HANDLERS: Record<string, Handler> = {
   [PUBLISH_JOB]: { run: executePublication, onFailure: onPublishJobLost },
   [REEL_ASSET_JOB]: { run: runAsset, onFailure: onAssetFailure },
   [REEL_RENDER_JOB]: { run: advanceRender, onFailure: failRender },
+  [REVIEWS_DRAFT_JOB]: { run: runReviewDrafts },
   [SEO_DECLINES_JOB]: { run: runSeoDeclines },
   [SEO_LINKS_JOB]: { run: runSeoLinks },
   [STORY_READ_JOB]: { run: runStoryRead },
@@ -308,13 +310,16 @@ export async function pruneOldRows() {
 /**
  * Google Business Profile content (API policy: at most 30 days), whatever GOOGLE_BUSINESS_SYNC_ENABLED says: the review
  * copy at 28 days by updateTime, the stored daily numbers at 28 days by day, and, at 29 days, the review id and the
- * reply's text in the reply audit (who and when stay). REVIEW_ALERT notices go in pruneNotifications.
+ * reply's text in the reply audit (who and when stay), and our reply rows (with their draft text) 29 days after the
+ * review was created (plan §5 C1: they outlive the 7-day pick window, so a skipped review is never picked again).
+ * REVIEW_ALERT notices go in pruneNotifications.
  * A missed sweep is the one way past the margin; the morning check (scripts/check-google-business.ts) looks.
  * Ceiling: one statement each (about 5,000 copy rows a day at 1,000 locations); upgrade path: a chunked loop. No index
  * covers AuditEvent.action, so the strip scans it once a day; upgrade path: an index on (action, createdAt).
  */
 async function pruneBusinessProfile(ago: (days: number) => Date) {
   await prisma.googleReview.deleteMany({ where: { updateTime: { lt: ago(KEEP_DAYS) } } });
+  await prisma.reviewReply.deleteMany({ where: { reviewCreateTime: { lt: ago(KEEP_DAYS + 1) } } });
   await prisma.analyticsDay.deleteMany({ where: { source: BUSINESS_DAYS_SOURCE, day: { lt: new Date(`${ago(KEEP_DAYS).toISOString().slice(0, 10)}T00:00:00Z`) } } });
   await prisma.$executeRaw`
     UPDATE "AuditEvent" SET metadata = metadata - 'reviewId' - 'comment'

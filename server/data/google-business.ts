@@ -182,3 +182,55 @@ export async function fetchReviewPage(access: GoogleAccess, externalId: string, 
 export async function fetchDailyMetrics(access: GoogleAccess, externalId: string, from: string, to: string, signal?: AbortSignal) {
   return parseDailyMetrics(await googleFetch(access, metricsUrl(externalId, from, to), GET, signal, BUSINESS_RULES));
 }
+
+/**
+ * A review as the reply draft job reads it, live: with the text and the reviewer's display name, which stay in that
+ * job's memory and are never written (plan §8.2, M1). The reply's text is not kept, only whether there is one and its
+ * state.
+ */
+export type LiveReview = {
+  reviewId: string;
+  rating: number | null;
+  /** Google's comment as given (a translated review carries both texts); "" when rating only. */
+  text: string;
+  displayName: string | null;
+  updateTime: Date | null;
+  reply: { state: CopiedReview["replyState"] } | null;
+};
+
+function parseLiveReview(r: unknown): LiveReview | null {
+  const v = (r ?? {}) as { reviewId?: unknown; starRating?: unknown; comment?: unknown; updateTime?: unknown; reviewer?: { displayName?: unknown; isAnonymous?: unknown } | null; reviewReply?: { reviewReplyState?: unknown } | null };
+  if (typeof v.reviewId !== "string" || !REVIEW_ID.test(v.reviewId)) return null;
+  const reply = v.reviewReply && typeof v.reviewReply === "object" ? v.reviewReply : null;
+  const state = typeof reply?.reviewReplyState === "string" && REPLY_STATES.has(reply.reviewReplyState) ? (reply.reviewReplyState as CopiedReview["replyState"]) : null;
+  return {
+    reviewId: v.reviewId,
+    rating: typeof v.starRating === "string" ? (STARS[v.starRating] ?? null) : null,
+    text: typeof v.comment === "string" ? v.comment : "",
+    displayName: v.reviewer?.isAnonymous === true || typeof v.reviewer?.displayName !== "string" ? null : v.reviewer.displayName,
+    updateTime: time(v.updateTime),
+    reply: reply ? { state } : null,
+  };
+}
+
+/** One live reviews page (newest change first) with texts, for the draft job. */
+export async function fetchLiveReviewPage(access: GoogleAccess, externalId: string, pageToken: string | null, signal?: AbortSignal) {
+  const body = (await googleFetch(access, reviewsUrl(externalId, pageToken), GET, signal, BUSINESS_RULES)) as { reviews?: unknown; nextPageToken?: unknown } | null;
+  const reviews = (Array.isArray(body?.reviews) ? body.reviews : []).map(parseLiveReview).filter((r): r is LiveReview => r !== null);
+  const token = typeof body?.nextPageToken === "string" && PAGE_TOKEN.test(body.nextPageToken) ? body.nextPageToken : null;
+  return { reviews, nextPageToken: token };
+}
+
+// For a single review a 404 is "the review is gone", not the location's permission.
+const GET_ONE_RULES: GoogleFetchRules<BusinessStop> = { ...BUSINESS_RULES, classify: (status, body) => (status === 404 ? new BusinessStop("failed", "GONE") : classify(status, body)) };
+
+/** One review live (v4 reviews.get), or null when Google says it is gone. */
+export async function fetchLiveReview(access: GoogleAccess, externalId: string, reviewId: string, signal?: AbortSignal): Promise<LiveReview | null> {
+  if (!REVIEW_ID.test(reviewId)) throw new Error("google business: bad review id");
+  try {
+    return parseLiveReview(await googleFetch(access, `${businessApis().v4}/${checkedLocation(externalId)}/reviews/${reviewId}`, GET, signal, GET_ONE_RULES));
+  } catch (e) {
+    if (e instanceof BusinessStop && e.code === "GONE") return null;
+    throw e;
+  }
+}

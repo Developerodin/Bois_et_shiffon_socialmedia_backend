@@ -108,6 +108,8 @@ export const PROBLEM_NOTICE_KEYS = ["brand.read", "integrations.manage"] as cons
  * owners (workspace.manage, which no client grant carries) who may read reviews (/reviews needs inbox.read).
  */
 export const REVIEW_ALERT_KEYS = ["brand.read", "inbox.read", "workspace.manage"] as const satisfies readonly PermissionKey[];
+/** The keys a REVIEW_REPLY notice (drafts waiting, drafts not written) needs on its brand, now: who may read and send replies. */
+export const REVIEW_REPLY_KEYS = ["brand.read", "inbox.read", "publish.execute"] as const satisfies readonly PermissionKey[];
 /** The same for one shown on a sync's own page: that page's key too. `place`: a ProblemPlace. */
 export const problemNoticeKeys = (place: string): readonly PermissionKey[] => (place in READ_KEY ? [...PROBLEM_NOTICE_KEYS, READ_KEY[place as DataSourceKind]] : PROBLEM_NOTICE_KEYS);
 

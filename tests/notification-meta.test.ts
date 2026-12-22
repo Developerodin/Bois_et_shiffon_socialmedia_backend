@@ -47,6 +47,7 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["a low Google review", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null, review: { reviewId: "AbC/1+=" } }, "action", { label: "Open review", href: "/reviews?review=AbC%2F1%2B%3D" }],
   ["low Google reviews, grouped", { kind: "REVIEW_ALERT", count: 2, taskId: null, workflow: null, alert: null, review: { reviewId: "r1" } }, "action", { label: "Open reviews", href: "/reviews" }],
   ["a low Google review without its id", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
+  ["review replies waiting", { kind: "REVIEW_REPLY", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 

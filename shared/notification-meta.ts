@@ -117,6 +117,8 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
     const id = n.count === 1 ? n.review?.reviewId : null;
     return { category: "action", action: id ? { label: "Open review", href: `/reviews?review=${q(id)}` } : { label: "Open reviews", href: "/reviews" } };
   }
+  // Review replies drafted and waiting, or drafts that couldn't be written (counts only): the reviews page.
+  if (n.kind === "REVIEW_REPLY") return { category: "action", action: { label: "Open reviews", href: "/reviews" } };
   // A connection or a sync that fails: `?problem=` names the provider whose row Connections points at.
   if (n.kind === "ACCOUNT_PROBLEM") {
     const category = n.problem?.fixedAt ? "success" : "action";
