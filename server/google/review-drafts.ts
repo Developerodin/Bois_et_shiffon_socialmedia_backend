@@ -337,8 +337,8 @@ export async function runReviewDrafts(payload: unknown, _lease?: unknown, now = 
   if (gaveUp) await notifyReviewReplies(scope, "ai_failed", gaveUp, now);
 }
 
-/** What a REVIEW_REPLY notice stores: the event and a count. No review id, name or text (S4). */
-export type ReviewReplyNoticeData = { event: "drafts" | "ai_failed"; count: number };
+/** What a REVIEW_REPLY notice stores: the event (drafts waiting, drafts not written, replies that need a person: R4b) and a count. No review id, name or text (S4). */
+export type ReviewReplyNoticeData = { event: "drafts" | "ai_failed" | "problems"; count: number };
 
 /**
  * One grouped notice a day per recipient, brand and event (choice 16a): a later run the same brand-local day adds to its

@@ -4,8 +4,9 @@ import type { IntegrationConnection } from "@prisma/client";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
-import { PAGE_TOKEN, REVIEW_ID, reviewsUrl } from "@/server/data/google-business";
-import { businessApis, businessSyncEnabled } from "@/server/integrations/google-business-api";
+import { PAGE_TOKEN, REVIEW_ID, reviewsUrl, toReplyDto, type GoogleReply, type ReviewReplyDto } from "@/server/data/google-business";
+import { businessApis, businessSyncEnabled, reviewRepliesEnabled } from "@/server/integrations/google-business-api";
+import { manualReply, type ManualReplyResult } from "@/server/google/review-replies";
 import { addressLine, call, ProviderError, type StorefrontAddress } from "@/server/integrations/providers";
 import { accessToken, markReconnect, renewed } from "@/server/services/connections";
 import { ReconnectNeeded } from "@/server/services/reconnect-needed";
@@ -124,6 +125,8 @@ export async function businessProfile(scope: Scope) {
   };
 }
 
+export { toReplyDto, type ReplyState, type ReviewReplyDto } from "@/server/data/google-business";
+
 const STARS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 } as Record<string, number>;
 
 /**
@@ -149,16 +152,6 @@ export function businessReviews(scope: Scope, cursor?: string | null): Promise<R
   return loadReviews(scope, cursor);
 }
 
-/** Google's moderation of a reply (v4 ReviewReply.reviewReplyState). */
-export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
-export type ReviewReplyDto = {
-  comment: string;
-  updatedAt: string;
-  /** Google's reviewReplyState; null when Google sends none or one we don't know. */
-  state: ReplyState | null;
-  /** Google's policyViolation (e.g. "REPETITIVE") when the reply is REJECTED; null otherwise. Google adds new values. */
-  policyViolation: string | null;
-};
 export type ReviewDto = { id: string; author: string | null; rating: number | null; comment: string; createdAt: string; reply: ReviewReplyDto | null };
 /**
  * GET google/reviews. Page 1 (no cursor) carries Google's totals and the profile card's details; a later page carries
@@ -180,28 +173,12 @@ export type ReviewsAnswer =
       | Record<never, never>
     ));
 
-type GoogleReply = { comment: string; updateTime: string; reviewReplyState?: string; policyViolation?: string };
 type ReviewsPage = {
   averageRating?: number;
   totalReviewCount?: number;
   nextPageToken?: string;
   reviews?: { reviewId: string; reviewer?: { displayName?: string; isAnonymous?: boolean }; starRating?: string; comment?: string; createTime: string; reviewReply?: GoogleReply }[];
 };
-
-const REPLY_STATES = new Set<string>(["PENDING", "APPROVED", "REJECTED"]);
-/** Google's enum words only (it is shown through a fixed text per reason, never as Google's own wording). */
-const VIOLATION = /^[A-Z_]{1,64}$/;
-
-export function toReplyDto(r: GoogleReply): ReviewReplyDto {
-  const state = r.reviewReplyState && REPLY_STATES.has(r.reviewReplyState) ? (r.reviewReplyState as ReplyState) : null;
-  const v = r.policyViolation;
-  return {
-    comment: r.comment,
-    updatedAt: r.updateTime,
-    state,
-    policyViolation: state === "REJECTED" && v && VIOLATION.test(v) && v !== "POLICY_VIOLATION_UNSPECIFIED" ? v : null,
-  };
-}
 
 async function loadReviews(scope: Scope, cursor?: string): Promise<ReviewsAnswer> {
   const conn = await businessConnection(scope);
@@ -246,17 +223,26 @@ export const REPLY_MAX_BYTES = 4_096;
 const TOO_LONG = "This reply is too long for Google. Shorten it and try again.";
 export const ReplyRequest = z.object({ comment: z.string().trim().min(1).max(4000).refine((c) => Buffer.byteLength(c, "utf8") <= REPLY_MAX_BYTES, TOO_LONG) });
 
-/** "Post reply" on a review: creates or replaces the business's public reply. Only from the person's tap. */
-export async function replyToReview(scope: Scope, reviewId: string, comment: string) {
+/**
+ * "Post reply" on a review: creates or replaces the business's public reply. Only from the person's tap.
+ * With GOOGLE_REVIEW_REPLIES_ENABLED on and the review in the copy, it shares the app's reply row (review-replies.ts
+ * manualReply): never at the same time as an automatic send, and an answer Google didn't confirm is `{ pending }`,
+ * checked a few minutes later. Otherwise as before, with no row.
+ */
+export async function replyToReview(scope: Scope, reviewId: string, comment: string): Promise<ManualReplyResult> {
   if (!REVIEW_ID.test(reviewId)) throw new PublishingError("Unknown review", 404);
   // The route refuses this first (ReplyRequest, a validation problem); kept for other callers.
   if (Buffer.byteLength(comment, "utf8") > REPLY_MAX_BYTES) throw new PublishingError(TOO_LONG, 422);
   const conn = await requireConnection(scope);
   await limit(scope, "write");
+  if (reviewRepliesEnabled()) {
+    const shared = await manualReply(scope, conn, reviewId, comment);
+    if (shared) return shared;
+  }
   const r = await google<GoogleReply>(conn, `${businessApis().v4}/${conn.externalAccountId}/reviews/${reviewId}/reply`, { method: "PUT", body: { comment } });
   await forgetRead(readKey.googleReviews(scope.brandId));
   await audit(scope, conn, "google.review.replied", { reviewId, comment });
-  return toReplyDto(r);
+  return { reply: toReplyDto(r) };
 }
 
 /** Posts tab: what's already on the profile. Cached 45 s per brand. */

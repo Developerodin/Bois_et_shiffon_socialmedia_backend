@@ -1,6 +1,7 @@
 import type { StopReason } from "./ad-window";
 import { googleFetch, type GoogleAccess, type GoogleFetchRules } from "./google-call";
 import { businessApis } from "@/server/integrations/google-business-api";
+import { CredentialsUnavailable } from "@/server/services/reconnect-needed";
 
 /**
  * Google Business Profile client for the daily sync and the probe (server/data/google-business-sync.ts). Pure: it takes
@@ -117,6 +118,28 @@ export function parseReviewPage(json: unknown): { reviews: CopiedReview[]; nextP
   return { reviews, nextPageToken: token, skipped };
 }
 
+/** Google's enum words only (shown through a fixed text per reason, never as Google's own wording). */
+const VIOLATION = /^[A-Z_]{1,64}$/;
+const violationOf = (v: unknown) => (typeof v === "string" && VIOLATION.test(v) && v !== "POLICY_VIOLATION_UNSPECIFIED" ? v : null);
+
+/** Google's moderation of a reply (v4 ReviewReply.reviewReplyState). */
+export type ReplyState = "PENDING" | "APPROVED" | "REJECTED";
+export type ReviewReplyDto = {
+  comment: string;
+  updatedAt: string;
+  /** Google's reviewReplyState; null when Google sends none or one we don't know. */
+  state: ReplyState | null;
+  /** Google's policyViolation (e.g. "REPETITIVE") when the reply is REJECTED; null otherwise. Google adds new values. */
+  policyViolation: string | null;
+};
+/** A v4 ReviewReply as Google sends it. */
+export type GoogleReply = { comment: string; updateTime: string; reviewReplyState?: string; policyViolation?: string };
+
+export function toReplyDto(r: GoogleReply): ReviewReplyDto {
+  const state = r.reviewReplyState && REPLY_STATES.has(r.reviewReplyState) ? (r.reviewReplyState as ReplyState) : null;
+  return { comment: r.comment, updatedAt: r.updateTime, state, policyViolation: state === "REJECTED" ? violationOf(r.policyViolation) : null };
+}
+
 const isMetric = (m: unknown): m is BusinessMetric => (BUSINESS_METRICS as readonly unknown[]).includes(m);
 const zeros = () => Object.fromEntries(BUSINESS_METRICS.map((m) => [m, 0])) as Record<BusinessMetric, number>;
 
@@ -195,11 +218,12 @@ export type LiveReview = {
   text: string;
   displayName: string | null;
   updateTime: Date | null;
-  reply: { state: CopiedReview["replyState"] } | null;
+  /** The reply on Google: its text (to tell ours from another; memory only, like the review's) and state. */
+  reply: { comment?: string; state: CopiedReview["replyState"]; policyViolation?: string | null } | null;
 };
 
 function parseLiveReview(r: unknown): LiveReview | null {
-  const v = (r ?? {}) as { reviewId?: unknown; starRating?: unknown; comment?: unknown; updateTime?: unknown; reviewer?: { displayName?: unknown; isAnonymous?: unknown } | null; reviewReply?: { reviewReplyState?: unknown } | null };
+  const v = (r ?? {}) as { reviewId?: unknown; starRating?: unknown; comment?: unknown; updateTime?: unknown; reviewer?: { displayName?: unknown; isAnonymous?: unknown } | null; reviewReply?: { comment?: unknown; reviewReplyState?: unknown; policyViolation?: unknown } | null };
   if (typeof v.reviewId !== "string" || !REVIEW_ID.test(v.reviewId)) return null;
   const reply = v.reviewReply && typeof v.reviewReply === "object" ? v.reviewReply : null;
   const state = typeof reply?.reviewReplyState === "string" && REPLY_STATES.has(reply.reviewReplyState) ? (reply.reviewReplyState as CopiedReview["replyState"]) : null;
@@ -209,7 +233,7 @@ function parseLiveReview(r: unknown): LiveReview | null {
     text: typeof v.comment === "string" ? v.comment : "",
     displayName: v.reviewer?.isAnonymous === true || typeof v.reviewer?.displayName !== "string" ? null : v.reviewer.displayName,
     updateTime: time(v.updateTime),
-    reply: reply ? { state } : null,
+    reply: reply ? { comment: typeof reply.comment === "string" ? reply.comment : "", state, policyViolation: state === "REJECTED" ? violationOf(reply.policyViolation) : null } : null,
   };
 }
 
@@ -232,5 +256,53 @@ export async function fetchLiveReview(access: GoogleAccess, externalId: string, 
   } catch (e) {
     if (e instanceof BusinessStop && e.code === "GONE") return null;
     throw e;
+  }
+}
+
+/**
+ * What a reply PUT came to (plan §8.4, C2). Retries are off: a PUT whose answer was lost may have landed, so only a
+ * live read (the check job) may decide to send again.
+ * - sent: 2xx with Google's reply; unknown: timeout, network, 5xx, an unreadable 2xx (it may have landed);
+ * - refused: 400, 403 or another 4xx (nothing posted); gone: 404; reconnect: the login is gone, or 401 after a renew;
+ * - busy: 429, or our own credentials couldn't be read (nothing sent).
+ */
+export type ReplyOutcome =
+  | { kind: "sent"; reply: GoogleReply }
+  | { kind: "unknown" }
+  | { kind: "refused"; status: 400 | 403 }
+  | { kind: "gone" }
+  | { kind: "reconnect" }
+  | { kind: "busy" };
+
+const PUT_RULES: GoogleFetchRules<BusinessStop> = {
+  ...BUSINESS_RULES,
+  retries: 0,
+  // Only reached when a 5xx or no answer ran out of retries (none here): "unknown".
+  codeOf: () => "UNKNOWN",
+  classify: (status, body) => {
+    if (status >= 200 && status < 300) return null;
+    if (status === 401) return "auth";
+    if (status === 404) return new BusinessStop("failed", "GONE");
+    if (status === 429) return new BusinessStop("rate_limited", statusWord(body));
+    if (status === 0 || status >= 500) return "retry";
+    return new BusinessStop("failed", status === 403 ? "REFUSED_403" : "REFUSED_400");
+  },
+};
+
+/** One reply PUT (an upsert on Google's side), classified; never throws for Google's answers. */
+export async function putReviewReply(access: GoogleAccess, externalId: string, reviewId: string, comment: string, signal?: AbortSignal): Promise<ReplyOutcome> {
+  if (!REVIEW_ID.test(reviewId)) throw new Error("google business: bad review id");
+  const url = `${businessApis().v4}/${checkedLocation(externalId)}/reviews/${reviewId}/reply`;
+  try {
+    const body = (await googleFetch(access, url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ comment }) }, signal, PUT_RULES)) as Partial<GoogleReply> | null;
+    return { kind: "sent", reply: { comment: typeof body?.comment === "string" ? body.comment : comment, updateTime: typeof body?.updateTime === "string" ? body.updateTime : new Date().toISOString(), reviewReplyState: body?.reviewReplyState, policyViolation: body?.policyViolation } };
+  } catch (e) {
+    if (e instanceof CredentialsUnavailable) return { kind: "busy" };
+    if (!(e instanceof BusinessStop)) return { kind: "unknown" };
+    if (e.reason === "reconnect" || e.code === "unauthenticated_after_renew") return { kind: "reconnect" };
+    if (e.reason === "rate_limited") return { kind: "busy" };
+    if (e.code === "GONE") return { kind: "gone" };
+    if (e.code === "REFUSED_400" || e.code === "REFUSED_403") return { kind: "refused", status: e.code === "REFUSED_403" ? 403 : 400 };
+    return { kind: "unknown" };
   }
 }
