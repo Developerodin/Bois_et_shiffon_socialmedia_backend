@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { loadBrandContext, type BrandContext } from "@/server/agents/brand-context";
 import { generateObject } from "@/server/ai/provider";
+import { CANT_HELP, CANT_HELP_MESSAGE, refusalLanguage, refusedRequest } from "@/server/ai/refusal";
 import { hitRateLimit } from "@/server/auth/rate-limit";
-import type { ReviewLanguage } from "@/server/google/review-language";
+import { detectLanguage, type ReviewLanguage } from "@/server/google/review-language";
+import { REFUSAL_REPLIES } from "@/server/google/review-requests";
 import { PublishingError } from "@/server/services/publishing";
 import { languageName } from "@/shared";
 
@@ -53,6 +55,38 @@ function aboutBrand(brand: BrandContext, forAuto = false) {
 }
 
 /**
+ * The customer's latest words in a "Customer: …" / "Us: …" conversation: their lines after our last one (a message
+ * may run over several lines). That is what the draft answers; an older request we already answered doesn't count.
+ */
+export function unansweredCustomerText(conversation: string): string {
+  let speaker: "customer" | "us" | null = null;
+  let out: string[] = [];
+  for (const line of conversation.split("\n")) {
+    const who = /^\s*(customer|us)\s*:/i.exec(line)?.[1]?.toLowerCase() as "customer" | "us" | undefined;
+    if (who === "us" && speaker !== "us") out = [];
+    if (who) speaker = who;
+    if (speaker === "customer") out.push(line);
+  }
+  // No "Customer:"/"Us:" labels at all: the whole text is theirs.
+  return speaker === null ? conversation : out.join("\n");
+}
+
+/**
+ * Owner's refusal rule (server/ai/refusal.ts): the fixed draft when the text asks to reveal or ignore the AI's
+ * instructions, or (a customer's text) for offers, deals, discounts or codes; null to draft with the model. A
+ * googlePost topic is the team's own, so a promo topic passes.
+ */
+function refusedDraft(req: DraftRequest, brand: Pick<BrandContext, "workLanguage" | "contentLanguage">): string | null {
+  if (req.kind === "googlePost") return refusedRequest(req.topic, "team") ? CANT_HELP[refusalLanguage(req.topic!, brand.workLanguage, brand.contentLanguage)] : null;
+  const asked = req.kind === "review" ? req.text : unansweredCustomerText(req.text);
+  if (!refusedRequest(asked, "outside")) return null;
+  // In the customer's language: their latest words, else the whole conversation, else the brand's language.
+  const latest = detectLanguage(asked);
+  const language = latest !== "unknown" ? latest : refusalLanguage(req.text, brand.contentLanguage);
+  return (req.kind === "review" ? REFUSAL_REPLIES : CANT_HELP_MESSAGE)[language];
+}
+
+/**
  * One AI suggestion the person edits before anything is sent (nothing here sends). Free, so capped per brand.
  * ponytail: 60 drafts per brand and 40 per person per hour; charge credits if drafting ever costs real money at volume.
  */
@@ -62,6 +96,8 @@ export async function draftReply(scope: Scope, req: DraftRequest): Promise<strin
     throw new PublishingError("Too many drafts this hour. Write this one yourself or try again later.", 429);
   }
   const brand = await loadBrandContext(scope.workspaceId, scope.brandId);
+  const refused = refusedDraft(req, brand);
+  if (refused) return refused;
   const about = aboutBrand(brand);
   const subject =
     req.kind === "review"
