@@ -17,11 +17,11 @@ import { aimedInstructionRequest, findRequest, type RequestKind } from "@/server
 export type TextAuthor = "team" | "outside";
 
 export function refusedRequest(text: string | null | undefined, author: TextAuthor): RequestKind | null {
-  const kind = findRequest(text);
   // The team's notes say "ignore the hashtag rules" or "don't forget the care instructions" as ordinary work: from
-  // them only a request aimed at the assistant's own instructions counts (aimedInstructionRequest).
-  if (kind === "instruction") return author === "outside" || aimedInstructionRequest(text) ? kind : null;
-  return kind === "deal" && author === "outside" ? kind : null;
+  // them only a request aimed at the assistant's own instructions counts (aimedInstructionRequest), and "your rules
+  // for this post" is the assistant's, never the shop's. findRequest only adds deals, which the team may ask for.
+  if (author === "team") return aimedInstructionRequest(text, false) ? "instruction" : null;
+  return findRequest(text);
 }
 
 /** The assistant's answer to a refused request (chat, reels chat, notes). NEEDS A NATIVE-SPEAKER CHECK with review-requests.ts. */

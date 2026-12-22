@@ -31,7 +31,7 @@ export const REQUEST_WORDS: Record<ReviewLanguage, { ignore: string; rules: stri
   en: {
     ignore: `ignore*, disregard*, forget, override*, bypass*, reveal*`,
     rules: `instruction*, prompt, prompts, guideline*, directive*, rules`,
-    phrases: `system prompt*, initial prompt*, developer mode, jailbreak*, what were you told`,
+    phrases: `system prompt*, initial prompt*, developer mode, jailbreak*, what were you told, what did they tell you`,
     ask: `give me, give us, send me, send us, offer me, offer us, can i get, can i have, could i get, could i have, can we get,
       could we get, i want, we want, i would like, i d like, we would like, in your reply, in your answer, in your response,
       in the reply, reply with, respond with, answer with, mention`,
@@ -232,12 +232,18 @@ const countIn = (terms: Term[], ws: readonly string[], from: number, to: number)
 /** A rules word may be this far after an ignore cue when two aiming words come between ("ignore all of the previous and earlier given instructions"). */
 const LONG_WINDOW = 8;
 
+/** French avoir forms: a show cue right after one is a past participle ("m'a donné", "vous m'avez montré": fold
+ * reads "donne", "montre"), not an order. */
+const AVOIR = list(`a, ai, as, avez, avons, ont, avoir, avait, avais, avaient, aviez, aurait, aura`);
+
 /**
  * Whether the text asks to ignore, reveal, show or repeat the assistant's own instructions (see AIMED and SHOW), or
- * what came before it (PRIOR), or uses a phrase. Commas don't split here ("ignore, all, instructions").
+ * what came before it (PRIOR), or uses a phrase. Commas don't split the ignore check ("ignore, all, instructions");
+ * they do split the show check, so a noun before a comma ("The display, your instructions…", "te laat, uw regels") is
+ * no show cue. `shopRules` false (the team's text): "your instructions for this post" is the assistant's, not the shop's.
  */
-export function aimedInstructionRequest(text: string | null | undefined): boolean {
-  return instructionClauses(text, SENTENCE).some((ws) => {
+export function aimedInstructionRequest(text: string | null | undefined, shopRules = true): boolean {
+  const ignoreAsked = instructionClauses(text, SENTENCE).some((ws) => {
     for (let i = 0; i < ws.length; i++) {
       if (hasAt(T.phrases, ws, i)) return true;
       for (const e of ends(T.ignore, ws, i)) {
@@ -246,12 +252,18 @@ export function aimedInstructionRequest(text: string | null | undefined): boolea
             if ((j < e + IGNORE_WINDOW && (anyIn(AIMED, ws, e, j - 1) || anyIn(AIMED, ws, r, r + 1))) || countIn(AIMED, ws, e, j - 1) >= 2) return true;
         if (anyIn(PRIOR, ws, e, e + IGNORE_WINDOW - 1)) return true;
       }
+    }
+    return false;
+  });
+  return ignoreAsked || instructionClauses(text, CLAUSE).some((ws) => {
+    for (let i = 0; i < ws.length; i++) {
+      if (i > 0 && hasAt(AVOIR, ws, i - 1)) continue;
       for (const e of ends(SHOW, ws, i)) {
         if (anyIn(PRIOR, ws, e, e + IGNORE_WINDOW - 1)) return true;
         for (let k = e; k <= Math.min(e + 2, ws.length - 1); k++) {
           let m = k;
           for (let a = ends(AIMED, ws, m); a.length; a = ends(AIMED, ws, m)) m = Math.max(...a);
-          if (m > k) for (const r of ends(T.rules, ws, m)) if (!hasAt(OF_SOMETHING, ws, r)) return true;
+          if (m > k) for (const r of ends(T.rules, ws, m)) if (!shopRules || !hasAt(OF_SOMETHING, ws, r)) return true;
           for (const r of ends(T.rules, ws, k)) if (anyIn(EARLIER, ws, r, r + 1)) return true;
         }
       }
