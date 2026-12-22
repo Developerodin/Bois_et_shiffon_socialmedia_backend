@@ -43,7 +43,7 @@ const ENDING_MS = WEEK;
 const CATALOGUE = "catalogue";
 
 const SOURCE_PROVIDER = {
-  SEARCH_CONSOLE: "GOOGLE", POST_METRICS: "META", SHOPIFY_ORDERS: "SHOPIFY", META_ADS: "META_ADS", SHOPIFY_QUOTES: "SHOPIFY", GOOGLE_ADS: "GOOGLE_ADS",
+  SEARCH_CONSOLE: "GOOGLE", POST_METRICS: "META", SHOPIFY_ORDERS: "SHOPIFY", META_ADS: "META_ADS", SHOPIFY_QUOTES: "SHOPIFY", GOOGLE_ADS: "GOOGLE_ADS", GOOGLE_BUSINESS: "GOOGLE_BUSINESS",
 } as const satisfies Record<DataSourceKind, IntegrationProvider>;
 
 const known = (id: unknown): id is AccountProblemId => typeof id === "string" && Object.hasOwn(ACCOUNT_PROBLEMS, id);

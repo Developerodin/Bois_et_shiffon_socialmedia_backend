@@ -1,0 +1,7 @@
+{
+  "reviews": [
+    { "name": "accounts/1/locations/2/reviews/r-four", "reviewId": "r-four", "reviewer": { "displayName": "Ana" }, "starRating": "FOUR", "createTime": "2026-12-10T09:00:00Z", "updateTime": "2026-12-10T09:00:00Z",
+      "reviewReply": { "comment": "Thank you!", "updateTime": "2026-12-11T09:00:00Z", "reviewReplyState": "PENDING" } },
+    { "name": "accounts/1/locations/2/reviews/r-old", "reviewId": "r-old", "reviewer": { "displayName": "Old" }, "starRating": "TWO", "comment": "Old one", "createTime": "2026-10-01T09:00:00Z", "updateTime": "2026-10-01T09:00:00Z" }
+  ]
+}

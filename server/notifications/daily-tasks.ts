@@ -52,7 +52,9 @@ export function notifyRechecks(now: Date) {
   return notifyOwners("TASK_RECHECK", now, Prisma.sql`t.status = 'DONE' AND t."recheckOn" <= ${today} AND t."recheckOn" > ${today} - 7`, Prisma.sql`to_char(t."recheckOn", 'YYYY-MM-DD')`);
 }
 
-/** Notices are kept 90 days. */
+/** Notices are kept 90 days, a low-review one (REVIEW_ALERT) 29. */
 export async function pruneNotifications(now: Date) {
-  return (await prisma.notification.deleteMany({ where: { createdAt: { lt: new Date(now.getTime() - 90 * 86_400_000) } } })).count;
+  // A low-review notice holds a Google review id: Business Profile policy keeps that at most 30 days.
+  const reviews = await prisma.notification.deleteMany({ where: { kind: "REVIEW_ALERT", createdAt: { lt: new Date(now.getTime() - 29 * 86_400_000) } } });
+  return reviews.count + (await prisma.notification.deleteMany({ where: { createdAt: { lt: new Date(now.getTime() - 90 * 86_400_000) } } })).count;
 }

@@ -26,3 +26,11 @@ export function businessApis(): BusinessApis {
   if (base === GOOGLE_BUSINESS_PRODUCTION) return HOSTS;
   return { v4: `${base}/v4`, info: `${base}/info/v1`, performance: `${base}/performance/v1` };
 }
+
+/**
+ * GOOGLE_BUSINESS_SYNC_ENABLED=true turns on the daily Business Profile sync (the review copy, the stored daily numbers,
+ * the Business Profile tab and Load more). Off by default: no source, copy row or stored day is written, the kind isn't
+ * listed or synced, the tab answers 404 and the reviews list is as before. The prune and the disconnect delete run
+ * whatever it says. Never on where the database is shared with a server that doesn't know the kind yet.
+ */
+export const businessSyncEnabled = () => process.env.GOOGLE_BUSINESS_SYNC_ENABLED === "true";

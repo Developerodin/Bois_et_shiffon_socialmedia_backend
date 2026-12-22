@@ -3,7 +3,7 @@ import type { PermissionKey } from "./permissions";
 import type { BrandZoneDto } from "./brand-zone";
 
 /** Outside sources of daily numbers (prisma DataSourceKind). */
-export const DATA_SOURCE_KINDS = ["SEARCH_CONSOLE", "POST_METRICS", "SHOPIFY_ORDERS", "META_ADS", "SHOPIFY_QUOTES", "GOOGLE_ADS"] as const;
+export const DATA_SOURCE_KINDS = ["SEARCH_CONSOLE", "POST_METRICS", "SHOPIFY_ORDERS", "META_ADS", "SHOPIFY_QUOTES", "GOOGLE_ADS", "GOOGLE_BUSINESS"] as const;
 export type DataSourceKind = (typeof DATA_SOURCE_KINDS)[number];
 export type DataSourceStatus = "ACTIVE" | "ERROR" | "OFF";
 
@@ -15,6 +15,7 @@ export const DATA_SOURCE_SLUGS = {
   META_ADS: "meta-ads",
   SHOPIFY_QUOTES: "shopify-quotes",
   GOOGLE_ADS: "google-ads",
+  GOOGLE_BUSINESS: "google-business",
 } as const satisfies Record<DataSourceKind, string>;
 export type DataSourceSlug = (typeof DATA_SOURCE_SLUGS)[DataSourceKind];
 
@@ -27,6 +28,8 @@ export const READ_KEY = {
   /** Quote status, expiry and payment reminders: the quotes carry customer contact details */
   SHOPIFY_QUOTES: "crm.manage",
   GOOGLE_ADS: "ads.read",
+  /** A Business Profile location: the review copy and the daily numbers (behind GOOGLE_BUSINESS_SYNC_ENABLED) */
+  GOOGLE_BUSINESS: "analytics.read",
 } as const satisfies Record<DataSourceKind, PermissionKey>;
 
 /** The kinds that fill AdDay, and the platform each writes as (AdDay.platform). */
@@ -42,6 +45,7 @@ export const SYNC_PROVIDER = {
   META_ADS: "Meta",
   SHOPIFY_QUOTES: "Your store",
   GOOGLE_ADS: "Google",
+  GOOGLE_BUSINESS: "Google",
 } as const satisfies Record<DataSourceKind, string>;
 
 /** Why the last sync didn't fully succeed, as a kind the apps word themselves. */
@@ -900,3 +904,31 @@ export type AdsCampaignProductsDto = {
   } | null;
   reason?: "removed" | "not_connected" | "not_read_yet" | "no_products";
 };
+
+/** A Business Profile location's 5 numbers (Views add Google's desktop and mobile series). */
+export type BusinessMetrics = { calls: number; directions: number; websiteClicks: number; searchViews: number; mapsViews: number };
+/**
+ * GET google/business/summary?from&to (analytics.read; 404 while the sync switch is off). The last 28 days come from
+ * the stored days, older ones live from Google (10-minute cache). The range is clamped to `earliest`..yesterday in the
+ * brand's zone; a day Google didn't return is a gap. Review counts only: no names or texts.
+ */
+export type BusinessSummaryDto =
+  | { hasLocation: false }
+  | {
+      hasLocation: true;
+      /** The connection's location name: integrations.manage only. */
+      locationName?: string | null;
+      range: DateRange;
+      previousRange: DateRange;
+      totals: BusinessMetrics;
+      previous: BusinessMetrics;
+      days: (BusinessMetrics & { day: string })[];
+      /** The first day Google returned in `range`. */
+      dataFrom: string | null;
+      /** The previous period is fully inside what Google keeps, and Google returned its first day. */
+      previousCovered: boolean;
+      /** The oldest day Google is asked for. */
+      earliest: string;
+      /** New reviews per brand-local day, last 28 days. copySyncedAt null: "Counting reviews…". */
+      newReviews: { days: { day: string; count: number }[]; total: number; zone: string; copySyncedAt: string | null };
+    };

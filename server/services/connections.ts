@@ -10,6 +10,7 @@ import { brandZone } from "@/server/brand-zone";
 import { wallTime } from "@/server/content/offer-checks";
 import { currentKeyVersion, decryptCredentials, encryptCredentials } from "@/server/crypto/credentials";
 import { enqueueSourceSync } from "@/server/data/sources";
+import { disconnectBusinessSources } from "@/server/data/google-business-source";
 import { prisma } from "@/server/db/prisma";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
 import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedin-api";
@@ -693,6 +694,8 @@ export async function disconnectIn(tx: Prisma.TransactionClient, input: Disconne
   // owns a post hears here that it no longer goes out by itself.
   const told = plain.filter((a) => CHANNEL_SPEC[a.item.channel].handWhenUnconnected);
   await notifyNotGoingOut(tx, input, told, "The account this post was booked on was disconnected, so it no longer goes out by itself. Post it by hand, or schedule it again on a connected account.");
+  // A Business Profile location's review copy and stored numbers go with it, whatever the sync switch says.
+  await disconnectBusinessSources(tx, input);
   await tx.auditEvent.create({
     data: {
       workspaceId: input.workspaceId,

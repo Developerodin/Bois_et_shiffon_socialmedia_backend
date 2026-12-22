@@ -14,10 +14,11 @@ import { CredentialsUnavailable, KnownFailure, problemOf, ReconnectNeeded } from
 import { markedCause } from "@/server/services/stored-credentials";
 import { brandZone } from "@/server/brand-zone";
 import { googleAdsEnabled } from "@/server/integrations/google-ads-api";
+import { businessSyncEnabled } from "@/server/integrations/google-business-api";
 
 /** Kinds behind their own switch: Google Ads only while GOOGLE_ADS_ENABLED is on. The sweep and Sync now skip them. */
-/** Ad kinds whose platform isn't shown (shownAdKinds): not synced, listed or offered Sync now. */
-const switchedOffKinds = (): DataSourceKind[] => AD_SOURCE_KINDS.filter((k) => !shownAdKinds().includes(k));
+/** Ad kinds whose platform isn't shown (shownAdKinds), and Business Profile while GOOGLE_BUSINESS_SYNC_ENABLED is off: not synced, listed or offered Sync now. */
+const switchedOffKinds = (): DataSourceKind[] => [...AD_SOURCE_KINDS.filter((k) => !shownAdKinds().includes(k)), ...(businessSyncEnabled() ? [] : ["GOOGLE_BUSINESS" as const])];
 
 /**
  * Data sources (docs/superpowers/plans/2026-11-23-phase-2-data.md, "Sync rules"). One job type, `data.sync`, fills a
@@ -239,7 +240,8 @@ const Payload = z.object({
 });
 type Payload = z.infer<typeof Payload>;
 
-const DEADLINE_MS = 240_000;
+/** A run's deadline (ctx.signal aborts then). */
+export const DEADLINE_MS = 240_000;
 const WAIT_MS = 5 * 60_000;
 const PARTIAL_RETRY_MS = 60 * 60_000;
 const PARTIAL_RETRIES = 3;

@@ -20,6 +20,7 @@ const PROBLEM_PAGE: Record<Exclude<ProblemPlace, "CONNECTIONS">, string> = {
   POST_METRICS: "/performance?tab=posts",
   SHOPIFY_ORDERS: "/performance?tab=sales",
   SHOPIFY_QUOTES: "/crm?tab=quotes",
+  GOOGLE_BUSINESS: "/performance?tab=business-profile",
 };
 
 /** The few notice fields the mapping reads; the stored kind and the workflow's stored event, never the text. */
@@ -109,6 +110,8 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
   }
   // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
   if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };
+  // A Google review at 1–2 stars (written from R3 of the Business Profile plan): the reviews page.
+  if (n.kind === "REVIEW_ALERT") return { category: "action", action: { label: "Open reviews", href: "/reviews" } };
   // A connection or a sync that fails: `?problem=` names the provider whose row Connections points at.
   if (n.kind === "ACCOUNT_PROBLEM") {
     const category = n.problem?.fixedAt ? "success" : "action";
