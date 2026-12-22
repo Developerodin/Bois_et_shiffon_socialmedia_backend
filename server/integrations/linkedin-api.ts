@@ -4,7 +4,7 @@ import { xEnabled } from "@/server/integrations/x-api";
 /**
  * Where LinkedIn's calls go, which version they use, what a login asks for, and whether the feature is on.
  *
- * - LINKEDIN_ENABLED=true turns LinkedIn on. Off: no connecting, and every LinkedIn post is by hand whatever is
+ * - LinkedIn is on unless LINKEDIN_ENABLED=false (owner, 2026-12-22). Off: no connecting, and every LinkedIn post is by hand whatever is
  *   connected; a booking whose time comes then is refused before anything is sent. It is also the way back once a brand
  *   has connected a Page: an older version of this server can't read a LinkedIn row at all. On, connecting still waits
  *   for LinkedIn's approval of our app (linkedin-open.ts); "force" is on without that wait, for the Page permissions.
@@ -15,7 +15,7 @@ export const LINKEDIN_VERSION = "202611";
 export const LINKEDIN_REST = "https://api.linkedin.com/rest";
 export const linkedinHeaders = (token: string) => ({ authorization: `Bearer ${token}`, "x-restli-protocol-version": "2.0.0", "linkedin-version": LINKEDIN_VERSION });
 
-export const linkedinEnabled = () => ["true", "force"].includes(process.env.LINKEDIN_ENABLED ?? "");
+export const linkedinEnabled = () => process.env.LINKEDIN_ENABLED !== "false";
 /** A publishing provider behind a switch that is off: nothing is posted through it, and its connections count as not there. */
 export const publishingOff = (provider: IntegrationProvider | null) => (provider === "LINKEDIN" && !linkedinEnabled()) || (provider === "X" && !xEnabled());
 

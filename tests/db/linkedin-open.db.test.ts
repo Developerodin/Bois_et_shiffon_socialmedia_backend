@@ -167,7 +167,7 @@ describe("when it asks", () => {
   it("never while switched off or without keys, whatever it last said", async () => {
     await linkedinConnectScopes();
     asked.mockClear();
-    vi.stubEnv("LINKEDIN_ENABLED", "");
+    vi.stubEnv("LINKEDIN_ENABLED", "false");
     expect(await linkedinConnectScopes()).toBeNull();
     vi.stubEnv("LINKEDIN_ENABLED", "true");
     vi.stubEnv("LINKEDIN_CLIENT_SECRET", "");

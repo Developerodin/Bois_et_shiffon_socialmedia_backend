@@ -248,7 +248,7 @@ describe("by hand or through a Page", () => {
     await publish(booked, c, soon());
     const open = await approved();
     expect([await said(byPerson), await said(through), await said(booked), await said(open)]).toEqual([hand, app, app, app]);
-    vi.stubEnv("LINKEDIN_ENABLED", "");
+    vi.stubEnv("LINKEDIN_ENABLED", "false");
     expect([await said(byPerson), await said(through), await said(booked), await said(open)]).toEqual([hand, app, app, hand]);
     vi.stubEnv("LINKEDIN_ENABLED", "true");
     await disconnect(req(), params({ connectionId: c }));
@@ -418,7 +418,7 @@ describe("without a Page", () => {
     await connections(req(), params());
     expect(await says()).toContain("Connect a Page in Connections to publish them from here.");
     expect((await state(await approved({}, "X_POST"))).readiness.blockers[0]!.message).toContain("can't be published automatically yet");
-    vi.stubEnv("LINKEDIN_ENABLED", "");
+    vi.stubEnv("LINKEDIN_ENABLED", "false");
     expect(await says()).toContain("can't be published automatically yet");
   });
 });
@@ -431,7 +431,7 @@ describe("switched off", () => {
     await publish(booked, c, soon());
     await prisma.notification.deleteMany();
     const { runAt } = await attempt(booked);
-    vi.stubEnv("LINKEDIN_ENABLED", "");
+    vi.stubEnv("LINKEDIN_ENABLED", "false");
     const s = await state(id);
     expect([s.requirements.provider, s.accounts]).toEqual([null, []]);
     const body = (await (await connections(req(), params())).json()) as { connections: unknown[]; providers: { provider: string; configured: boolean }[] };
