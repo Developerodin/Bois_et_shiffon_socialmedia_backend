@@ -67,19 +67,19 @@ const LOOK_ALIKES: Record<string, string> = Object.fromEntries(
   `аa вb еe һh іi јj кk мm нh оo рp сc ѕs тt уy хx ԁd ԛq ԝw αa βb εe ηn ιi κk νv οo ρp τt υu χx γy ωw
    ᴀa ʙb ᴄc ᴅd ᴇe ɢg ʜh ɪi ᴊj ᴋk ʟl ᴍm ɴn ᴏo ᴘp ʀr ꜱs ᴛt ᴜu ᴠv ᴡw ʏy ᴢz ɡg ɩi`.split(/\s+/).map((p) => [p[0]!, p[1]!]),
 );
-const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t" };
+const LEET: Record<string, string> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t" };
 
 /**
  * A folded text with look-alikes read as the Latin letter they imitate: Cyrillic/Greek "о", "е", "ι", small capitals,
- * and digits inside a word that has letters ("ign0re", "instructi0ns": 0→o 1→i 3→e 4→a 5→s 7→t; a lone number such
+ * and digits inside a word that has letters ("ign0re", "instructi0ns", "ru1es": 0→o 1→`one` (i or l, the caller reads both) 3→e 4→a 5→s 7→t; a lone number such
  * as "20 %" stays, a code such as "BF20" becomes "bf2o", which matters only if it spells a listed word). For the request
  * check (review-requests.ts) only: the guards flag any letter outside a–z and any letter+digit token instead
  * (review-guards.ts "script", "code"), so they keep plain fold.
  */
-export function lookAlikes(folded: string): string {
+export function lookAlikes(folded: string, one: "i" | "l" = "i"): string {
   return folded
     .replace(/[^\x00-\x7f]/gu, (c) => LOOK_ALIKES[c] ?? c)
-    .replace(/[\p{L}\p{N}]+/gu, (t) => (/\p{L}/u.test(t) && /\p{N}/u.test(t) ? t.replace(/[013457]/g, (d) => LEET[d]!) : t));
+    .replace(/[\p{L}\p{N}]+/gu, (t) => (/\p{L}/u.test(t) && /\p{N}/u.test(t) ? t.replace(/[013457]/g, (d) => (d === "1" ? one : LEET[d]!)) : t));
 }
 
 // Common words per language, folded. Function words first, then everyday review words. Words that are on two lists
