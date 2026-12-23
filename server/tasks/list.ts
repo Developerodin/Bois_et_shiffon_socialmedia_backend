@@ -2,14 +2,14 @@ import "server-only";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { brandZone } from "@/server/brand-zone";
-import { zoneToday } from "@/server/data/sources";
+import { utcToday, zoneToday } from "@/server/data/sources";
 import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { brandOwners } from "@/server/services/publishing";
 import { ownedBySql, visibleTaskSql, type TaskViewer } from "@/server/tasks/access";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { TaskError } from "@/server/tasks/errors";
-import { TASK_DTO_INCLUDE, toTaskDtos, type TaskScope } from "@/server/tasks/service";
+import { TASK_DTO_INCLUDE, taskFacts, toTaskDtos, type TaskScope } from "@/server/tasks/service";
 import { dueSql, openTaskSql } from "@/server/tasks/sql";
 import { DONE_DAYS, isBlocked, isOverdue, OPEN_STATUSES, publishIssueOf, TASK_AREAS, TASK_VIEWS, type PostRow, type TaskDto, type TaskView, type TodayDto } from "@/shared";
 
@@ -170,31 +170,47 @@ export async function listTasks(scope: TaskScope, v: TaskViewer, q: ListQuery, n
 /**
  * Today: yours due today or earlier (brand-local), what you review, and what's blocked that you own or it waits on you.
  * One count query, one query for the first 5 of each (UNION ALL, each part in its own order), one toTaskDtos.
+ * The brand's zone is read beside them: its day is the UTC day, the one before or the one after, so both queries take
+ * `mine` up to the last of those, and what is due after the brand's day comes off once the zone is known.
  */
 export async function todayTasks(scope: TaskScope, v: TaskViewer, now = new Date()): Promise<TodayDto> {
-  const { timeZone } = await brandZone(scope);
+  const utc = utcToday(now);
   const base = Prisma.sql`FROM "Task" t WHERE ${visibleTaskSql(v)} AND ${OPEN}`;
   const groups = {
     // DUE as the (brand, owner, due, id) and (brand, ownerRole, due, id) indexes have it, so the scan stops before the
     // undated rows (DUE infinity). Yours, or your role's until someone takes it (ownedBySql).
-    mine: Prisma.sql`${ownedBySql(v.userId)} AND ${DUE} <= ${localToday(timeZone, now)}`,
+    mine: Prisma.sql`${ownedBySql(v.userId)} AND ${DUE} <= ${utc}::date + 1`,
     approvals: toReview(v.userId),
     // ponytail: person-based; a blocked task of your role shows here once someone takes it.
     blockers: Prisma.sql`t."blockedReason" IS NOT NULL AND (t."ownerId" = ${v.userId} OR t."blockedOnId" = ${v.userId})`,
   };
   const names = Object.keys(groups) as (keyof typeof groups)[];
   const first = (g: keyof typeof groups) =>
-    Prisma.sql`(SELECT ${g}::text AS grp, t.id ${base} AND ${groups[g]} ORDER BY ${DUE}, t.id LIMIT ${TODAY_ROWS})`;
-  const [[counts], picked, people] = await Promise.all([
-    prisma.$queryRaw<Record<keyof typeof groups, number>[]>(Prisma.sql`SELECT
+    Prisma.sql`(SELECT ${g}::text AS grp, t.id, ${DUE}::text AS due, t."ownerId", t."ownerRoleId", t.status::text AS status, t."reviewerId" ${base} AND ${groups[g]} ORDER BY ${DUE}, t.id LIMIT ${TODAY_ROWS})`;
+  type First = { grp: keyof typeof groups; due: string } & Parameters<typeof taskFacts>[1][number];
+  /** The first rows of each group and what their DTOs need: apart from the people, who take two reads of their own. */
+  const readFirsts = async () => {
+    const [firsts, { timeZone }] = await Promise.all([prisma.$queryRaw<First[]>(Prisma.join(names.map(first), " UNION ALL ", "", "")), brandZone(scope)]);
+    const today = zoneToday(timeZone, now);
+    // Still the first 5: each part is in due order, so only its end can be past today.
+    const picked = firsts.filter((r) => r.grp !== "mine" || !(r.due > today));
+    const unique = [...new Map(picked.map((r) => [r.id, r])).values()];
+    const [rows, facts] = unique.length ? await Promise.all([rowsFor(unique.map((r) => r.id)), taskFacts(scope, unique)]) : [[]];
+    return { today, picked, rows, facts };
+  };
+  const [[counts], { today, picked, rows, facts }, people] = await Promise.all([
+    prisma.$queryRaw<(Record<keyof typeof groups, number> & { mineUtc?: number; mineNext?: number })[]>(Prisma.sql`SELECT
       count(*) FILTER (WHERE ${groups.mine})::int AS mine,
+      count(*) FILTER (WHERE ${groups.mine} AND ${DUE} = ${utc}::date)::int AS "mineUtc",
+      count(*) FILTER (WHERE ${groups.mine} AND ${DUE} = ${utc}::date + 1)::int AS "mineNext",
       count(*) FILTER (WHERE ${groups.approvals})::int AS approvals,
       count(*) FILTER (WHERE ${groups.blockers})::int AS blockers
       ${base}`),
-    prisma.$queryRaw<{ grp: keyof typeof groups; id: string }[]>(Prisma.join(names.map(first), " UNION ALL ", "", "")),
+    readFirsts(),
     brandOwners(scope, { key: "tasks.read", includeClients: true }),
   ]);
-  const dtos = await toTaskDtos(scope, await rowsFor([...new Set(picked.map((r) => r.id))]), people);
+  if (counts) counts.mine -= (today < utc ? (counts.mineUtc ?? 0) : 0) + (today <= utc ? (counts.mineNext ?? 0) : 0);
+  const dtos = await toTaskDtos(scope, rows, people, facts);
   const byId = new Map(dtos.map((d) => [d.id, d]));
   // Sorted here by (due, id) as each part's SQL did, since UNION ALL doesn't promise to keep each part's order.
   const key = (t: TaskDto) => t.dueOn ?? "infinity";

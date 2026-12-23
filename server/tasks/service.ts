@@ -136,27 +136,39 @@ export function personOf(names: { id: string; name: string; client?: boolean }[]
 }
 
 /**
- * Rows → DTOs for the viewer: names from the brand's tasks.read people (`people`, when the caller already read them in
- * parallel; a person not among them is `gone`), checklist counts in one groupBy, and the actions the viewer can take.
- * Sole staff (an owner may review their own task) is resolved only when the viewer owns one of the rows.
+ * What toTaskDtos reads about its rows besides people: checklist counts, the viewer's standing and who sent the ones
+ * they review. Needs only these fields of a row, so a caller that knows them can read this beside the rows themselves.
  */
-export async function toTaskDtos(scope: TaskScope, rows: TaskWithLinks[], people?: { id: string; name: string }[]): Promise<TaskDto[]> {
-  if (!rows.length) return [];
+export async function taskFacts(scope: TaskScope, rows: Pick<TaskWithLinks, "id" | "ownerId" | "ownerRoleId" | "status" | "reviewerId">[]) {
   const owns = rows.some((r) => r.ownerId === scope.userId);
-  const [names, counts, sole, myRole] = await Promise.all([
-    people ?? brandOwners(scope, { key: "tasks.read", includeClients: true }),
+  // Four eyes, as runTaskAction enforces it: whoever sent a task for review isn't offered Approve, unless sole staff.
+  const reviewing = rows.filter((r) => r.status === "IN_REVIEW" && r.reviewerId === scope.userId).map((r) => r.id);
+  const [counts, sole, myRole, sentBy] = await Promise.all([
     prisma.taskChecklistItem.groupBy({ by: ["taskId"], where: { taskId: { in: rows.map((r) => r.id) } }, _count: { _all: true, doneAt: true } }),
     owns ? isSoleStaff(scope.workspaceId, scope.brandId, scope.userId) : false,
     // Only a page with a role's task asks which role the viewer holds (for Take it).
     rows.some((r) => r.ownerRoleId) ? myRoleOn(prisma, scope) : null,
+    lastSubmitters(prisma, reviewing),
+  ]);
+  const selfSent = new Set(reviewing.filter((id) => sentBy.get(id) === scope.userId));
+  const mayApproveOwn = selfSent.size > 0 && (owns ? sole : await isSoleStaff(scope.workspaceId, scope.brandId, scope.userId));
+  return { counts, sole, myRole, selfSent, mayApproveOwn };
+}
+
+/**
+ * Rows → DTOs for the viewer: names from the brand's tasks.read people (`people`, when the caller already read them in
+ * parallel; a person not among them is `gone`), checklist counts in one groupBy, and the actions the viewer can take.
+ * Sole staff (an owner may review their own task) is resolved only when the viewer owns one of the rows.
+ * `facts`: taskFacts of these rows, when the caller already read them.
+ */
+export async function toTaskDtos(scope: TaskScope, rows: TaskWithLinks[], people?: { id: string; name: string }[], facts?: Awaited<ReturnType<typeof taskFacts>>): Promise<TaskDto[]> {
+  if (!rows.length) return [];
+  const [names, { counts, sole, myRole, selfSent, mayApproveOwn }] = await Promise.all([
+    people ?? brandOwners(scope, { key: "tasks.read", includeClients: true }),
+    facts ?? taskFacts(scope, rows),
   ]);
   const countOf = new Map(counts.map((c) => [c.taskId, { done: c._count.doneAt, total: c._count._all }]));
   const person = personOf(names);
-  // Four eyes, as runTaskAction enforces it: whoever sent a task for review isn't offered Approve, unless sole staff.
-  const reviewing = rows.filter((r) => r.status === "IN_REVIEW" && r.reviewerId === scope.userId).map((r) => r.id);
-  const sentBy = await lastSubmitters(prisma, reviewing);
-  const selfSent = new Set(reviewing.filter((id) => sentBy.get(id) === scope.userId));
-  const mayApproveOwn = selfSent.size > 0 && (owns ? sole : await isSoleStaff(scope.workspaceId, scope.brandId, scope.userId));
   return rows.map((t) => {
     const actor = actorRole(scope, t, sole, myRole);
     const actions = allowedActions(rowOf(t), actor);
