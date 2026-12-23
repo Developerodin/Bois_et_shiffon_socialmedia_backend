@@ -27,6 +27,8 @@ const ago = (n: number) => addDays(today, -n);
 
 /** Google's answers: 10 clicks a day, 2 on the days it is still counting. `counting`: what it names in its by-date answer. */
 let counting: string | null;
+/** Google answers 429 to these calls. */
+let refused: (dimensions: string[]) => boolean = () => false;
 const rowsOf = (b: { startDate: string; endDate: string; dimensions: string[] }) => {
   const row = (day: string, keys: string[]) => ({ keys, clicks: counting && day >= counting ? 2 : 10, impressions: 100, position: 3 });
   if (b.dimensions[0] !== "date") return [row(b.startDate, b.dimensions.map((d) => (d === "page" ? PAGE : "shoes")))];
@@ -37,6 +39,7 @@ const rowsOf = (b: { startDate: string; endDate: string; dimensions: string[] })
 vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
   if (url.endsWith("/sites")) return Response.json({ siteEntry: [{ siteUrl: SITE, permissionLevel: "siteOwner" }] });
   const b = JSON.parse(String(init.body));
+  if (refused(b.dimensions)) return Response.json({ error: { message: "slow down" } }, { status: 429 });
   const named = b.dimensions[0] === "date" && counting && b.endDate >= counting ? { metadata: { first_incomplete_date: counting } } : {};
   return Response.json({ rows: rowsOf(b), ...named });
 }));
@@ -60,6 +63,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   counting = null;
+  refused = () => false;
   await prisma.searchDay.deleteMany({ where: { brandId: B } });
   await prisma.searchQueryDay.deleteMany({ where: { brandId: B } });
   await prisma.job.deleteMany({ where: { brandId: B } });
@@ -95,6 +99,37 @@ describe("the first day Google is still counting", () => {
     await run("backfill", ago(39), ago(20));
     expect(await kept()).toBeUndefined();
     expect(await searchThrough(scope())).toBe(ago(20));
+  });
+
+  /** Yesterday's sync: synced to 2 days ago, that day and the one before half counted. */
+  const yesterday = (firstIncomplete = ago(3)) => prisma.dataSource.updateMany({ where: { brandId: B }, data: { syncedThrough: dayDate(ago(2)), settings: { firstIncomplete } } });
+
+  it.each([["names a later day", 1], ["names none", 0]])("stays when a sync stops before it read the days again and Google %s", async (_, n) => {
+    await yesterday();
+    counting = n ? ago(n) : null;
+    refused = (d) => d[0] === "page";
+    await run("daily");
+    expect(await kept()).toBe(ago(3));
+    expect(await searchThrough(scope())).toBe(ago(4));
+  });
+
+  it.each([["names a later day", 1], ["names none", 0]])("moves no further than the first day whose search terms weren't read when Google %s", async (_, n) => {
+    await yesterday();
+    counting = n ? ago(n) : null;
+    refused = (d) => d[0] === "query";
+    await run("daily");
+    expect(await kept()).toBe(ago(3));
+    refused = () => false;
+    await run("daily");
+    expect(await kept()).toBe(n ? ago(n) : undefined);
+  });
+
+  it("isn't held at a day no run reads again, so terms that always fail hide 3 days at most", async () => {
+    await yesterday(ago(20));
+    counting = ago(1);
+    refused = (d) => d[0] === "query";
+    await run("daily");
+    expect(await kept()).toBe(ago(3));
   });
 
   it("doesn't carry over when the site is chosen again", async () => {

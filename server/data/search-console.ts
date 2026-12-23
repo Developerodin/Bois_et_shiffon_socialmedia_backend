@@ -2,7 +2,7 @@ import { call, ProviderError } from "@/server/integrations/providers";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { alpha2 } from "@/server/data/iso-country";
 import { addDays, monthsBefore, previousRange, SEARCH_LATE_DAYS, zoneToday } from "@/server/data/sources";
-import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
+import { parseRange, SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOURCE_TYPES, type AccountProblemId, type DateRange, type SearchAiDto, type SearchAiFigures, type SearchAiRow, type SearchSourcesDto } from "@/shared";
 
 /**
  * Search Console API client (webmasters v3). Pure: it takes an access token (from `accessToken(conn)`) and returns
@@ -104,8 +104,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 type Answer = { rows?: Row[]; metadata?: { first_incomplete_date?: string; firstIncompleteDate?: string } };
 /** The first day of a by-date answer Google is still counting, or null. */
 const incompleteIn = ({ metadata: m }: Answer) => {
-  const day = m?.first_incomplete_date ?? m?.firstIncompleteDate ?? "";
-  return DAY.test(day) ? day : null;
+  const day = m?.first_incomplete_date ?? m?.firstIncompleteDate;
+  return parseRange(day, day, 1)?.from ?? null; // only a real day
 };
 
 /** Google's names for a limit answered with 403 (quotaExceeded, userRateLimitExceeded, RATE_LIMIT_EXCEEDED). Never its text: that names the site. */

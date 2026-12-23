@@ -29,6 +29,9 @@ describe("fetchSearchWindow: the first day Google is still counting", () => {
     expect(await read()).toBeNull();
     expect(await read({ first_incomplete_date: "soon" })).toBeNull();
   });
+  it("is only ever a real day", async () => {
+    for (const day of ["0000-00-00", "2026-02-30", "2026-13-01"]) expect(await read({ first_incomplete_date: day })).toBeNull();
+  });
   it("isn't known when the site's days weren't read", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     google(() => Response.json({ error: { message: "no" } }, { status: 429 }));
