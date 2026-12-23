@@ -101,6 +101,8 @@ const sharedHealth = () => process.env.NODE_ENV !== "development";
  * LINKEDIN_ENABLED=force, the last resort: connecting is open whatever LinkedIn's answer looks like. It asks for the list
  * that last passed. With none yet, the Page permissions, kept as the list from then on: another one, back on "true",
  * would end the logins made meanwhile.
+ * The price: if LinkedIn has since refused that list (an approval cut back), every sign-in fails while this is on. Back
+ * on "true", connecting opens again once LinkedIn clearly accepts a list, which is then the kept one.
  */
 const forced = () => process.env.LINKEDIN_ENABLED === "force";
 /** The app and callback a sign-in would use, and where its answer is kept. */
