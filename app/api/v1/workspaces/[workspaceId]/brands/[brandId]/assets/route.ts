@@ -20,7 +20,7 @@ async function view(scope: Required<TenantScope>) {
   const locales = z.array(z.string()).safeParse(brand.profile?.locales).data ?? [];
   // Only ever sign this brand's own objects, whatever the stored JSON says.
   const prefix = `${scope.workspaceId}/${scope.brandId}/`;
-  const image = async (key: string | null | undefined) => (key?.startsWith(prefix) ? { key, url: await signedMediaUrl(key) } : null);
+  const image = async (key: string | null | undefined, blur?: string) => (key?.startsWith(prefix) ? { key, url: await signedMediaUrl(key), blur } : null);
   const place = PlaceListing.safeParse(brand.profile?.place).data;
   return {
     name: brand.displayName,
@@ -33,10 +33,10 @@ async function view(scope: Required<TenantScope>) {
       colors: assets.colors,
       colorsEditedAt: assets.colorsEditedAt ?? null,
       fonts: assets.fonts,
-      products: await Promise.all(assets.products.map(async (p) => ({ title: p.title, kind: p.kind, url: p.url, image: await image(p.imageKey) }))),
+      products: await Promise.all(assets.products.map(async (p) => ({ title: p.title, kind: p.kind, url: p.url, image: await image(p.imageKey, p.blur) }))),
     },
     // The owner's own photos (Business M08), newest first; there even without a website.
-    uploads: (await Promise.all(brandUploads(brand.profile?.uploads).map(async (u) => ({ title: u.title, addedAt: u.addedAt, image: await image(u.key) }))))
+    uploads: (await Promise.all(brandUploads(brand.profile?.uploads).map(async (u) => ({ title: u.title, addedAt: u.addedAt, image: await image(u.key, u.blur) }))))
       .filter((u) => u.image)
       .reverse(),
     summary: summary && { tagline: summary.tagline ?? null, tags: summary.tags ?? [], audience: summary.audience ?? null, strengths: summary.strengths ?? null, foundWebsite: brand.profile?.websiteUrl ? null : (summary.foundWebsite ?? null) },
