@@ -105,6 +105,8 @@ async function platformPacing(scope: Scope, platform: AdBudgetPlatform, budget: 
  * missing from it is read here. `platforms`: compute pacing for these only (an alert job asks for its own platform).
  */
 export async function listBudgets(scope: Scope, month: string, live?: Partial<LiveAds>, opts: { platforms?: readonly AdBudgetPlatform[] } = {}): Promise<AdBudgetsDto> {
+  const currency = defaultCurrency(scope);
+  currency.catch(() => {}); // awaited last: if a read before that fails, this one's failure is nobody's
   const rows = await prisma.adBudget.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, month: dayDate(firstDay(month)) },
     orderBy: { platform: "asc" },
@@ -112,9 +114,8 @@ export async function listBudgets(scope: Scope, month: string, live?: Partial<Li
   const budgets: AdBudgetDto[] = rows.map((r) => ({ platform: r.platform, month, amount: r.amount.toFixed(2), currency: r.currency, updatedAt: r.updatedAt.toISOString() }));
   const paced = rows.filter((r) => !opts.platforms || opts.platforms.includes(r.platform));
   const sources = paced.some((r) => !live?.[r.platform]) ? { ...(await liveAds(scope)), ...live } : (live as LiveAds);
-  const pacing: PacingDto[] = [];
-  for (const r of paced) pacing.push(await platformPacing(scope, r.platform, r, month, sources[r.platform]));
-  return { month, budgets, pacing, defaultCurrency: await defaultCurrency(scope), platforms: [...shownAdPlatforms()] };
+  const pacing = await Promise.all(paced.map((r) => platformPacing(scope, r.platform, r, month, sources[r.platform])));
+  return { month, budgets, pacing, defaultCurrency: await currency, platforms: [...shownAdPlatforms()] };
 }
 
 /** The Meta ad account's currency, else the Google one's, else the shop's latest order's, else EUR. */

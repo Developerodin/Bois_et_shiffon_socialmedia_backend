@@ -314,11 +314,14 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
 });
 
 export const listConnections = async (workspaceId: string, brandId: string) => {
-  const off = await channelsOff(workspaceId);
-  return (await prisma.integrationConnection.findMany({
-    where: { workspaceId, brandId, status: { not: "REVOKED" } },
-    orderBy: [{ provider: "asc" }, { createdAt: "asc" }],
-  })).filter((c) => !off(c.provider));
+  const [off, rows] = await Promise.all([
+    channelsOff(workspaceId),
+    prisma.integrationConnection.findMany({
+      where: { workspaceId, brandId, status: { not: "REVOKED" } },
+      orderBy: [{ provider: "asc" }, { createdAt: "asc" }],
+    }),
+  ]);
+  return rows.filter((c) => !off(c.provider));
 };
 
 /**

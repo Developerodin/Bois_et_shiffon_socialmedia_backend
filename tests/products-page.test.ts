@@ -68,3 +68,29 @@ describe("GET products, paged", () => {
     expect(db.product.findMany.mock.calls[0][0].skip).toBeUndefined();
   });
 });
+
+describe("GET products, status only", () => {
+  it("adds how many products the list would hold, under the same archived filter, and reads no rows", async () => {
+    db.product.count.mockResolvedValue(1393);
+    expect(await (await get("status=1")).json()).toEqual({ total: 1393, source: "WEBSITE", catalogSync: null, running: false });
+    expect(db.product.count).toHaveBeenLastCalledWith({ where: { workspaceId: "w1", brandId: "b1", archivedAt: null } });
+    await get("status=1&archived=1");
+    expect(db.product.count).toHaveBeenLastCalledWith({ where: { workspaceId: "w1", brandId: "b1", archivedAt: { not: null } } });
+    expect(db.product.findMany).not.toHaveBeenCalled();
+  });
+
+  it("counts alongside the other reads", async () => {
+    let answer!: (n: number) => void;
+    db.product.count.mockImplementation(() => new Promise((done) => (answer = done)));
+    const res = get("status=1");
+    await new Promise((r) => setTimeout(r));
+    expect(db.product.count).toHaveBeenCalledTimes(1);
+    expect(db.brandProfile.findFirst).toHaveBeenCalledTimes(1);
+    answer(0);
+    expect((await (await res).json()).total).toBe(0);
+  });
+
+  it("the whole list carries no total", async () => {
+    expect(await (await get("")).json()).not.toHaveProperty("total");
+  });
+});

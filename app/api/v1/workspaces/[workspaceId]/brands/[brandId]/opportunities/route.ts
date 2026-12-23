@@ -42,14 +42,16 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // tabs: page 1 and the facets, the Load more tail again after each action (1 request up to 100 loaded, 2 at 200),
     // Plan's two idea lists, the Ideas panel's 6 s poll (10 a minute) and review's prefetch. Keyboard triage at about a
     // decision a second makes 2 to 6 reads each: 80 to 160 a minute at 20 to 200 loaded, so 300 leaves headroom and
-    // still stops a runaway client. On a 429 the list waits a minute and shows the last update; decisions still go
-    // through. The bucket is one upsert before each paged read: one more Neon round trip per request, every sort (the
-    // measured numbers below include it). The legacy list above (mobile, reels, the strip) keeps no limit, as before.
+    // still tells a runaway client to stop. On a 429 the list waits a minute and shows the last update; decisions still go
+    // through. The bucket is one upsert, sent while the list is read, so it adds no round trip of its own; a refused request
+    // has then read the list for nothing. The legacy list above (mobile, reels, the strip) keeps no limit, as before.
+    const query = parseIdeasQuery(params);
+    const list = typeof query === "string" ? null : listIdeas(scope, query, scope.perms.has("content.create"));
+    list?.catch(() => {}); // awaited below, but not after a 429 or a failed count: its own failure is then nobody's
     const { allowed } = await hitRateLimit(limitKey("ideas-read", scope.userId), IDEAS_READS_PER_MINUTE, 60_000);
     if (!allowed) return problemResponse({ type: "https://api.brandpilot/errors/rate-limited", title: "Too many requests", status: 429, detail: "Too many reads of the ideas: wait a minute" });
-    const query = parseIdeasQuery(params);
     if (typeof query === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: query });
-    return Response.json(await listIdeas(scope, query, scope.perms.has("content.create")));
+    return Response.json(await list);
   } catch (error) {
     return fromAccessError(error);
   }
