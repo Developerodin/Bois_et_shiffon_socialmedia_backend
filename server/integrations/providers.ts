@@ -10,7 +10,7 @@ import { X_API, X_SCOPES } from "@/server/integrations/x-api";
 
 /**
  * OAuth adapters for the "Connect account" buttons. Each brand connects its own accounts;
- * the platform app keys come from env. Endpoints per provider docs (Graph v23, Threads v1.0).
+ * the platform app keys come from env. Endpoints per provider docs (Graph, Threads v1.0).
  */
 export type ConnectedAccount = {
   externalAccountId: string;

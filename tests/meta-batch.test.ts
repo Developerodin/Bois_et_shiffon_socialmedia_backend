@@ -47,6 +47,16 @@ describe("ad pictures in one batch", () => {
     answers(...list("1"), [200, [item(400, { error: { code: 17 } })]]);
     await expect(read()).rejects.toMatchObject({ reason: "rate_limited" });
   });
+  it("logs how many were left out, with Meta's code only", async () => {
+    answers(...list("1", "2", "3"), [200, [item(200, { body: "One" }), null, item(400, { error: { code: 100, message: `bad ${TOKEN}` } })]]);
+    await read();
+    expect(logs[0].mock.calls).toEqual([["[meta-ads] creatives left out", 2, 100]]);
+  });
+  it("doesn't ask one by one for what the whole batch was refused by permission", async () => {
+    answers(...list("1", "2"), [200, [item(403, { error: { code: 200 } }), item(403, { error: { code: 200 } })]]);
+    expect(await read()).toMatchObject({ looks: false, ads: [{ spend: "1", picture: null }, { spend: "1" }] });
+    expect(sent).toHaveLength(3);
+  });
   it("reads one by one when the batch brings nothing", async () => {
     answers(...list("1"), [200, [null]], [200, { body: "Alone" }]);
     expect(await read()).toMatchObject({ looks: true, ads: [{ text: "Alone" }] });
@@ -58,4 +68,19 @@ it("says once that Meta answered with a newer version, without the header's text
   answers([200, { data: [row("1")] }, old], [200, { data: [] }, old]);
   await read();
   expect(logs[0].mock.calls).toEqual([["[meta-ads] version warning: raise META_GRAPH_VERSION"]]);
+});
+
+it.each([
+  ["a refused item", [{ code: 400, body: JSON.stringify({ error: { message: `bad ${TOKEN}` } }) }]],
+  ["a timed-out item", [null]],
+  ["an object, not a list", { error: { message: `bad ${TOKEN}` } }],
+  ["an unreadable body", [{ code: 200, body: `<html>${TOKEN}` }]],
+])("a pasted token's check answered with %s says Meta didn't answer, and logs no token", async (_name, answer) => {
+  vi.stubEnv("META_APP_ID", "1");
+  vi.stubEnv("META_APP_SECRET", "s");
+  answers([200, answer]);
+  const { checkSystemToken, SYSTEM_TOKEN_MESSAGES } = await import("@/server/integrations/meta-ads-token");
+  await expect(checkSystemToken(TOKEN)).rejects.toMatchObject({ status: 502, message: SYSTEM_TOKEN_MESSAGES.unreachable });
+  expect(JSON.stringify(logs.map((l) => l.mock.calls))).not.toContain(TOKEN);
+  vi.unstubAllEnvs();
 });
