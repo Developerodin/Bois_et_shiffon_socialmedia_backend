@@ -4,6 +4,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead, forgetRead, READ_TTL_MS, readKey } from "@/server/db/read-cache";
 import { call, ProviderError } from "@/server/integrations/providers";
+import { GRAPH, IG_GRAPH } from "@/server/integrations/meta-version";
 import { accessToken, markReconnect } from "@/server/services/connections";
 import { CredentialsUnavailable, loginProblem } from "@/server/services/reconnect-needed";
 import { PublishingError } from "@/server/services/publishing";
@@ -18,8 +19,6 @@ import { ACCOUNT_PROBLEMS } from "@/shared";
 type Scope = { workspaceId: string; brandId: string; userId: string };
 type Channel = "INSTAGRAM" | "META";
 
-const IG = "https://graph.instagram.com/v23.0";
-const FB = "https://graph.facebook.com/v23.0";
 /** The scope each account needs for messages; accounts connected before inbox existed lack it until reconnected. */
 const MESSAGING_SCOPE: Record<Channel, string> = { INSTAGRAM: "instagram_business_manage_messages", META: "pages_messaging" };
 const READS_PER_MIN = 30;
@@ -44,7 +43,7 @@ async function limit(key: string, max: number, windowMs: number, message: string
 
 async function meta<T>(conn: IntegrationConnection, path: string, params: Record<string, string>, body?: unknown): Promise<T> {
   const token = await accessToken(conn);
-  const base = conn.provider === "INSTAGRAM" ? IG : FB;
+  const base = conn.provider === "INSTAGRAM" ? IG_GRAPH : GRAPH;
   const qs = new URLSearchParams({ ...params, access_token: token }).toString();
   try {
     return await call<T>(`${base}/${path}?${qs}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : undefined);

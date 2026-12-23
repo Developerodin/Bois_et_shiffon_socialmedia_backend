@@ -4,6 +4,7 @@ import { appUrl } from "@/server/auth/tokens";
 import { GoogleAdsStop, listAccessibleCustomers } from "@/server/data/google-ads";
 import { chargeGoogleAds } from "@/server/integrations/google-ads-budget";
 import { LINKEDIN_NEEDS, LINKEDIN_PAGE_SCOPES, LINKEDIN_POSTING_ROLES, LINKEDIN_REST, LINKEDIN_SCOPES, linkedinHeaders } from "@/server/integrations/linkedin-api";
+import { GRAPH, IG_GRAPH, META_DIALOG } from "@/server/integrations/meta-version";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { X_API, X_SCOPES } from "@/server/integrations/x-api";
 
@@ -69,9 +70,8 @@ export class ProviderError extends Error {
 /** Shopify is connected with a pasted Admin API token (server/catalog/shopify.ts), so it has no OAuth adapter. */
 export type OAuthProvider = Exclude<IntegrationProvider, "SHOPIFY">;
 
-export const GRAPH = "https://graph.facebook.com/v23.0";
-/** Instagram Login accounts and Threads have their own Graph hosts (same versions as the calls below). */
-export const IG_GRAPH = "https://graph.instagram.com/v23.0";
+export { GRAPH, IG_GRAPH };
+/** Threads has its own Graph host and version (the same as the calls below). */
 export const THREADS_GRAPH = "https://graph.threads.net/v1.0";
 /** An adapter's refusal of a login it read: the connect problem it is, in that problem's own sentence unless `message` is given. */
 const cantConnect = (connect: ConnectFailureId, message: string = { ...ACCOUNT_PROBLEMS, ...CONNECT_PROBLEMS }[connect].text) => new ProviderError(message, undefined, undefined, { connect });
@@ -335,7 +335,7 @@ const metaAds: Adapter = {
   scopes: META_ADS_SCOPES,
   noRefresh: true,
   authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
-    `https://www.facebook.com/v23.0/dialog/oauth?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
+    `${META_DIALOG}?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
   async exchange({ code, clientId, secret, redirectUri }) {
     const short = await call<{ access_token: string }>(
       `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
@@ -494,7 +494,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
     envSecret: "META_APP_SECRET",
     scopes: ["pages_show_list", "pages_manage_posts", "pages_read_engagement", "read_insights", "business_management", "pages_messaging"],
     authorizeUrl: ({ clientId, redirectUri, state, scope }) =>
-      `https://www.facebook.com/v23.0/dialog/oauth?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
+      `${META_DIALOG}?${qs({ client_id: clientId, redirect_uri: redirectUri, state, scope, response_type: "code" })}`,
     async exchange({ code, clientId, secret, redirectUri }) {
       const short = await call<{ access_token: string }>(
         `${GRAPH}/oauth/access_token?${qs({ client_id: clientId, client_secret: secret, redirect_uri: redirectUri, code })}`,
@@ -534,7 +534,7 @@ export const PROVIDERS: Record<OAuthProvider, Adapter> = {
         `https://graph.instagram.com/access_token?${qs({ grant_type: "ig_exchange_token", client_secret: secret, access_token: short.access_token })}`,
       );
       const me = await call<{ user_id: string; username: string }>(
-        `https://graph.instagram.com/v23.0/me?${qs({ fields: "user_id,username", access_token: long.access_token })}`,
+        `${IG_GRAPH}/me?${qs({ fields: "user_id,username", access_token: long.access_token })}`,
       );
       return [{
         externalAccountId: me.user_id,
