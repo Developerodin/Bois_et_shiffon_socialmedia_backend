@@ -137,6 +137,12 @@ describe("searchPerformance", () => {
     expect(out.previousNote).toBe("Search Console data starts 2026-09-01, so there's no comparison with the period before.");
   });
 
+  it("says when Google has finished none of the days, rather than zeros", async () => {
+    const out = await run(chatTools(scope).searchPerformance, { from: "2026-11-24", to: "2026-11-25" });
+    expect(out.note).toContain("its figures end on 2026-11-23");
+    expect(out).not.toHaveProperty("totals");
+  });
+
   it("no site: hasSite false with a note", async () => {
     data.searchThrough.mockResolvedValue(null);
     expect(await run(chatTools(scope).searchPerformance, {})).toEqual({ note: "Search Console isn't connected or hasn't finished its first sync." });
