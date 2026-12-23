@@ -2334,9 +2334,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   // The publish form asks for the account then. Of several Pinterest accounts it takes the one that has the planned
   // board, which this read doesn't know.
   const chooseAccount = booked || !accounts.length ? null
+    : copyFor && !copyFor.ready ? (copyFor.draftOnly ? REFUSE.copyDraftOnly : REFUSE.copyBroken(copyFor.account))
     : item.connectionId
       ? accounts.some((a) => a.id === item.connectionId) || (req.needsBoard && item.plannedBoardId && accounts.length > 1) ? null : REFUSE.accountGone(req.provider === "LINKEDIN" ? "Page" : "account")
-      : accounts.length > 1 && req.provider === "LINKEDIN" ? REFUSE.choosePage : null;
+      : accounts.length > 1 && autoPublishNeedsAccount(item.channel) ? (req.provider === "LINKEDIN" ? REFUSE.choosePage : REFUSE.chooseX) : null;
   const readiness = publishReadiness({
     status: standing.status,
     provider: req.provider,

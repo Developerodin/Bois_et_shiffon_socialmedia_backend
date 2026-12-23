@@ -98,6 +98,10 @@ describe("X stopped for one workspace", () => {
     expect(JSON.stringify(got)).not.toMatch(/credential|accessToken/i);
     const refused = await start(req({ provider: "X" }), params());
     expect([refused.status, await refused.text()]).toEqual([409, expect.stringContaining("X isn't switched on for this workspace.")]);
+    // Only for whoever can disconnect it.
+    const role = (permissions: string[]) => prisma.role.updateMany({ where: { workspaceId: ws }, data: { permissions } });
+    await role(["brand.read", "inbox.read", "publish.execute"]);
+    expect(await get().finally(() => role(PERMS))).not.toHaveProperty("stopped");
     vi.stubEnv("X_ENABLED", "");
     expect(await get()).not.toHaveProperty("stopped");
     expect(await (await start(req({ provider: "X" }), params())).text()).toContain("X isn't switched on on this server.");
@@ -152,6 +156,47 @@ describe("ready to publish", () => {
     expect(await codes(planned)).toEqual([]);
     await prisma.integrationConnection.update({ where: { id: one }, data: { status: "ERROR" } });
     expect((await state(planned)).readiness.blockers).toEqual([{ code: "account", message: "The Page this post was planned for needs reconnecting or was disconnected. Choose the Page to post from.", action: null }]);
+  });
+});
+
+describe("which account", () => {
+  it("X with several accounts: only once one is chosen; booking with one named still works", async () => {
+    const one = await account();
+    const id = await approved();
+    expect(await codes(id)).toEqual([]);
+    await account({ displayName: "@elm" });
+    expect((await state(id)).readiness).toEqual({ ready: false, blockers: [{ code: "account", message: "Several X accounts are connected. Choose the account when you schedule or publish this post.", action: null }] });
+    expect(await codes(await approved({ connectionId: one }))).toEqual([]);
+    const waiting = await approved({ status: "AWAITING_APPROVAL" });
+    await prisma.approvalDecision.deleteMany({ where: { contentItemId: waiting } });
+    expect((await act(req({ action: "decide", version: 1, verdict: "APPROVED", seenScheduledFor: null }), params({ contentId: waiting }))).status).toBe(200);
+    for (const post of [id, waiting]) {
+      expect((await act(req({ action: "publish", version: 1, connectionId: one, runAt: soon().toISOString() }), params({ contentId: post }))).status).toBe(200);
+      expect(await prisma.publicationAttempt.findFirst({ where: { contentItemId: post } })).toMatchObject({ status: "SCHEDULED", connectionId: one });
+    }
+    expect(outside).not.toHaveBeenCalled();
+  });
+
+  // One workflow, a copy for each account: advice to choose another would post it there twice.
+  const copies = async (channel: "THREADS_POST" | "LINKEDIN_POST", provider: string) => {
+    const [one, two] = [await account({ provider, displayName: "One" }), await account({ provider, displayName: "Two" })];
+    const wf = await prisma.contentWorkflow.create({ data: { ...scope(), requestId: `wf-${++n}`, source: "MANUAL", createdByUserId: owner, input: { targets: [one, two, null].map((connectionId) => ({ channel, connectionId, draftOnly: !connectionId })) } } as never });
+    const copy = (connectionId: string | null) => approved({ channel, connectionId, workflowId: wf.id });
+    return { one, forOne: await copy(one), forTwo: await copy(two), draft: await copy(null) };
+  };
+  const said = async (id: string, p?: ReadonlySet<string>) => (await state(id, {}, p)).readiness.blockers;
+  it.each([["THREADS_POST", "THREADS"], ["LINKEDIN_POST", "LINKEDIN"]] as const)("a workflow's copy on %s whose own account is broken, or that is draft only, never asks for another", async (channel, provider) => {
+    const { one, forOne, forTwo, draft } = await copies(channel, provider);
+    expect([await said(forOne), await said(forTwo)]).toEqual([[], []]);
+    await account({ provider, displayName: "Three" });
+    await prisma.integrationConnection.update({ where: { id: one }, data: { status: "ERROR" } });
+    const blocker = (message: string) => [{ code: "account", message, action: null }];
+    expect(await said(forOne)).toEqual(blocker("This post is for One, which needs reconnecting: it won't go out on its own."));
+    expect(await said(draft)).toEqual(blocker("This post is draft only: nothing publishes it on its own."));
+    expect(await said(forTwo)).toEqual([]);
+    expect((await seen(forOne)).version.readiness.blockers).toEqual(blocker("This post is for One, which needs reconnecting: it won't go out on its own."));
+    // Someone who isn't shown the accounts isn't told its name.
+    expect((await said(forOne, new Set(["brand.read"])))[0]).toMatchObject({ message: "This post is for an account, which needs reconnecting: it won't go out on its own." });
   });
 });
 

@@ -31,7 +31,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       kickIfDue().catch(() => {}),
     ]);
     const manage = scope.perms.has("integrations.manage");
-    const stopped = (await stoppedConnections(scope.workspaceId, scope.brandId, off)).map((r) => toConnectionDto(r));
+    const stopped = manage ? (await stoppedConnections(scope.workspaceId, scope.brandId, off)).map((r) => toConnectionDto(r)) : [];
     const apart = stopped.length ? { stopped } : {};
     const rows = all.filter((r) => manage || !MANAGE_ONLY.has(r.provider));
     const dtos = rows.map((r) => toConnectionDto(r));
