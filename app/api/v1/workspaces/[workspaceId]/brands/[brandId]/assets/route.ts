@@ -7,6 +7,7 @@ import { BrandAssets, saveEditedColors } from "@/server/research/brand-assets";
 import { BrandSummary, CONTENT_LANGUAGES, contentLanguageOf, MAX, oneLine, Preferences, savePreferences, saveSummaryEdit, TONES } from "@/server/research/brand-summary";
 import { PlaceListing } from "@/server/integrations/places";
 import { normalizeHex, type BrandAssetsView } from "@/shared";
+import { smallKeyOf } from "@/server/storage/blur";
 import { signedMediaUrl } from "@/server/storage/media";
 import type { TenantScope } from "@/server/tenant/scope";
 
@@ -20,7 +21,11 @@ async function view(scope: Required<TenantScope>) {
   const locales = z.array(z.string()).safeParse(brand.profile?.locales).data ?? [];
   // Only ever sign this brand's own objects, whatever the stored JSON says.
   const prefix = `${scope.workspaceId}/${scope.brandId}/`;
-  const image = async (key: string | null | undefined, blur?: string) => (key?.startsWith(prefix) ? { key, url: await signedMediaUrl(key), blur } : null);
+  const image = async (key: string | null | undefined, photo: { blur?: string; smallKey?: string } = {}) => {
+    if (!key?.startsWith(prefix)) return null;
+    const small = photo.smallKey === smallKeyOf(key) ? photo.smallKey : null; // only this photo's own copy
+    return { key, url: await signedMediaUrl(key), blur: photo.blur, smallUrl: small ? await signedMediaUrl(small) : undefined };
+  };
   const place = PlaceListing.safeParse(brand.profile?.place).data;
   return {
     name: brand.displayName,
@@ -33,10 +38,10 @@ async function view(scope: Required<TenantScope>) {
       colors: assets.colors,
       colorsEditedAt: assets.colorsEditedAt ?? null,
       fonts: assets.fonts,
-      products: await Promise.all(assets.products.map(async (p) => ({ title: p.title, kind: p.kind, url: p.url, image: await image(p.imageKey, p.blur) }))),
+      products: await Promise.all(assets.products.map(async (p) => ({ title: p.title, kind: p.kind, url: p.url, image: await image(p.imageKey, p) }))),
     },
     // The owner's own photos (Business M08), newest first; there even without a website.
-    uploads: (await Promise.all(brandUploads(brand.profile?.uploads).map(async (u) => ({ title: u.title, addedAt: u.addedAt, image: await image(u.key, u.blur) }))))
+    uploads: (await Promise.all(brandUploads(brand.profile?.uploads).map(async (u) => ({ title: u.title, addedAt: u.addedAt, image: await image(u.key, u) }))))
       .filter((u) => u.image)
       .reverse(),
     summary: summary && { tagline: summary.tagline ?? null, tags: summary.tags ?? [], audience: summary.audience ?? null, strengths: summary.strengths ?? null, foundWebsite: brand.profile?.websiteUrl ? null : (summary.foundWebsite ?? null) },

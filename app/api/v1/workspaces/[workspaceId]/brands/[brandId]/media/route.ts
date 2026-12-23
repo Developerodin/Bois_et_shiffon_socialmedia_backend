@@ -4,7 +4,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { LIBRARY_MAX, MEDIA_MAX_BYTES } from "@/shared";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
-import { blurOf } from "@/server/storage/blur";
+import { storePreviews } from "@/server/storage/blur";
 import { imageType, mediaKey, putMedia, signedMediaUrl } from "@/server/storage/media";
 
 const invalid = (title: string, status = 400) => problemResponse({ type: "https://api.brandpilot/errors/media", title, status, detail: title });
@@ -43,10 +43,10 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     }
 
     const key = mediaKey(scope, `${randomUUID()}.${kind.ext}`);
-    const [blur] = await Promise.all([library ? blurOf(bytes) : undefined, putMedia(key, bytes, kind.type)]);
+    const [previews] = await Promise.all([library ? storePreviews(bytes, key) : undefined, putMedia(key, bytes, kind.type)]);
     if (library) {
       const title = String(form.get("title") ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || "Photo";
-      const entry = JSON.stringify([{ key, title, addedAt: new Date().toISOString(), blur }]);
+      const entry = JSON.stringify([{ key, title, addedAt: new Date().toISOString(), ...previews }]);
       // One statement: two uploads at once both land.
       await prisma.$executeRaw`
         UPDATE "BrandProfile" SET "updatedAt" = now(), "uploads" = COALESCE("uploads", '[]'::jsonb) || ${entry}::jsonb

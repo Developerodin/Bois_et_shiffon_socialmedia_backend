@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/server/db/prisma";
 import { distinctColors, dominantColors, isNeutral, parseColor, toHex, type Rgb } from "@/server/research/colors";
 import { fontFamilies, pageAssets, safeFetch, safeFetchBytes, safeSvg, type CrawledPage, type PageProduct } from "@/server/research/crawl";
-import { blurOf, StoredBlur } from "@/server/storage/blur";
+import { blurOf, StoredBlur, storePreviews, StoredSmallKey } from "@/server/storage/blur";
 import { mediaKey, putMedia } from "@/server/storage/media";
 import type { TenantScope } from "@/server/tenant/scope";
 
@@ -27,7 +27,7 @@ export const BrandAssets = z.object({
   /** Set when a person edits the palette: Research then leaves `colors` alone. */
   colorsEditedAt: z.string().optional(),
   fonts: z.array(z.string()),
-  products: z.array(z.object({ title: z.string(), kind: z.string().nullable(), url: z.string(), imageKey: z.string().nullable(), blur: StoredBlur })),
+  products: z.array(z.object({ title: z.string(), kind: z.string().nullable(), url: z.string(), imageKey: z.string().nullable(), blur: StoredBlur, smallKey: StoredSmallKey })),
 });
 export type BrandAssets = z.infer<typeof BrandAssets>;
 
@@ -137,8 +137,9 @@ async function encodeAndStore(scope: Required<TenantScope>, img: Sharp, name: st
   // versioned: the key changes with the content, so apps caching by key show a new logo instead of the old one
   const key = mediaKey(scope, `${versioned ? `${name}-${hash(body.toString("base64"))}` : name}.${as === "png" ? "png" : "jpg"}`);
   await putMedia(key, body, `image/${as}`);
-  // Photos only: a logo (PNG) is never in the library.
-  return { key, colors: dominantColors(thumb.data, thumb.info.channels), blur: as === "jpeg" ? await blurOf(body) : undefined };
+  // A small copy only for the library's photos: a versioned name is a logo, or a catalogue picture one post uses.
+  const previews: Awaited<ReturnType<typeof storePreviews>> = as !== "jpeg" ? {} : versioned ? { blur: await blurOf(body) } : await storePreviews(body, key);
+  return { key, colors: dominantColors(thumb.data, thumb.info.channels), ...previews };
 }
 
 /** Run `fn` over items, `limit` at a time, keeping order. */
@@ -241,7 +242,7 @@ export async function collectBrandAssets(scope: Required<TenantScope>, websiteUr
     logo: logo ? { key: logo.key } : null,
     colors: distinctColors(candidates, 5).map((c) => ({ hex: toHex(c.rgb), from: c.from })),
     fonts,
-    products: list.map((p, i) => ({ title: p.title, kind: p.kind, url: p.url, imageKey: stored[i]?.key ?? null, blur: stored[i]?.blur })),
+    products: list.map((p, i) => ({ title: p.title, kind: p.kind, url: p.url, imageKey: stored[i]?.key ?? null, blur: stored[i]?.blur, smallKey: stored[i]?.smallKey })),
   };
   if (!fresh.logo && !fresh.colors.length && !fresh.fonts.length && !fresh.products.length) return { collectedAt: new Date().toISOString(), runId, ...fresh };
   // A part that failed this time (store rate-limited /products.json, logo timed out) keeps what the last run found.
