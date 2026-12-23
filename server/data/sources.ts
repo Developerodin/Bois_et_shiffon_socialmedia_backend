@@ -690,17 +690,21 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
   // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web's Google Ads view then says it isn't available.
   const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]) && !switchedOffKinds().includes(k));
   if (!kinds.length) return [];
-  const rows = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: kinds } },
-    orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
-  });
   const manage = perms.has("integrations.manage");
-  const [runs, revoked] = await Promise.all([
+  const readSources = async () => {
+    const rows = await prisma.dataSource.findMany({
+      where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: kinds } },
+      orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
+    });
+    const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
+    return { rows, site, reportedThrough: site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough))) };
+  };
+  // Every revoked connection of the brand, not only its sources' own, so this needn't wait for the sources.
+  const [{ rows, site, reportedThrough }, runs, revoked] = await Promise.all([
+    readSources(),
     syncRuns(scope),
-    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } }),
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: "REVOKED" }, select: { id: true } }),
   ]);
-  const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
-  const reportedThrough = site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough)));
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);
