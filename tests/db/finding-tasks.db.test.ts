@@ -286,6 +286,43 @@ describe("tasks from a report", () => {
       expect((await prisma.taskComment.findMany({ where: { taskId: task.id } })).map((c) => c.body)).toEqual([expect.stringMatching(/^The \d{4}-\d\d-\d\d audit now reports this as "Fix robots-blocks-audit"$/)]);
     });
 
+    describe("the SEO task was finished, and no SEO audit has run since", () => {
+      const runAt = async (offset: number) => (await prisma.agentRun.create({ data: { workspaceId: scope.workspaceId, brandId, agentKey: "geo", trigger: "schedule", createdAt: new Date(at + offset) } })).id;
+      /** The SEO report's own task, finished `offset` ms after that report. */
+      const finished = async (offset: number, o: object = {}) => {
+        await run(await save("SEO", [f(ALL)], await runAt(0), { robotsBlocked: true }));
+        await prisma.task.updateMany({ where: { brandId, findingId: ALL }, data: { status: "DONE", completedAt: new Date(at + offset), ...o } });
+      };
+      /** A GEO report of a run that started `offset` ms after the SEO report. */
+      const geoAt = async (offset: number) => save("GEO", [f(ALL)], await runAt(offset), { robotsBlocked: true });
+
+      it("GEO files its own, one only: on a retry, with two runs at once, and with the next report", async () => {
+        await finished(60_000);
+        const geo = await geoAt(120_000);
+        await Promise.all([run(geo), run(geo)]);
+        await run(geo);
+        await run(await geoAt(120_000));
+        expect(await states()).toEqual([["SEO", ALL, "DONE"], ["GEO", ALL, "TODO"]]);
+      });
+
+      it("SEO's next report takes it over", async () => {
+        await finished(60_000);
+        await run(await geoAt(120_000));
+        await run(await save("SEO", [f(ALL)], await runAt(120_000), { robotsBlocked: true }));
+        expect(await states()).toEqual([["SEO", ALL, "DONE"], ["GEO", ALL, "CANCELLED"], ["SEO", ALL, "TODO"]]);
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ["it was finished after the GEO run began", () => finished(180_000)],
+        ["it waits for a re-check", () => finished(60_000, { recheckOn: new Date(Date.now() + 86_400_000) })],
+        ["it was cancelled", () => finished(60_000, { status: "CANCELLED", completedAt: null })],
+      ])("GEO files none when %s", async (_, before) => {
+        await before();
+        await run(await geoAt(120_000));
+        expect((await states()).map((s) => s[0])).toEqual(["SEO"]);
+      });
+    });
+
     it("leaves a GEO task that waits for a reviewer", async () => {
       await oldGeo({ createdAt: new Date("2026-01-01"), reviewerId: scope.userId });
       await run(await blocked("SEO"));

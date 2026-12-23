@@ -158,17 +158,36 @@ const newerReport = (r: { workspaceId: string; brandId: string; kind: AuditKind;
  * latest one lists the finding too, or couldn't check it and its task is still open; else null, and GEO files its own.
  * An open SEO task alone isn't enough: a report that no longer lists the finding is about to close it.
  * "blocks this audit" on the SEO report doesn't cover "blocks search engines", which is worse; the other way it does.
+ * `geoStarted` (when the GEO run began): GEO also files its own when the SEO task was finished before that and after
+ * the latest SEO audit began. That SEO report files no second task (fileFindingTasks), and no other may come: SEO
+ * audits can be off or failing.
  */
-async function leftToSeo({ workspaceId, brandId }: FindingScope, kind: AuditKind, geo: Pick<Finding, "id" | "title">) {
+async function leftToSeo({ workspaceId, brandId }: FindingScope, kind: AuditKind, geo: Pick<Finding, "id" | "title">, geoStarted?: Date) {
   if (kind !== "GEO" || !ROBOTS_BLOCKS.includes(geo.id)) return null;
   const covers = (f: Pick<Finding, "id" | "title">) => ROBOTS_BLOCKS.includes(f.id) && (blocksAuditOnly(geo) || !blocksAuditOnly(f));
-  const latest = await prisma.auditReport.findFirst({ where: { workspaceId, brandId, kind: "SEO" }, orderBy: { createdAt: "desc" }, select: { findings: true, metrics: true } });
+  const latest = await prisma.auditReport.findFirst({ where: { workspaceId, brandId, kind: "SEO" }, orderBy: { createdAt: "desc" }, select: { findings: true, metrics: true, agentRunId: true, createdAt: true } });
   if (!latest) return null;
   const tasks = await prisma.task.findMany({
     where: { workspaceId, brandId, findingKind: "SEO", findingId: { in: ROBOTS_BLOCKS }, status: { in: OPEN } }, select: { id: true, title: true, findingId: true },
   });
   const open = tasks.find((t) => covers({ id: t.findingId!, title: t.title }));
-  return findingsOf(latest.findings).some(covers) || (open && notMeasured(latest.metrics, open.findingId!)) ? { open } : null;
+  if (open) return findingsOf(latest.findings).some(covers) || notMeasured(latest.metrics, open.findingId!) ? { open } : null;
+  const listed = findingsOf(latest.findings).find(covers);
+  if (!listed) return null;
+  if (geoStarted) {
+    const last = await prisma.task.findFirst({
+      where: { workspaceId, brandId, findingKind: "SEO", findingId: listed.id }, orderBy: { createdAt: "desc" }, select: { status: true, completedAt: true, recheckOn: true },
+    });
+    const finished = last?.status === "DONE" && !(last.recheckOn && last.recheckOn > new Date()) ? last.completedAt : null;
+    if (finished && finished <= geoStarted && finished > (await startOf(latest, { workspaceId, brandId }))) return null;
+  }
+  return { open };
+}
+
+/** When a report's run began; the report's own time without one. */
+async function startOf(report: { agentRunId: string | null; createdAt: Date }, scope: FindingScope): Promise<Date> {
+  const run = report.agentRunId ? await prisma.agentRun.findFirst({ where: { id: report.agentRunId, ...scope }, select: { createdAt: true } }) : null;
+  return run?.createdAt ?? report.createdAt;
 }
 
 const ReportPayload = z.object({ workspaceId: z.string().min(1), brandId: z.string().min(1), reportId: z.string().min(1) });
@@ -244,7 +263,7 @@ const TASKS_PER_REPORT = 50;
 /**
  * FINDING_TASKS_JOB: a task for each finding of the report, made by the system (no creator, owner, reviewer or due day;
  * the audit event names the run and who started it). Skipped: the AI content review's findings, which wait for a person
- * to make them tasks (text on a page can talk the AI into one); GEO's robots.txt finding when the SEO report has it (leftToSeo); a finding with an open task; one whose latest task was
+ * to make them tasks (text on a page can talk the AI into one); GEO's robots.txt finding when the SEO report has it and its task isn't finished (leftToSeo); a finding with an open task; one whose latest task was
  * cancelled (a person decided not to fix it); one whose latest task was finished since the run started, or waits for a
  * re-check. A finding whose task was done before the run but which the audit still reports gets a new task.
  * Each task in its own transaction; a "Make a task" click that wins the race is skipped, so running twice is harmless.
@@ -294,7 +313,7 @@ export async function fileFindingTasks(ids: z.infer<typeof ReportPayload>, userI
   };
   const scope = { workspaceId, brandId, userId };
   const robots = findings.find((f) => ROBOTS_BLOCKS.includes(f.id));
-  const onSeo = robots && (await leftToSeo(scope, kind, robots)) ? robots.id : null;
+  const onSeo = robots && (await leftToSeo({ workspaceId, brandId }, kind, robots, started)) ? robots.id : null;
   const metadata = userId ? { source: "report-page" } : { source: "audit", agentRunId: run?.id ?? null, triggeredByUserId: run?.triggeredByUserId ?? null };
   let made = 0;
   // The cap counts only findings that get a task, so findings already handled don't hold back the ones after them.
