@@ -10,6 +10,7 @@ type Reply = [number, unknown, Record<string, string>?];
 let urls: string[];
 let adsetUrls: string[];
 let auths: string[];
+let bodies: string[];
 let methods: string[];
 
 /**
@@ -21,11 +22,13 @@ function stub(replies: Reply[], adsets: Reply[] = []) {
   adsetUrls = [];
   auths = [];
   methods = [];
+  bodies = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
       auths.push((init.headers as Record<string, string>).authorization);
       methods.push(init.method ?? "GET");
+      bodies.push(String(init.body ?? ""));
       const adset = new URL(url).searchParams.get("level") === "adset";
       (adset ? adsetUrls : urls).push(url);
       const [status, json, headers] = (adset ? adsets.shift() ?? [200, { data: [] }] : replies.shift()) ?? [500, {}];
@@ -446,16 +449,18 @@ describe("fetchAdReach", () => {
 describe("fetchAdCreatives", () => {
   const range = { from: "2026-11-01", to: "2026-11-30" };
   const row = (ad_id: string, more = {}) => ({ ad_id, ad_name: `Ad ${ad_id}`, adset_name: "Set", spend: "10.50", impressions: "100", clicks: "7", account_currency: "EUR", actions: [{ action_type: "omni_purchase", value: "2" }], action_values: [{ action_type: "omni_purchase", value: "300.00" }], ...more });
+  /** Meta's answer to a batch: one item per creative, in the order asked. */
+  const batch = (...bodies: object[]): Reply => [200, bodies.map((b) => ({ code: 200, body: JSON.stringify(b) }))];
   const read = () => fetchAdCreatives(TOKEN, ACCT, "111", range, Date.now() + 60_000);
 
   it("joins each ad's figures with what it looks like, asking the account for that campaign only", async () => {
     stub([
       page([row("1"), row("2"), row("3")]),
       page([{ id: "1", effective_status: "ACTIVE", preview_shareable_link: "https://fb.me/x", creative: { id: "71" } }, { id: "2", effective_status: "ADSET_PAUSED", creative: { id: "72" } }, { id: "9", creative: { id: "79" } }]),
-      [200, {
-        "71": { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" },
-        "72": { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}", name: "{{product.price}}" } } },
-      }],
+      batch(
+        { body: " Hello ", title: "Table", image_url: "https://cdn/x.jpg" },
+        { product_set_id: "9", thumbnail_url: "https://cdn/t.jpg", object_story_spec: { template_data: { message: "Shop {{product.name}}", name: "{{product.price}}" } } },
+      ),
       page([{ id: "5", name: "Oak table", image_url: "https://cdn/oak.jpg" }]),
     ]);
     const r = await read();
@@ -467,19 +472,19 @@ describe("fetchAdCreatives", () => {
     expect(urls[0].startsWith(`${GRAPH}/act_${ACCT}/insights?`)).toBe(true);
     expect(JSON.parse(q.get("filtering")!)).toMatchObject([{ field: "campaign.id", operator: "IN", value: ["111"] }, { field: "ad.effective_status", operator: "IN" }]);
     expect(urls[1].startsWith(`${GRAPH}/111/ads?`)).toBe(true);
-    const c = new URL(urls[2]).searchParams;
-    expect([c.get("ids"), c.get("thumbnail_width"), c.get("thumbnail_height")]).toEqual(["71,72", "480", "480"]);
+    const asked = (JSON.parse(new URLSearchParams(bodies[2]).get("batch")!) as { relative_url: string }[]).map((b) => new URL(b.relative_url, "https://x"));
+    expect(asked.map((u) => [u.pathname, u.searchParams.get("thumbnail_width"), u.searchParams.get("thumbnail_height")])).toEqual([["/71", "480", "480"], ["/72", "480", "480"]]);
     expect(urls[3].startsWith(`${GRAPH}/9/products?`)).toBe(true);
     expect(urls.join()).not.toContain(TOKEN);
   });
   it("a catalogue ad whose products Meta refuses has no picture: never its grey symbol, nor Meta's codes", async () => {
-    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [200, { "71": { product_set_id: "9", title: "{{product.name}}", body: "Hello", thumbnail_url: "https://cdn/t.jpg" } }], [400, { error: { code: 100 } }]]);
+    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), batch({ product_set_id: "9", title: "{{product.name}}", body: "Hello", thumbnail_url: "https://cdn/t.jpg" }), [400, { error: { code: 100 } }]]);
     expect(await read()).toMatchObject({ looks: true, ads: [{ format: "catalogue", picture: null, title: null, text: "Hello" }] });
   });
   it("keeps the figures when Meta won't say what the ads look like, and drops a link that isn't https", async () => {
     stub([page([row("1")]), [400, { error: { code: 100 } }]]);
     expect(await read()).toMatchObject({ looks: false, ads: [{ spend: "10.50", picture: null }] });
-    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), [200, { "71": { image_url: "javascript:alert(1)" } }]]);
+    stub([page([row("1")]), page([{ id: "1", creative: { id: "71" } }]), batch({ image_url: "javascript:alert(1)" })]);
     expect((await read()).ads[0].picture).toBeNull();
   });
   it("asks again without the deleted ads when Meta refuses that filter", async () => {

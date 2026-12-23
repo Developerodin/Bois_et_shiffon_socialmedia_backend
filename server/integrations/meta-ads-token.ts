@@ -35,25 +35,20 @@ function upstream(step: string, e: unknown): never {
 }
 
 /**
- * debug_token with the app token in a POST body (never a URL): a GET-override POST first; if Graph refuses that, the
- * same request as a one-call batch, whose relative URL travels inside the POST body too.
+ * debug_token as a one-call batch: both tokens travel in the POST body, never in a URL. (A POST with `method=GET` did
+ * the same, but Meta is ending that form.)
  */
 async function debugToken(token: string, appToken: string): Promise<DebugToken> {
+  const batch = await call<{ code?: number; body?: string }[]>(
+    `${GRAPH}/`,
+    form({ access_token: appToken, batch: JSON.stringify([{ method: "GET", relative_url: `debug_token?input_token=${encodeURIComponent(token)}` }]) }),
+  ).catch((e) => upstream("debug_token", e));
+  const answer = Array.isArray(batch) ? batch[0] : undefined;
+  if (!answer || answer.code !== 200 || typeof answer.body !== "string") upstream("debug_token", new ProviderError("batch", answer?.code));
   try {
-    return await call<DebugToken>(`${GRAPH}/debug_token`, form({ method: "GET", input_token: token, access_token: appToken }));
-  } catch (first) {
-    if (!(first instanceof ProviderError)) upstream("debug_token", first);
-    const batch = await call<{ code?: number; body?: string }[]>(
-      `${GRAPH}/`,
-      form({ access_token: appToken, batch: JSON.stringify([{ method: "GET", relative_url: `debug_token?input_token=${encodeURIComponent(token)}` }]) }),
-    ).catch((e) => upstream("debug_token batch", e));
-    const answer = Array.isArray(batch) ? batch[0] : undefined;
-    if (!answer || answer.code !== 200 || typeof answer.body !== "string") upstream("debug_token batch", new ProviderError("batch", answer?.code));
-    try {
-      return JSON.parse(answer.body) as DebugToken;
-    } catch (e) {
-      return upstream("debug_token batch", e);
-    }
+    return JSON.parse(answer.body) as DebugToken;
+  } catch (e) {
+    return upstream("debug_token", e);
   }
 }
 

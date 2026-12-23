@@ -12,7 +12,7 @@ import { uploadVideo, type YouTubeUpload } from "@/server/integrations/youtube";
 const PIN = CHANNEL_SPEC.PINTEREST_PIN;
 
 /**
- * One call per platform that turns an approved post into a live one. Graph v23 / Threads v1.0 /
+ * One call per platform that turns an approved post into a live one. Graph / Threads v1.0 /
  * Pinterest v5. A thrown PublishRefused means the platform said no (safe to fix and retry); any
  * other error (timeout, 5xx, network) means we don't know whether it posted.
  */

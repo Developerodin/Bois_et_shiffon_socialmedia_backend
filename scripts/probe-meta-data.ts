@@ -5,6 +5,8 @@
  *   THREADS_TEST_TOKEN   — Threads use case → Settings → User Token Generator (public tester account)
  * Run: npm run probe:meta -w server
  */
+import { IG_GRAPH } from "@/server/integrations/meta-version";
+
 type Json = Record<string, unknown> & { data?: Json[]; error?: { message?: string; code?: number } };
 
 async function get(url: string, token: string): Promise<{ ok: boolean; body: Json }> {
@@ -19,7 +21,7 @@ function report(label: string, r: { ok: boolean; body: Json }, show: (b: Json) =
 }
 
 async function instagram(token: string) {
-  const G = "https://graph.instagram.com/v23.0";
+  const G = IG_GRAPH;
   const me = await get(`${G}/me?fields=user_id,username,account_type,followers_count,media_count`, token);
   report("IG profile", me, (b) => `@${b.username} (${b.account_type}), ${b.followers_count} followers, ${b.media_count} posts`);
   if (!me.ok) return;

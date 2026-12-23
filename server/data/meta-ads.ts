@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { GRAPH, readableAdAccount } from "@/server/integrations/providers";
+import { form, GRAPH, readableAdAccount } from "@/server/integrations/providers";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { META_APP_INACTIVE } from "@/shared/publish-refusal";
 import { AD_CREATIVES_SHOWN, type AccountProblemId, type AdCreative } from "@/shared";
@@ -197,19 +197,26 @@ function usagePct(h: Headers | null): number {
   return max;
 }
 
-/** One GET with the token in the header; never throws (network, timeout, bad JSON → status 0). */
-async function get(token: string, url: string, timeoutMs = TIMEOUT_MS): Promise<Answer> {
+let versionWarned = false;
+
+/** One GET with the token in the header, or `post` as it is; never throws (network, timeout, bad JSON → status 0). */
+async function get(token: string, url: string, timeoutMs = TIMEOUT_MS, post?: RequestInit): Promise<Answer> {
   try {
-    const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { ...(post ?? { headers: { authorization: `Bearer ${token}` } }), signal: AbortSignal.timeout(timeoutMs) });
+    // Meta answered with a newer version than we asked for: ours has expired. Said once per process, without Meta's text.
+    if (!versionWarned && res.headers.has("x-ad-api-version-warning")) {
+      versionWarned = true;
+      console.warn("[meta-ads] version warning: raise META_GRAPH_VERSION");
+    }
     return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, unknown> | null, headers: res.headers };
   } catch {
     return { status: 0, body: null, headers: null };
   }
 }
 
-async function graph(token: string, url: string, { retries = RETRIES, timeoutMs = TIMEOUT_MS } = {}): Promise<Answer> {
-  let a = await get(token, url, timeoutMs);
-  for (let n = 0; n < retries && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url, timeoutMs);
+async function graph(token: string, url: string, { retries = RETRIES, timeoutMs = TIMEOUT_MS, post }: { retries?: number; timeoutMs?: number; post?: RequestInit } = {}): Promise<Answer> {
+  let a = await get(token, url, timeoutMs, post);
+  for (let n = 0; n < retries && (a.status === 0 || a.status >= 500) && !(a.body?.error as GraphError | undefined)?.code; n++) a = await get(token, url, timeoutMs, post);
   const reason = classify(a.status, a.body);
   if (reason) {
     // Only our reason and Meta's numeric code: no URL, no provider text.
@@ -582,10 +589,35 @@ function lookOf(ad: AdLook | undefined): Pick<AdCreative, "on" | "format" | "pic
 }
 
 /**
+ * These creatives in one Graph batch, by id; one Meta refuses or times out is left out and counted in the log. None
+ * at all stops with the last one's reason.
+ * ponytail: booked as one call though Meta counts each (at most AD_CREATIVES_SHOWN), so our 120 an hour can be about
+ * 1,000 of Meta's; book each, with a higher limit, if a small account is ever throttled.
+ */
+async function creativesTogether(token: string, ids: string[], params: Record<string, string>, opts: { retries: number; timeoutMs: number }) {
+  const post = form({ access_token: token, include_headers: "false", batch: JSON.stringify(ids.map((id) => ({ method: "GET", relative_url: `${id}?${new URLSearchParams(params)}` }))) });
+  const items = (await graph(token, `${GRAPH}/`, { ...opts, post })).body as unknown;
+  const kept: Record<string, AdLook["creative"]> = {};
+  let last: { reason: StopReason | "reduce"; status: number; code: number | null; body: Record<string, unknown> | null } = { reason: "failed", status: 0, code: null, body: null };
+  for (const [i, item] of (Array.isArray(items) ? (items as ({ code?: number; body?: string } | null)[]) : []).entries()) {
+    let body: Record<string, unknown> | null = null;
+    try { body = JSON.parse(item?.body ?? "null"); } catch { /* unreadable: left out */ }
+    const reason = classify(item?.code ?? 0, body);
+    if (reason === "reconnect" || reason === "rate_limited") throw new Stop(reason, problemIn(item?.code ?? 0, body, reason));
+    if (reason) last = { reason, status: item?.code ?? 0, code: (body?.error as GraphError | undefined)?.code ?? null, body };
+    else if (ids[i]) kept[ids[i]] = body as AdLook["creative"];
+  }
+  const missing = ids.length - Object.keys(kept).length;
+  if (missing) console.warn("[meta-ads] creatives left out", missing, last.code);
+  if (missing === ids.length) throw new Stop(last.reason, last.reason === "reduce" ? undefined : problemIn(last.status, last.body, last.reason));
+  return kept;
+}
+
+/**
  * What these ads of one campaign look like, by ad id: the campaign's ads with their creative's id, then the creatives.
  * Two plain reads, as Meta's reference has the thumbnail's size only as parameters of the creative's own read. The
- * creatives are asked together (`ids`, which the reference doesn't describe); refused, the first CREATIVES_ONE_BY_ONE
- * are read in the documented form. Archived ads aren't in the list, so they have no look. `more` books the calls past
+ * creatives are asked together (a batch; `/?ids=` is refused on every version since 2026-10-27); refused, the first
+ * CREATIVES_ONE_BY_ONE are read one by one. Archived ads aren't in the list, so they have no look. `more` books the calls past
  * those two reads before they are made (fetchAdCreatives); refused, they aren't made.
  */
 async function readLooks(token: string, campaignId: string, adIds: string[], deadline: number, more: BookCalls): Promise<Map<string, AdLook>> {
@@ -600,7 +632,7 @@ async function readLooks(token: string, campaignId: string, adIds: string[], dea
   const params = { fields: CREATIVE_FIELDS, thumbnail_width: "480", thumbnail_height: "480" };
   let creatives: Record<string, AdLook["creative"]>;
   try {
-    creatives = (await graph(token, `${GRAPH}/?${new URLSearchParams({ ids: creativeIds.join(","), ...params })}`, once())).body as typeof creatives;
+    creatives = await creativesTogether(token, creativeIds, params, once());
   } catch (e) {
     if (!(e instanceof Stop) || e.reason !== "failed") throw e;
     if (!(await more(Math.min(creativeIds.length, CREATIVES_ONE_BY_ONE)))) throw e;

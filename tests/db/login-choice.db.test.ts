@@ -37,7 +37,7 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 
 /** Meta answering a login that sees `accounts`. `gate`: the first token exchange waits for it. */
 function meta(accounts: Account[], gate?: Promise<void>) {
   const f = vi.fn(async (url: string) => {
-    const path = new URL(url).pathname.replace("/v23.0", "");
+    const path = new URL(url).pathname.replace("/v26.0", "");
     if (path === "/oauth/access_token") {
       await gate;
       return json({ access_token: TOKEN, expires_in: 60 * 86_400 });
@@ -543,8 +543,8 @@ describe("the other providers", () => {
   const google = (scope: string) => ({ "oauth2.googleapis.com/token": { access_token: TOKEN, refresh_token: "REFRESHTOKEN", expires_in: 3600, scope } });
   const pages = (n: number) =>
     answer({
-      "graph.facebook.com/v23.0/oauth/access_token": { access_token: TOKEN },
-      "graph.facebook.com/v23.0/me/accounts": { data: Array.from({ length: n }, (_, i) => ({ id: `p${i + 1}`, name: "Shop", access_token: `PAGETOKEN${i + 1}` })) },
+      "graph.facebook.com/v26.0/oauth/access_token": { access_token: TOKEN },
+      "graph.facebook.com/v26.0/me/accounts": { data: Array.from({ length: n }, (_, i) => ({ id: `p${i + 1}`, name: "Shop", access_token: `PAGETOKEN${i + 1}` })) },
     });
   const channels = (n: number) =>
     answer({

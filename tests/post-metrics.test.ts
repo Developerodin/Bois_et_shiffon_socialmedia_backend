@@ -24,7 +24,7 @@ describe("readPostMetrics", () => {
     const [r] = await readPostMetrics([conn()], { fetch: f as unknown as typeof fetch });
     expect(f).toHaveBeenCalledTimes(3);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://graph.instagram.com/v23.0/m0/insights?metric=views,reach,likes,comments,shares,saved,total_interactions");
+    expect(url).toBe("https://graph.instagram.com/v26.0/m0/insights?metric=views,reach,likes,comments,shares,saved,total_interactions");
     expect((init.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
     expect(r.stoppedReason).toBeUndefined();
     expect(r.unread).toEqual([]);
@@ -60,7 +60,7 @@ describe("readPostMetrics", () => {
     expect(f).toHaveBeenCalledTimes(4);
     const urls = (f.mock.calls as unknown as [string][]).map(([u]) => u);
     expect(urls[0]).toContain("metric=views,reach,likes");
-    expect(urls[2]).toBe("https://graph.instagram.com/v23.0/m0/insights?metric=views,likes,comments,shares,saved,total_interactions");
+    expect(urls[2]).toBe("https://graph.instagram.com/v26.0/m0/insights?metric=views,likes,comments,shares,saved,total_interactions");
     expect(warn.mock.calls.filter(([l]) => String(l).includes("dropped metric reach"))).toHaveLength(1);
     expect(r.stoppedReason).toBeUndefined();
     expect(r.posts.map((p) => p.ok)).toEqual([true, true]);
@@ -194,7 +194,7 @@ describe("stories and too few viewers (Task 5)", () => {
   it("a story frame: STORY_METRICS asked; replies stored in comments, navigation in navigation", async () => {
     const f = vi.fn(async () => json(200, story(10)));
     const [r] = await readPostMetrics([conn({ posts: posts(1), metrics: STORY_METRICS })], { fetch: f as unknown as typeof fetch });
-    expect(String((f.mock.calls[0] as unknown[])[0])).toBe("https://graph.instagram.com/v23.0/m0/insights?metric=reach,views,replies,shares,total_interactions,navigation");
+    expect(String((f.mock.calls[0] as unknown[])[0])).toBe("https://graph.instagram.com/v26.0/m0/insights?metric=reach,views,replies,shares,total_interactions,navigation");
     expect(r.posts[0]).toEqual({ attemptId: "a0", ok: true, metrics: { reach: 10, views: 11, likes: null, comments: 12, shares: 13, saves: null, interactions: 14, navigation: 15 } });
   });
 
