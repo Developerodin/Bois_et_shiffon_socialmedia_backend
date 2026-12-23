@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   profile: vi.fn(), brand: vi.fn(), execute: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
-  put: vi.fn<(key: string, body: Uint8Array, type: string) => Promise<void>>(), sign: vi.fn(async (k: string) => `https://s/${k}`), fetchBytes: vi.fn(), decoded: vi.fn(),
+  put: vi.fn<(key: string, body: Uint8Array, type: string, signal?: AbortSignal) => Promise<void>>(), sign: vi.fn(async (k: string) => `https://s/${k}`), fetchBytes: vi.fn(), decoded: vi.fn(),
 }));
 vi.mock("sharp", async (orig) => {
   const { default: real } = await orig<{ default: typeof sharp }>();
@@ -94,6 +94,17 @@ describe("the small copy", () => {
     expect(made).toEqual({ blur: expect.stringMatching(/^data:image\/webp/), smallKey: "w1/b1/abc-small.webp" });
     expect(m.put.mock.calls.map(([key, , type]) => [key, type])).toEqual([["w1/b1/abc-small.webp", "image/webp"]]);
     expect([ownMediaKey(scope, "w1/b1/abc.jpg"), ownMediaKey(scope, made.smallKey!)]).toEqual([true, false]);
+  });
+
+  it("is given up on after 5 s when storage never answers", async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const limit = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(20));
+    m.put.mockImplementation((_k, _b, _t, signal) => new Promise((_, no) => signal?.addEventListener("abort", () => no(signal.reason))));
+    const got = await storePreviews(await big(), "w1/b1/abc.jpg");
+    expect(limit).toHaveBeenCalledWith(5000);
+    limit.mockRestore();
+    expect(got.smallKey).toBeUndefined();
+    expect(got.blur).toBeDefined();
   });
 
   it("that can't be stored is left out, and the preview stays", async () => {

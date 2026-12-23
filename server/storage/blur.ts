@@ -62,10 +62,13 @@ async function smallOf(pixels: Sharp, size: number) {
   return small && small.length * 2 <= size ? small : undefined;
 }
 
-/** The previews of the library photo stored under `key`, its small copy put beside it. Never throws: what fails is left out. */
+/**
+ * The previews of the library photo stored under `key`, its small copy put beside it. Never throws: what fails, or
+ * takes storage over 5 seconds, is left out.
+ */
 export async function storePreviews(bytes: Uint8Array, key: string): Promise<{ blur?: string; smallKey?: string }> {
   const { blur, small } = await previewsOf(bytes);
   if (!small) return { blur };
   const smallKey = smallKeyOf(key);
-  return putMedia(smallKey, small, "image/webp").then(() => ({ blur, smallKey }), () => ({ blur }));
+  return putMedia(smallKey, small, "image/webp", AbortSignal.timeout(5000)).then(() => ({ blur, smallKey }), () => ({ blur }));
 }

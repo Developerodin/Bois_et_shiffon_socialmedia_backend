@@ -56,6 +56,7 @@ export async function putMedia(
   key: string,
   body: Uint8Array | string,
   contentType: string,
+  abortSignal?: AbortSignal,
 ) {
   await s3.send(
     new PutObjectCommand({
@@ -64,6 +65,7 @@ export async function putMedia(
       Body: body,
       ContentType: contentType,
     }),
+    { abortSignal },
   );
 }
 
