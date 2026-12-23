@@ -6,7 +6,8 @@ import { signedMediaUrl } from "@/server/storage/media";
 import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
-import { channelsOff } from "@/server/services/x-allowed";
+import { namedApart } from "@/server/integrations/linkedin-api";
+import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
 import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
@@ -41,7 +42,8 @@ async function loadPost(scope: Scope, itemId: string, perms: ReadonlySet<string>
 async function destinations(scope: Scope, channel: string, perms: ReadonlySet<string>) {
   const provider = CHANNEL_SPEC[channel as SpecChannel]?.provider ?? null;
   if (!provider || !(perms.has("publish.execute") || perms.has("content.approve")) || (await channelsOff(scope.workspaceId))(provider)) return [];
-  return prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, provider: true } });
+  const rows = await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, provider: true, externalAccountId: true } });
+  return namedApart(rows).map(({ id, displayName, provider }) => ({ id, displayName, provider }));
 }
 
 /**
@@ -104,12 +106,15 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   // post means cancelling it first). Status, time and version only.
   const live = await prisma.publicationAttempt.findMany({
     where: { contentItemId: item.id, status: { in: [...LIVE_STATUSES] } },
-    orderBy: { createdAt: "desc" }, take: 10, select: { status: true, runAt: true, publishedAt: true, contentVersionId: true },
+    orderBy: { createdAt: "desc" }, take: 10, select: { status: true, provider: true, runAt: true, publishedAt: true, contentVersionId: true },
   });
   const numberOf = new Map(versions.map((v) => [v.id, v.version]));
   const missing = live.map((a) => a.contentVersionId).filter((id) => !numberOf.has(id));
   if (missing.length) for (const v of await prisma.contentVersion.findMany({ where: { id: { in: missing }, contentItemId: item.id }, select: { id: true, version: true } })) numberOf.set(v.id, v.version);
+  const booked = item.status === "SCHEDULED" ? live.find((a) => a.status === "SCHEDULED") : undefined;
   const base = {
+    // Its channel was switched off since it was booked: why it won't go out at its time.
+    wontGoOut: booked && (await channelsOff(scope.workspaceId))(booked.provider) ? wontGoOut(booked.provider) : null,
     item: { ...item, status: (standings.get(item.id)?.status as typeof item.status | undefined) ?? item.status },
     brandName: brand?.displayName ?? "",
     accounts,
@@ -138,6 +143,8 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
       quality: check?.overall ?? null,
       checkOptional: release?.checkOptional ?? false,
       readiness: release?.readiness ?? null,
+      // Whether the connected X account has Premium (null: none, another channel or an older version).
+      premium: release?.x?.premium ?? null,
       // The brand's zone for any version (an older one has no releaseState): the date and attempts are the post's.
       timeZone: release?.date.timeZone ?? resolveBrandZone(profile?.timeZone).timeZone,
       ...(await rendered(scope, shown, (row?.body ?? {}) as Body, profile?.websiteUrl)),
@@ -176,6 +183,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   const byHand = await channelByHand(scope, item.channel);
   const req = publishRequirements(item.channel, byHand);
   const connected = req.provider ? await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, select: { status: true, xTier: true } }) : [];
+  const premium = item.channel === "X_POST" && connected.length ? connected.some((c) => xPremium(c.xTier)) : null;
   const readiness = publishReadiness({
     status: "AWAITING_APPROVAL",
     provider: req.provider,
@@ -196,14 +204,14 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     framesReady: false,
     textLength: postedLength(item.channel, view.text),
     textLimit: spec.text.max ?? undefined,
-    needsPremium: item.channel === "X_POST" && postedLength("X_POST", view.text) > CAPTION_LIMITS.xMax && connected.length > 0 && !connected.some((c) => xPremium(c.xTier)),
+    needsPremium: premium === false && postedLength("X_POST", view.text) > CAPTION_LIMITS.xMax,
     hashtagsOver: hashtagsOver(item.channel, body),
     fields: spec.fields,
     pinTitleLength: pinTitleOf(body, item.title).length,
     altTextLength: (body.altText ?? "").length,
     youtubeProblem: item.channel === "YOUTUBE_VIDEO" ? youtubeProblem({ ...(body.youtube as YouTubeSettings), description: postText(body) }) : null,
   });
-  return { item, brandName: brand?.displayName ?? "", accounts, byHand, versions: [], unsaved: { readiness, timeZone: resolveBrandZone(profile?.timeZone).timeZone, ...view } };
+  return { item, brandName: brand?.displayName ?? "", accounts, byHand, versions: [], unsaved: { readiness, premium, timeZone: resolveBrandZone(profile?.timeZone).timeZone, ...view } };
 }
 
 export type PreviewState = Awaited<ReturnType<typeof previewState>>;

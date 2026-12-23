@@ -19,6 +19,10 @@ export const linkedinEnabled = () => process.env.LINKEDIN_ENABLED !== "false";
 /** A publishing provider behind a switch that is off: nothing is posted through it, and its connections count as not there. */
 export const publishingOff = (provider: IntegrationProvider | null) => (provider === "LINKEDIN" && !linkedinEnabled()) || (provider === "X" && !xEnabled());
 
+/** Accounts as people choose between them: LinkedIn Pages with the same name each get their Page id after it. */
+export const namedApart = <T extends { provider: IntegrationProvider; displayName: string; externalAccountId: string }>(accounts: readonly T[]): T[] =>
+  accounts.map((a) => (a.provider === "LINKEDIN" && accounts.some((b) => b !== a && b.provider === a.provider && b.displayName === a.displayName) ? { ...a, displayName: `${a.displayName} (${a.externalAccountId})` } : a));
+
 /** The Page permissions: a login asks for these alone while LinkedIn refuses the other two (linkedin-open.ts). */
 export const LINKEDIN_PAGE_SCOPES = ["w_organization_social", "r_organization_social", "rw_organization_admin"];
 /**
