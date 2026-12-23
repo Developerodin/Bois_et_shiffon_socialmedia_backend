@@ -23,25 +23,36 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const scope = await authorizeBrandRoute(request, context.params, "brand.read");
     if (scope instanceof Response) return scope;
     if (!CONNECTIONS_READ.some((k) => scope.perms.has(k))) throw new AccessDeniedError(`Missing one of ${CONNECTIONS_READ.join(", ")}`);
-    // Connections polls this while a product sync runs: start the queue if it stalled (as the other polled routes do).
-    await kickIfDue().catch(() => {});
+    const [all, linkedinScopes, off] = await Promise.all([
+      listConnections(scope.workspaceId, scope.brandId),
+      linkedinConnectScopes(),
+      channelsOff(scope.workspaceId),
+      // Connections polls this while a product sync runs: start the queue if it stalled (as the other polled routes do).
+      kickIfDue().catch(() => {}),
+    ]);
     const manage = scope.perms.has("integrations.manage");
-    const rows = (await listConnections(scope.workspaceId, scope.brandId)).filter((r) => manage || !MANAGE_ONLY.has(r.provider));
-    // Which of the Meta ad accounts Analytics shows (one per brand).
-    const shown = rows.some((r) => r.provider === "META_ADS") ? await shownMetaAdAccount(scope) : null;
-    const connections = rows.map((r) => ({ ...toConnectionDto(r), ...(shown?.connectionId === r.id && { inAnalytics: true as const }) }));
+    const rows = all.filter((r) => manage || !MANAGE_ONLY.has(r.provider));
+    const dtos = rows.map((r) => toConnectionDto(r));
+    const [shown, shopify] = await Promise.all([
+      // Which of the Meta ad accounts Analytics shows (one per brand).
+      rows.some((r) => r.provider === "META_ADS") ? shownMetaAdAccount(scope) : null,
+      // The product sync's three reads, only when a Shopify row is shown.
+      dtos.some((c) => c.provider === "SHOPIFY")
+        ? Promise.all([
+            catalogSource(scope),
+            prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { catalogSync: true } }),
+            catalogSyncRunning(scope),
+          ])
+        : null,
+    ]);
+    const connections = dtos.map((c) => ({ ...c, ...(shown?.connectionId === c.id && { inAnalytics: true as const }) }));
     // The same set for the providers list: someone who can't manage connections isn't told Shopify or an ad platform
     // "isn't connected" when its accounts are only hidden from them.
-    const providers = listProviders((await linkedinConnectScopes()) !== null, await channelsOff(scope.workspaceId)).filter((p) => manage || !MANAGE_ONLY.has(p.provider));
-    if (!connections.some((c) => c.provider === "SHOPIFY")) return Response.json({ providers, connections });
+    const providers = listProviders(linkedinScopes !== null, off).filter((p) => manage || !MANAGE_ONLY.has(p.provider));
+    if (!shopify) return Response.json({ providers, connections });
     // The product sync is one per business, so its status goes on one Shopify row: the store products are read from
     // (catalogSource: the newest working one). Only its time, a small state and "running" are sent, never the object.
-    // Three reads at once, and only when a Shopify row is shown.
-    const [picked, profile, running] = await Promise.all([
-      catalogSource(scope),
-      prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { catalogSync: true } }),
-      catalogSyncRunning(scope),
-    ]);
+    const [picked, profile, running] = shopify;
     const shop = picked.source === "SHOPIFY" ? picked.shop : null;
     const sync = (profile?.catalogSync ?? null) as (CatalogSync & { connectionId?: string }) | null;
     // The result is this row's only when the sync read this store: a Shopify sync records the connection it read
