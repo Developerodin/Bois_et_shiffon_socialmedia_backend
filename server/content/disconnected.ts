@@ -3,7 +3,7 @@ import type { ConnectionStatus, ContentChannel, IntegrationProvider } from "@pri
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { publishingOff } from "@/server/integrations/linkedin-api";
-import { byHandNow, CHANNEL_PROVIDER } from "@/server/services/publishing";
+import { type brandConnections, byHandNow, CHANNEL_PROVIDER } from "@/server/services/publishing";
 import { xAllowedIn } from "@/server/services/x-allowed";
 
 /**
@@ -36,16 +36,23 @@ const API_CHANNELS = (Object.keys(CHANNEL_PROVIDER) as ContentChannel[]).filter(
 
 /**
  * The future, still-open posts on a disconnected channel, with their brand and network. `brandId`: one brand (the
- * summary, a Planner run, a disconnect), else every brand (the daily sweep). Three queries.
+ * summary, a Planner run, a disconnect), else every brand (the daily sweep). Three queries; with `read` (that brand's
+ * connections, which the summary reads anyway) one, beside it.
  * ponytail: the sweep reads every brand's open future posts on API channels (no index on scheduledFor alone); fine at
  * thousands. Past that, add a partial index on scheduledFor for these statuses or sweep brand by brand.
  */
-export async function disconnectedPosts(now: Date, scope?: { workspaceId: string; brandId: string }) {
-  const items = await prisma.contentItem.findMany({
+export async function disconnectedPosts(now: Date, scope?: { workspaceId: string; brandId: string }, read?: ReturnType<typeof brandConnections>) {
+  const [items, known] = await Promise.all([prisma.contentItem.findMany({
     where: { ...(scope ? { workspaceId: scope.workspaceId, brandId: scope.brandId } : {}), status: { in: [...DISCONNECT_STATUSES] }, scheduledFor: { gt: now }, channel: { in: API_CHANNELS }, byHand: false },
     select: { id: true, workspaceId: true, brandId: true, channel: true, connectionId: true },
-  });
+  }), read]);
   if (!items.length) return [];
+  const cut = (connsOf: (brandId: string) => readonly Conn[]) =>
+    items.filter((i) => isDisconnected(i, connsOf(i.brandId))).map((i) => ({ ...i, provider: CHANNEL_PROVIDER[i.channel]! }));
+  if (known) {
+    const conns = known.connections.filter((c) => c.provider !== "X" || !known.off("X"));
+    return cut(() => conns);
+  }
   const brandIds = [...new Set(items.map((i) => i.brandId))];
   const [all, xAllowed] = await Promise.all([
     prisma.integrationConnection.findMany({ where: { brandId: { in: brandIds } }, select: { id: true, workspaceId: true, brandId: true, provider: true, status: true } }),
@@ -54,9 +61,7 @@ export async function disconnectedPosts(now: Date, scope?: { workspaceId: string
   const conns = all.filter((c) => c.provider !== "X" || xAllowed.has(c.workspaceId));
   const byBrand = new Map<string, Conn[]>();
   for (const c of conns) byBrand.set(c.brandId, [...(byBrand.get(c.brandId) ?? []), c]);
-  return items
-    .filter((i) => isDisconnected(i, byBrand.get(i.brandId) ?? []))
-    .map((i) => ({ ...i, provider: CHANNEL_PROVIDER[i.channel]! }));
+  return cut((brandId) => byBrand.get(brandId) ?? []);
 }
 
 /** The Monday (UTC) of `now`'s week, yyyy-mm-dd: a notice is sent at most once a week per person, brand and network. */

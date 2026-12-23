@@ -102,10 +102,17 @@ const LIVE: Prisma.EnumPublicationStatusFilter = { in: [...LIVE_STATUSES] };
 /** postsByHand for a workspace: an account of a channel that is off for it (channelsOff) counts as none. */
 export const byHandNow = (channel: ContentChannel, connections: readonly { provider: IntegrationProvider; status: ConnectionStatus }[], off: (provider: IntegrationProvider) => boolean) =>
   postsByHand(channel, connections.filter((c) => !off(c.provider)));
-/** byHandNow for a brand, its connections read once. */
-export async function handChannels(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma) {
-  const connections = await db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { provider: true, status: true } });
-  const off = await channelsOff(scope.workspaceId, db);
+/** A brand's connections (not the revoked ones) and the channels off for its workspace. */
+export async function brandConnections(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma) {
+  const [connections, off] = await Promise.all([
+    db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { id: true, provider: true, status: true } }),
+    channelsOff(scope.workspaceId, db),
+  ]);
+  return { connections, off };
+}
+/** byHandNow for a brand, its connections read once (`read`: when the caller is reading them already). */
+export async function handChannels(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma, read = brandConnections(scope, db)) {
+  const { connections, off } = await read;
   return (channel: ContentChannel) => byHandNow(channel, connections, off);
 }
 /** For one channel: nothing is read where the connections don't matter. */
