@@ -9,7 +9,8 @@ import { kickIfDue } from "@/server/jobs/runner";
 /**
  * The brand's products (active by default; ?archived=1 for the archived ones), newest-updated first, with the
  * last sync's outcome, which source syncs, and whether a sync is queued or running. ?status=1 leaves the products
- * out: screens poll that while a sync runs and read the list once it's done.
+ * out and gives their number as `total` (same archived filter): screens poll that while a sync runs and read the list
+ * once it's done.
  * ?page= (with limit, q, stock: ProductPageQuery) returns one page and its `pagination`; without it, the whole list
  * (the phone and the product pickers read that).
  * ponytail: offset paging over the [workspaceId, brandId] index; fine for a few thousand rows per brand. Past tens of
@@ -25,10 +26,13 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const archived = params.get("archived") === "1";
     const where = { workspaceId: scope.workspaceId, brandId: scope.brandId };
     if (params.has("page")) return await pageOf(where, archived, params);
-    const [products, profile, found, running] = await Promise.all([
-      params.get("status") === "1"
+    const filter = { ...where, archivedAt: archived ? { not: null } : null };
+    const statusOnly = params.get("status") === "1";
+    const [products, total, profile, found, running] = await Promise.all([
+      statusOnly
         ? null
-        : prisma.product.findMany({ where: { ...where, archivedAt: archived ? { not: null } : null }, orderBy: { updatedAt: "desc" }, omit: { description: true } }),
+        : prisma.product.findMany({ where: filter, orderBy: { updatedAt: "desc" }, omit: { description: true } }),
+      statusOnly ? prisma.product.count({ where: filter }) : null,
       prisma.brandProfile.findFirst({ where, select: { catalogSync: true } }),
       catalogSource(where),
       catalogSyncRunning(where),
@@ -38,7 +42,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const sync = profile?.catalogSync as Record<string, unknown> | null | undefined;
     const catalogSync = sync ? Object.fromEntries(Object.entries(sync).filter(([k]) => k !== "walk" && k !== "emptyRuns" && k !== "connectionId")) : null;
     const status = { source: found.source, catalogSync, running };
-    return Response.json(products ? { products: products.map(toProductListDto), ...status } : status);
+    return Response.json(products ? { products: products.map(toProductListDto), ...status } : { total, ...status });
   } catch (error) {
     return fromAccessError(error);
   }
