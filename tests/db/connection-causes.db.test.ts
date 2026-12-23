@@ -30,6 +30,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { inbox } from "@/server/customers/inbox";
 import { channelAnalytics } from "@/server/data/channel-analytics";
 import { runDataSync } from "@/server/data/sources";
+import { GRAPH } from "@/server/integrations/meta-version";
 import { prisma } from "@/server/db/prisma";
 import { businessProfile } from "@/server/google/business";
 import { listMetaAdAccounts } from "@/server/integrations/meta-ads";
@@ -421,7 +422,7 @@ describe("why connecting failed, in the connect routes' answers", () => {
     const token = { token: "EAAB0123456789012345678" };
     const good = { app_id: "app", type: "SYSTEM_USER", is_valid: true, expires_at: 0, scopes: ["ads_read"] };
     const check = (debug: object, accounts: object[] = []) =>
-      vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url.includes("debug_token") ? { data: debug } : { data: accounts })));
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url === `${GRAPH}/` ? [{ code: 200, body: JSON.stringify({ data: debug }) }] : { data: accounts })));
     for (const [debug, id] of [[{ is_valid: false }, "connect-refused"], [{ ...good, scopes: [] }, "connect-permission-missing"], [good, "connect-no-account"]] as const) {
       await prisma.rateLimitBucket.deleteMany();
       check(debug);
