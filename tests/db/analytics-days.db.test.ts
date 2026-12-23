@@ -278,6 +278,13 @@ describe("the report from the saved days", () => {
     expect(await savedSearchAi(scope(), SITE, { from: "2026-12-10", to: "2026-12-20" })).toMatchObject({ to: "2026-12-17" });
   });
 
+  it("ends before the first day Google was still counting at the last sync, however old", async () => {
+    await save("2026-12-01", "2026-12-08");
+    await prisma.dataSource.update({ where: { id: sourceId }, data: { settings: { firstIncomplete: "2026-12-07" } } });
+    expect(await searchAi(scope(), range, { saved: true })).toMatchObject({ stored: { why: "no-answer" }, report: { from: "2026-12-01", to: "2026-12-06", totals: { clicks: 12 } } });
+    expect(await savedSearchAi(scope(), SITE, { from: "2026-12-07", to: "2026-12-08" }, "2026-12-07")).toBeNull();
+  });
+
   it("never reads another workspace's days of the same site", async () => {
     await save("2026-12-01", "2026-12-10", { workspaceId: ws2, brandId: OTHER });
     expect(await savedSearchAi(scope(), SITE, range)).toBeNull();

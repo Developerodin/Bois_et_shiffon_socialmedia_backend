@@ -99,7 +99,7 @@ export async function searchAi(scope: Scope, range: DateRange, { saved = false }
   const source = saved ? await chosenSource(scope) : null;
   if (!source) return live();
   const fromSaved = async (stored: Stored): Promise<SearchAiDto | null> => {
-    const report = await savedSearchAi(scope, source.externalId, range).catch((e: unknown) => {
+    const report = await savedSearchAi(scope, source.externalId, range, firstIncompleteOf(source.settings)).catch((e: unknown) => {
       console.error("[search-ai] saved days not read", scope.brandId, (e as Error)?.name ?? null, (e as { code?: string })?.code ?? null);
       return null;
     });
