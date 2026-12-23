@@ -169,7 +169,7 @@ export async function missedDays(scope: Scope, range: DateRange, read = orderSto
  * website's count of purchases. Null when a day's orders may not all be read, or no shop is connected: never a false 0.
  */
 export async function webOrders(scope: Scope, range: DateRange, timeZone: string): Promise<number | null> {
-  if ((await missedDays(scope, range)).length) return null;
+  if (unreadDays((await orderStores(scope)).stores, range, timeZone).length) return null;
   const [row] = await prisma.$queryRaw<{ orders: number }[]>`
     WITH ${brandBounds(timeZone, range)}, o AS (${countedOrders(scope)}) SELECT count(*)::int AS orders FROM o WHERE o."sourceName" = 'web'`;
   return row.orders;

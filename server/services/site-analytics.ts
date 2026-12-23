@@ -94,7 +94,7 @@ export function withoutSales(r: SiteAnalytics): SiteAnalytics {
   };
 }
 
-/** Names of the brand's Meta campaigns, the latest first: Meta's ads carry them in their links. */
+/** Names of the brand's Meta campaigns, the latest first: Meta's ads carry them in their links. A link keeps the name its ad was published with, so a campaign renamed before we first read it isn't recognised. */
 const metaCampaigns = async (scope: Scope) =>
   (await prisma.adDay.groupBy({ by: ["campaignName"], where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", campaignName: { not: "" } }, orderBy: { _max: { day: "desc" } }, take: META_CAMPAIGNS })).map((c) => c.campaignName);
 

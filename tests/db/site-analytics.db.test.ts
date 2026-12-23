@@ -28,6 +28,8 @@ let reports: number;
 /** The small report of the property's first day: how often it was asked, its answer (null: Google fails) and zone. */
 let starts: number;
 let start: { firstDay: string; timeZone: string } | null;
+/** The zone the report itself names. */
+let zone: string;
 const read = (range = "from=2026-12-01&to=2026-12-02") => GET(new Request(`http://x/google/analytics?${range}`), { params });
 const put = (connectionId: string, propertyId: string) => PUT(new Request("http://x/google/analytics", { method: "PUT", body: JSON.stringify({ connectionId, propertyId }) }), { params });
 
@@ -50,6 +52,7 @@ beforeEach(async () => {
   await prisma.integrationConnection.updateMany({ data: { status: "ACTIVE" } });
   reports = 0;
   starts = 0;
+  zone = "Europe/Paris";
   start = { firstDay: "20250327", timeZone: "Europe/Paris" };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url.includes("accountSummaries")) return Response.json({ accountSummaries: [{ displayName: "Shop", propertySummaries: [{ property: "properties/1", displayName: "Site" }] }] });
@@ -59,7 +62,7 @@ beforeEach(async () => {
     }
     reports++;
     const metricValues = [10, 8, 12, 0.5, 2, 99.5].map((v) => ({ value: String(v) }));
-    return Response.json({ reports: Array.from({ length: JSON.parse(String(init!.body)).requests.length }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: "Europe/Paris" } })) });
+    return Response.json({ reports: Array.from({ length: JSON.parse(String(init!.body)).requests.length }, () => ({ rows: [{ dimensionValues: [{ value: "/1/orders/abc123" }], metricValues }], metadata: { currencyCode: "EUR", timeZone: zone } })) });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -178,13 +181,25 @@ it("asks with this brand's Meta campaign names, and counts the shop's web orders
   });
   await prisma.shopOrder.createMany({ data: [
     order(1, "2026-11-30T23:30:00Z"), // 1 December in Paris
-    order(2, "2026-12-02T22:30:00Z"),
+    order(2, "2026-12-02T22:30:00Z"), order(7, "2026-11-30T23:45:00Z"),
     order(3, "2026-12-02T23:30:00Z"), // 3 December in Paris
     order(4, "2026-12-01T12:00:00Z", { sourceName: "Veepee" }),
     order(5, "2026-12-01T12:00:00Z", { test: true }),
     order(6, "2026-12-01T12:00:00Z", { cancelledAt: new Date("2026-12-01T13:00:00Z") }),
   ] });
-  expect((await (await read()).json()).report.webOrders).toBe(2);
+  // Paris days hold orders 1, 2 and 7; UTC days would hold 2 and 3.
+  expect((await (await read()).json()).report.webOrders).toBe(3);
+
+  // Read only up to a time inside the last day, in the property's zone: the count would be too low, so there is none.
+  const readTo = (ordersTo: string) => prisma.dataSource.updateMany({ where: scope, data: { settings: { ordersFrom: "2026-11-01T00:00:00Z", ordersTo } } });
+  await readTo("2026-12-02T12:00:00Z");
+  expect((await (await read()).json()).report.webOrders).toBeNull();
+  await prisma.transientEntry.deleteMany({ where: { key: { startsWith: "read:" } } });
+  start = { firstDay: "20250327", timeZone: "America/Los_Angeles" };
+  zone = "America/Los_Angeles";
+  await readTo("2026-12-03T01:00:00Z"); // the 3rd for the brand, still the 2nd for the property
+  expect((await (await read()).json()).report.webOrders).toBeNull();
+  await readTo("2026-12-20T00:00:00Z");
   auth.perms = new Set(["analytics.read"]);
   expect((await (await read()).json()).report.webOrders).toBeNull();
 });

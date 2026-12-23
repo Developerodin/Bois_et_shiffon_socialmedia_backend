@@ -125,7 +125,7 @@ export async function readSiteStart(token: string, property: string): Promise<{ 
 /**
  * One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a
  * batch), without the automated visits. `metaCampaigns`: names of the brand's Meta campaigns; visits whose link carries
- * one are the channel "Meta ads". That split and the count of visits left out are extras: missing, the figures stand.
+ * one are the channel "Meta ads". Without either extra report in Google's answer the figures stand; refused, it is an error like any other.
  */
 export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date(), metaCampaigns: string[] = []): Promise<SiteAnalytics> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
