@@ -51,6 +51,19 @@ describe("blurOf", () => {
     expect(await blurOf(new Uint8Array())).toBeUndefined();
     expect(await blurOf(await flat(8000, 5100).png().toBuffer())).toBeUndefined();
   });
+
+  it("takes a 24-megapixel phone photo, not a larger one", async () => {
+    expect(await blurOf(await flat(6000, 4000).jpeg().toBuffer())).toBeDefined();
+    expect(await blurOf(await flat(6000, 4400).jpeg().toBuffer())).toBeUndefined();
+  });
+
+  it("makes one at a time, and a broken one doesn't stop those behind it", async () => {
+    const good = await flat(300, 200).jpeg().toBuffer();
+    const done: number[] = [];
+    const all = await Promise.all([await flat(6000, 4000).jpeg().toBuffer(), BROKEN, good].map((b, i) => blurOf(b).then((r) => (done.push(i), !!r))));
+    expect(done).toEqual([0, 1, 2]);
+    expect(all).toEqual([true, false, true]);
+  });
 });
 
 describe("a stored preview", () => {

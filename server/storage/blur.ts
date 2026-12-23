@@ -17,12 +17,21 @@ export const StoredBlur = z
 
 /**
  * A photo's tiny preview (20 px, upright, no metadata), shown blurred while the photo itself loads. None for a picture
- * that can't be read, is over 40 megapixels (as in stories/uploads.ts) or takes over 2 seconds: a photo is never held up
- * or refused for it.
+ * that can't be read, is over 25 megapixels (a 24-megapixel phone photo fits) or takes over 2 seconds: a photo is never
+ * refused for it.
+ * ponytail: one at a time per process, as one odd file of a few MB can take hundreds of MB to decode; a small pool if
+ * uploads ever wait on it.
  */
-export async function blurOf(bytes: Uint8Array): Promise<string | undefined> {
+let last: Promise<unknown> = Promise.resolve();
+export function blurOf(bytes: Uint8Array): Promise<string | undefined> {
+  const mine = last.then(() => make(bytes));
+  last = mine;
+  return mine;
+}
+
+async function make(bytes: Uint8Array): Promise<string | undefined> {
   try {
-    const tiny = await sharp(bytes, { limitInputPixels: 40_000_000, sequentialRead: true })
+    const tiny = await sharp(bytes, { limitInputPixels: 25_000_000, sequentialRead: true })
       .rotate()
       .resize(20, 20, { fit: "inside" })
       .webp({ quality: 50 })
