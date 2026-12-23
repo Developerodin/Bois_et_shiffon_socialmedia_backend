@@ -52,16 +52,18 @@ export function captionMaxFor(channel: string): number {
 /**
  * X posts text past 280 only from an account with X Premium: a note for people writing, never a block; scheduling on an
  * account without it is refused (X_NEEDS_PREMIUM). Null up to 280, past the
- * hard limit (refused) and on every other channel. `length`: postedLength's.
+ * hard limit (refused) and on every other channel. `length`: postedLength's. `premium`: the connected account has it, so
+ * there is nothing to say (unknown or none: said).
  */
-export function premiumNote(channel: string, length: number): string | null {
+export function premiumNote(channel: string, length: number, premium?: boolean | null): string | null {
+  if (premium) return null;
   const { max, soft } = CHANNEL_SPEC.X_POST.text;
   return channel === "X_POST" && length > soft!.advisory && length <= max! ? `Over ${soft!.advisory} characters needs X Premium.` : null;
 }
-/** The number a counter shows a posted text against: captionMaxFor, but on X its 280 until the text is past the hard limit. */
-export function counterMaxFor(channel: string, length: number): number {
+/** The number a counter shows a posted text against: captionMaxFor, but on X without Premium its 280 until the text is past the hard limit. */
+export function counterMaxFor(channel: string, length: number, premium?: boolean | null): number {
   const max = captionMaxFor(channel);
-  return channel === "X_POST" && length <= max ? CAPTION_LIMITS.xMax : max;
+  return channel === "X_POST" && !premium && length <= max ? CAPTION_LIMITS.xMax : max;
 }
 
 // X shortens every link to 23 characters. Addresses without http:// are links too when they end in a known domain. A
