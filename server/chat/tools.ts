@@ -86,7 +86,7 @@ const POST_NOTES = [
   "Unread: the platform hasn't been read yet or the account lacks insights permission.",
 ];
 const SEARCH_NOTES = [
-  "Days are Google's (Pacific time) and lag 2–3 days: the figures end on the last day Google has reported (`to`), and the period before is as long.",
+  "Days are Google's (Pacific time) and lag 2–3 days: the figures end on the last day Google has finished counting (`to`), and the period before is as long.",
   "Only site totals, the top 500 pages and the top 500 queries per day are stored. Page sums sit below the site total.",
   "Queries come from Search Console, the top 500 a day; Google also hides rare queries for privacy, so query sums are below the site total (queryCoverage). Queries are stored from queriesSince on.",
   "decliningPages: pages found losing search traffic (open alerts, newest first): CLICKS_DOWN compares clicks, POSITION_DOWN average position, over the 28 days ending 3 days before the last synced day vs the 28 before; SITE_DOWN means the whole site fell, not one page.",
@@ -878,15 +878,18 @@ export function chatTools(scope: ChatScope) {
         const range = await rangeOf(input, async () => (await searchThrough(scope)) ?? NO_SEARCH, 28);
         if (!("from" in range)) return range;
         // manage: false, so the site's URL never reaches the model (only integrations.manage sees it on screen).
-        const [summary, top, topQueries, declines] = await Promise.all([
+        const [summary, top, topQueries, declines, through] = await Promise.all([
           searchSummary(scope, range, { manage: false }),
           searchPages(scope, range, { sort: pageSort, offset: 0 }),
           searchQueries(scope, range, { sort: pageSort, offset: 0 }),
           listSeoAlerts(scope, { open: true }, 10),
+          searchThrough(scope),
         ]);
         if (!summary.hasSite) return { ...range, hasSite: false, ...NO_SEARCH };
+        // No figures rather than zeros, which would read as a fall.
+        if (through && through < range.from) return { ...range, hasSite: true, note: `Google hasn't finished counting these days yet: its figures end on ${through}.` };
         return {
-          ...summary.range, // ends on the last day Google has reported
+          ...summary.range, // ends on the last day Google has finished counting
           hasSite: true,
           totals: summary.totals,
           previousRange: summary.previousRange,

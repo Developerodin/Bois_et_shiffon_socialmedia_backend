@@ -36,7 +36,10 @@ import { SEARCH_AI_SINCE, SEARCH_BRANDED_SINCE, SEARCH_CONSOLE_ZONE, SEARCH_SOUR
  * - https://developers.google.com/webmaster-tools/v1/searchanalytics/query : rowLimit 1–25,000 (default 1,000), paging
  *   by startRow, so 500 rows need one request. "Results are sorted by click count, in descending order, unless you
  *   group by date": the top 500 are the 500 most-clicked rows (ties arbitrary), which declines.ts's cap floor relies
- *   on. dataState "all" includes fresh data; "All values after the first_incomplete_date may still change".
+ *   on. dataState "all" includes fresh data; "All values after the first_incomplete_date may still change". That is
+ *   `metadata.first_incomplete_date`, "the first date for which the data is still being collected and processed", only
+ *   with dataState "all", grouped by date, and when the range has such a day (read 2026-12-23). Google's API definition
+ *   (searchconsole.googleapis.com/$discovery/rest?version=v1) spells it firstIncompleteDate, so both are read.
  * - https://developers.google.com/webmaster-tools/v1/how-tos/all-your-data : at most 50K rows per day per search type,
  *   sorted by clicks; "Data is typically available after 2-3 days"; grouping by page and/or query "may drop some data".
  * - https://developers.google.com/search/blog/2022/10/performance-data-deep-dive : "the actual anonymized queries are
@@ -90,10 +93,20 @@ export type SearchDayResult = {
   skippedQueries: number;
   queriesComplete: boolean;
 };
-/** `problem`: the known cause behind `stoppedReason` (REASON_PROBLEMS). */
-export type SearchWindow = { days: SearchDayResult[]; stoppedReason?: StopReason; problem?: AccountProblemId };
+/**
+ * `problem`: the known cause behind `stoppedReason` (REASON_PROBLEMS). `firstIncomplete`: the first day Google is still
+ * counting; null: it named none in the window; absent: the site's days weren't read.
+ */
+export type SearchWindow = { days: SearchDayResult[]; firstIncomplete?: string | null; stoppedReason?: StopReason; problem?: AccountProblemId };
 
 type Row = { keys?: string[]; clicks?: number; impressions?: number; position?: number };
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+type Answer = { rows?: Row[]; metadata?: { first_incomplete_date?: string; firstIncompleteDate?: string } };
+/** The first day of a by-date answer Google is still counting, or null. */
+const incompleteIn = ({ metadata: m }: Answer) => {
+  const day = m?.first_incomplete_date ?? m?.firstIncompleteDate ?? "";
+  return DAY.test(day) ? day : null;
+};
 
 /** Google's names for a limit answered with 403 (quotaExceeded, userRateLimitExceeded, RATE_LIMIT_EXCEEDED). Never its text: that names the site. */
 const LIMITED = /quota|rate_?limit|dailyLimit/i;
@@ -145,9 +158,11 @@ export async function listSites(token: string, grantedScopes: string[]): Promise
   return (r.siteEntry ?? []).filter((s) => s.permissionLevel !== "siteUnverifiedUser");
 }
 
-/** One query's rows over the whole range. */
-const rangeRows = async (token: string, siteUrl: string, range: DateRange, body: object, opts: { refusedIs?: { rows?: Row[] } } = {}) =>
-  (await google<{ rows?: Row[] }>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, opts)).rows ?? [];
+/** One query over the whole range. */
+const rangeAnswer = (token: string, siteUrl: string, range: DateRange, body: object, opts: { refusedIs?: Answer } = {}) =>
+  google<Answer>(token, `${API}/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, { startDate: range.from, endDate: range.to, dataState: "all", ...body }, opts);
+/** Its rows. */
+const rangeRows = async (...asked: Parameters<typeof rangeAnswer>) => (await rangeAnswer(...asked)).rows ?? [];
 /** The same for what Google doesn't offer every site (the branded split, a result type): its 400 counts as no rows. */
 const optionalRows = (token: string, siteUrl: string, range: DateRange, body: object) => rangeRows(token, siteUrl, range, body, { refusedIs: {} });
 
@@ -233,8 +248,9 @@ export async function fetchSearchAiDays(token: string, siteUrl: string, range: D
  * position and no search terms. Seven calls; any failure throws, but for a 400 on one of the two extra places (Lens,
  * Discover), which counts as none: a refused main query must never read as "Google has no AI results".
  * It starts no earlier than the days Google still keeps, whose missing rows would read as 0 too.
- * It ends on the last day Google has reported for web search (searchReportedThrough's rule, on the live rows), so a day
- * still to come isn't a 0, and the period before is as long.
+ * It ends on the last day Google has finished (searchReportedThrough's rule, on the live answers), so a day still to come
+ * isn't a 0 nor a half-counted one a fall, and the period before is as long. The lists wait for that day, so they cover
+ * the same ones. No finished day in the range: `days` is empty and nothing is counted.
  */
 export async function fetchSearchAi(token: string, siteUrl: string, range: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE)): Promise<SearchAiDto["report"]> {
   const kept = monthsBefore(today, HISTORY_MONTHS);
@@ -243,32 +259,40 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
   const now = { from: range.from < oldest ? oldest : range.from, to: range.to };
   const before = previousRange(range);
   const compared = before.from >= oldest;
-  const ai = (body: object, r: DateRange = now) => rangeRows(token, siteUrl, r, { scope: "generativeAi", ...body });
-  const place = (type: string) => optionalRows(token, siteUrl, now, { scope: "generativeAi", type });
-  const [dates, pages, countries, devices, all, lens, discover] = await Promise.all([
-    ai({ dimensions: ["date"], rowLimit: 1_000 }, compared ? { from: before.from, to: now.to } : now),
+  const byDate = { dimensions: ["date"], rowLimit: 1_000 };
+  const answers = await Promise.all([
+    rangeAnswer(token, siteUrl, compared ? { from: before.from, to: now.to } : now, { scope: "generativeAi", ...byDate }),
+    rangeAnswer(token, siteUrl, now, byDate),
+  ]);
+  const [dates, all] = answers.map((a) => a.rows ?? []);
+  const shown = all.filter((r) => r.impressions).map((r) => r.keys?.[0] ?? "").sort().at(-1) ?? "";
+  const settled = addDays(today, -1 - SEARCH_LATE_DAYS);
+  // Before the first day either answer is still counting.
+  const counting = answers.flatMap((a) => incompleteIn(a) ?? []).sort()[0];
+  const through = [shown > settled ? shown : settled, ...(counting ? [addDays(counting, -1)] : [])].sort()[0];
+  const some = through >= now.from;
+  const counted = { from: now.from, to: some && through < now.to ? through : now.to };
+  const prev = previousRange({ from: range.from, to: counted.to });
+  const ai = async (body: object) => (some ? rangeRows(token, siteUrl, counted, { scope: "generativeAi", ...body }) : []);
+  const place = async (type: string) => (some ? optionalRows(token, siteUrl, counted, { scope: "generativeAi", type }) : []);
+  const [pages, countries, devices, lens, discover] = await Promise.all([
     ai({ dimensions: ["page"], rowLimit: AI_ASKED }),
     ai({ dimensions: ["country"], rowLimit: 300 }),
     ai({ dimensions: ["device"] }),
-    rangeRows(token, siteUrl, now, { dimensions: ["date"], rowLimit: 1_000 }),
     place("webMultimodal"),
     place("discover"),
   ]);
-  const shown = all.filter((r) => r.impressions).map((r) => r.keys?.[0] ?? "").sort().at(-1) ?? "";
-  const settled = addDays(today, -1 - SEARCH_LATE_DAYS);
-  const through = shown > settled ? shown : settled;
-  const counted = { from: now.from, to: through < now.to && through >= now.from ? through : now.to };
-  const prev = previousRange({ from: range.from, to: counted.to });
   const byDay = new Map(dates.map((r) => [r.keys?.[0], r]));
-  const current = dates.filter((r) => (r.keys?.[0] ?? "") >= now.from);
+  const finished = (r: Row) => some && (r.keys?.[0] ?? "") <= counted.to;
+  const current = dates.filter((r) => (r.keys?.[0] ?? "") >= now.from && finished(r));
   const totals = figures(current);
   return {
     ...counted,
     totals,
-    previous: compared && through >= now.from ? figures(dates.filter((r) => (r.keys?.[0] ?? "") >= prev.from && (r.keys?.[0] ?? "") < now.from)) : null,
+    previous: compared && some ? figures(dates.filter((r) => (r.keys?.[0] ?? "") >= prev.from && (r.keys?.[0] ?? "") < now.from)) : null,
     previousRange: prev,
-    allClicks: figures(all).clicks,
-    days: daysBetween(counted.from, counted.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
+    allClicks: figures(all.filter(finished)).clicks,
+    days: !some ? [] : daysBetween(counted.from, counted.to).map((day) => ({ day, ...figures([byDay.get(day) ?? {}]) })),
     pages: mostShown(pages),
     countries: mostShown(countries, alpha2),
     devices: mostShown(devices),
@@ -282,8 +306,15 @@ export async function fetchSearchAi(token: string, siteUrl: string, range: DateR
  * `brandedClassification` has data from SEARCH_BRANDED_SINCE and only for main properties with enough searches.
  * A 400 is Google not offering that split for this site: it counts as none, and is logged. Any other failure throws, so
  * a half-read answer is never kept.
+ * Its answers aren't by day, so they don't say which days Google is still counting: `firstIncomplete` is the last sync's
+ * (firstIncompleteOf), and they end the day before it. One left from syncs that stopped cuts no more than the
+ * SEARCH_LATE_DAYS Google can be late, as these are read live. No day left: nothing is asked, `to` is before the range.
  */
-export async function fetchSearchSources(token: string, siteUrl: string, range: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE)): Promise<Omit<SearchSourcesDto, "hasSite">> {
+export async function fetchSearchSources(token: string, siteUrl: string, asked: DateRange, today = zoneToday(SEARCH_CONSOLE_ZONE), firstIncomplete?: string): Promise<Omit<SearchSourcesDto, "hasSite">> {
+  const finished = firstIncomplete && [addDays(firstIncomplete, -1), addDays(today, -1 - SEARCH_LATE_DAYS)].sort()[1];
+  const cut = finished && finished < asked.to ? { to: finished } : {};
+  const range = { ...asked, ...cut };
+  if (range.to < range.from) return { branded: null, sources: [], ...cut };
   const rows = (from: string, body: object) => optionalRows(token, siteUrl, { from, to: range.to }, body);
   const from = range.from < SEARCH_BRANDED_SINCE ? SEARCH_BRANDED_SINCE : range.from;
   const [split, ...types] = await Promise.all([
@@ -297,6 +328,7 @@ export async function fetchSearchSources(token: string, siteUrl: string, range: 
     branded: branded.branded + branded.nonBranded ? branded : null,
     sources: types.filter((t) => t.clicks > 0).sort((a, b) => b.clicks - a.clicks),
     ...(range.from < kept && kept <= range.to && { from: kept }),
+    ...cut,
   };
 }
 
@@ -304,8 +336,6 @@ const metrics = (r: Row): Metrics => {
   const impressions = r.impressions ?? 0;
   return { clicks: r.clicks ?? 0, impressions, positionSum: (r.position ?? 0) * impressions };
 };
-
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 function daysBetween(from: string, to: string): string[] {
   if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Error("from/to must be YYYY-MM-DD with from <= to");
@@ -337,6 +367,7 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
     queriesComplete: false,
   });
   const result = days.map(empty);
+  let firstIncomplete: string | null | undefined;
   const started = Date.now();
   let queriesOn = true;
   const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -354,13 +385,14 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
   };
 
   try {
-    const site = history?.queriesOnly ? {} : await google<{ rows?: Row[] }>(token, url, { startDate: from, endDate: to, dimensions: ["date"], dataState: "all", rowLimit: days.length });
+    const site = history?.queriesOnly ? {} : await google<Answer>(token, url, { startDate: from, endDate: to, dimensions: ["date"], dataState: "all", rowLimit: days.length });
+    if (!history?.queriesOnly) firstIncomplete = incompleteIn(site);
     // A day Google has no row for had no impressions: it stays zero.
     const byDay = new Map((site.rows ?? []).map((r) => [r.keys?.[0], metrics(r)]));
     for (const d of result) d.site = byDay.get(d.day) ?? d.site;
 
     for (const d of history ? [...result].reverse() : result) {
-      if (Date.now() - started > MAX_MS) return { days: result, stoppedReason: "capped" };
+      if (Date.now() - started > MAX_MS) return { days: result, firstIncomplete, stoppedReason: "capped" };
       const pages: PageMetrics[] = [];
       let skipped = 0;
       const r = history?.queriesOnly ? {} : await google<{ rows?: Row[] }>(token, url, { startDate: d.day, endDate: d.day, dimensions: ["page"], dataState: "all", rowLimit: PAGES_PER_DAY });
@@ -384,9 +416,9 @@ export async function fetchSearchWindow(token: string, siteUrl: string, from: st
         queriesOn = false; // this day's and later days' queries stay incomplete; their SITE and PAGE rows still count
       }
     }
-    return { days: result };
+    return { days: result, firstIncomplete };
   } catch (e) {
     if (!(e instanceof SearchConsoleError)) throw e;
-    return { days: result, stoppedReason: e.reason, ...(e.problem && { problem: e.problem }) };
+    return { days: result, firstIncomplete, stoppedReason: e.reason, ...(e.problem && { problem: e.problem }) };
   }
 }

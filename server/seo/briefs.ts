@@ -8,7 +8,7 @@ import { addDays, dayDate, dayOf } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import type { Finding } from "@/server/seo/checks";
 import { DECLINE_LAG_DAYS, DECLINE_WINDOW_DAYS, declineWindows, isOpen, seoAlertText, seoAlertUrl } from "@/server/seo/declines";
-import { chosenSource } from "@/server/data/search-read";
+import { chosenSource, searchThrough } from "@/server/data/search-read";
 import { createFindingTask, findingsOf, isPositionalFindingId, openFindingTask } from "@/server/seo/finding-tasks";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { lockRow, postAiAllowed, TX } from "@/server/services/publishing";
@@ -135,13 +135,14 @@ const takesBrief = (status: Task["status"]) => status !== "IN_REVIEW" && (OPEN_T
 /**
  * Each page's 28 days on the chosen site (all spellings together) and its top 5 queries; empty without a site. The
  * window is the decline check's recent window for declining pages (the numbers the drop was measured on), else the
- * last 28 synced days.
+ * last 28 days Google has finished counting.
  */
 async function pageFacts(scope: Scope, urls: string[], declines: boolean): Promise<Map<string, PageFacts>> {
   const out = new Map<string, PageFacts>();
   const source = await chosenSource(scope);
   if (!source?.syncedThrough) return out;
-  const { from, to } = declines ? declineWindows(source.syncedThrough).recent : { from: addDays(source.syncedThrough, -27), to: source.syncedThrough };
+  const through = (await searchThrough(scope)) ?? source.syncedThrough;
+  const { from, to } = declines ? declineWindows(source.syncedThrough).recent : { from: addDays(through, -27), to: through };
   const variants = urls.flatMap(urlVariants);
   const [pages, queries] = await Promise.all([
     prisma.$queryRaw<{ page: string; clicks: number; impressions: number; positionSum: number }[]>`

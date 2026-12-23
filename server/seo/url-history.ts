@@ -20,7 +20,7 @@ type Scope = { userId: string; workspaceId: string; brandId: string; perms: Set<
 export const HISTORY_DAYS = 365;
 export const HISTORY_REPORTS = 60;
 export const URL_TASKS_MAX = 50;
-/** The default range: the last 90 days Google has reported. */
+/** The default range: the last 90 days Google has finished counting. */
 const DEFAULT_DAYS = 90;
 
 const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
@@ -28,7 +28,7 @@ const dayOf = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 // LIKE's own characters in the URL's path are matched literally.
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
-/** The range asked for, up to the last day Google has reported; else the 90 days ending there (or on Google's today with no sync yet). */
+/** The range asked for, up to the last day Google has finished counting; else the 90 days ending there (or on Google's today with no sync yet). */
 export async function urlHistoryRange(scope: Scope, asked: DateRange | null): Promise<DateRange> {
   const through = await searchThrough(scope);
   if (asked) return endingBy(asked, through);
@@ -46,7 +46,7 @@ async function searchSection(scope: Scope, url: string, range: DateRange): Promi
   const [dataFrom, through] = await Promise.all([siteDataFrom(scope, siteUrl), searchThrough(scope)]);
   const [days, previous, queries] = await Promise.all([
     // Summed across the spellings: one row per day.
-    prisma.searchDay.groupBy({ by: ["day"], where: where(coveredRange(range, dataFrom)), _sum: sum, orderBy: { day: "asc" } }),
+    prisma.searchDay.groupBy({ by: ["day"], where: where(coveredRange(range, dataFrom, through)), _sum: sum, orderBy: { day: "asc" } }),
     prisma.searchDay.aggregate({ where: where(prev), _sum: sum }),
     searchQueries(scope, range, { sort: "clicks", offset: 0, page: url }),
   ]);

@@ -77,7 +77,7 @@ async function contentSection(scope: Scope, week: DateRange, zone: string, now: 
 }
 
 /**
- * The latest 7 Search Console days Google has reported, and the decline alerts RAISED in the digest's week (the same cutoff as the
+ * The latest 7 Search Console days Google has finished, and the decline alerts RAISED in the digest's week (the same cutoff as the
  * ads alerts, so each lands in exactly one digest): their count and up to 3 page paths, cleaned (no host, no query
  * text: people's search words never reach the email).
  */
@@ -91,7 +91,7 @@ async function seoSection(scope: Scope, weekAt: Date): Promise<DigestSection> {
   const pages = raised.alerts.flatMap((a) => (a.path ? [cleanText(a.path, 120)] : [])).filter((p, i, all) => all.indexOf(p) === i).slice(0, 3);
   const declines = count ? { declines: { count, pages } } : {};
   if (!through) return { kind: "seo", key: "analytics.read", data: null, ...declines };
-  // The 7 days ending on the last one Google has reported (it lags 2-3 days behind the week).
+  // The 7 days ending on the last one Google has finished (it lags 2-3 days behind the week).
   const range = { from: addDays(through, -6), to: through };
   const sum = await searchSummary(scope, range, { manage: false });
   // The week before only when stored history covers it (owner 2026-12-08): never a comparison against days before the data.

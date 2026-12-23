@@ -3,7 +3,7 @@ import {
   type SearchPagesDto, type SearchQueriesDto, type SearchSummaryDto,
 } from "@/shared";
 import { prisma } from "@/server/db/prisma";
-import { dayOf, endingBy, historyOf, previousRange, searchReportedThrough } from "@/server/data/sources";
+import { dayOf, endingBy, firstIncompleteOf, historyOf, previousRange, searchReportedThrough } from "@/server/data/sources";
 import { sameSite } from "@/server/research/crawl";
 
 /**
@@ -22,13 +22,13 @@ const asDate = (day: string) => new Date(`${day}T00:00:00Z`);
 type Scope = { workspaceId: string; brandId: string };
 const SUM = { clicks: true, impressions: true, positionSum: true } as const;
 
-/** The brand's chosen Search Console source (the one that isn't OFF): its site, the last day it holds and whether all Google's older days are read, or null. */
-export async function chosenSource(scope: Scope): Promise<{ siteUrl: string; syncedThrough: string | null; historyRead: boolean } | null> {
+/** The brand's chosen Search Console source (the one that isn't OFF): its site, the last day it holds, the first one Google was still counting and whether all Google's older days are read, or null. */
+export async function chosenSource(scope: Scope): Promise<{ siteUrl: string; syncedThrough: string | null; firstIncomplete?: string; historyRead: boolean } | null> {
   const source = await prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
     select: { externalId: true, syncedThrough: true, settings: true },
   });
-  return source ? { siteUrl: source.externalId, syncedThrough: source.syncedThrough?.toISOString().slice(0, 10) ?? null, historyRead: !!historyOf(source.settings)?.doneAt } : null;
+  return source ? { siteUrl: source.externalId, syncedThrough: source.syncedThrough?.toISOString().slice(0, 10) ?? null, firstIncomplete: firstIncompleteOf(source.settings), historyRead: !!historyOf(source.settings)?.doneAt } : null;
 }
 
 /**
@@ -46,13 +46,19 @@ export async function siteDataFrom(scope: Scope, siteUrl: string): Promise<strin
   return first?.day ?? null;
 }
 
-/** `range` without the days before `dataFrom`: the lists add up the same days as the totals. */
-export const coveredRange = (range: DateRange, dataFrom: string | null): DateRange => (dataFrom && dataFrom > range.from ? { from: dataFrom, to: range.to } : range);
+/** `range` without the days before `dataFrom` or after `through`: the lists add up the same days as the totals. Ends before it starts when none is left. */
+export const coveredRange = (range: DateRange, dataFrom: string | null, through: string | null): DateRange => ({
+  from: dataFrom && dataFrom > range.from ? dataFrom : range.from,
+  to: through && through < range.to ? through : range.to,
+});
 
-/** The last day Google has reported for the brand's chosen site; null with no site or before its first sync. */
+const throughOf = (scope: Scope, source: NonNullable<Awaited<ReturnType<typeof chosenSource>>>) =>
+  searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough, source.firstIncomplete);
+
+/** The last day Google has finished for the brand's chosen site; null with no site or before its first sync. */
 export async function searchThrough(scope: Scope): Promise<string | null> {
   const source = await chosenSource(scope);
-  return source && searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough);
+  return source && throughOf(scope, source);
 }
 
 /** The brand's chosen site (its source that isn't OFF), or null. */
@@ -67,7 +73,7 @@ const rowsOf = (scope: Scope, siteUrl: string, r: DateRange, dimension: "SITE" |
 /** `manage` (integrations.manage): only they see the site's URL; everyone else gets `hasSite`. */
 export async function searchSummary(scope: Scope, asked: DateRange, opts: { manage: boolean }): Promise<SearchSummaryDto> {
   const source = await chosenSource(scope);
-  const through = source && (await searchReportedThrough(scope.brandId, source.siteUrl, source.syncedThrough));
+  const through = source && (await throughOf(scope, source));
   const range = endingBy(asked, through);
   const prev = previousRange(range);
   const base = { daysIn: SEARCH_CONSOLE_ZONE, range, previousRange: prev } as const;
@@ -126,9 +132,10 @@ export const QUERY_CURSOR = "q-";
  * sync if it gets slow.
  */
 export async function searchPages(scope: Scope, range: DateRange, q: { sort: SearchPageSort; offset: number }): Promise<SearchPagesDto> {
-  const siteUrl = await chosenSite(scope);
-  if (!siteUrl) return { pages: [], nextCursor: null };
-  const covered = coveredRange(range, await siteDataFrom(scope, siteUrl));
+  const source = await chosenSource(scope);
+  if (!source) return { pages: [], nextCursor: null };
+  const { siteUrl } = source;
+  const covered = coveredRange(range, ...(await Promise.all([siteDataFrom(scope, siteUrl), throughOf(scope, source)])));
   const rows = await prisma.searchDay.groupBy({
     by: ["page"],
     where: rowsOf(scope, siteUrl, covered, "PAGE"),
@@ -188,12 +195,13 @@ const ratio = (part: number, whole: number | null) => (whole ? part / whole : nu
  */
 export async function searchQueries(scope: Scope, range: DateRange, q: { sort: SearchPageSort; offset: number; page?: string }): Promise<SearchQueriesDto> {
   const none = { queries: [], nextCursor: null, coverage: { clicks: null, impressions: null }, since: null };
-  const siteUrl = await chosenSite(scope);
-  if (!siteUrl) return none;
+  const source = await chosenSource(scope);
+  if (!source) return none;
+  const { siteUrl } = source;
   const pages = q.page ? urlVariants(q.page) : null;
   if (pages && !pages.length) return none;
-  const dataFrom = await siteDataFrom(scope, siteUrl);
-  const covered = coveredRange(range, dataFrom);
+  const [dataFrom, through] = await Promise.all([siteDataFrom(scope, siteUrl), throughOf(scope, source)]);
+  const covered = coveredRange(range, dataFrom, through);
   const days = { gte: asDate(covered.from), lte: asDate(covered.to) };
   const where = { brandId: scope.brandId, siteUrl, day: days, ...(pages ? { dimension: "QUERY_PAGE" as const, page: { in: pages } } : { dimension: "QUERY" as const }) };
   const [rows, first, queryDays] = await Promise.all([
