@@ -9,6 +9,7 @@ import { byExternalId, handleOf, type LinkedProduct } from "@/server/content/pro
 import { BrandAssets } from "@/server/research/brand-assets";
 import { BrandSummary, contentLanguageOf, Preferences } from "@/server/research/brand-summary";
 import { listContextDocs } from "@/server/services/context-docs";
+import { StoredBlur } from "@/server/storage/blur";
 import { dataBlock } from "@/server/text";
 import { offerPercents } from "@/shared";
 
@@ -53,12 +54,12 @@ export async function learningBlock(scope: { workspaceId: string; brandId: strin
 }
 
 /** One photo the owner added to the brand's library (BrandProfile.uploads). */
-export const BrandUpload = z.object({ key: z.string(), title: z.string(), addedAt: z.string() });
+export const BrandUpload = z.object({ key: z.string(), title: z.string(), addedAt: z.string(), blur: StoredBlur });
 export const brandUploads = (json: unknown) => z.array(BrandUpload).safeParse(json).data ?? [];
 
 /**
  * The brand's photo library: the product photos Research stored (mobile A09 "Products"), then the ones the owner
- * uploaded (Business M08). What posts and reels are made from.
+ * uploaded (Business M08). What posts and reels are made from. Previews (`blur`) stay out: these lists reach prompts.
  */
 export async function productPhotos(workspaceId: string, brandId: string) {
   const profile = await prisma.brandProfile.findFirst({ where: { brandId, workspaceId }, select: { assets: true, uploads: true } });
