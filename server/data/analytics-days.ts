@@ -150,13 +150,14 @@ export async function runAnalyticsDays(payload: unknown, lease: Lease) {
  * The AI report from the saved days, or null when there are none in `asked`. It ends on the last saved day that was read
  * SEARCH_LATE_DAYS after it or later: Google was still counting the ones after, and while it can't be read they stay too
  * low, like a fall that never was. (A day with nothing shown needs one day more: it may not have been reported yet.) It goes back to the first missing day, so a hole shortens it rather than making it too low.
+ * `firstIncomplete` (firstIncompleteOf): it ends before that day too, for when Google is later than SEARCH_LATE_DAYS.
  */
-export async function savedSearchAi(scope: { workspaceId: string; brandId: string }, siteUrl: string, asked: DateRange): Promise<SearchAiDto["report"]> {
+export async function savedSearchAi(scope: { workspaceId: string; brandId: string }, siteUrl: string, asked: DateRange, firstIncomplete?: string): Promise<SearchAiDto["report"]> {
   const from = asked.from < SEARCH_AI_SINCE ? SEARCH_AI_SINCE : asked.from;
   const rows = await prisma.$queryRaw<{ day: string; total: SearchAiDay["total"]; readAt: Date }[]>`
     SELECT to_char(day, 'YYYY-MM-DD') AS day, data->'total' AS total, "readAt" FROM "AnalyticsDay"
     WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND source = ${SEARCH_AI} AND "accountId" = ${siteUrl}
-      AND day BETWEEN ${dayDate(from)}::date AND ${dayDate(asked.to)}::date
+      AND day BETWEEN ${dayDate(from)}::date AND ${dayDate(asked.to)}::date AND day < ${firstIncomplete ?? "infinity"}::date
     ORDER BY day DESC`;
   const last = rows.findIndex((r) => r.readAt >= dayDate(addDays(r.day, SEARCH_LATE_DAYS + (r.total.web[1] > 0 ? 0 : 1))));
   if (last < 0) return null;

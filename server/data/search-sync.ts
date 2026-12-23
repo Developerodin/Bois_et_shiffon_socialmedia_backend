@@ -3,7 +3,7 @@ import { SEARCH_CONSOLE_ZONE, type SearchSitesDto } from "@/shared";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { fetchSearchWindow, listSites, SearchConsoleError, type SearchDayResult } from "@/server/data/search-console";
-import { backfillPlan, dailyWindow, enqueueBackfill, registerSync, stopReason, switchSource, zoneToday } from "@/server/data/sources";
+import { backfillPlan, dailyWindow, dayOf, enqueueBackfill, firstIncompleteOf, registerSync, stopReason, switchSource, zoneToday } from "@/server/data/sources";
 import type { SyncStop } from "@/server/data/sync-stop";
 import { ProviderError } from "@/server/integrations/providers";
 import { accessToken, renewed } from "@/server/services/connections";
@@ -109,7 +109,17 @@ registerSync("SEARCH_CONSOLE", async (ctx) => {
   for (const d of complete) count += await prisma.$transaction((tx) => replaceDays(tx, ctx.source, [d]), { timeout: 30_000 });
   // After the write: a failed stop throws here (retried) with the finished days already kept.
   const reason = stopReason(stop, problem);
-  return { count, complete: !stop && complete.length === days.length, reason, ...(ctx.window ? {} : { window: { from, to } }) };
+  // Where the figures end (searchReportedThrough). Google naming none clears it, but only a read up to the last synced
+  // day says so of them all: an older backfill window has nothing to say about the newest days.
+  // A stopped run leaves it: the days it would free weren't all read again. When only the search terms failed, it moves no
+  // further than the first day without them: that day's old terms are still half counted. A day before it isn't waited
+  // for, as no run reads it again.
+  const before = firstIncompleteOf(ctx.source.settings);
+  const unread = days.find((d) => !d.queriesComplete)?.day;
+  const held = before && unread ? (before > unread ? before : unread) : null;
+  const firstIncomplete = [read.firstIncomplete, held].filter((d) => !!d).sort()[0];
+  const settings = stop ? undefined : firstIncomplete ? { set: { firstIncomplete } } : read.firstIncomplete === null && to >= (dayOf(ctx.source.syncedThrough) ?? "") ? { unset: ["firstIncomplete"] } : undefined;
+  return { count, complete: !stop && complete.length === days.length, reason, settings, ...(ctx.window ? {} : { window: { from, to } }) };
   // Arrows: search-history.ts and analytics-days.ts import this module, so they may still be loading here.
 }, { halveOnCap: true, afterRun: async (source, outcome, through) => {
   await enqueueSeoDeclines(source, outcome, through);

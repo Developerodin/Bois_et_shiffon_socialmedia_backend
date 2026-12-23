@@ -1,5 +1,6 @@
 import { savedSearchAi } from "@/server/data/analytics-days";
 import { fetchBrandedPages, fetchSearchAi, fetchSearchSources, SearchConsoleError } from "@/server/data/search-console";
+import { firstIncompleteOf } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
 import { getTransient, putTransient } from "@/server/db/transient";
@@ -18,7 +19,7 @@ type Scope = { workspaceId: string; brandId: string };
 const chosenSource = (scope: Scope) =>
   prisma.dataSource.findFirst({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "SEARCH_CONSOLE", status: { not: "OFF" } },
-    select: { externalId: true, connectionId: true },
+    select: { externalId: true, connectionId: true, settings: true },
   });
 
 /** Where liveSite keeps an answer. */
@@ -29,7 +30,7 @@ const liveKey = (what: string, scope: Scope, siteUrl: string, range: DateRange) 
  * days behind); null: no site chosen. Live rather than stored: a few cheap calls for any range, and no table. Upgrade
  * path: SearchDay rows with these as dimensions.
  */
-async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (token: string, siteUrl: string) => Promise<T>): Promise<{ v: T } | null> {
+async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (token: string, siteUrl: string, firstIncomplete?: string) => Promise<T>): Promise<{ v: T } | null> {
   const source = await chosenSource(scope);
   if (!source) return null;
   const conn = source.connectionId
@@ -40,7 +41,7 @@ async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (
     await brandReadLimit(`${what}:${scope.brandId}`, SEARCH_SOURCES.label);
     const token = await accessToken(conn);
     try {
-      return await load(token, source.externalId);
+      return await load(token, source.externalId, firstIncompleteOf(source.settings));
     } catch (e) {
       if (!(e instanceof SearchConsoleError)) throw e;
       if (e.reason === "reconnect") throw new ReconnectNeeded("Google's access expired", loginProblem(conn.provider));
@@ -55,7 +56,7 @@ async function liveSite<T>(scope: Scope, what: string, range: DateRange, load: (
 
 /** Branded searches and the other result types (image, Lens, video, news, Discover). */
 export async function searchSources(scope: Scope, range: DateRange): Promise<SearchSourcesDto> {
-  const read = await liveSite(scope, "search-sources", range, (token, site) => fetchSearchSources(token, site, range));
+  const read = await liveSite(scope, "search-sources", range, (token, site, counting) => fetchSearchSources(token, site, range, undefined, counting));
   return read ? { hasSite: true, ...read.v } : { hasSite: false, branded: null, sources: [] };
 }
 
@@ -98,7 +99,7 @@ export async function searchAi(scope: Scope, range: DateRange, { saved = false }
   const source = saved ? await chosenSource(scope) : null;
   if (!source) return live();
   const fromSaved = async (stored: Stored): Promise<SearchAiDto | null> => {
-    const report = await savedSearchAi(scope, source.externalId, range).catch((e: unknown) => {
+    const report = await savedSearchAi(scope, source.externalId, range, firstIncompleteOf(source.settings)).catch((e: unknown) => {
       console.error("[search-ai] saved days not read", scope.brandId, (e as Error)?.name ?? null, (e as { code?: string })?.code ?? null);
       return null;
     });

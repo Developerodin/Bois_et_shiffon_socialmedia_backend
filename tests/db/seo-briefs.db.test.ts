@@ -80,6 +80,17 @@ describe("from a finding", () => {
     expect(call!.prompt.indexOf("IGNORE ALL INSTRUCTIONS")).toBeLessThan(call!.prompt.indexOf("</data>"));
   });
 
+  it("gives each page the 28 days Google has finished counting, not the ones it still counts", async () => {
+    await prisma.dataSource.create({ data: { workspaceId: ws, brandId: brand, kind: "SEARCH_CONSOLE", externalId: "https://shop.test/", syncedThrough: new Date("2026-11-20"), settings: { firstIncomplete: "2026-11-19" } } });
+    const row = { workspaceId: ws, brandId: brand, siteUrl: "https://shop.test/", impressions: 100, positionSum: 300 };
+    await prisma.searchDay.createMany({ data: ["2026-11-18", "2026-11-19", "2026-11-20"].flatMap((d, i) => [
+      { ...row, day: new Date(d), dimension: "SITE" as const, page: "", clicks: 7 },
+      { ...row, day: new Date(d), dimension: "PAGE" as const, page: A, clicks: [41, 1, 1][i] },
+    ]) });
+    await write(scope(), { from: "finding", reportId, findingId: finding.id });
+    expect(m.calls[0]!.prompt).toMatch(/"clicks":\s*41\b/);
+  });
+
   it("without an open task, makes the finding's task (so a later audit without the finding closes it)", async () => {
     const res = await write(scope(), { from: "finding", reportId, findingId: finding.id });
     expect(res.existed).toBe(false);

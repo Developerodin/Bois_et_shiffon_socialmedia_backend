@@ -4,7 +4,7 @@ import { urlKey, urlPath, type DateRange, type SeoAlertKind, type SeoAlertView }
 import { recordEpisode } from "@/server/alerts/episode";
 import { PAGES_PER_DAY } from "@/server/data/search-console";
 import { chosenSource } from "@/server/data/search-read";
-import { addDays, dayDate, dayOf, type SyncOutcome } from "@/server/data/sources";
+import { addDays, dayDate, dayOf, firstIncompleteOf, type SyncOutcome } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { notifySeoAlerts, seoAlertRecipients } from "@/server/notifications/seo";
@@ -245,10 +245,13 @@ export async function pageSeoAlerts(scope: { workspaceId: string; brandId: strin
 /**
  * SEARCH_CONSOLE's afterRun hook (sources.ts runs it after a complete daily or manual run only). Queues the evaluation
  * only when the run read up to its own window's end, as the ads alerts do. Keyed by source and day, so the daily run
- * and Sync now evaluate a day once.
+ * and Sync now evaluate a day once. Not while Google is so late that it still counts the recent window's last day: half
+ * counted days would read as a fall. The next day's run covers it.
  */
 export async function enqueueSeoDeclines(source: DataSource, outcome: SyncOutcome, syncedThrough: string | null) {
   if (!outcome.window || syncedThrough !== outcome.window.to) return;
+  const counting = firstIncompleteOf(outcome.settings?.set);
+  if (counting && counting <= declineWindows(syncedThrough).recent.to) return;
   await enqueueJob({
     type: SEO_DECLINES_JOB,
     workspaceId: source.workspaceId,

@@ -670,15 +670,22 @@ export const SEARCH_LATE_DAYS = 3;
  * replaceDays). Told apart so: a day the site was shown on is reported, and so are all before it (Google goes in order),
  * clicks or not; a day over SEARCH_LATE_DAYS before the last synced one is a real 0 too. Only days without a single
  * impression after both are left out. Ceiling: a site really not shown on its last days ends up to 3 days early.
+ *
+ * `firstIncomplete` (firstIncompleteOf): Google is still counting that day and the ones after, so it ends the day before.
+ * Without it (not synced since it is kept, or Google had finished every day) only the rule above holds. When syncs stop,
+ * it stays with `synced`: the days it hides were last read half counted.
  */
-export async function searchReportedThrough(brandId: string, siteUrl: string, synced: string | null): Promise<string | null> {
+export async function searchReportedThrough(brandId: string, siteUrl: string, synced: string | null, firstIncomplete?: string): Promise<string | null> {
   if (!synced) return null;
   const settled = addDays(synced, -SEARCH_LATE_DAYS);
   const shown = await prisma.searchDay.findFirst({
     where: { brandId, siteUrl, dimension: "SITE", day: { gt: dayDate(settled), lte: dayDate(synced) }, impressions: { gt: 0 } }, orderBy: { day: "desc" }, select: { day: true },
   });
-  return shown ? dayOf(shown.day) : settled;
+  const through = shown ? dayOf(shown.day) : settled;
+  return firstIncomplete && firstIncomplete <= through ? addDays(firstIncomplete, -1) : through;
 }
+/** The first day Google was still counting at a Search Console site's last sync (search-sync.ts); undefined: none, or not known. */
+export const firstIncompleteOf = (settings: unknown) => (settings as { firstIncomplete?: string } | null)?.firstIncomplete;
 
 // ---- reading ------------------------------------------------------------------------------------------------------
 
@@ -697,7 +704,7 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
       orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
     });
     const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
-    return { rows, site, reportedThrough: site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough))) };
+    return { rows, site, reportedThrough: site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough), firstIncompleteOf(site.settings))) };
   };
   // Every revoked connection of the brand, not only its sources' own, so this needn't wait for the sources.
   const [{ rows, site, reportedThrough }, runs, revoked] = await Promise.all([
