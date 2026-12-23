@@ -138,7 +138,7 @@ describe("readChannelAnalytics", () => {
     expect(body.totals).toEqual({ reach: null, views: 12, engagements: 12, pageViews: 12, newFollowers: 12 });
     expect(body.posts).toBeNull();
     expect(body.countries).toBeNull();
-    expect(f.mock.calls.every(([u]) => String(u).startsWith("https://graph.facebook.com/v23.0/123"))).toBe(true);
+    expect(f.mock.calls.every(([u]) => String(u).startsWith("https://graph.facebook.com/v26.0/123"))).toBe(true);
   });
 });
 

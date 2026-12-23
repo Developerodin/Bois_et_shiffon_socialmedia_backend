@@ -10,6 +10,8 @@ const APP = "1234567890";
 const SECRET = "app-secret-xyz";
 const ACCOUNT = { id: "act_1", name: "B&C ads", currency: "EUR", timezone_name: "Europe/Paris", account_status: 1 };
 const debug = (extra: object = {}) => ({ data: { app_id: APP, type: "SYSTEM_USER", is_valid: true, expires_at: 0, scopes: ["ads_read", "business_management"], ...extra } });
+/** debug_token's answer comes inside a batch. */
+const batched = (body: unknown) => json([{ code: 200, body: JSON.stringify(body) }]);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 function stubFetch(...responses: Response[]) {
@@ -35,7 +37,7 @@ const refusal = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as
 
 describe("checkSystemToken", () => {
   it("a valid system token: its scopes and active ad accounts; app token only in POST bodies, token never in a URL", async () => {
-    const f = stubFetch(json(debug()), json({ data: [ACCOUNT, { ...ACCOUNT, id: "act_2", account_status: 2 }] }));
+    const f = stubFetch(batched(debug()), json({ data: [ACCOUNT, { ...ACCOUNT, id: "act_2", account_status: 2 }] }));
     expect(await checkSystemToken(TOKEN)).toEqual({ scopes: ["ads_read", "business_management"], accounts: [ACCOUNT] });
     expect(urls(f).join(" ")).not.toContain(TOKEN);
     expect(urls(f).join(" ")).not.toContain(SECRET);
@@ -50,27 +52,27 @@ describe("checkSystemToken", () => {
     ["no ads_read", { scopes: ["business_management"] }, SYSTEM_TOKEN_MESSAGES.noAds],
     ["an invalid token", { is_valid: false }, SYSTEM_TOKEN_MESSAGES.invalid],
   ])("%s → refused with its message", async (_name, extra, message) => {
-    stubFetch(json(debug(extra)));
+    stubFetch(batched(debug(extra)));
     expect(await refusal(checkSystemToken(TOKEN))).toMatchObject({ status: 422, message });
   });
 
   it("no ad account → refused", async () => {
-    stubFetch(json(debug()), json({ data: [] }));
+    stubFetch(batched(debug()), json({ data: [] }));
     expect(await refusal(checkSystemToken(TOKEN))).toMatchObject({ status: 422, message: SYSTEM_TOKEN_MESSAGES.noAccounts });
   });
 
-  it("Graph refuses the POST: the batch fallback keeps the request and app token in the POST body", async () => {
-    const f = stubFetch(json({ error: { message: "Unsupported post request" } }, 400), json([{ code: 200, body: JSON.stringify(debug()) }]), json({ data: [ACCOUNT] }));
+  it("the batch keeps the request and app token in the POST body", async () => {
+    const f = stubFetch(batched(debug()), json({ data: [ACCOUNT] }));
     expect((await checkSystemToken(TOKEN)).accounts).toEqual([ACCOUNT]);
-    expect(urls(f)[1]).toBe("https://graph.facebook.com/v23.0/");
-    expect(bodies(f)[1]).toContain(`access_token=${APP}%7C${SECRET}`);
-    expect(bodies(f)[1]).toContain("batch=");
+    expect(urls(f)[0]).toBe("https://graph.facebook.com/v26.0/");
+    expect(bodies(f)[0]).toContain(`access_token=${APP}%7C${SECRET}`);
+    expect(bodies(f)[0]).toContain("batch=");
     expect(urls(f).join(" ")).not.toMatch(new RegExp(`${TOKEN}|${SECRET}`));
   });
 
   it("a Graph error whose text contains the token → fixed message; neither the token nor Graph's text is logged", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubFetch(json(debug()), json({ error: { message: `Invalid OAuth access token - Cannot parse access token: ${TOKEN}` } }, 400));
+    stubFetch(batched(debug()), json({ error: { message: `Invalid OAuth access token - Cannot parse access token: ${TOKEN}` } }, 400));
     const e = await refusal(checkSystemToken(TOKEN));
     expect(e).toMatchObject({ status: 502, message: SYSTEM_TOKEN_MESSAGES.unreachable });
     expect(JSON.stringify([e?.message, warn.mock.calls])).not.toContain(TOKEN);

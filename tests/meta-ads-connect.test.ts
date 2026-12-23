@@ -39,7 +39,7 @@ function graph(routes: Record<string, unknown[]>) {
   const left = Object.fromEntries(Object.entries(routes).map(([k, v]) => [k, [...v]]));
   const f = vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, init });
-    const path = new URL(url).pathname.replace("/v23.0", "");
+    const path = new URL(url).pathname.replace("/v26.0", "");
     const next = left[path]?.shift();
     if (next === undefined) throw new Error(`unexpected ${path}`);
     return next instanceof Response ? next : json(next);
@@ -62,7 +62,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("Meta Ads login", () => {
   it("consent URL asks ads_read only, on the Meta app, with its own callback", async () => {
     const url = new URL(await startConnect({ workspaceId: "w1", brandId: "b1", userId: "u1", provider: "META_ADS" }));
-    expect(url.origin + url.pathname).toBe("https://www.facebook.com/v23.0/dialog/oauth");
+    expect(url.origin + url.pathname).toBe("https://www.facebook.com/v26.0/dialog/oauth");
     expect(url.searchParams.get("scope")).toBe("ads_read");
     expect(url.searchParams.get("client_id")).toBe("app");
     expect(url.searchParams.get("redirect_uri")).toMatch(/\/integrations\/meta_ads\/callback$/);
