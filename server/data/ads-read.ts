@@ -4,6 +4,7 @@ import {
   AD_BUDGET_PLATFORMS, AD_PLATFORMS, AD_SOURCE_KINDS, AD_PLATFORM_OF, ADS_WEEKS_AFTER, GOOGLE_DELIVERY_STATUSES, AD_WORDS, REPORT_CURRENCY, adAccountShown, type AdBudgetPlatform, type AdCampaignFilter, type AdsCampaignDto, type AdsDaysDto, type AdsSyncedWindow,
   type AdsCounts, type AdsFigures, type AdsGridDay, type AdsGridWeek, type AdsSummaryDto, type AdsTotals, type DateRange, type GoogleDeliveryStatus, type ShopRevenueOverSpend,
 } from "@/shared";
+import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { cleanTitle } from "@/server/text";
 import type { XlsxColumn } from "@/server/api/xlsx";
@@ -232,10 +233,13 @@ const withMeta = (live: Partial<LiveAds>) => !!live.META?.externalIds.length;
  */
 async function reportFigures(scope: Scope, range: DateRange, prev: DateRange, live: Partial<LiveAds>) {
   const span = { from: prev.from, to: range.to };
-  const [rows, counts] = await Promise.all([adsDays(scope, span, live, undefined, { funnel: withMeta(live) }), adsCounts(scope, range, prev, live)]);
+  // The accounts' own currencies' rates beside the rows; eurList reads them itself for rows in any other currency.
+  const known = Object.values(live).flatMap((l) => l?.currencies ?? []);
+  const [rows, counts, rates] = await Promise.all([adsDays(scope, span, live, undefined, { funnel: withMeta(live) }), adsCounts(scope, range, prev, live), adminRates(known)]);
   const nowRows = rows.filter((r) => r.day >= range.from);
   const prevRows = rows.filter((r) => r.day < range.from);
-  const list = await eurList(rows.map((r) => r.currency), span);
+  const currencies = rows.map((r) => r.currency);
+  const list = await eurList(currencies, span, currencies.every((c) => c === REPORT_CURRENCY || known.includes(c)) ? rates : undefined);
   const [n, p] = [toEur(nowRows, list), toEur(prevRows, list)];
   return {
     now: totalsOfRows(nowRows),
@@ -274,14 +278,15 @@ export function previousCoverage(windows: AdsDaysDto["synced"], prev: DateRange)
  */
 export async function shopRevenueOverSpend(scope: Scope, range: DateRange, live?: Partial<LiveAds>): Promise<ShopRevenueOverSpend> {
   const ads = live ?? (await liveAds(scope));
-  const windows = Object.values(await syncedWindows(scope, ads));
+  const [synced, { timeZone }] = await Promise.all([syncedWindows(scope, ads), brandZone(scope)]);
+  const windows = Object.values(synced);
   const days = {
     from: windows.flatMap((w) => (w ? [w.from, ...(w.skipped ?? []).filter((s) => s.from <= range.to).map((s) => addDays(s.to, 1))] : [])).reduce((d, from) => (from > d ? from : d), range.from),
     to: windows.reduce((d, w) => (w && w.through < d ? w.through : d), range.to),
   };
   const none = (why: ShopRevenueOverSpend["why"], currency: string | null = null): ShopRevenueOverSpend => ({ ratio: null, currency, why, staleRateFrom: null, days });
   if (windows.some((w) => !w) || days.from > days.to) return { ...none("not_synced"), days: null };
-  const vat = await exVat(scope, days);
+  const vat = await exVat(scope, days, timeZone);
   if (vat.size > 1) return none("currencies");
   const [entry] = [...vat];
   if (!entry) return none("no_revenue");
@@ -356,10 +361,11 @@ export type EurEntry = { currency: string; day: string; perEur: string; rateDay:
  * The rate of every (currency, day) of `span`: the admin rate with the latest effectiveFrom on or before the day, from
  * one CurrencyRate read. EUR is always in it at 1, so a euro account's rows always convert. A day before a currency's
  * first rate, or a currency with none, has no entry. At most REPORT_MAX_DAYS × 2 periods × currencies entries.
+ * `read`: adminRates of at least these currencies, when the caller has it.
  */
-export async function eurList(currencies: Iterable<string>, span: DateRange): Promise<EurEntry[]> {
+export async function eurList(currencies: Iterable<string>, span: DateRange, read?: Awaited<ReturnType<typeof adminRates>>): Promise<EurEntry[]> {
   const wanted = [...new Set([REPORT_CURRENCY, ...currencies])];
-  const rates = await adminRates(wanted);
+  const rates = read ?? (await adminRates(wanted));
   const days = rangeDayList(span);
   return wanted.flatMap((currency) => days.flatMap((day) => {
     const r = rates.rate(currency, day);

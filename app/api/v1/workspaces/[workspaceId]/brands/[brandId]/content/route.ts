@@ -85,9 +85,10 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // The two reads are independent: run them together.
     // Blocked drafts the Creator rewrote twice for their blockers: they need a person (server/content/rewrite-cap.ts).
     // A person's draft is never one of them: its check is advice (draft-author.ts).
-    const byPerson = await personDrafts(prisma, rows);
-    const blockedIds = rows.filter((r) => !byPerson.has(r.id) && r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
-    const [openAttempts, renders, names, rewrites, busy, mains] = await Promise.all([
+    // Read together with who wrote the drafts, so a person's is counted too, and skipped where needsAttention is set.
+    const blockedIds = rows.filter((r) => r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
+    const [byPerson, openAttempts, renders, names, rewrites, busy, mains] = await Promise.all([
+      personDrafts(prisma, rows),
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
         : [],

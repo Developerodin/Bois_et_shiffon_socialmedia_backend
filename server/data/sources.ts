@@ -3,7 +3,7 @@ import type { HistoryStep } from "./history";
 import type { DataSource, IntegrationConnection, Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { AdsCampaignRef } from "./ads-read";
-import { type AccountProblemId, AD_BUDGET_PLATFORMS, AD_ID, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, problemText, READ_KEY, SYNC_PROVIDER, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
+import { type AccountProblemId, AD_BUDGET_PLATFORMS, AD_ID, AD_PLATFORM_OF, AD_SOURCE_KINDS, DATA_SOURCE_KINDS, DATA_SYNC_ERRORS, parseRange, problemText, READ_KEY, REPORT_CURRENCY, SYNC_PROVIDER, type AdBudgetPlatform, type DateRange, type DataSourceDto, type DataSourceKind, type DataSyncReason, type DataSyncResult } from "@/shared";
 import { prisma } from "@/server/db/prisma";
 import { problemResponse } from "@/server/api/http-error";
 import { hitRateLimit } from "@/server/auth/rate-limit";
@@ -690,17 +690,21 @@ export async function listDataSources(scope: { workspaceId: string; brandId: str
   // A switched-off kind (Google Ads while GOOGLE_ADS_ENABLED is off) isn't listed: the web's Google Ads view then says it isn't available.
   const kinds = DATA_SOURCE_KINDS.filter((k) => perms.has(READ_KEY[k]) && !switchedOffKinds().includes(k));
   if (!kinds.length) return [];
-  const rows = await prisma.dataSource.findMany({
-    where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: kinds } },
-    orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
-  });
   const manage = perms.has("integrations.manage");
-  const [runs, revoked] = await Promise.all([
+  const readSources = async () => {
+    const rows = await prisma.dataSource.findMany({
+      where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: { in: kinds } },
+      orderBy: [{ kind: "asc" }, { createdAt: "asc" }],
+    });
+    const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
+    return { rows, site, reportedThrough: site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough))) };
+  };
+  // Every revoked connection of the brand, not only its sources' own, so this needn't wait for the sources.
+  const [{ rows, site, reportedThrough }, runs, revoked] = await Promise.all([
+    readSources(),
     syncRuns(scope),
-    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, id: { in: rows.flatMap((r) => r.connectionId ?? []) }, status: "REVOKED" }, select: { id: true } }),
+    prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: "REVOKED" }, select: { id: true } }),
   ]);
-  const site = rows.find((r) => r.kind === "SEARCH_CONSOLE" && r.status !== "OFF");
-  const reportedThrough = site && (await searchReportedThrough(site.brandId, site.externalId, dayOf(site.syncedThrough)));
   return rows.map((r) => {
     const last = r.lastResult as StoredSyncResult | null;
     const job = runs.get(r.id);
@@ -791,6 +795,8 @@ export type LiveSources = {
   firstSync?: true;
   /** The first day every live source holds in full, where a history stamp says (historyFrom). Older rows lie beyond a gap. */
   from?: string;
+  /** Their accounts' currencies other than the report's (REPORT_CURRENCY), as their settings name them. */
+  currencies?: string[];
   offCount: number;
   /**
    * The oldest last good sync among the live sources (an ISO time), whatever their status; null when one in ERROR
@@ -819,6 +825,10 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
     const on = mine.filter((s) => s.status !== "OFF");
     const syncedThrough = !on.length || on.some((s) => !s.syncedThrough) ? null : on.map((s) => dayOf(s.syncedThrough!)).sort()[0];
     const from = on.flatMap((s) => historyFrom(s.settings) ?? []).sort().at(-1);
+    const currencies = [...new Set(on.flatMap((s) => {
+      const c = (s.settings as { currency?: unknown } | null)?.currency;
+      return typeof c === "string" && c !== REPORT_CURRENCY ? [c] : [];
+    }))];
     const okAts = on.map((s) => ({ okAt: (s.lastResult as DataSyncResult | null)?.okAt ?? null, error: s.status === "ERROR" }));
     const known = okAts.flatMap((o) => (o.okAt ? [o.okAt] : []));
     const neverOk = okAts.some((o) => o.okAt === null && o.error);
@@ -827,6 +837,7 @@ export async function liveAdSources<K extends DataSourceKind>(scope: { workspace
       syncedThrough,
       ...(on.some((s) => firstSyncPart(s.settings, dayOf(s.syncedThrough))) && { firstSync: true as const }),
       ...(from && { from }),
+      ...(currencies.length && { currencies }),
       offCount: mine.length - on.length,
       ...(neverOk ? { oldestOkAt: null } : known.length ? { oldestOkAt: known.sort()[0] } : {}),
     };
