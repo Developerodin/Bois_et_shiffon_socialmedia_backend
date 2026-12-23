@@ -46,3 +46,27 @@ describe("GET content/summary, reads together", () => {
     }
   });
 });
+
+describe("GET content, reads together", () => {
+  const draft = (id: string, createdBy: string, overall = "BLOCKER") => ({
+    id, workspaceId: "w1", brandId: "b1", channel: "INSTAGRAM_POST", studio: false, status: "DRAFT_REVIEW", title: id, productIds: ["p1"], scheduledFor: null, createdAt: at, updatedAt: at,
+    opportunity: null, campaign: null, owner: null, decisions: [], publications: [],
+    versions: [{ id: `v-${id}`, version: 3, createdBy, createdAt: at, body: { caption: id }, checks: [{ id: `q-${id}`, overall, results: [], createdAt: at }] }],
+  });
+  /** Three agent versions, each blocked: out of automatic rewrites. */
+  const history = (id: string) => [1, 2, 3].map((version) => ({ id: `v${version}-${id}`, contentItemId: id, version, createdBy: "agent", body: { caption: "other" }, checks: [{ overall: "BLOCKER" }] }));
+
+  it("who wrote the drafts, the rewrites and the product names in one step after the posts", async () => {
+    db.answers["contentItem.findMany"] = ({ take, where }: { take: number; where: { NOT?: unknown } }) => (where.NOT || !take ? [] : [draft("agents", "agent"), draft("persons", "u9"), draft("fine", "agent", "PASS")]);
+    db.answers["contentVersion.findMany"] = ({ where }: { where: { contentItemId: { in: string[] } } }) => where.contentItemId.in.flatMap(history);
+    db.answers["product.findMany"] = () => [{ id: "p1", title: "Oak" }];
+    const { steps, out } = await run(list);
+    expect(steps).toHaveLength(2);
+    expect(steps[1]).toEqual(["approvalDecision.findMany", "auditEvent.findMany", "contentVersion.findMany", "contentVersion.findMany", "product.findMany"]);
+    const of = Object.fromEntries((await out.json()).items.map((i: { id: string }) => [i.id, i]));
+    expect(of.agents).toMatchObject({ status: "DRAFT_REVIEW", needsAttention: true, products: [{ id: "p1", name: "Oak" }], latest: { checkOptional: false } });
+    // A person's draft waits for approval and never needs attention, blocked and rewritten or not.
+    expect(of.persons).toMatchObject({ status: "AWAITING_APPROVAL", needsAttention: false, latest: { checkOptional: true } });
+    expect(of.fine).toMatchObject({ needsAttention: false });
+  });
+});
