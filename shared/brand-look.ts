@@ -1,8 +1,8 @@
 /** Brand look and photo library: GET/PATCH …/brands/:b/assets, POST …/brands/:b/media (library=1). */
 import type { ContentLanguage } from "./languages";
 
-/** `blur`: a library photo's tiny preview (a data: link), when it has one. */
-export type StoredImage = { key: string; url: string; blur?: string };
+/** Of a library photo, when it has them: `blur`, a tiny preview (a data: link); `smallUrl`, a small copy to show in tiles. Posts and AI take `key` and `url`. */
+export type StoredImage = { key: string; url: string; blur?: string; smallUrl?: string };
 
 export const TONES = [
   "Warm", "Playful", "Bold", "Calm", "Romantic", "Edgy",
@@ -121,11 +121,11 @@ export function nearestHue(hex: string | null) {
   return best;
 }
 
-export type LibraryPhoto = { key: string; url: string; title: string; kind: string | null; blur?: string };
+export type LibraryPhoto = { key: string; url: string; title: string; kind: string | null; blur?: string; smallUrl?: string };
 /** Website product photos and the owner's uploads (newest first, as the server sends them). */
 export function libraryPhotos(view: BrandAssetsView | null | undefined): { website: LibraryPhoto[]; uploads: LibraryPhoto[] } {
   return {
-    website: (view?.assets?.products ?? []).flatMap((p) => (p.image ? [{ key: p.image.key, url: p.image.url, title: p.title, kind: p.kind, blur: p.image.blur }] : [])),
-    uploads: (view?.uploads ?? []).flatMap((u) => (u.image ? [{ key: u.image.key, url: u.image.url, title: u.title, kind: null, blur: u.image.blur }] : [])),
+    website: (view?.assets?.products ?? []).flatMap((p) => (p.image ? [{ key: p.image.key, url: p.image.url, title: p.title, kind: p.kind, blur: p.image.blur, smallUrl: p.image.smallUrl }] : [])),
+    uploads: (view?.uploads ?? []).flatMap((u) => (u.image ? [{ key: u.image.key, url: u.image.url, title: u.title, kind: null, blur: u.image.blur, smallUrl: u.image.smallUrl }] : [])),
   };
 }
