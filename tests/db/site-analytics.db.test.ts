@@ -157,3 +157,34 @@ it("a property west of the brand: its unfinished day is left out, and the period
 it("a bad range is 422", async () => {
   expect((await read("from=2026-12-03&to=2026-12-01")).status).toBe(422);
 });
+
+it("asks with this brand's Meta campaign names, and counts the shop's web orders on the property's days", async () => {
+  await put(conn.id, "properties/1");
+  const scope = { workspaceId: auth.ws, brandId: "sa-a" };
+  const ad = { ...scope, accountId: "act_1", day: new Date("2026-12-01"), currency: "EUR", spend: 1, impressions: 1, clicks: 1, purchases: 0, purchaseValue: 0 };
+  await prisma.adDay.createMany({ data: [
+    { ...ad, platform: "META", campaignId: "1", campaignName: "BOF | 6 Oct" }, { ...ad, platform: "GOOGLE", campaignId: "2", campaignName: "Google one" },
+    { ...ad, brandId: "sa-b", platform: "META", campaignId: "3", campaignName: "Other brand" },
+  ] });
+  expect((await (await read()).json()).report.webOrders).toBeNull(); // no shop: not a 0
+  const sent = JSON.stringify(vi.mocked(fetch).mock.calls.map((c) => c[1]?.body));
+  expect(sent).toContain("BOF | 6 Oct");
+  expect(sent).not.toMatch(/Google one|Other brand/);
+
+  await prisma.dataSource.create({ data: { ...scope, kind: "SHOPIFY_ORDERS", connectionId: conn.id, externalId: "shop", status: "ACTIVE", settings: { ordersFrom: "2026-11-01T00:00:00Z", ordersTo: "2026-12-20T00:00:00Z" } } as never });
+  const order = (n: number, processedAt: string, over = {}) => ({
+    ...scope, connectionId: conn.id, shopifyId: `gid://shopify/Order/${n}`, name: `#${n}`, processedAt: new Date(processedAt), test: false, currency: "EUR", netSales: 10, discounts: 0,
+    shipping: 0, taxes: 0, taxesIncluded: false, total: 10, refunded: 0, sourceName: "web", shopifyUpdatedAt: new Date(processedAt), ...over,
+  });
+  await prisma.shopOrder.createMany({ data: [
+    order(1, "2026-11-30T23:30:00Z"), // 1 December in Paris
+    order(2, "2026-12-02T22:30:00Z"),
+    order(3, "2026-12-02T23:30:00Z"), // 3 December in Paris
+    order(4, "2026-12-01T12:00:00Z", { sourceName: "Veepee" }),
+    order(5, "2026-12-01T12:00:00Z", { test: true }),
+    order(6, "2026-12-01T12:00:00Z", { cancelledAt: new Date("2026-12-01T13:00:00Z") }),
+  ] });
+  expect((await (await read()).json()).report.webOrders).toBe(2);
+  auth.perms = new Set(["analytics.read"]);
+  expect((await (await read()).json()).report.webOrders).toBeNull();
+});

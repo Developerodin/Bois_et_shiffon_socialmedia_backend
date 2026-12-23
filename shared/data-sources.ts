@@ -731,13 +731,17 @@ export type SiteAnalytics = {
   totals: SiteFigures;
   previous: SiteFigures;
   days: SiteDay[];
-  /** Most sessions first: Google's channel groups ("Organic Search", "Unassigned"), landing pages (paths), countries, devices. */
+  /** Most sessions first: Google's channel groups ("Organic Search", "Unassigned") and our own "Meta ads", landing pages (paths), countries, devices. */
   channels: SiteRow[];
   pages: SiteRow[];
   countries: SiteRow[];
   devices: SiteRow[];
   /** People (not events) who did each shop step; a step can be skipped (buy now goes past the cart), so one may exceed the one before. */
   steps: { step: SiteStep; users: number }[] | null;
+  /** Visits left out of every figure here because they look automated; null or absent: not known. */
+  leftOut?: number | null;
+  /** The shop's own online-store orders on the same days, beside Google's purchases; null: not all read, or no crm.read. */
+  webOrders?: number | null;
   readAt: string;
 };
 export type SiteAnalyticsDto = { property: { /** null without integrations.manage */ name: string | null } | null; report: SiteAnalytics | null };

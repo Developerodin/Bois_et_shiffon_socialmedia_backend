@@ -116,3 +116,38 @@ it("listProperties follows the page token and names the account", async () => {
   expect(await listProperties(TOKEN)).toEqual([{ id: "properties/1", name: "Site", account: "Shop" }, { id: "properties/2", name: "properties/2", account: "Other" }]);
   expect(f.mock.calls[1][0]).toContain("pageToken=p2");
 });
+
+describe("automated visits and Meta's ads", () => {
+  const requestsOf = (f: ReturnType<typeof stub>) => f.mock.calls.flatMap((c) => JSON.parse(String(c[1]!.body)).requests);
+  const SCREEN = '"fieldName":"screenResolution","stringFilter":{"matchType":"EXACT","value":"1600x1600"}';
+
+  it("leaves automated visits out of every report and says how many", async () => {
+    const f = stub(json(200, first), json(200, { reports: [...second.reports, { rows: [row([], 231559)], metadata }] }));
+    expect((await readSiteAnalytics(TOKEN, "properties/1", range)).leftOut).toBe(231559);
+    const all = requestsOf(f).map((r) => JSON.stringify(r.dimensionFilter));
+    expect(all).toHaveLength(9);
+    expect(all.filter((x) => x.includes('"notExpression"') && x.includes(SCREEN))).toHaveLength(8);
+    expect(all[8]).toBe(`{"filter":{${SCREEN}}}`);
+  });
+
+  it("none left out is 0; without Google's count it isn't known", async () => {
+    stub(json(200, first), json(200, { reports: [...second.reports, { metadata }] }), json(200, first), json(200, second));
+    expect((await readSiteAnalytics(TOKEN, "properties/1", range)).leftOut).toBe(0);
+    expect((await readSiteAnalytics(TOKEN, "properties/1", range)).leftOut).toBeNull();
+  });
+
+  it("moves visits whose link names a Meta campaign to Meta ads, only out of the groups that hide them", async () => {
+    const channels = { rows: [row(["Unassigned"], 800, 3, 150.1), row(["Organic Search"], 400, 3, 150), row(["Paid Social"], 50, 1, 20)], metadata };
+    const meta = { rows: [row(["Unassigned"], 700, 2, 100.05), row(["Paid Social"], 50, 1, 20), row(["Organic Search"], 5, 1, 9)], metadata };
+    const f = stub(json(200, { reports: [...first.reports.slice(0, 3), channels, meta] }), json(200, second));
+    const r = await readSiteAnalytics(TOKEN, "properties/1", range, new Date(), ["BOF | 6 Oct"]);
+    expect(r.channels).toEqual([
+      { name: "Meta ads", sessions: 750, purchases: 3, revenue: 120.05 },
+      { name: "Organic Search", sessions: 400, purchases: 3, revenue: 150 },
+      { name: "Unassigned", sessions: 100, purchases: 1, revenue: 50.05 },
+    ]);
+    const asked = requestsOf(f)[4];
+    expect(JSON.stringify(asked.dimensionFilter)).toContain('"fieldName":"sessionCampaignName","inListFilter":{"values":["BOF | 6 Oct"]}');
+    expect(JSON.parse(String(f.mock.calls[0][1]!.body)).requests).toHaveLength(5);
+  });
+});

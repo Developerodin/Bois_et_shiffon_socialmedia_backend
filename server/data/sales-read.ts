@@ -165,6 +165,17 @@ export async function missedDays(scope: Scope, range: DateRange, read = orderSto
 }
 
 /**
+ * The online store's own orders (not a marketplace's or the till's) on `range`'s days in `timeZone`, to stand beside a
+ * website's count of purchases. Null when a day's orders may not all be read, or no shop is connected: never a false 0.
+ */
+export async function webOrders(scope: Scope, range: DateRange, timeZone: string): Promise<number | null> {
+  if ((await missedDays(scope, range)).length) return null;
+  const [row] = await prisma.$queryRaw<{ orders: number }[]>`
+    WITH ${brandBounds(timeZone, range)}, o AS (${countedOrders(scope)}) SELECT count(*)::int AS orders FROM o WHERE o."sourceName" = 'web'`;
+  return row.orders;
+}
+
+/**
  * Sales tab numbers from ShopOrder, per currency (never added across currencies): totals for from..to, the same-length
  * previous period, and the days with orders. Reads the previous period and the range in one pass of countedOrders and
  * buckets each order on its brand-local date. One query (GROUPING SETS for the totals).

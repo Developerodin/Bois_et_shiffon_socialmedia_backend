@@ -1,5 +1,6 @@
 import type { IntegrationConnection } from "@prisma/client";
 import { ANALYTICS_SCOPE, GoogleAnalyticsError, listProperties, readGoogleLandings, readSiteAnalytics, readSiteStart } from "@/server/data/google-analytics";
+import { webOrders } from "@/server/data/sales-read";
 import { addDays, endingBy, zoneToday } from "@/server/data/sources";
 import { prisma } from "@/server/db/prisma";
 import { cachedRead } from "@/server/db/read-cache";
@@ -25,6 +26,7 @@ const FOREVER_MS = 100 * 365 * 86_400_000;
 const REPORT_TTL_MS = 15 * 60_000;
 const START_TTL_MS = 24 * 60 * 60_000;
 const READS_PER_MIN = 20;
+const META_CAMPAIGNS = 200; // ponytail: the latest 200 names go to Google with the report; older ones stay in Google's channel
 const choiceKey = (brandId: string) => `site-analytics:property:${brandId}`;
 
 /** This brand's Google connection, still connected; any other id is "not found", never "forbidden". */
@@ -88,9 +90,13 @@ export function withoutSales(r: SiteAnalytics): SiteAnalytics {
   const rows = (list: SiteRow[]) => list.map((x) => ({ ...x, purchases: null, revenue: null }));
   return {
     ...r, totals: figures(r.totals), previous: figures(r.previous), days: r.days.map((d) => ({ ...d, purchases: null, revenue: null })),
-    channels: rows(r.channels), pages: rows(r.pages).map((p) => ({ ...p, name: withoutOrder(p.name) })), countries: rows(r.countries), devices: rows(r.devices), steps: null,
+    channels: rows(r.channels), pages: rows(r.pages).map((p) => ({ ...p, name: withoutOrder(p.name) })), countries: rows(r.countries), devices: rows(r.devices), steps: null, webOrders: null,
   };
 }
+
+/** Names of the brand's Meta campaigns, the latest first: Meta's ads carry them in their links. */
+const metaCampaigns = async (scope: Scope) =>
+  (await prisma.adDay.groupBy({ by: ["campaignName"], where: { workspaceId: scope.workspaceId, brandId: scope.brandId, platform: "META", campaignName: { not: "" } }, orderBy: { _max: { day: "desc" } }, take: META_CAMPAIGNS })).map((c) => c.campaignName);
 
 /** What visits from Google's unpaid results earned per landing page over the report's days (`range`), cached as the report; null: no property chosen. Sales figures: the caller checks crm.read. */
 export async function googleLandings(scope: Scope, asked: DateRange) {
@@ -134,10 +140,10 @@ export async function siteAnalytics(scope: Scope, asked: DateRange, opts: { crmR
   const conn = await connection(scope, choice.connectionId);
   if (!conn) throw new ReconnectNeeded("Google isn't connected");
   const { start, range } = await wholeDays(scope, conn, choice.propertyId, asked);
-  const read = await cachedRead(`read:site-analytics2:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
+  const read = await cachedRead(`read:site-analytics3:${scope.brandId}:${choice.propertyId}:${range.from}:${range.to}`, REPORT_TTL_MS, async () => {
     await brandReadLimit(`site-analytics:${scope.brandId}`, SITE_ANALYTICS.label);
-    return live(scope, conn, (token) => readSiteAnalytics(token, choice.propertyId, range));
+    return live(scope, conn, async (token) => readSiteAnalytics(token, choice.propertyId, range, new Date(), await metaCampaigns(scope)));
   });
-  const report: SiteAnalytics = { ...read, firstDay: start?.firstDay ?? null };
+  const report: SiteAnalytics = { ...read, firstDay: start?.firstDay ?? null, webOrders: opts.crmRead ? await webOrders(scope, range, read.timeZone || "UTC") : null };
   return { property: { name: opts.manage ? choice.name : null }, report: opts.crmRead ? report : withoutSales(report) };
 }

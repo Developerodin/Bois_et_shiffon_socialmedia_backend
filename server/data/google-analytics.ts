@@ -66,6 +66,15 @@ type Report = { rows?: { dimensionValues?: { value?: string }[]; metricValues?: 
 
 const names = (...n: string[]) => n.map((name) => ({ name }));
 const SPLIT = ["sessions", "ecommercePurchases", "purchaseRevenue"];
+/**
+ * Automated visits: a square 1600 x 1600 screen, which no real device has. Checked on a live property 2026-12-23: 241,000
+ * visits from March 2025 on, none with a purchase, and the month they came in was back to its usual size without them.
+ * ponytail: one known bot's mark, not a detector; another bot needs its own mark here.
+ */
+const AUTOMATED = { filter: { fieldName: "screenResolution", stringFilter: { matchType: "EXACT", value: "1600x1600" } } };
+const PEOPLE = { notExpression: AUTOMATED };
+/** Where Google puts a Meta ad's visits when it doesn't know the link's tags. Never its own ads' groups: a campaign there may share a name. */
+const META_HIDES_IN = ["Unassigned", "Paid Social", "Paid Other"];
 const n = (v: string | undefined) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : 0);
 const cents = (v: number) => Math.round(v * 100) / 100;
 
@@ -113,31 +122,37 @@ export async function readSiteStart(token: string, property: string): Promise<{ 
   return { firstDay: day ? day.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : null, timeZone: r.metadata?.timeZone ?? "" };
 }
 
-/** One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a batch). */
-export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date()): Promise<SiteAnalytics> {
+/**
+ * One property's report for the range and the same number of days before it: two batch calls (Google takes 5 reports a
+ * batch), without the automated visits. `metaCampaigns`: names of the brand's Meta campaigns; visits whose link carries
+ * one are the channel "Meta ads". That split and the count of visits left out are extras: missing, the figures stand.
+ */
+export async function readSiteAnalytics(token: string, property: string, range: DateRange, now = new Date(), metaCampaigns: string[] = []): Promise<SiteAnalytics> {
   if (!PROPERTY_ID.test(property)) throw new Error("not a Google Analytics property id");
   const before = previousRange(range);
   // The days before a range of several years can start before Google takes any.
   const dates = (r: DateRange) => ({ startDate: r.from < GA4_SINCE ? GA4_SINCE : r.from, endDate: r.to });
-  const only = { dateRanges: [dates(range)] };
+  const only = { dateRanges: [dates(range)], dimensionFilter: PEOPLE as object };
   const split = (dimension: string, limit: number) => ({
     ...only, dimensions: names(dimension), metrics: names(...SPLIT), limit: String(limit), orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
   });
   const batch = (requests: unknown[]) => google<{ reports?: Report[] }>(token, `${DATA}/${property}:batchRunReports`, { requests });
-  const totalsOf = (r: DateRange) => ({ dateRanges: [dates(r)], metrics: names("activeUsers", "newUsers", "sessions", "engagementRate", "ecommercePurchases", "purchaseRevenue") });
+  const totalsOf = (r: DateRange) => ({ dateRanges: [dates(r)], dimensionFilter: PEOPLE, metrics: names("activeUsers", "newUsers", "sessions", "engagementRate", "ecommercePurchases", "purchaseRevenue") });
   const [a, b] = await Promise.all([
-    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT, "engagedSessions"), limit: String(rangeDays(range)) }, split("sessionDefaultChannelGroup", 20)]),
+    batch([totalsOf(range), totalsOf(before), { ...only, dimensions: names("date"), metrics: names(...SPLIT, "engagedSessions"), limit: String(rangeDays(range)) }, split("sessionDefaultChannelGroup", 20),
+      ...(metaCampaigns.length ? [{ ...split("sessionDefaultChannelGroup", 20), dimensionFilter: { andGroup: { expressions: [PEOPLE, { filter: { fieldName: "sessionCampaignName", inListFilter: { values: metaCampaigns } } }] } } }] : [])]),
     batch([
       split("landingPage", TOP), split("country", TOP), split("deviceCategory", 5),
-      { ...only, dimensions: names("eventName"), metrics: names("totalUsers"), dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: STEPS } } } },
+      { ...only, dimensions: names("eventName"), metrics: names("totalUsers"), dimensionFilter: { andGroup: { expressions: [PEOPLE, { filter: { fieldName: "eventName", inListFilter: { values: STEPS } } }] } } },
+      { ...only, metrics: names("sessions"), dimensionFilter: AUTOMATED },
     ]),
   ]);
-  if (a.reports?.length !== 4 || b.reports?.length !== 4) {
+  if ((a.reports?.length ?? 0) < 4 || (b.reports?.length ?? 0) < 4) {
     console.error("[google-analytics] a batch came back short");
     throw new GoogleAnalyticsError("failed");
   }
-  const [now_, prev, daily, channels] = a.reports;
-  const [pages, countries, devices, steps] = b.reports;
+  const [now_, prev, daily, channels, fromMeta] = a.reports!;
+  const [pages, countries, devices, steps, automated] = b.reports!;
 
   const figures = (r: Report): SiteFigures => {
     const v = r.rows?.[0]?.metricValues?.map((m) => m.value) ?? [];
@@ -161,11 +176,27 @@ export async function readSiteAnalytics(token: string, property: string, range: 
     totals: figures(now_),
     previous: figures(prev),
     days: Array.from({ length: rangeDays(range) }, (_, i) => addDays(range.from, i)).map((day) => ({ day, ...(byDay.get(day.replaceAll("-", "")) ?? { sessions: 0, engaged: 0, purchases: 0, revenue: 0 }) })),
-    channels: rows(channels),
+    channels: withMetaAds(rows(channels), fromMeta ? rows(fromMeta) : []),
     pages: rows(pages),
     countries: rows(countries),
     devices: rows(devices),
     steps: STEPS.map((step) => ({ step, users: byStep.get(step) ?? 0 })),
+    leftOut: automated ? n(automated.rows?.[0]?.metricValues?.[0]?.value) : null,
     readAt: now.toISOString(),
   };
+}
+
+/** The channels with the visits of `meta` (per channel, those whose link names a Meta campaign) moved to their own row. */
+function withMetaAds(channels: SiteRow[], meta: SiteRow[]): SiteRow[] {
+  const ads: SiteRow = { name: "Meta ads", sessions: 0, purchases: 0, revenue: 0 };
+  const left = channels.map((c) => {
+    const m = META_HIDES_IN.includes(c.name) ? meta.find((x) => x.name === c.name) : undefined;
+    if (!m) return c;
+    ads.sessions += m.sessions;
+    ads.purchases! += m.purchases!;
+    ads.revenue = cents(ads.revenue! + m.revenue!);
+    // Google counts each report on its own, so a part can come out a little over its whole.
+    return { ...c, sessions: Math.max(0, c.sessions - m.sessions), purchases: Math.max(0, c.purchases! - m.purchases!), revenue: cents(c.revenue! - m.revenue!) };
+  });
+  return ads.sessions ? [...left.filter((c) => c.sessions || c.purchases), ads].sort((x, y) => y.sessions - x.sessions) : channels;
 }
