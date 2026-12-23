@@ -2,7 +2,7 @@ import { hashToken, newToken } from "@/server/auth/tokens";
 import { claimTransient, getTransient, putTransient } from "@/server/db/transient";
 import { LINKEDIN_PAGE_SCOPES, LINKEDIN_SCOPE_ERRORS, LINKEDIN_SCOPES, linkedinEnabled } from "@/server/integrations/linkedin-api";
 import { providerConfig, PROVIDERS } from "@/server/integrations/providers";
-import { reportFault } from "@/server/services/our-faults";
+import { endFault, reportFault } from "@/server/services/our-faults";
 
 /**
  * Whether LinkedIn lets people sign in to our app yet, and for which permissions (owner, 2026-12-18: connecting opens by
@@ -86,11 +86,24 @@ async function check(key: string, cfg: { clientId: string; redirectUri: string }
   const now = answer === "open" ? scopes : answer === "closed" ? null : unclear;
   const times = answer === "unknown" ? (kept?.unclear ?? 0) + 1 : 0;
   await putTransient(key, { scopes: now, next: Date.now() + (answer === "open" ? OPEN_MS : CLOSED_MS), passed: answer === "open" ? scopes : (kept?.passed ?? null), unclear: times } satisfies Kept, KEEP_MS);
-  if (!now && times >= UNCLEAR_TIMES) await reportFault("linkedin-unclear");
+  if (!sharedHealth()) return now;
+  if (answer !== "unknown") await endFault("linkedin-unclear");
+  else if (!now && times >= UNCLEAR_TIMES) await reportFault("linkedin-unclear");
   return now;
 }
+/**
+ * Health is everyone's on the database, and the answer is about this server's own callback: a developer's machine
+ * (next dev) neither raises the fault there nor ends the live site's.
+ */
+const sharedHealth = () => process.env.NODE_ENV !== "development";
 
-/** LINKEDIN_ENABLED=force, the last resort: connecting is open whatever LinkedIn's answer looks like. */
+/**
+ * LINKEDIN_ENABLED=force, the last resort: connecting is open whatever LinkedIn's answer looks like. It asks for the list
+ * that last passed. With none yet, the Page permissions, kept as the list from then on: another one, back on "true",
+ * would end the logins made meanwhile.
+ * The price: if LinkedIn has since refused that list (an approval cut back), every sign-in fails while this is on. Back
+ * on "true", connecting opens again once LinkedIn clearly accepts a list, which is then the kept one.
+ */
 const forced = () => process.env.LINKEDIN_ENABLED === "force";
 /** The app and callback a sign-in would use, and where its answer is kept. */
 function where() {
@@ -112,9 +125,13 @@ export async function linkedinWasOpen(): Promise<boolean> {
 export async function linkedinConnectScopes(): Promise<string[] | null> {
   const at = where();
   if (!at) return null;
-  if (forced()) return LINKEDIN_PAGE_SCOPES;
   const { key, cfg } = at;
   const kept = await getTransient<Kept>(key);
+  if (forced()) {
+    if (kept?.passed) return kept.passed;
+    await putTransient(key, { scopes: null, next: 0, unclear: 0, ...kept, passed: LINKEDIN_PAGE_SCOPES } satisfies Kept, KEEP_MS);
+    return LINKEDIN_PAGE_SCOPES;
+  }
   const last = kept?.scopes ?? null;
   if ((kept && kept.next > Date.now()) || !(await claimTransient(`${key}:turn`, null, TURN_MS))) return last;
   let timer: NodeJS.Timeout;

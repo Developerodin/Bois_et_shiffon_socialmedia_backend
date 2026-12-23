@@ -66,6 +66,9 @@ export async function xSpendThisMonth(workspaceId: string, now = new Date()) {
 export const xSpendView = async (workspaceId: string, text: string, now = new Date()): Promise<NonNullable<XPostView["spend"]>> =>
   ({ ...(await xSpendThisMonth(workspaceId, now)), thisPost: usd(xPostCost(text)), hasLink: hasXLink(text) });
 
+/** Whether a post going out `at` costs more than is left of that month (the view's month only: another has its own allowance). In tenths of a cent, as reserveXSpend counts. */
+export const overXLimit = (s: NonNullable<XPostView["spend"]>, at: Date) => monthOf(at) === s.month && Math.round((s.used + s.thisPost) * 1000) > Math.round(s.limit * 1000);
+
 const WARN_FROM = X_MONTH_LIMIT * 0.8; // $8 (owner, 2026-12-18)
 /**
  * The warning for a post just booked on X in a month that is nearly used up, counting what is booked in it (this one

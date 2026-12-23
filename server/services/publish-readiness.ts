@@ -33,6 +33,13 @@ export const REFUSE = {
   youtubeNoVideo: "This post has no video",
   youtubeNoSettings: "This post has no YouTube settings. Edit it first.",
   chooseBoard: "Choose a board",
+  accountGone: (word: string) => `The ${word} this post was planned for needs reconnecting or was disconnected. Choose the ${word} to post from.`,
+  choosePage: "Several LinkedIn Pages are connected. Choose the Page when you schedule or publish this post.",
+  chooseX: "Several X accounts are connected. Choose the account when you schedule or publish this post.",
+  // One of several accounts' copies: never "choose another account", which has its own copy (the website's copyNote).
+  copyDraftOnly: "This post is draft only: nothing publishes it on its own.",
+  copyBroken: (account: string | null) => `This post is for ${account ?? "an account"}, which needs reconnecting: it won't go out on its own.`,
+  xLimit: "What is left of this month's X allowance isn't enough for this post. Post it by hand, or schedule it for next month.",
   noBoards: "This Pinterest account has no boards. Make one on Pinterest first.",
   textOver: (limit: number) => `The text is over this channel's ${limit}-character limit`,
   pinTitleOver: (limit: number) => `The pin title is over Pinterest's ${limit}-character limit. Edit the post first.`,
@@ -45,7 +52,7 @@ export const REFUSE = {
 export type ReadinessAction = "addPicture" | "removePicture" | "connect" | "chooseVideo" | "shorten" | "approve" | null;
 export type ReadinessCode =
   | "published" | "scheduled" | "approval" | "manual" | "product" | "connect" | "story" | "youtube"
-  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard" | "needsPremium";
+  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard" | "needsPremium" | "account" | "xLimit";
 export type Blocker = { code: ReadinessCode; message: string; action: ReadinessAction };
 export type Readiness = { ready: boolean; blockers: Blocker[] };
 
@@ -81,6 +88,10 @@ export type ReadinessFacts = {
   canConnectX?: boolean;
   /** Over 280 on a connected X account without X Premium. */
   needsPremium?: boolean;
+  /** Why it has no account though one works: the planned one doesn't, or none of several LinkedIn Pages or X accounts is chosen. */
+  chooseAccount?: string | null;
+  /** The post costs more than is left of the client's X allowance for the month it would go out in. */
+  overXLimit?: boolean;
   /** A story whose frames all have their rendered file. */
   framesReady: boolean;
   /** The posted text's length and the channel's limit (none: no limit). */
@@ -108,6 +119,8 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     return { ready: false, blockers };
   }
   if (f.activeAccounts === 0) add("connect", f.needsReconnect ? `Reconnect the ${f.providerName ?? "channel's"} account to publish this post.` : `Connect an account for ${f.providerName ?? "this channel"} to publish this post.`, "connect");
+  else if (f.chooseAccount) add("account", f.chooseAccount);
+  if (f.overXLimit) add("xLimit", REFUSE.xLimit);
   if (f.story) {
     if (!f.framesReady) add("story", REFUSE.framesNotReady);
   } else if (f.youtube) {

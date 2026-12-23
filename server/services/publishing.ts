@@ -4,7 +4,7 @@ import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, 
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
-import { publishingOff } from "@/server/integrations/linkedin-api";
+import { namedApart, publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
@@ -17,8 +17,8 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
 import { resetAiLabel } from "@/server/content/ai-label";
-import { channelsOff } from "@/server/services/x-allowed";
-import { releaseXSpend, reserveXSpend, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
+import { channelsOff, offWhere } from "@/server/services/x-allowed";
+import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
@@ -105,7 +105,7 @@ export const byHandNow = (channel: ContentChannel, connections: readonly { provi
 /** A brand's connections (not the revoked ones) and the channels off for its workspace. */
 export async function brandConnections(scope: { workspaceId: string; brandId: string }, db: Prisma.TransactionClient = prisma) {
   const [connections, off] = await Promise.all([
-    db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { id: true, provider: true, status: true } }),
+    db.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "REVOKED" } }, select: { id: true, provider: true, status: true, xTier: true } }),
     channelsOff(scope.workspaceId, db),
   ]);
   return { connections, off };
@@ -1525,7 +1525,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
-const SWITCHED_OFF = "Posting to this channel is switched off on this server. Nothing was posted. Post it by hand.";
+const switchedOffNow = (provider: IntegrationProvider) => `Posting to this channel is switched off ${offWhere(provider)}. Nothing was posted. Post it by hand.`;
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
@@ -1699,7 +1699,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     return;
   }
   if ((await channelsOff(a.workspaceId))(a.provider)) {
-    await fail(SWITCHED_OFF, "APPROVED");
+    await fail(switchedOffNow(a.provider), "APPROVED");
     // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
     await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
       .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
@@ -1758,7 +1758,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   // X's cost is kept first, then the check every post makes: whatever stops it from here on gives the cost back (finish).
   // Asked again here: X taken from the workspace (or switched off) meanwhile stops the spending at once.
   const beforeX = async () => {
-    if ((await channelsOff(a.workspaceId).catch(() => { throw new PublishStopped(); }))("X")) throw new PublishRefused(SWITCHED_OFF);
+    if ((await channelsOff(a.workspaceId).catch(() => { throw new PublishStopped(); }))("X")) throw new PublishRefused(switchedOffNow("X"));
     const kept = await reserveXSpend(a, xPostCost(content.text)).catch(() => null);
     if (kept === null) throw new PublishStopped();
     if (!kept) throw new PublishRefused(xLimitReached(), undefined, "x.monthLimit");
@@ -2266,9 +2266,10 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const booked = attempts.some((a) => (LIVE_STATUSES as readonly string[]).includes(a.status));
   const req = publishRequirements(item.channel, postByHand(item, booked, await channelByHand(scope, item.channel)));
   const connected = req.provider
-    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, status: true, xTier: true } })
+    ? await prisma.integrationConnection.findMany({ where: { brandId: item.brandId, provider: req.provider, status: { in: ["ACTIVE", "ERROR"] } }, orderBy: { createdAt: "asc" }, select: { id: true, provider: true, externalAccountId: true, displayName: true, status: true, xTier: true } })
     : [];
-  const accounts = connected.filter((c) => c.status === "ACTIVE").map(({ id, displayName }) => ({ id, displayName }));
+  const named = namedApart(connected);
+  const accounts = named.filter((c) => c.status === "ACTIVE").map(({ id, displayName }) => ({ id, displayName }));
   // Of a workflow posting to several accounts on this network (the other accounts have their own copies): the account
   // this copy is for, null when draft only, and whether it works now.
   const targets = item.workflowId && req.provider
@@ -2278,7 +2279,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   const seesAccounts = perms.has("publish.execute") || perms.has("content.approve");
   const copyFor = new Set(onNetwork).size < onNetwork.length
     ? {
-        account: !item.connectionId || !seesAccounts ? null : (await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { displayName: true } }))?.displayName ?? null,
+        account: !item.connectionId || !seesAccounts ? null : named.find((a) => a.id === item.connectionId)?.displayName ?? (await prisma.integrationConnection.findFirst({ where: { id: item.connectionId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { displayName: true } }))?.displayName ?? null,
         draftOnly: !item.connectionId,
         ready: accounts.some((a) => a.id === item.connectionId),
       }
@@ -2303,7 +2304,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   // An attempt's account keeps its name while it is connected, also when it needs reconnecting or LinkedIn is switched off.
   const unnamed = attempts.map((a) => a.connectionId).filter((id) => !accounts.some((a) => a.id === id));
   const others = unnamed.length ? await prisma.integrationConnection.findMany({ where: { id: { in: unnamed }, brandId: item.brandId, status: { not: "REVOKED" } }, select: { id: true, displayName: true } }) : [];
-  const accountName = new Map([...accounts, ...others].map((a) => [a.id, a.displayName]));
+  const accountName = new Map([...others, ...named].map((a) => [a.id, a.displayName]));
   const overrideNames = (o: ProductOverride) => [...o.productIds.map((id) => productNames.get(id) ?? id), ...(o.offers ?? []).map((id) => `${campaigns.get(id)?.name ?? "an offer"} (offer ended)`), ...(o.quality ?? [])];
   const c = item.campaignId ? campaigns.get(item.campaignId) : undefined;
   // Whether it could go out now and every reason it can't, as scheduling words them (publishReadiness). Product issues
@@ -2327,6 +2328,16 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       paused: publishes && (await faultLive("x-credits")),
     };
   }
+  // Whether this month's X allowance still holds it, when it would go out this month. Said without amounts to the team;
+  // a client reviewer isn't told what the posts cost.
+  const spend = x && req.provider && latest && !booked && !scope.clientReviewer ? x.spend ?? (await xSpendView(scope.workspaceId, postText(body))) : null;
+  // The publish form asks for the account then. Of several Pinterest accounts it takes the one that has the planned
+  // board, which this read doesn't know.
+  const chooseAccount = booked || !accounts.length ? null
+    : copyFor && !copyFor.ready ? (copyFor.draftOnly ? REFUSE.copyDraftOnly : REFUSE.copyBroken(copyFor.account))
+    : item.connectionId
+      ? accounts.some((a) => a.id === item.connectionId) || (req.needsBoard && item.plannedBoardId && accounts.length > 1) ? null : REFUSE.accountGone(req.provider === "LINKEDIN" ? "Page" : "account")
+      : accounts.length > 1 && autoPublishNeedsAccount(item.channel) ? (req.provider === "LINKEDIN" ? REFUSE.choosePage : REFUSE.chooseX) : null;
   const readiness = publishReadiness({
     status: standing.status,
     provider: req.provider,
@@ -2348,6 +2359,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     canConnectPage: !req.provider && item.channel === "LINKEDIN_POST" && (await linkedinWasOpen()),
     canConnectX: !req.provider && item.channel === "X_POST" && providerConfig("X") !== null && !(await channelsOff(scope.workspaceId))("X"),
     needsPremium: x?.needsPremium,
+    chooseAccount,
+    overXLimit: !!spend && overXLimit(spend, at),
     framesReady: !!body.frames?.length && body.frames.every((f) => !!f.renderedKey),
     textLength: latest ? postedLength(item.channel, postText(body)) : 0,
     textLimit: TEXT_LIMIT[item.channel],

@@ -7,7 +7,7 @@ import { catalogSource, catalogSyncRunning, syncState } from "@/server/catalog/s
 import { shownMetaAdAccount } from "@/server/integrations/meta-ads";
 import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
 import { kickIfDue } from "@/server/jobs/runner";
-import { listConnections, listProviders, toConnectionDto } from "@/server/services/connections";
+import { listConnections, listProviders, stoppedConnections, toConnectionDto } from "@/server/services/connections";
 import { channelsOff } from "@/server/services/x-allowed";
 
 /**
@@ -31,6 +31,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       kickIfDue().catch(() => {}),
     ]);
     const manage = scope.perms.has("integrations.manage");
+    const stopped = manage ? (await stoppedConnections(scope.workspaceId, scope.brandId, off)).map((r) => toConnectionDto(r)) : [];
+    const apart = stopped.length ? { stopped } : {};
     const rows = all.filter((r) => manage || !MANAGE_ONLY.has(r.provider));
     const dtos = rows.map((r) => toConnectionDto(r));
     const [shown, shopify] = await Promise.all([
@@ -49,7 +51,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // The same set for the providers list: someone who can't manage connections isn't told Shopify or an ad platform
     // "isn't connected" when its accounts are only hidden from them.
     const providers = listProviders(linkedinScopes !== null, off).filter((p) => manage || !MANAGE_ONLY.has(p.provider));
-    if (!shopify) return Response.json({ providers, connections });
+    if (!shopify) return Response.json({ providers, connections, ...apart });
     // The product sync is one per business, so its status goes on one Shopify row: the store products are read from
     // (catalogSource: the newest working one). Only its time, a small state and "running" are sent, never the object.
     const [picked, profile, running] = shopify;
@@ -64,6 +66,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const last = shop && sync?.source === "SHOPIFY" && read(shop, sync) ? { lastSyncAt: sync.at, lastSyncState: syncState(sync) } : null;
     return Response.json({
       providers,
+      ...apart,
       // "Running" doesn't wait for a first sync: a store connected a minute ago has no Shopify sync on record yet.
       connections: connections.map((c) => (c.id === shop?.id ? { ...c, ...last, ...(running && { syncRunning: true as const }) } : c)),
     });

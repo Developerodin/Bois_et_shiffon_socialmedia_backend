@@ -7,7 +7,8 @@ import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
-import { AI_POST_CHANNELS, captionMaxFor, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
+import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
@@ -87,7 +88,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // A person's draft is never one of them: its check is advice (draft-author.ts).
     // Read together with who wrote the drafts, so a person's is counted too, and skipped where needsAttention is set.
     const blockedIds = rows.filter((r) => r.status === "DRAFT_REVIEW" && r.versions[0]?.checks[0]?.overall === "BLOCKER").map((r) => r.id);
-    const [byPerson, openAttempts, renders, names, rewrites, busy, mains] = await Promise.all([
+    const [byPerson, openAttempts, renders, names, rewrites, busy, mains, off] = await Promise.all([
       personDrafts(prisma, rows),
       storyIds.length
         ? prisma.publicationAttempt.findMany({ where: { contentItemId: { in: storyIds }, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { contentItemId: true, status: true } })
@@ -101,6 +102,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       // Which posts a Creator run is writing this moment, as Track says it: only with agents.read.
       scope.perms.has("agents.read") && rows.some((r) => canBeWriting(r.status)) ? writingNow(scope, new Date()) : new Set<string>(),
       mainChoices(prisma, scope, blockedIds),
+      // Only a booked post on a channel behind a switch asks for it.
+      rows.some((r) => r.status === "SCHEDULED" && CHANNEL_SPEC[r.channel].handWhenUnconnected) ? channelsOff(scope.workspaceId) : () => false,
     ]);
     const chosen = new Set(mains.map((m) => `${m.itemId} ${m.version}`));
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
@@ -140,6 +143,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         needsAttention: !byPerson.has(i.id) && needsAttention({ ...i, versions, decisions }, chosen.has(`${i.id} ${versions[0]?.version}`) ? MAX_AUTO_REWRITES : (rewrites.get(i.id) ?? 0)),
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
+        // Booked, and its channel was switched off since: why it won't go out at its time (its status stays Scheduled).
+        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider) ? wontGoOut(publications[0].provider) : null,
         writing: busy.has(i.id) && canBeWriting(i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,

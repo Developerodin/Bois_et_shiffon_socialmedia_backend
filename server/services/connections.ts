@@ -17,7 +17,7 @@ import { MAX_LINKEDIN_PAGES, publishingOff } from "@/server/integrations/linkedi
 import { xPremium } from "@/server/integrations/x-api";
 import { linkedinConnectScopes } from "@/server/integrations/linkedin-open";
 import { MAX_AD_ACCOUNTS, noRefreshProviders, PROVIDERS, ProviderError, providerConfig, revokeXToken, tooManyAdAccounts, type ConnectedAccount, type OAuthProvider } from "@/server/integrations/providers";
-import { channelsOff } from "@/server/services/x-allowed";
+import { channelsOff, offWhere } from "@/server/services/x-allowed";
 import { notifyNotGoingOut, postedCount, storyTargetOf, TX } from "@/server/services/publishing";
 import { askCartConfig } from "@/server/shopify/askcart";
 import { catalogMcpProfileUrl, isShopifyMcp } from "@/server/shopify/catalog-mcp";
@@ -266,7 +266,7 @@ export async function refreshExpiringTokens() {
 
 /** A provider behind its own switch (keys alone aren't enough): Google Ads (GOOGLE_ADS_ENABLED), LinkedIn (LINKEDIN_ENABLED), X (X_ENABLED). */
 export const switchedOff = (p: OAuthProvider) => (p === "GOOGLE_ADS" && !googleAdsEnabled()) || publishingOff(p);
-const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on on this server.`;
+const offMessage = (p: OAuthProvider) => `${PROVIDERS[p].label} isn't switched on ${switchedOff(p) ? "on this server" : offWhere(p)}.`;
 
 /** OAuth providers sign in through the platform; Shopify is connected with a pasted Admin API token ("token").
  * `linkedinOpen`: whether LinkedIn can be connected now (linkedinConnectScopes); it is listed either way.
@@ -307,8 +307,9 @@ export const toConnectionDto = (c: IntegrationConnection) => ({
   updatedAt: c.updatedAt.toISOString(),
   // A Shopify store read through the Catalog MCP: products only, no orders.
   ...(c.provider === "SHOPIFY" && isShopifyMcp(c) && { via: "mcp" as const }),
-  // One Meta login's ad accounts can share a name: the id tells them apart. Only managers are sent these rows.
-  ...(c.provider === "META_ADS" && { accountId: c.externalAccountId }),
+  // One Meta login's ad accounts, or LinkedIn login's Pages, can share a name: the id tells them apart. Only managers are
+  // sent the ad accounts; a Page's id is public.
+  ...((c.provider === "META_ADS" || c.provider === "LINKEDIN") && { accountId: c.externalAccountId }),
   // Whether the account may post more than 280, as X said when it was connected (or since, by refusing a long post).
   ...(c.provider === "X" && { xTier: c.xTier, premium: xPremium(c.xTier) }),
 });
@@ -323,6 +324,13 @@ export const listConnections = async (workspaceId: string, brandId: string) => {
   ]);
   return rows.filter((c) => !off(c.provider));
 };
+
+/**
+ * The X account of a workspace X was stopped for, which listConnections leaves out: sent apart, so everything that reads
+ * the connections still counts it as none, and Connections can show and disconnect it. `off`: the workspace's channelsOff.
+ */
+export const stoppedConnections = async (workspaceId: string, brandId: string, off: (p: IntegrationProvider) => boolean) =>
+  off("X") && !switchedOff("X") ? prisma.integrationConnection.findMany({ where: { workspaceId, brandId, provider: "X", status: { not: "REVOKED" } }, orderBy: { createdAt: "asc" } }) : [];
 
 /**
  * Why a connect failed, for `connectProblem` beside today's text; undefined when nothing says (a bug of ours: the text
