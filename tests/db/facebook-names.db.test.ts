@@ -15,7 +15,7 @@ vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), 
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { GET as summary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/summary/route";
-import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { GET as open, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as preview } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
 import { startWorkflow } from "@/server/content/workflow";
 import { parseTrackQuery, trackIdeas, type TrackQuery } from "@/server/content/idea-track";
@@ -119,6 +119,17 @@ describe.each(KINDS)("%s", (_name, channel, body, booking) => {
     expect((await row(id)).status).toBe("APPROVED");
   });
 
+  it("approved, says it is switched off before anyone presses, on the post and in its preview", async () => {
+    const { id } = await approved(channel, body());
+    type Said = { readiness: { ready: boolean; blockers: { code: string; message: string }[] } };
+    const post = (await (await open(new Request("http://x/"), params({ contentId: id }))).json()) as Said;
+    const seen = (await (await preview(new Request("http://x/"), params({ contentId: id }))).json()) as { version: Said };
+    for (const { readiness } of [post, seen.version]) {
+      expect(readiness.ready).toBe(false);
+      expect(readiness.blockers).toContainEqual({ code: "off", message: `Posting to ${what} is switched off on this server.`, action: null });
+    }
+  });
+
   it("already booked, sends nothing at its time and says why", async () => {
     const { id, attemptId } = await booked(channel, body(), booking());
     await executePublication({ attemptId });
@@ -162,6 +173,16 @@ it.each([
   await executePublication({ attemptId });
   expect(outside).not.toHaveBeenCalled();
   expect((await attempts(id))[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining(error), externalId: null });
+});
+
+it("a story's frames are shown to the person who approves it", async () => {
+  const { id } = await approved(STORY, { ...frames(), hook: "F0", cta: "", link: "", productIds: [], brandMark: false });
+  await prisma.approvalDecision.deleteMany({ where: { contentItemId: id } });
+  await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
+  const post = (await (await open(new Request("http://x/"), params({ contentId: id }))).json()) as { frames: { n: number; headline: string }[] };
+  expect(post.frames).toMatchObject([{ n: 1, headline: "F0" }, { n: 2, headline: "F1" }, { n: 3, headline: "F2" }]);
+  const seen = (await (await preview(new Request("http://x/"), params({ contentId: id }))).json()) as { version: { frames: unknown[] } };
+  expect(seen.version.frames).toHaveLength(3);
 });
 
 describe("Facebook posts on the same Page", () => {

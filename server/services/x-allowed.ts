@@ -35,6 +35,8 @@ export async function channelsOff(workspaceId: string, db?: Prisma.TransactionCl
 /** Where a provider (or channel) that channelsOff says is off is off: everywhere here, or (X, Facebook Reels on for others) for this workspace alone. */
 export const offWhere = (provider: IntegrationProvider, channel?: ContentChannel) =>
   publishingOff(provider) || (ownSwitchName(channel) && !(channel === "FACEBOOK_REEL" && facebookReelsOn())) ? "on this server" : "for this workspace";
+/** Said of a post whose channel is off by itself here (offByItself), before anything is booked. */
+export const switchedOff = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${ownSwitchName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}.`;
 /** Why a booked post won't go out: its provider was switched off since. Its status and booking stay; it is refused at its time. */
 export const wontGoOut = (provider: IntegrationProvider, channel?: ContentChannel) =>
   `This post won't go out at its time: posting to ${ownSwitchName(channel) ?? (provider === "X" ? "X" : "LinkedIn")} is switched off ${offWhere(provider, channel)}. Cancel the schedule and post it by hand.`;

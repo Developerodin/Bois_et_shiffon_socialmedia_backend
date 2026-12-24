@@ -13,6 +13,8 @@ export type TypeChange = { from: ContentChannel; to: ContentChannel; version: nu
 const TYPE_ACTIONS = ["content.edit", "content.version.main"];
 
 const STORIES: readonly string[] = ["INSTAGRAM_STORY", "FACEBOOK_STORY"];
+/** A post made of frames, on either platform. */
+export const isStory = (channel: string): boolean => STORIES.includes(channel);
 const NEW_TYPES: readonly string[] = ["FACEBOOK_REEL"];
 
 /**

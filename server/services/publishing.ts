@@ -17,7 +17,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
 import { resetAiLabel } from "@/server/content/ai-label";
-import { channelsOff, offByItself, offWhere, ownSwitchName } from "@/server/services/x-allowed";
+import { channelsOff, offByItself, offWhere, ownSwitchName, switchedOff } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
@@ -28,7 +28,7 @@ import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
-import { bodyForType, briefForType, changeTypesIn, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -132,7 +132,7 @@ export const postByHand = (post: { channel: ContentChannel; status: ContentStatu
 export function publishRequirements(channel: ContentChannel, byHand = false) {
   const [minImages, maxImages] = IMAGES[channel];
   const base = { provider: byHand ? null : CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: isReelChannel(channel), needsBoard: channel === "PINTEREST_PIN" };
-  return channel === "INSTAGRAM_STORY" ? { ...base, frames: [3, 5] as [number, number] } : base;
+  return isStory(channel) ? { ...base, frames: [3, 5] as [number, number] } : base;
 }
 
 /** Where the post's media lives: our private uploads (signed at posting time) and/or public links. */
@@ -1585,7 +1585,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
-const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${ownSwitchName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}. Nothing was posted. Post it by hand.`;
+const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `${switchedOff(provider, channel)} Nothing was posted. Post it by hand.`;
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
@@ -2413,7 +2413,8 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     requirements: req,
     studio: item.studio,
     youtube: item.channel === "YOUTUBE_VIDEO",
-    story: item.channel === "INSTAGRAM_STORY",
+    story: isStory(item.channel),
+    off: req.provider && ownSwitchName(item.channel) && (await channelsOff(scope.workspaceId))(req.provider, item.channel) ? switchedOff(req.provider, item.channel) : null,
     // What scheduling would post (approvedMedia: a reel's cover never counts), against the channel's spec.
     media: pictures.filter((k) => ownMediaKey(scope, k)),
     mediaTypes: CHANNEL_SPEC[item.channel].media.types,
