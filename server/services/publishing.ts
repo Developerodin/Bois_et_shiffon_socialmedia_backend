@@ -21,7 +21,7 @@ import { channelsOff, offByName, offWhere } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, isReelChannel, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, facebookReelProblem, isReelChannel, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -444,7 +444,7 @@ export const lockRows = (tx: Prisma.TransactionClient, kind: "content" | "task",
 export const lock = (tx: Prisma.TransactionClient, itemId: string) => lockRow(tx, "content", itemId);
 
 const CHOOSE_CLIP = "Choose a video uploaded and checked for this brand";
-/** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (verifiedClip). */
+/** `videoKey`: a non-Studio reel's video, a VERIFIED clip upload of this brand (clipProblem). */
 export type DraftInput = { hook: string; caption: string; hashtags: string[]; slides: string[]; script: string[]; pinTitle: string; altText: string; photoKeys?: string[]; pinLink?: string; videoKey?: string; youtube?: Partial<YouTubeSettings>; productIds?: string[] };
 /** The most products a person may link to one post when they change its products (owner, 2026-12-03). A list kept as it was isn't capped. */
 export const MAX_EDIT_PRODUCTS = 10;
@@ -549,7 +549,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
 
 /**
  * A post the person writes in New post (Facebook, Instagram, Pinterest, Threads, LinkedIn, X, or a reel);
- * `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (verifiedClip), absent when the person
+ * `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (clipProblem), absent when the person
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the reel for Facebook too, which the app can't publish yet.
  */
@@ -595,7 +595,8 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
       const taken = await onTick(tx, groupWhere(input, input.group), tick);
       if (taken) throw new PublishingError("This post is already on that channel. Open that one to change it.", 409, "group.channelTaken", { id: taken.id });
     }
-    if (reel && body.videoKey !== undefined && !(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
+    const clip = reel && body.videoKey !== undefined ? await clipProblem(tx, input, body.videoKey, input.channel) : null;
+    if (clip) throw clip;
     const item = await tx.contentItem.create({
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
@@ -848,11 +849,22 @@ export const ownVideoKey = (scope: { workspaceId: string; brandId: string }, key
  * brand behind it (kind "reel": checked against Instagram's Reel limits when uploaded, youtube/uploads.ts).
  * Asked when a draft names it, when scheduling and again just before posting. A Studio reel's render has no upload
  * row: its video is the one the reel page made (render.ts), so this isn't asked of it.
+ *
+ * On a Facebook Reel the clip must also fit Facebook's own rule (facebookReelProblem): a clip can be fine for Instagram
+ * and not for it, so approving asks there too. The refusal, or null; `unknown` words the one for a clip that isn't ours.
  */
-export async function verifiedClip(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, key: unknown) {
-  if (typeof key !== "string" || !ownVideoKey(scope, key)) return false;
-  const row = await db.mediaUpload.findFirst({ where: { key, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: "reel" }, select: { id: true } });
-  return row !== null;
+export async function clipProblem(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, key: unknown, channel: ContentChannel, unknown: string = CHOOSE_CLIP): Promise<PublishingError | null> {
+  const row = typeof key === "string" && ownVideoKey(scope, key)
+    ? await db.mediaUpload.findFirst({ where: { key, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "VERIFIED", kind: "reel" }, select: { durationSec: true, width: true, height: true } })
+    : null;
+  if (!row) return new PublishingError(unknown, 400, "reel.videoUnknown");
+  const unfit = channel === "FACEBOOK_REEL" ? facebookReelProblem(row) : null;
+  return unfit ? new PublishingError(unfit, 400, "reel.videoUnfit") : null;
+}
+/** What readiness says about a draft's clip (clipProblem), worded as booking refuses it. */
+export async function clipFacts(db: Prisma.TransactionClient, scope: { workspaceId: string; brandId: string }, item: { channel: ContentChannel; studio: boolean }, key: unknown) {
+  const refused = isReelChannel(item.channel) && !item.studio && key ? await clipProblem(db, scope, key, item.channel) : null;
+  return { videoVerified: refused?.code !== "reel.videoUnknown", videoUnfit: refused?.code === "reel.videoUnfit" ? refused.message : null };
 }
 // A person can edit until the post is handed to a platform; a scheduled post must be cancelled first (shared with the web).
 export const EDITABLE = EDITABLE_STATUSES;
@@ -924,10 +936,11 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     // taken only by a non-Studio reel, and only as a verified clip of this brand. Being in the body, a new video makes
     // a new version, which goes through Quality and needs a fresh approval.
     const hadVideo = (latest?.body as { videoKey?: unknown } | undefined)?.videoKey;
-    const newVideo = body.videoKey !== undefined && (body.videoKey !== hadVideo || (newType && channel === "INSTAGRAM_REEL"));
+    const newVideo = body.videoKey !== undefined && (body.videoKey !== hadVideo || (newType && isReelChannel(channel)));
     if (newVideo) {
-      if (channel !== "INSTAGRAM_REEL" || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
-      if (!(await verifiedClip(tx, input, body.videoKey))) throw new PublishingError(CHOOSE_CLIP, 400, "reel.videoUnknown");
+      if (!isReelChannel(channel) || item.studio) throw new PublishingError(item.studio ? "This reel posts its own video" : "Only a reel takes a video here", 400, "video.notEditable");
+      const clip = await clipProblem(tx, input, body.videoKey, channel);
+      if (clip) throw clip;
     }
     // A studio reel's plan is its scenes: hook and script follow them whatever was sent, and the caption keeps the plan's
     // limits (plan.ts), or the new version would stop parsing as a plan and the reel page would lose it.
@@ -1271,6 +1284,9 @@ export async function decide(input: {
         const refused = textRefusal(item.channel, body, item.title);
         if (refused) throw refused;
         if (publishRequirements(item.channel).needsVideo && !body.videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
+        // Facebook's own clip rule. An Instagram Reel's clip is left to scheduling, as before.
+        const clip = item.channel === "FACEBOOK_REEL" ? await clipProblem(tx, input, body.videoKey, item.channel, REFUSE.reelVideoUnknown) : null;
+        if (clip) throw clip;
         if (item.channel === "YOUTUBE_VIDEO" && !body.videoKey) throw new PublishingError(REFUSE.youtubeNoVideo, 400, "youtube.noVideo");
       }
       // More pictures than the channel posts can't be approved: some would never go out. Too few, or a PNG on
@@ -1485,11 +1501,12 @@ export async function schedulePublication(input: {
       if (sent && !sameList(sent, media)) throw new PublishingError(req.maxImages === 0 ? REFUSE.maxImages(0) : NOT_APPROVED, 400, "media.notApproved");
       // A reel posts the video on its approved draft (videoKey), from our storage, signed at posting time; no channel
       // takes a video link at publish time (the approval never saw it). A non-Studio reel's video must still be a
-      // verified clip of this brand (verifiedClip); a Studio reel's is its render.
+      // verified clip of this brand (clipProblem); a Studio reel's is its render.
       if (input.videoUrl?.trim()) throw new PublishingError(item.studio ? "This reel posts its own video" : req.needsVideo ? "A reel posts the video on its approved draft. To use another video, add it to the post as a new draft." : "This post doesn't take a video", 400, "video.notApproved");
       const videoKey = req.needsVideo ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
       if (req.needsVideo && !videoKey) throw new PublishingError(REFUSE.reelNoVideo, 400, "reel.noVideo");
-      if (req.needsVideo && !item.studio && !(await verifiedClip(tx, input, videoKey))) throw new PublishingError(REFUSE.reelVideoUnknown, 400, "reel.videoUnknown");
+      const clip = req.needsVideo && !item.studio ? await clipProblem(tx, input, videoKey, item.channel, REFUSE.reelVideoUnknown) : null;
+      if (clip) throw clip;
       if (req.needsBoard && !input.boardId) throw new PublishingError(REFUSE.chooseBoard, 400);
       // The posted text and a Pin's other fields against CHANNEL_SPEC: refused here rather than cut short by the
       // publisher (nothing is ever trimmed silently). publishReadiness says the same.
@@ -1672,15 +1689,21 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   }
   // Exactly the approved version's pictures go out, in its order: checked again here for attempts booked before that
   // rule (or carried by a Move), whose target may carry pasted links, other uploads, a subset or another order.
-  // Nothing has been sent yet.
+  // Nothing has been sent yet. A channel switched off says so instead (below, once the products are checked).
+  const off = (await channelsOff(a.workspaceId))(a.provider, item.channel);
   if (!storyT) {
     const t = a.target as Target;
     // The video too: never a link (attempts booked before that rule may carry one), and a reel's must be the one its
     // approved draft names, still a verified clip of this brand for a non-Studio reel.
-    const reel = item.channel === "INSTAGRAM_REEL";
+    const reel = isReelChannel(item.channel) && !off;
     const approvedVideo = reel ? ((latest.body as { videoKey?: string }).videoKey ?? null) : null;
-    if (t.videoUrl || (reel && (!approvedVideo || t.videoKey !== approvedVideo || (!item.studio && !(await verifiedClip(prisma, a, approvedVideo)))))) {
+    const clip = reel && !item.studio ? await clipProblem(prisma, a, approvedVideo, item.channel) : null;
+    if (t.videoUrl || (reel && (!approvedVideo || t.videoKey !== approvedVideo || clip?.code === "reel.videoUnknown"))) {
       await fail("This post's video isn't the approved draft's. Nothing was posted. Add the video to the post as a new draft, approve it, then publish again.", "APPROVED");
+      return;
+    }
+    if (clip) {
+      await fail(`${clip.message} Nothing was posted. Add another video to the post as a new draft, approve it, then publish again.`, "APPROVED");
       return;
     }
     if (t.links?.length || t.imageUrl || !sameList(t.media ?? [], approvedMedia(item.channel, latest.body))) {
@@ -1702,7 +1725,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail(refusal, "APPROVED");
     return;
   }
-  if ((await channelsOff(a.workspaceId))(a.provider, item.channel)) {
+  if (off) {
     await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
     // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
     await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
@@ -1748,9 +1771,9 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     }
     youtube = { ...y, session: { save: saveSession }, access: youtubeAccess(conn.id, (t) => { token = t; }) };
   }
-  // A non-Studio reel's video must be in storage before Instagram is asked to fetch it: a signed link is made for any
-  // key, so a missing file would only show as Instagram's refusal. Missing: stop, nothing sent, someone attaches it again.
-  if (item.channel === "INSTAGRAM_REEL" && !item.studio && target.videoKey) {
+  // A non-Studio reel's video must be in storage before the platform is asked to fetch it: a signed link is made for any
+  // key, so a missing file would only show as the platform's refusal. Missing: stop, nothing sent, someone attaches it again.
+  if (isReelChannel(item.channel) && !item.studio && target.videoKey) {
     const stored = await mediaExists(target.videoKey).catch(() => null);
     if (!stored) {
       await fail(stored === false ? "The approved video is missing from storage. Nothing was posted. Add the video to the post again as a new draft, approve it, then publish again." : "Couldn't check the approved video in storage. Nothing was posted. Try again.", "APPROVED");
@@ -2356,7 +2379,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     media: pictures.filter((k) => ownMediaKey(scope, k)),
     mediaTypes: CHANNEL_SPEC[item.channel].media.types,
     hasVideo: item.channel === "YOUTUBE_VIDEO" ? !!videoKey && ownVideoKey(scope, videoKey) : !!videoKey,
-    videoVerified: req.needsVideo && !item.studio && videoKey ? await verifiedClip(prisma, scope, videoKey) : true,
+    ...(await clipFacts(prisma, scope, item, videoKey)),
     refusingIssues: productIssues.filter((i) => i.refuses),
     activeAccounts: accounts.length,
     needsReconnect: connected.length > 0,
@@ -2458,7 +2481,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     requirements: { ...req, studio: item.studio },
     // A YouTube post's or non-Studio reel's video, so the approver watches what goes out (signed for an hour, like the
     // reel page's, which shows a Studio reel's own). `hasVideo`: the draft names one, so a null link means it couldn't be shown.
-    ...(item.channel === "YOUTUBE_VIDEO" || (item.channel === "INSTAGRAM_REEL" && !item.studio)
+    ...(item.channel === "YOUTUBE_VIDEO" || (isReelChannel(item.channel) && !item.studio)
       ? {
           videoUrl: await draftVideoUrl(scope, latest?.body),
           hasVideo: typeof (latest?.body as { videoKey?: unknown } | undefined)?.videoKey === "string",

@@ -24,7 +24,8 @@ const SLOTS_PER_HOUR = 10;
 export const YOUTUBE_UPLOAD_KIND = "youtube";
 /**
  * The same path for a non-Studio Reel's video, with Instagram's Reel rule (REEL_LIMITS, shared/content-limits.ts)
- * instead of YouTube's: a "reel" row is the only kind a Reel's draft can name (publishing.ts verifiedClip).
+ * instead of YouTube's: a "reel" row is the only kind a Reel's draft can name (publishing.ts clipProblem).
+ * A Facebook Reel's clip comes this way too; Facebook's own rule (facebookReelProblem) is asked where the clip is used.
  */
 export const REEL_UPLOAD_KIND = "reel";
 type Kind = typeof YOUTUBE_UPLOAD_KIND | typeof REEL_UPLOAD_KIND;

@@ -1,6 +1,6 @@
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { HAND_REEL } from "@/server/agents/chain";
-import { PLATFORM_CHANNELS, platformOfChannel } from "@/shared";
+import { isReelChannel, PLATFORM_CHANNELS, platformOfChannel } from "@/shared";
 
 /**
  * A post's type (Instagram: post, carousel, reel) is its ContentItem.channel, which a person may change within the
@@ -45,7 +45,7 @@ export function bodyForType<T extends object>(body: T, channel: string): T {
   const next = { ...body } as Record<string, unknown>;
   // A video chosen for another type was never this one's: a reel names its own again.
   for (const k of ["videoKey", "videoCarried"]) delete next[k];
-  if (channel !== "INSTAGRAM_REEL") next.script = [];
+  if (!isReelChannel(channel)) next.script = [];
   if (channel !== "INSTAGRAM_CAROUSEL") next.slides = [];
   return next as T;
 }
@@ -53,7 +53,7 @@ export function bodyForType<T extends object>(body: T, channel: string): T {
 /** The brief of a post that becomes `channel`: a person's reel is theirs to rewrite (HAND_REEL); another type isn't marked. */
 export function briefForType(brief: unknown, channel: string): Prisma.InputJsonValue {
   const { handReel: _was, alsoFacebook: _reelOnly, ...rest } = (brief ?? {}) as { handReel?: boolean; alsoFacebook?: boolean };
-  return { ...rest, ...(channel === "INSTAGRAM_REEL" ? HAND_REEL : {}) };
+  return { ...rest, ...(isReelChannel(channel) ? HAND_REEL : {}) };
 }
 
 /** The type version `n` was saved as (0: the type the post was made as), from its changes and its type now. */

@@ -52,7 +52,7 @@ export const REFUSE = {
 export type ReadinessAction = "addPicture" | "removePicture" | "connect" | "chooseVideo" | "shorten" | "approve" | null;
 export type ReadinessCode =
   | "published" | "scheduled" | "approval" | "manual" | "product" | "connect" | "story" | "youtube"
-  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard" | "needsPremium" | "account" | "xLimit";
+  | "addPicture" | "tooManyPictures" | "jpegOnly" | "noVideo" | "videoUnknown" | "videoUnfit" | "textOver" | "hashtagsOver" | "pinTitleOver" | "altTextOver" | "noBoard" | "needsPremium" | "account" | "xLimit";
 export type Blocker = { code: ReadinessCode; message: string; action: ReadinessAction };
 export type Readiness = { ready: boolean; blockers: Blocker[] };
 
@@ -77,6 +77,8 @@ export type ReadinessFacts = {
   /** The draft names a video, and (non-Studio reels) it is a verified upload of this brand. */
   hasVideo: boolean;
   videoVerified: boolean;
+  /** Why the channel doesn't take that upload as it is (a Facebook Reel's length or shape), or null. */
+  videoUnfit?: string | null;
   /** Product and offer issues that refuse the post (productGate), already judged for when it would go out. */
   refusingIssues: readonly { message: string }[];
   activeAccounts: number;
@@ -134,6 +136,7 @@ export function publishReadiness(f: ReadinessFacts): Readiness {
     if (f.media.some((k) => !f.mediaTypes.includes(/\.jpe?g$/i.test(k) ? "jpg" : "png"))) add("jpegOnly", REFUSE.jpegOnly, "removePicture");
     if (f.requirements.needsVideo && !f.hasVideo) add("noVideo", REFUSE.reelNoVideo, f.studio ? null : "chooseVideo");
     else if (f.requirements.needsVideo && !f.studio && !f.videoVerified) add("videoUnknown", REFUSE.reelVideoUnknown, "chooseVideo");
+    else if (f.requirements.needsVideo && f.videoUnfit) add("videoUnfit", f.videoUnfit, "chooseVideo");
     if (f.textLimit && f.textLength > f.textLimit) add("textOver", REFUSE.textOver(f.textLimit), "shorten");
     else if (f.needsPremium) add("needsPremium", REFUSE.needsPremium, "shorten");
     if (f.hashtagsOver) add("hashtagsOver", REFUSE.hashtagsOver(f.hashtagsOver), "shorten");

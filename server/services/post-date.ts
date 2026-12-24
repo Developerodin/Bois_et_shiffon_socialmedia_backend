@@ -8,7 +8,7 @@ import { dayStart, wallTime } from "@/server/content/offer-checks";
 import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
 import { recordDateChange, sameInstant as same } from "@/server/services/date-history";
 import { xSpendWarning } from "@/server/services/x-spend";
-import { CHAT_CHANNELS, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
+import { CHAT_CHANNELS, isReelChannel, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
 
 /**
  * A post's planned date and time (ContentItem.scheduledFor), set, changed, cleared or moved by a person. One action for
@@ -147,8 +147,8 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   // The booking is carried over as it is, so it must still be what scheduling books now: never a video link, and a
   // reel's the approved draft's own video (executePublication checks the same at posting, days later otherwise).
   const t = a.target as { videoUrl?: unknown; videoKey?: unknown; story?: unknown } | null;
-  const approvedVideo = item.channel === "INSTAGRAM_REEL" ? ((latest?.body as { videoKey?: unknown } | undefined)?.videoKey ?? null) : null;
-  if (t?.videoUrl || (item.channel === "INSTAGRAM_REEL" && (t?.videoKey ?? null) !== approvedVideo)) {
+  const approvedVideo = isReelChannel(item.channel) ? ((latest?.body as { videoKey?: unknown } | undefined)?.videoKey ?? null) : null;
+  if (t?.videoUrl || (isReelChannel(item.channel) && (t?.videoKey ?? null) !== approvedVideo)) {
     throw new PublishingError("This booking's video isn't the approved draft's. Cancel it and schedule the post again.", 409, "date.targetStale");
   }
   // Its pictures too: exactly the approved draft's, in order, and no links (a story's target names none of these).
