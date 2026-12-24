@@ -12,8 +12,10 @@ vi.mock("@/server/services/x-allowed", async (orig) => {
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true), getMediaBytes: vi.fn(async () => { throw new Error("no source is read"); }), putMedia: vi.fn(async () => {}) }));
 
 import type { ContentChannel, Prisma } from "@prisma/client";
+import { unzipSync } from "fflate";
 import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { GET as pack } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/stories/[contentId]/package/route";
 import { creatorAgent } from "@/server/agents/definitions/creator";
 import { qualityAgent } from "@/server/agents/definitions/quality";
 import { startAgentRun } from "@/server/agents/engine";
@@ -118,6 +120,7 @@ const row = (id: string) => prisma.contentItem.findUniqueOrThrow({ where: { id }
 const attempts = (contentItemId: string) => prisma.publicationAttempt.findMany({ where: { contentItemId }, orderBy: { createdAt: "asc" } });
 /** As if every channel were on, whatever turns it on. */
 const letThrough = () => void vi.mocked(channelsOff).mockResolvedValue(() => false);
+const NOT_YET = "Links to Facebook stories can't be saved yet. Leave the link empty.";
 type Call = { schemaName: string; system: string; prompt: string; mock: unknown };
 const asked: Call[] = [];
 const ctx = () => ({ runId: "test-run", brand: { ...scope(), displayName: "Oak & Co", websiteUrl: "https://oak.example" }, log: vi.fn(async () => {}), ai: { generateObject: async (c: Call) => (asked.push(c), c.mock) } }) as never;
@@ -412,5 +415,51 @@ describe("the check's 3 seconds", () => {
     const id = await story(FB, "DRAFT_REVIEW", body([frame(0), frame(1, 2), frame(2)]));
     await qualityAgent.run(ctx(), { itemId: id });
     expect((await row(id)).status).toBe("DRAFT_REVIEW");
+  });
+});
+
+describe("posting a Facebook story by hand", () => {
+  const download = (id: string, query = "", brandId = brand) => pack(new Request(`http://x/${query}`), params({ contentId: id, brandId }));
+  beforeEach(() => on("")); // the switch is about posting by itself: these work without it
+
+  it("is put down for a person, then registered as posted without a link", async () => {
+    const id = await approved(FB);
+    const at = new Date(Date.now() + 86_400_000);
+    expect((await send(id, { action: "byHand", at: at.toISOString() })).status).toBe(200);
+    expect(await row(id)).toMatchObject({ byHand: true, scheduledFor: at });
+    expect((await send(id, { action: "postedByHand" })).status).toBe(200);
+    expect(await row(id)).toMatchObject({ status: "PUBLISHED", byHand: false, postUrl: null });
+    expect(await prisma.auditEvent.findFirst({ where: { entityId: id, action: "content.publish.manual" } })).toMatchObject({ metadata: { kind: "story" } });
+  });
+
+  it("any link is refused for now, Instagram's own too; an Instagram story keeps its rule", async () => {
+    const id = await approved(FB);
+    for (const url of ["https://www.facebook.com/stories/123/456", "https://www.instagram.com/stories/oak/3141592653589793", "oak"]) {
+      expect(await send(id, { action: "postedByHand", url })).toMatchObject({ status: 400, body: { code: "story.linkNotYet", detail: NOT_YET } });
+    }
+    expect((await row(id)).status).toBe("APPROVED");
+    const ig = await approved(IG);
+    expect(await send(ig, { action: "postedByHand", url: "https://www.facebook.com/stories/123/456" })).toMatchObject({ status: 400, body: { code: "story.linkInvalid" } });
+  });
+
+  it("the download has the frames and Facebook's steps; Instagram's stays as it is", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (u: string) => new Response(`bytes of ${u}`)));
+    const steps = async (id: string) => {
+      const files = unzipSync(new Uint8Array(await (await download(id, "?format=zip")).arrayBuffer()));
+      expect(Object.keys(files).sort()).toEqual(["frame-1.jpg", "frame-2.jpg", "frame-3.jpg", "steps.txt"]);
+      return new TextDecoder().decode(files["steps.txt"]);
+    };
+    const fb = await steps(await approved(FB));
+    expect(fb).toContain("2. Open Facebook");
+    expect(fb).not.toMatch(/instagram|sticker|link/i);
+    expect(await steps(await approved(IG))).toBe("Link: https://oak.example/table\n\n1. Unzip the download and send the frames to your phone.\n2. Open Instagram, tap + and choose Story.\n3. Add the frames in order, frame-1 first, as one story.\n4. If the story has a link, add a Link sticker and paste it.\n5. Post it, then come back and tap “I posted it”.\n");
+    expect(Object.keys(await (await download(await approved(IG))).json())).toEqual(["frames", "link"]);
+  });
+
+  it("another brand's story isn't found", async () => {
+    const id = await approved(FB);
+    expect((await download(id, "", brand2)).status).toBe(404);
+    expect((await send(id, { action: "byHand", at: null }, brand2)).status).toBe(404);
+    expect((await send(id, { action: "postedByHand" }, brand2)).status).toBe(404);
   });
 });

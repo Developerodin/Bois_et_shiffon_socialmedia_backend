@@ -1,6 +1,7 @@
 import { recordDateChange } from "@/server/services/date-history";
 import type { ContentChannel } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { isStory } from "@/server/content/post-type";
 import { checkStoryLink } from "@/server/stories/by-hand";
 import { currentApproval, lock, productGate, PublishingError, TX } from "@/server/services/publishing";
 
@@ -70,9 +71,8 @@ export async function registerManualPost(scope: { workspaceId: string; brandId: 
   // A story's link is checked against the brand's Instagram account before the transaction: it reads with the global
   // client, which must never wait inside a transaction holding the pool's connection. A post never
   // becomes a story or stops being one (changeTypes).
-  const storyLink = raw && (await prisma.contentItem.findFirst({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true } }))?.channel === "INSTAGRAM_STORY"
-    ? await checkStoryLink(scope, raw)
-    : undefined;
+  const linked = raw ? await prisma.contentItem.findFirst({ where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true } }) : null;
+  const storyLink = raw && linked && isStory(linked.channel) ? await checkStoryLink(scope, raw, linked.channel) : undefined;
   await prisma.$transaction(async (tx) => {
     await lock(tx, itemId);
     const item = await tx.contentItem.findFirst({
@@ -81,7 +81,7 @@ export async function registerManualPost(scope: { workspaceId: string; brandId: 
     });
     if (!item) throw new PublishingError("Post not found", 404);
     if (opts.studioOnly && !item.studio) throw new PublishingError("Reel not found", 404);
-    const story = item.channel === "INSTAGRAM_STORY";
+    const story = isStory(item.channel);
     const code = (c: string) => (story ? c : undefined);
     const noun = story ? "story" : item.studio ? "reel" : "post";
     let link: string | undefined;
