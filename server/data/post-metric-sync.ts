@@ -67,7 +67,8 @@ export function duePosts(scope: { workspaceId: string; brandId: string }, now: D
     JOIN "IntegrationConnection" ic ON ic.id = a."connectionId" AND ic."workspaceId" = a."workspaceId" AND ic."brandId" = a."brandId" AND ic.status = ${status}::"ConnectionStatus"
     LEFT JOIN LATERAL (SELECT max(pm."readAt") AS "readAt" FROM "PostMetric" pm WHERE pm."publicationAttemptId" = a.id) m ON true
     WHERE a."workspaceId" = ${scope.workspaceId} AND a."brandId" = ${scope.brandId}
-      AND a.status = 'PUBLISHED' AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND c.channel <> 'INSTAGRAM_STORY'
+      -- A Facebook Reel's numbers may need a permission we don't ask for: a refusal would mark the Page's other posts too.
+      AND a.status = 'PUBLISHED' AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND c.channel NOT IN ('INSTAGRAM_STORY', 'FACEBOOK_REEL', 'FACEBOOK_STORY')
       AND a."externalId" IS NOT NULL
       -- A Facebook page post id is "<pageId>_<postId>"; a bare photo id has no post insights.
       -- Same rule as hasFacebookPostId in post-metrics.ts.
