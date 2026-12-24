@@ -15,11 +15,12 @@ import type { PostChannel } from "./data-sources";
  * for good, for a post at any step that hasn't gone out (else 409 post.published). The idea is SHORTLISTED again once it
  * has no other live post.
  */
+/** A Facebook Reel is offered, and taken, only where Reels are switched on (the server's answer leaves it out elsewhere). */
 export const IDEA_PLAN_CHANNELS = [
-  "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "PINTEREST_PIN",
+  "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_POST", "FACEBOOK_REEL", "PINTEREST_PIN",
   "THREADS_POST", "LINKEDIN_POST", "X_POST",
 ] as const satisfies readonly PostChannel[];
-export const IDEA_PLAN_MAX = 9;
+export const IDEA_PLAN_MAX = 10;
 export const IDEA_PLAN_REFUSALS = ["already_planned", "in_workflow", "planner_running", "not_plannable", "past_date", "bad_channel", "bad_account", "same_twice"] as const;
 export type IdeaPlanRefusal = (typeof IDEA_PLAN_REFUSALS)[number];
 

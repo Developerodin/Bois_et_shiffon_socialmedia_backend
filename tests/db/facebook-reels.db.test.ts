@@ -16,6 +16,9 @@ import type { ContentChannel, Prisma } from "@prisma/client";
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { POST as unsaved } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
+import { GET as startPlan, POST as sendPlan } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/opportunities/[opportunityId]/plan/route";
+import { briefAgent } from "@/server/agents/definitions/brief";
+import { NothingToDoError } from "@/server/agents/engine";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { setPostDate } from "@/server/services/post-date";
@@ -430,5 +433,58 @@ describe("a Facebook post's type", () => {
     expect(await row(id)).toMatchObject({ channel: POST, versions: [{ version: 2 }, { version: 1 }] });
     on();
     expect((await makeMain(id, 2, 1)).status).toBe(200);
+  });
+});
+
+describe("Plan post", () => {
+  const idea = async () => (await prisma.opportunity.create({ data: { ...scope(), dedupeKey: randomUUID(), title: "Oak in winter", summary: "s", angle: "One cloth", reason: "r", decision: "RECOMMEND", channels: [IG], score: 50, status: "SHORTLISTED" } })).id;
+  const start = async (opportunityId: string): Promise<Json> => (await startPlan(new Request("http://x/"), params({ opportunityId }))).json();
+  const slot = (more: object = {}) => ({ channel: REEL, connectionId: null, scheduledFor: soon().toISOString(), ...more });
+  const plan = async (opportunityId: string, posts: object[]) => {
+    const res = await sendPlan(new Request("http://x/", { method: "POST", body: JSON.stringify({ requestId: randomUUID(), posts }) }), params({ opportunityId }));
+    return { status: res.status, body: (await res.json()) as Json };
+  };
+
+  it("offers a Facebook Reel only where they are on, with the Page and a suggested day, beside the ones it had", async () => {
+    const id = await idea();
+    const before = (await start(id)).channels.map((c: Json) => c.channel);
+    expect(before).toHaveLength(9);
+    on("another");
+    expect((await start(id)).channels.map((c: Json) => c.channel)).toEqual(before);
+    on();
+    const { channels } = await start(id);
+    expect(channels.filter((c: Json) => c.channel !== REEL).map((c: Json) => c.channel)).toEqual(before);
+    const reel = channels.find((c: Json) => c.channel === REEL);
+    expect(reel).toMatchObject({ byHand: false, accounts: [{ connectionId: pages.META, name: "Oak Page" }], next: expect.any(String) });
+    expect([1, 4]).toContain(new Date(reel.next).getUTCDay());
+  });
+
+  it("plans one, on its date and account, for the person to write: the agents leave it", async () => {
+    on();
+    const id = await idea();
+    const at = soon().toISOString();
+    const made = await plan(id, [slot({ connectionId: pages.META, scheduledFor: at })]);
+    expect(made).toMatchObject({ status: 201, body: { posts: [{ channel: REEL, status: "PLANNED" }] } });
+    const it = await row(made.body.posts[0].id);
+    expect(it).toMatchObject({ channel: REEL, status: "PLANNED", opportunityId: id, connectionId: pages.META, scheduledFor: new Date(at), brief: { angle: "One cloth", handReel: true }, versions: [] });
+    const run = briefAgent.run({ runId: "r", brand: { ...scope(), displayName: "B" }, log: async () => {}, ai: { generateObject: async ({ mock }: { mock: unknown }) => mock } } as never, {} as never);
+    await expect(run).rejects.toThrow(NothingToDoError);
+    // The person's first draft of it, with the clip, waits for approval.
+    expect((await save(it.id, 0, { videoKey: await clip() })).status).toBe(200);
+    expect(await row(it.id)).toMatchObject({ status: "AWAITING_APPROVAL", channel: REEL });
+  });
+
+  it("is refused where they are off; on, one post on every channel fits and one more doesn't", async () => {
+    const id = await idea();
+    for (const setting of ["", "another"]) {
+      on(setting);
+      expect(await plan(id, [slot()])).toMatchObject({ status: 422, body: { code: "bad_channel" } });
+    }
+    expect(await prisma.contentItem.count({ where: { opportunityId: id } })).toBe(0);
+    on();
+    const every = (await start(id)).channels.map((c: Json) => slot({ channel: c.channel }));
+    expect(every).toHaveLength(10);
+    expect((await plan(id, [...every, slot()])).status).toBe(422);
+    expect((await plan(id, every)).body.posts).toHaveLength(10);
   });
 });
