@@ -145,10 +145,10 @@ export const WRITTEN_POST_CHANNELS = ["FACEBOOK_POST", "PINTEREST_PIN", "THREADS
 export type WrittenPostChannel = (typeof WRITTEN_POST_CHANNELS)[number] | (typeof AI_POST_CHANNELS)[number];
 /** New post takes these with a video from the brand's storage (a Studio reel or an uploaded clip): YouTube. */
 export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
-/** New post takes this with its caption and a video the person uploads, then or later (the server's ReelPostInput). */
+/** Instagram's Reel. New post takes this with its caption and a video the person uploads, then or later (the server's ReelPostInput). */
 export const REEL_POST_CHANNEL = "INSTAGRAM_REEL";
 /** Every channel New post makes (one request-id space: a retry finds its post whatever the channel). */
-export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
+export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, "FACEBOOK_REEL", ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
 
 /**
  * Why a written post can't be made as it stands, or null. The server refuses with this message and the web shows it
@@ -174,15 +174,15 @@ export function writtenPostProblem(channel: WrittenPostChannel, post: { text: st
 
 /**
  * Why a reel the person writes can't be made as it stands, or null: shared and counted as writtenPostProblem. Its video may
- * come later: approving, scheduling and posting each refuse a reel without one.
+ * come later: approving, scheduling and posting each refuse a reel without one. Facebook's hashtag level is advice only.
  */
-export function reelPostProblem(post: { text: string }): string | null {
+export function reelPostProblem(post: { text: string }, channel: typeof REEL_POST_CHANNEL | "FACEBOOK_REEL" = REEL_POST_CHANNEL): string | null {
   const text = post.text.trim();
-  const max = captionMaxFor(REEL_POST_CHANNEL);
-  const tags = hashtagLimitFor(REEL_POST_CHANNEL).max;
+  const max = captionMaxFor(channel);
+  const tags = hashtagLimitFor(channel);
   if (!text) return "Write the reel's caption.";
   if (text.length > max) return `The caption takes ${max} characters at most.`;
-  if (hashtagCount(text) > tags) return `Instagram takes ${tags} hashtags at most.`;
+  if (tags.over === "blocker" && hashtagCount(text) > tags.max) return `Instagram takes ${tags.max} hashtags at most.`;
   return null;
 }
 
@@ -262,6 +262,26 @@ export function reelClipProblem(m: { durationSec: number; width: number; height:
   if (m.width > REEL_LIMITS.widthMax) return `Instagram takes reels up to ${REEL_LIMITS.widthMax} pixels wide. Export it at 1080 × 1920.`;
   const ratio = m.width / m.height;
   if (ratio < REEL_LIMITS.ratioMin || ratio > REEL_LIMITS.ratioMax) return "Instagram doesn't take a picture that shape. Export it at 9:16 (1080 × 1920).";
+  return null;
+}
+
+/**
+ * What Facebook takes as a Reel, from the length and picture size kept when the clip was uploaded, or null: 3 to 90
+ * seconds, 9:16 (1% either way, for sizes rounded to even pixels), at least 540 × 960. Asked where a clip is used on a
+ * Facebook Reel, not at the upload: the same clip can be Instagram's, whose own rule (reelClipProblem) stays. The frame
+ * rate and codecs aren't read here: Facebook refuses those itself, with nothing posted.
+ */
+export function facebookReelProblem(m: { durationSec: number | null; width: number | null; height: number | null }): string | null {
+  const { durationSec: seconds, width, height } = m;
+  if (!seconds || !(seconds > 0)) return "That video's length couldn't be read.";
+  if (seconds < 3) return "A Facebook Reel lasts at least 3 seconds.";
+  if (seconds > 90) {
+    const s = Math.ceil(seconds);
+    return `This clip is ${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ""}, Facebook takes up to 90 seconds.`;
+  }
+  if (!width || !height) return "That video's picture size couldn't be read.";
+  if (Math.abs(width / height / (9 / 16) - 1) > 0.01) return `This clip is ${width} × ${height}, Facebook takes Reels at 9:16 only. Export it at 1080 × 1920.`;
+  if (width < 540 || height < 960) return `This clip is ${width} × ${height}, Facebook takes Reels of at least 540 × 960.`;
   return null;
 }
 

@@ -9,9 +9,9 @@ import { draftStandings, mainChoices } from "@/server/content/draft-author";
 import { namedApart } from "@/server/integrations/linkedin-api";
 import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
-import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, verifiedClip } from "@/server/services/publishing";
-import { CAPTION_LIMITS, CHANNEL_SPEC, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { bodyForType, changeTypesIn, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, clipFacts } from "@/server/services/publishing";
+import { CAPTION_LIMITS, CHANNEL_SPEC, isReelChannel, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
 const VERSIONS = 50;
@@ -161,7 +161,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
 export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, edits: Body, channel?: ContentChannel) {
   const post = await loadPost(scope, itemId, perms);
   const newType = channel !== undefined && channel !== post.channel;
-  if (newType && !changeTypes(post).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
+  if (newType && !changeTypesIn(scope.workspaceId, post).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
   const item = newType ? { ...post, channel } : post;
   const [profile, brand, accounts, saved] = await Promise.all([
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),
@@ -172,7 +172,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
   // The edits over the latest saved body, as saveDraft merges them: fields the editor doesn't edit (the AI line,
   // presenter, language) stay; an emptied link field takes the link off.
   const before = (saved?.body as Body | undefined) ?? {};
-  const body: Body = newType ? { ...bodyForType({ ...before, ...edits }, channel), ...(channel === "INSTAGRAM_REEL" && edits.videoKey ? { videoKey: edits.videoKey } : {}) } : { ...before, ...edits };
+  const body: Body = newType ? { ...bodyForType({ ...before, ...edits }, channel), ...(isReelChannel(channel) && edits.videoKey ? { videoKey: edits.videoKey } : {}) } : { ...before, ...edits };
   if (edits.pinLink !== undefined && !edits.pinLink) delete body.pinLink;
   // A YouTube post's settings merge as saving merges them (title, privacy, kids, tags as sent; the Short flag stays the
   // video's); other channels keep whatever the saved body had.
@@ -197,7 +197,7 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     media: view.pictures.map((p) => p.key).filter((k) => ownMediaKey(scope, k)),
     mediaTypes: spec.media.types,
     hasVideo: !!view.video,
-    videoVerified: req.needsVideo && !item.studio && body.videoKey ? await verifiedClip(prisma, scope, body.videoKey) : true,
+    ...(await clipFacts(prisma, scope, item, body.videoKey)),
     refusingIssues: [],
     activeAccounts: connected.filter((c) => c.status === "ACTIVE").length,
     needsReconnect: connected.length > 0,

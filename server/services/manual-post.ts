@@ -23,6 +23,7 @@ const LINKS: Partial<Record<ContentChannel, { host: RegExp; path: RegExp; hint: 
     path: new RegExp(`^/(${NAME}/(posts|videos|photos|reels)/${ID}|share/[pvr]/${ID}|reel/[0-9]{5,25})/?$`),
     hint: "facebook.com/<page>/posts/…",
   },
+  FACEBOOK_REEL: { host: /^(www\.|m\.)?facebook\.com$/, path: new RegExp(`^/(${NAME}/(reels|videos)/${ID}|share/r/${ID}|reel/[0-9]{5,25})/?$`), hint: "facebook.com/reel/…" },
   PINTEREST_PIN: { host: /^((www|[a-z]{2})\.)?pinterest\.com$|^pin\.it$/, path: /^(\/pin\/[A-Za-z0-9_-]{1,100}\/?|\/[A-Za-z0-9]{3,20})$/, hint: "pinterest.com/pin/…" },
   THREADS_POST: { host: /^(www\.)?threads\.(net|com)$/, path: new RegExp(`^/(@${NAME}/post/${ID}|t/${ID})/?$`), hint: "threads.net/@…/post/…" },
   // A post's share link (/posts/<slug>, the post's first words, accents percent-encoded) or its feed address

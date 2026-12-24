@@ -7,11 +7,11 @@ import { nextSlot, takenKey } from "@/server/content/calendar";
 import { heldWorkflowIds, plannerLockKey } from "@/server/content/workflow-ideas";
 import { prisma } from "@/server/db/prisma";
 import { namedApart } from "@/server/integrations/linkedin-api";
-import { channelsOff } from "@/server/services/x-allowed";
+import { channelsOff, offByItself } from "@/server/services/x-allowed";
 import { recordDateChange } from "@/server/services/date-history";
 import { byHandNow, CHANNEL_PROVIDER, lock, postedCount, PublishingError, storyTargetOf, TX } from "@/server/services/publishing";
 import {
-  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, MAX_IDEA_PRODUCTS, parsePostingSlots,
+  IDEA_PLAN_CHANNELS, IDEA_PLAN_MAX, IDEA_PLANNABLE, ideaPlannable, isReelChannel, MAX_IDEA_PRODUCTS, parsePostingSlots,
   type IdeaPlanned, type IdeaPlanRefusal, type IdeaPlanStart, type IdeaPost,
 } from "@/shared";
 
@@ -48,7 +48,8 @@ const Body = z.object({
   posts: z.array(z.object({ channel: z.string().max(40), connectionId: id(1).nullable(), scheduledFor: z.string().datetime({ offset: true }).refine((s) => Date.parse(s) < LAST_DAY) })).min(1).max(IDEA_PLAN_MAX),
 });
 type Channel = (typeof IDEA_PLAN_CHANNELS)[number];
-const isChannel = (c: string): c is Channel => (IDEA_PLAN_CHANNELS as readonly string[]).includes(c);
+/** The channels an idea can be planned on here: without the ones switched off by themselves (Facebook Reels). */
+const channelsIn = (workspaceId: string) => IDEA_PLAN_CHANNELS.filter((c) => !offByItself(workspaceId, c));
 
 const POST_SELECT = { id: true, title: true, channel: true, status: true, scheduledFor: true } as const satisfies Prisma.ContentItemSelect;
 const view = (p: Prisma.ContentItemGetPayload<{ select: typeof POST_SELECT }>): IdeaPost => ({ ...p, channel: p.channel as Channel, scheduledFor: p.scheduledFor?.toISOString() ?? null });
@@ -77,7 +78,7 @@ export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date
   return {
     idea: shown,
     timeZone,
-    channels: IDEA_PLAN_CHANNELS.map((channel) => ({
+    channels: channelsIn(scope.workspaceId).map((channel) => ({
       channel,
       suggested: channels.includes(channel),
       byHand: byHandNow(channel, connections, off),
@@ -92,11 +93,15 @@ export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date
 export async function planIdea(input: Scope & { userId: string }, ideaId: string, raw: unknown, now = new Date()): Promise<IdeaPlanned & { repeated: boolean }> {
   const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
   const parsed = Body.safeParse(raw);
-  if (!parsed.success) throw new IdeaPlanError(`Choose 1 to ${IDEA_PLAN_MAX} posts, each with a channel, an account or none, and a date and time`, 422);
+  const channels = channelsIn(scope.workspaceId);
+  // The most in all, whatever the channels: one less where a channel is off, as before it.
+  const most = IDEA_PLAN_MAX - (IDEA_PLAN_CHANNELS.length - channels.length);
+  if (!parsed.success || parsed.data.posts.length > most) throw new IdeaPlanError(`Choose 1 to ${most} posts, each with a channel, an account or none, and a date and time`, 422);
   const { requestId } = parsed.data;
   const asked = parsed.data.posts.map((p) => {
-    if (!isChannel(p.channel)) throw new IdeaPlanError("An idea can't be planned on that channel", 422, "bad_channel");
-    return { channel: p.channel, connectionId: p.connectionId, scheduledFor: new Date(p.scheduledFor) };
+    const channel = channels.find((c) => c === p.channel);
+    if (!channel) throw new IdeaPlanError("An idea can't be planned on that channel", 422, "bad_channel");
+    return { channel, connectionId: p.connectionId, scheduledFor: new Date(p.scheduledFor) };
   });
   if (new Set(asked.map((p) => `${p.channel}|${p.connectionId ?? ""}`)).size !== asked.length) throw new IdeaPlanError("The same channel and account is there twice", 422, "same_twice");
 
@@ -141,7 +146,7 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
     const made: IdeaPost[] = [];
     for (const p of asked) {
       const item = await tx.contentItem.create({
-        data: { ...scope, ...p, opportunityId: idea.id, title: idea.title, brief: { angle: idea.angle, ...(p.channel === "INSTAGRAM_REEL" ? HAND_REEL : {}) }, productIds: [...new Set(productIds)].slice(0, MAX_IDEA_PRODUCTS), ownerId: input.userId },
+        data: { ...scope, ...p, opportunityId: idea.id, title: idea.title, brief: { angle: idea.angle, ...(isReelChannel(p.channel) ? HAND_REEL : {}) }, productIds: [...new Set(productIds)].slice(0, MAX_IDEA_PRODUCTS), ownerId: input.userId },
         select: POST_SELECT,
       });
       await tx.auditEvent.create({
