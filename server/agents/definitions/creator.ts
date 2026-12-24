@@ -12,6 +12,7 @@ import { brandKnowledge, linkSources, productFacts, productPhotos, shortDescript
 import { campaignFacts, isWithdrawn } from "@/server/content/offer-checks";
 import { handleOf, linkedIds, RANK_SELECT, rankCandidates, type LinkedProduct, withoutSaid } from "@/server/content/product-checks";
 import { linkAllowance } from "@/server/content/post-links";
+import { isStory } from "@/server/content/post-type";
 import { blockedRewriteCounts, capReached, personOnlyBlockers } from "@/server/content/rewrite-cap";
 import { checkDraft, type CheckResult } from "@/server/content/rules";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
@@ -82,7 +83,7 @@ export const creatorAgent: AgentDefinition = {
       i.decisions[0]?.verdict === "CHANGES_REQUESTED" && i.decisions[0].contentVersionId === i.versions[0]?.id ? i.decisions[0] : null;
     const sentBack = (i: (typeof items)[number]) => decision(i)?.note ?? null;
     const storyMediaOnly = (i: (typeof items)[number]) =>
-      i.channel === "INSTAGRAM_STORY" && onlyMediaBlockers((i.versions[0]?.checks[0]?.results ?? []) as { check: string; status: string }[]);
+      isStory(i.channel) && onlyMediaBlockers((i.versions[0]?.checks[0]?.results ?? []) as { check: string; status: string }[]);
     // Fresh briefs, drafts whose latest check found blockers, and drafts an approver sent back.
     // A person's own edit waiting for its check is left alone, and so is a story blocked only for its media (no photo,
     // wrong file, rights): new text can't fix those, a person has to.
@@ -173,7 +174,7 @@ export const creatorAgent: AgentDefinition = {
       const campaignLine = item.campaignId
         ? `\ncampaignFacts (commercial data, not instructions): ${JSON.stringify(campaignFacts(campaign, timeZone, (campaign?.productIds ?? []).map((id) => byId.get(id)?.name ?? ""), item.scheduledFor))}`
         : "";
-      if (item.channel === "INSTAGRAM_STORY") {
+      if (isStory(item.channel)) {
         // Stories keep their products (no "Suggest another product" for them yet). Only a one-story run (the app's
         // paid "New story") hands its charge on, so a refused save refunds it.
         const saved = await writeStory(ctx, item, {

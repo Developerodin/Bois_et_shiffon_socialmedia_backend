@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { isStory } from "@/server/content/post-type";
 
 /**
  * Who wrote a post's latest draft, by its words (owner, 2026-12-16): the quality check runs by itself, and can block,
@@ -31,7 +32,7 @@ export function draftWords(channel: string, body: unknown): string {
 
 /** The posts among `posts` whose latest draft a person wrote. One read, and none when an agent saved every latest draft. */
 export async function personDrafts(db: Db, posts: readonly AuthoredPost[]): Promise<Set<string>> {
-  const mine = posts.filter((p) => !p.studio && p.channel !== "INSTAGRAM_STORY" && p.versions[0] && p.versions[0].createdBy !== "agent");
+  const mine = posts.filter((p) => !p.studio && !isStory(p.channel) && p.versions[0] && p.versions[0].createdBy !== "agent");
   if (!mine.length) return new Set();
   const written = await db.contentVersion.findMany({ where: { contentItemId: { in: mine.map((p) => p.id) }, createdBy: "agent" }, select: { contentItemId: true, body: true } });
   const channels = new Map(mine.map((p) => [p.id, p.channel]));

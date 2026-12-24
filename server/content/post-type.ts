@@ -12,9 +12,9 @@ export type TypeChange = { from: ContentChannel; to: ContentChannel; version: nu
 /** Every audit action that can carry a type change: a saved draft, and an older version made the main one again. */
 const TYPE_ACTIONS = ["content.edit", "content.version.main"];
 
-const STORIES: readonly string[] = ["INSTAGRAM_STORY", "FACEBOOK_STORY"];
+export const STORIES: ContentChannel[] = ["INSTAGRAM_STORY", "FACEBOOK_STORY"];
 /** A post made of frames, on either platform. */
-export const isStory = (channel: string): boolean => STORIES.includes(channel);
+export const isStory = (channel: string): boolean => (STORIES as string[]).includes(channel);
 const NEW_TYPES: readonly string[] = ["FACEBOOK_REEL"];
 
 /**
@@ -24,8 +24,8 @@ const NEW_TYPES: readonly string[] = ["FACEBOOK_REEL"];
  */
 export function changeTypes(item: { channel: string; studio: boolean }, offered: readonly string[] = []): string[] {
   const platform = platformOfChannel(item.channel);
-  if (!platform || item.studio || STORIES.includes(item.channel)) return [];
-  return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && !STORIES.includes(c) && (!NEW_TYPES.includes(c) || offered.includes(c)));
+  if (!platform || item.studio || isStory(item.channel)) return [];
+  return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && !isStory(c) && (!NEW_TYPES.includes(c) || offered.includes(c)));
 }
 
 /** changeTypes with the switched types that are on for this workspace. */

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
-import { typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { isStory, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelsOff } from "@/server/services/x-allowed";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import { publishRequirements, PublishingError, schedulePublication } from "@/server/services/publishing";
@@ -86,7 +86,7 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     });
     const latest = item?.versions[0];
     if (!item || !latest || !item.scheduledFor || item.scheduledFor.getTime() < Date.now() + 5 * 60_000) return;
-    if (item.channel === "INSTAGRAM_STORY") return; // stories are packaged and posted by a person
+    if (isStory(item.channel)) return; // stories are packaged and posted by a person
     if (item.studio) return; // reels made in the studio are published from the reel page or the phone
     const req = publishRequirements(item.channel);
     if (!req.provider || req.needsBoard || (await channelsOff(scope.workspaceId))(req.provider, item.channel)) return;

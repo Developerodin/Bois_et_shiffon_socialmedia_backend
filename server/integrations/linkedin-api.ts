@@ -22,10 +22,13 @@ export const linkedinEnabled = () => process.env.LINKEDIN_ENABLED !== "false";
  * in channelsOff, so turning it off also stops the booked ones at their time. Planned end: once Reels have run for
  * everyone for a while, the setting and this go, and FACEBOOK_REEL leaves OWN_SWITCH (x-allowed.ts).
  */
-export const facebookReelsOn = (workspaceId?: string): boolean => {
-  const setting = (process.env.FACEBOOK_REELS_ENABLED ?? "").trim();
+export const facebookReelsOn = (workspaceId?: string): boolean => onFor(process.env.FACEBOOK_REELS_ENABLED, workspaceId);
+/** Facebook stories, FACEBOOK_STORIES_ENABLED: the same for FACEBOOK_STORY. */
+export const facebookStoriesOn = (workspaceId?: string): boolean => onFor(process.env.FACEBOOK_STORIES_ENABLED, workspaceId);
+function onFor(value: string | undefined, workspaceId?: string): boolean {
+  const setting = (value ?? "").trim();
   return setting === "true" || (workspaceId === undefined ? setting !== "" : setting.split(",").some((id) => id.trim() === workspaceId));
-};
+}
 /** A publishing provider behind a switch that is off: nothing is posted through it, and its connections count as not there. */
 export const publishingOff = (provider: IntegrationProvider | null) => (provider === "LINKEDIN" && !linkedinEnabled()) || (provider === "X" && !xEnabled());
 

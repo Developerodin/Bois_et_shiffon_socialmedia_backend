@@ -5,7 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
-import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
+import { createPost, createWrittenPost, framesOut, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { facebookReelsOn } from "@/server/integrations/linkedin-api";
@@ -16,7 +16,7 @@ import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { mainChoices, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { withoutSaid } from "@/server/content/product-checks";
-import { changeTypesIn } from "@/server/content/post-type";
+import { changeTypesIn, isStory } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { blockedRewriteCounts, MAX_AUTO_REWRITES, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -85,7 +85,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const photoUrls = await Promise.all(rows.map((r) => Promise.all(photoKeys(r).filter((k) => ownMediaKey(scope, k)).map((k) => signedMediaUrl(k)))));
     // Stories: their P07 tab (any partly posted or unverified attempt, not only the latest, moves one to Posted) and
     // the first rendered frame as the card.
-    const storyIds = rows.filter((r) => r.channel === "INSTAGRAM_STORY").map((r) => r.id);
+    const storyIds = rows.filter((r) => isStory(r.channel)).map((r) => r.id);
     // Stories whose frames are being prepared (a first save has no version until its render ends). One read of the
     // brand's in-flight renders, matched here. ponytail: fine while renders in flight are few; filter by item in SQL if not.
     // The two reads are independent: run them together.
@@ -113,7 +113,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const chosen = new Set(mains.map((m) => `${m.itemId} ${m.version}`));
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
     const story = async (r: (typeof rows)[number]) => {
-      if (r.channel !== "INSTAGRAM_STORY") return {};
+      if (!isStory(r.channel)) return {};
       const body = r.versions[0]?.body;
       return {
         tab: storyTab(r, openAttempts.filter((a) => a.contentItemId === r.id)),
@@ -150,7 +150,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
         // Booked, and its channel was switched off since: why it won't go out at its time (its status stays Scheduled).
-        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider, i.channel) ? wontGoOut(publications[0].provider, i.channel) : null,
+        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider, i.channel) ? wontGoOut(publications[0].provider, i.channel, framesOut(publications[0].target)) : null,
         writing: busy.has(i.id) && canBeWriting(i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,
@@ -283,8 +283,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
   try {
     const json = await request.json().catch(() => null);
     const channel = (json as { channel?: unknown } | null)?.channel;
-    const isStory = channel === "INSTAGRAM_STORY";
-    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : channel === "FACEBOOK_REEL" ? FacebookReelInput.safeParse(json) : isWritten(channel, json) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
+    const parsed = channel === "INSTAGRAM_STORY" ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : channel === "FACEBOOK_REEL" ? FacebookReelInput.safeParse(json) : isWritten(channel, json) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: parsed.error.issues[0]?.message });
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;

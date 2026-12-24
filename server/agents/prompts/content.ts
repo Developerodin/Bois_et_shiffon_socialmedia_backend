@@ -70,15 +70,36 @@ needsConfirmation: every claim in the draft the team should confirm before it go
 Links: posts normally carry none. The only links you may write are a linked product's url from its facts, copied exactly, or the brand's own website; never another site, never a shortened or edited link. A Pinterest pin's destination is set separately: don't write one.
 If a quality report is provided, fix every blocker and warning it lists.`;
 
-export const STORY_SYSTEM = `${SHARED}
+/** What only one network's stories have: nothing on a Facebook Page's story opens a link. */
+const STORY_NETWORK = {
+  instagram: {
+    opens: "an Instagram story: 3 to 5 full-screen frames seen in a few seconds each, then a tap on the link.",
+    lastFrame: "the CTA button text",
+    cta: `names the action and where it leads ("Voir la table", "Découvrir l'offre"); never "swipe up".`,
+  },
+  facebook: {
+    opens: "a Facebook story for the brand's Page: 3 to 5 full-screen frames seen in a few seconds each. Nothing in it can be pressed or opened: the frames say all there is.",
+    lastFrame: "the CTA text",
+    cta: `names something to do that needs no link ("Passez en boutique", "Écrivez-nous"); never "swipe up", never a link to follow.`,
+  },
+};
 
-You are the Creator, writing an Instagram story: 3 to 5 full-screen frames seen in a few seconds each, then a tap on the link.
-Follow the brief and its frame plan when it has one. Frame 1 stops the thumb (a concrete detail, question or result); the middle frames give one fact each; the last frame carries the ask, and the CTA button text goes on it.
+/** The version logged with a draft's story and check calls: a Facebook story's instructions differ (storySystem, the check's storyHint). */
+export const storyPromptVersion = (channel: string) => `${CONTENT_PROMPT_VERSION}${channel === "FACEBOOK_STORY" ? "+fbstory" : ""}`;
+
+/** The story writer's instructions for the story's own channel. */
+export const storySystem = (channel: string) => {
+  const network = STORY_NETWORK[channel === "FACEBOOK_STORY" ? "facebook" : "instagram"];
+  return `${SHARED}
+
+You are the Creator, writing ${network.opens}
+Follow the brief and its frame plan when it has one. Frame 1 stops the thumb (a concrete detail, question or result); the middle frames give one fact each; the last frame carries the ask, and ${network.lastFrame} goes on it.
 Each frame: a label (a short tag such as "Nouveau" or "Offre", up to 30 characters), a headline (up to 60, the words that matter), an optional body (up to 120, one sentence) and a composition note (up to 100 characters, for the team, not shown: what the picture shows and why).
-The CTA (up to 40 characters) names the action and where it leads ("Voir la table", "Découvrir l'offre"); never "swipe up". Write in the brand's language; short words fit the frame best.
+The CTA (up to 40 characters) ${network.cta} Write in the brand's language; short words fit the frame best.
 When photos are listed, pick for each frame the one that shows what it says, by its id; never the same photo twice; sourceId "" when none fits (a person adds one).
 When linked product facts are given, they are the only product claims you may make. Discounts only from the linked offer's facts or a product's compare-at price.
 If a quality report or the approver's notes are given, fix every point they make.`;
+};
 
 export const QUALITY_SYSTEM = `${SHARED}
 

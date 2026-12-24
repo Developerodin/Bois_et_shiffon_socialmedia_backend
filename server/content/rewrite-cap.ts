@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { isStory } from "@/server/content/post-type";
 import { onlyMediaBlockers } from "@/server/stories/media-checks";
 
 /**
@@ -50,7 +51,7 @@ export const personOnlyBlockers = (results: unknown) => {
  */
 export function rewriteCantHelp(channel: string, results: unknown): boolean {
   const rows = (Array.isArray(results) ? results : []) as { check: string; status: string }[];
-  return personOnlyBlockers(rows) || (channel === "INSTAGRAM_STORY" && onlyMediaBlockers(rows));
+  return personOnlyBlockers(rows) || (isStory(channel) && onlyMediaBlockers(rows));
 }
 
 /**
@@ -68,7 +69,7 @@ export function needsAttention(
   const check = v?.checks[0];
   if (row.status !== "DRAFT_REVIEW" || check?.overall !== "BLOCKER") return false;
   const sentBack = row.decisions[0]?.verdict === "CHANGES_REQUESTED" && row.decisions[0].contentVersionId === v!.id;
-  const storyMediaOnly = row.channel === "INSTAGRAM_STORY" && onlyMediaBlockers((Array.isArray(check.results) ? check.results : []) as { check: string; status: string }[]);
+  const storyMediaOnly = isStory(row.channel) && onlyMediaBlockers((Array.isArray(check.results) ? check.results : []) as { check: string; status: string }[]);
   return !sentBack && !storyMediaOnly && capReached(rewrites);
 }
 

@@ -28,7 +28,7 @@ export async function GET(request: Request, context: Params) {
     await prisma.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.package.download", entityType: "ContentItem", entityId: itemId, metadata: { format: zip ? "zip" : "json" } },
     });
-    if (!zip) return Response.json(pack, { headers: HEADERS });
+    if (!zip) return Response.json({ frames: pack.frames, link: pack.link }, { headers: HEADERS });
     return new Response(storyZip(pack), { headers: { ...HEADERS, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="story-${itemId}.zip"` } });
   } catch (error) {
     if (error instanceof PublishingError) return problemResponse({ type: "https://api.brandpilot/errors/publishing", title: error.message, status: error.status, detail: error.message, code: error.code });
@@ -40,5 +40,5 @@ export async function GET(request: Request, context: Params) {
 const storyZip = (pack: Awaited<ReturnType<typeof storyPackage>>) =>
   zipStream([
     ...pack.frames.map((f) => ({ name: `frame-${f.n}.${f.kind === "video" ? "mp4" : "jpg"}`, url: f.url, label: `frame ${f.n}` })),
-    { name: "steps.txt", text: stepsText(pack.link) },
+    { name: "steps.txt", text: stepsText(pack.link, pack.channel) },
   ]);

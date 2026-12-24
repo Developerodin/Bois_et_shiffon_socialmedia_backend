@@ -1,6 +1,7 @@
 import { prisma } from "@/server/db/prisma";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { currentApproval, loadItem, lock, productGate, PublishingError, TX } from "@/server/services/publishing";
+import { isStory } from "@/server/content/post-type";
 import { isStoryBody } from "@/server/stories/body";
 import { coverUrl, renderedUrl } from "@/server/stories/service";
 
@@ -13,8 +14,10 @@ const MAX_LINK = 300;
 /**
  * Checks a story link a person pasted: Instagram's own story address (query ignored), and, with an Instagram account
  * connected, that account's story. Nothing keeps the link today; this stops a wrong paste early.
+ * A Facebook story takes none yet: what its links look like isn't confirmed.
  */
-export async function checkStoryLink(scope: BrandScope, raw: string): Promise<string> {
+export async function checkStoryLink(scope: BrandScope, raw: string, channel = "INSTAGRAM_STORY"): Promise<string> {
+  if (channel === "FACEBOOK_STORY") throw new PublishingError("Links to Facebook stories can't be saved yet. Leave the link empty.", 400, "story.linkNotYet");
   const link = raw.trim();
   if (link.length > MAX_LINK) throw new PublishingError("That link is too long to be a story link.", 400, "story.linkInvalid");
   const bare = link.split(/[?#]/)[0];
@@ -34,7 +37,7 @@ export async function setByHand(scope: Scope, itemId: string, at: Date | null) {
   await prisma.$transaction(async (tx) => {
     await lock(tx, itemId);
     const { item, latest } = await loadItem(scope, itemId, tx);
-    if (item.channel !== "INSTAGRAM_STORY") throw new PublishingError("Story not found", 404);
+    if (!isStory(item.channel)) throw new PublishingError("Story not found", 404);
     if (item.status === "SCHEDULED" || (await tx.publicationAttempt.findFirst({ where: { contentItemId: item.id, status: "SCHEDULED" }, select: { id: true } }))) {
       throw new PublishingError("This story is scheduled to post by itself. Cancel that first.", 409, "story.cancelScheduledFirst");
     }
@@ -51,7 +54,7 @@ export async function setByHand(scope: Scope, itemId: string, at: Date | null) {
   }, TX);
 }
 
-/** Stories waiting for a person to post them: due now, approved, and the approval still holds. */
+/** Instagram stories waiting for a person to post them (the phone's Today list, whose steps are Instagram's): due now, approved, and the approval still holds. */
 export async function dueByHand(scope: BrandScope, now = new Date()) {
   const items = await prisma.contentItem.findMany({
     where: { workspaceId: scope.workspaceId, brandId: scope.brandId, channel: "INSTAGRAM_STORY", byHand: true, status: "APPROVED", scheduledFor: { lte: now } },
@@ -74,14 +77,14 @@ export async function dueByHand(scope: BrandScope, now = new Date()) {
  * Refused unless the approval holds and no product or offer issue stops it (same gate as publishing).
  */
 export async function storyPackage(scope: BrandScope, itemId: string) {
-  const latest = await prisma.$transaction(async (tx) => {
+  const { latest, channel } = await prisma.$transaction(async (tx) => {
     const { item, latest } = await loadItem(scope, itemId, tx);
-    if (item.channel !== "INSTAGRAM_STORY") throw new PublishingError("Story not found", 404);
+    if (!isStory(item.channel)) throw new PublishingError("Story not found", 404);
     const approval = await currentApproval(item.id, latest, item.channel, tx);
     if (item.status !== "APPROVED" || !approval) throw new PublishingError("Approve the story first.", 409, "story.notApproved");
     const refused = (await productGate(tx, scope, { latest, approval, at: new Date() })).find((i) => i.refuses);
     if (refused) throw new PublishingError(refused.message, 409, "story.gate");
-    return latest;
+    return { latest, channel: item.channel };
   }, TX);
   const body = isStoryBody(latest?.body) ? latest.body : null;
   // Approval normally guarantees every frame is rendered; if not, nothing half-finished goes out.
@@ -92,5 +95,6 @@ export async function storyPackage(scope: BrandScope, itemId: string) {
   return {
     frames: body.frames.map((f, i) => ({ n: i + 1, url: urls[i] as string, kind: f.mediaKind ?? "photo" })),
     link: body.link,
+    channel,
   };
 }

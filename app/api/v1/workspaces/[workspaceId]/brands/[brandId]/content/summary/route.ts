@@ -4,7 +4,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { disconnectedPosts } from "@/server/content/disconnected";
 import { prisma } from "@/server/db/prisma";
 import { xPremium } from "@/server/integrations/x-api";
-import { brandConnections, CHANNEL_PROVIDER, handChannels } from "@/server/services/publishing";
+import { brandConnections, CHANNEL_PROVIDER, framesOut, handChannels } from "@/server/services/publishing";
 import { wontGoOut } from "@/server/services/x-allowed";
 import { OPEN_STATUSES, STATUS_GROUPS } from "@/shared";
 
@@ -54,6 +54,12 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // Sorted by date: the first row seen per channel is its next post.
     const first = new Map<string, { id: string; title: string; scheduledFor: Date | null; status: string; wontGoOut?: string }>();
     for (const { channel, ...post } of upcoming) if (!first.has(channel)) first.set(channel, { ...post, ...stopped(channel, post.status) });
+    // A Facebook story's booked rest: some frames are out, so it says that instead (one read, for that one post).
+    const story = first.get("FACEBOOK_STORY");
+    if (story?.wontGoOut) {
+      const booked = await prisma.publicationAttempt.findFirst({ where: { ...brand, contentItemId: story.id, status: "SCHEDULED" }, select: { provider: true, target: true } });
+      if (booked) story.wontGoOut = wontGoOut(booked.provider, "FACEBOOK_STORY", framesOut(booked.target));
+    }
     return Response.json({ channels: channels.map((channel) => ({ channel, awaiting: counts.get(channel) ?? 0, next: first.get(channel) ?? null, disconnected: cut.get(channel) ?? 0, byHand: byHand(channel), ...(channel === "X_POST" && premium && { premium }) })) });
   } catch (error) {
     return fromAccessError(error);

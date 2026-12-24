@@ -2,10 +2,10 @@ import type { Prisma } from "@prisma/client";
 import { brandZone } from "@/server/brand-zone";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
-import { channelsOff, ownSwitchName, offWhere } from "@/server/services/x-allowed";
+import { channelsOff, ownSwitchName, offWhere, restSwitchedOff } from "@/server/services/x-allowed";
 import { noRefreshProviders, type OAuthProvider } from "@/server/integrations/providers";
 import { dayStart, wallTime } from "@/server/content/offer-checks";
-import { approvedMedia, currentApproval, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
+import { approvedMedia, currentApproval, framesOut, loadItem, lock, productGate, PUBLISH_JOB, PublishingError, sameList, TX } from "@/server/services/publishing";
 import { recordDateChange, sameInstant as same } from "@/server/services/date-history";
 import { xSpendWarning } from "@/server/services/x-spend";
 import { CHAT_CHANNELS, isReelChannel, POST_DATE_FINAL, POST_DATE_PERMISSION, postDateMode, postDateRefusal, type PostDateWarning } from "@/shared";
@@ -136,7 +136,10 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   const old = live.filter((a) => a.status === "SCHEDULED");
   if (old.length !== 1) throw new PublishingError("This post isn't booked any more. Reload it.", 409, "date.notBooked");
   const a = old[0]!;
-  if ((await channelsOff(input.workspaceId, tx))(a.provider, item.channel)) throw new PublishingError(`Posting to ${ownSwitchName(item.channel) ?? "this channel"} is switched off ${offWhere(a.provider, item.channel)}. Cancel the schedule and post it by hand.`, 409, "date.notConnected");
+  if ((await channelsOff(input.workspaceId, tx))(a.provider, item.channel)) {
+    const out = item.channel === "FACEBOOK_STORY" ? framesOut(a.target) : null;
+    throw new PublishingError(out?.posted ? restSwitchedOff(out, true) : `Posting to ${ownSwitchName(item.channel) ?? "this channel"} is switched off ${offWhere(a.provider, item.channel)}. Cancel the schedule and post it by hand.`, 409, "date.notConnected");
+  }
   // A booking on an account that was disconnected meanwhile isn't carried to a new time.
   if (!(await tx.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" }, select: { id: true } }))) {
     throw new PublishingError("This post's account isn't connected any more. Reconnect it, then schedule the post again.", 409, "date.notConnected");

@@ -151,10 +151,10 @@ export const PUBLISHERS: Partial<
 > = {
   X: postToX,
   async META(p, { id, token }) {
-    // By channel, not by its video: a Reel whose video is missing would go out as plain text. channelsOff stops both
+    // By channel, not by its video or frames: a Reel whose video is missing would go out as plain text. channelsOff stops both
     // before this; this is the second lock. Until a Reel can be posted, one booked where Reels are switched on
     // (FACEBOOK_REELS_ENABLED) stops here too: the code that posts a Reel replaces this stop for FACEBOOK_REEL.
-    if (p.channel === "FACEBOOK_REEL" || p.channel === "FACEBOOK_STORY") throw new PublishRefused("Facebook Reels and stories can't be posted from here yet. Nothing was posted.");
+    if (p.story || p.channel === "FACEBOOK_REEL" || p.channel === "FACEBOOK_STORY") throw new PublishRefused("Facebook Reels and stories can't be posted from here yet. Nothing was posted.");
     if (p.imageUrls.length > 1) {
       // Every photo is uploaded unpublished, together (each call waits 30 s at most, so all of them do), then one feed
       // post names them in order. Nothing is public before that post, so any error here, even a timeout or a 5xx, means

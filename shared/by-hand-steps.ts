@@ -11,7 +11,19 @@ export const BY_HAND_STEPS = [
   "Post it, then come back and tap “I posted it”.",
 ];
 
-/** The zip's steps.txt: the link (if any), then the numbered steps. */
-export function stepsText(link: string | null | undefined) {
-  return `${link ? `Link: ${link}` : "No link on this story."}\n\n${BY_HAND_STEPS.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n`;
+/** A Facebook Page's story: no line about a link, as we haven't confirmed a Page's story can have one. */
+const FACEBOOK_STEPS = [
+  "Unzip the download and send the frames to your phone.",
+  "Open Facebook as your Page, and choose Create story.",
+  "Add the frames in order, frame-1 first, as one story.",
+  "Post it, then come back and tap “I posted it”.",
+];
+
+/** The steps for a story's own channel. */
+export const byHandSteps = (channel?: string) => (channel === "FACEBOOK_STORY" ? FACEBOOK_STEPS : BY_HAND_STEPS);
+
+/** The zip's steps.txt: the link (if any; a Facebook story's is left out), then the numbered steps. */
+export function stepsText(link: string | null | undefined, channel?: string) {
+  const top = channel === "FACEBOOK_STORY" ? "" : `${link ? `Link: ${link}` : "No link on this story."}\n\n`;
+  return `${top}${byHandSteps(channel).map((s, i) => `${i + 1}. ${s}`).join("\n")}\n`;
 }

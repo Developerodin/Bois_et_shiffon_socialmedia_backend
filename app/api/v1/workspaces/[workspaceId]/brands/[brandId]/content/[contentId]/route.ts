@@ -16,10 +16,11 @@ import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
 import { xSpendWarning } from "@/server/services/x-spend";
 import { registerManualPost } from "@/server/services/manual-post";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
+import { isStory } from "@/server/content/post-type";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
 import { parseStoryInput } from "@/server/stories/body";
-import { deleteStory, duplicateStory, failStoryStart, reopenStoryWrite, saveStoryVersion, STORY_START_NOTE, storyView } from "@/server/stories/service";
+import { copyStoryToFacebook, deleteStory, duplicateStory, failStoryStart, reopenStoryWrite, saveStoryVersion, STORY_START_NOTE, storyView } from "@/server/stories/service";
 
 // Queued work runs after the response (kickRunner); give it room to finish.
 export const maxDuration = 300;
@@ -107,12 +108,14 @@ const Action = z.discriminatedUnion("action", [
     pinTitle: z.string().max(200).optional(), pinLink: z.string().max(2000).optional(), board: board.optional(),
   }).strict().refine((b) => b.tick || [b.text, b.photoKeys, b.pinTitle, b.pinLink, b.board].every((v) => v === undefined), { path: ["tick"], message: "Choose the channel." }),
   z.object({ action: z.literal("duplicate") }),
+  // An Instagram story as a Facebook story of its own; `version`: the one the person was shown.
+  z.object({ action: z.literal("copyToFacebook"), version: z.number().int().min(1) }),
   z.object({ action: z.literal("delete") }),
   // "Delete post" on the web: any post that hasn't gone out (deletePost). "delete" above is the phone's, for draft stories.
   z.object({ action: z.literal("remove") }),
 ]);
 
-const PERMISSION = { addChannel: "content.create", rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", setOwner: "content.create", rename: "content.create", makeMain: "content.create", planBoard: "content.create", madeWithAi: "brand.read", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
+const PERMISSION = { addChannel: "content.create", rewrite: "content.create", edit: "content.create", editStory: "content.create", duplicate: "content.create", copyToFacebook: "content.create", setOwner: "content.create", rename: "content.create", makeMain: "content.create", planBoard: "content.create", madeWithAi: "brand.read", "set-date": "brand.read", delete: "content.create", remove: "content.create", decide: "content.approve", publish: "publish.execute", postRest: "publish.execute", markDone: "publish.execute", byHand: "publish.execute", postedByHand: "publish.execute", settleFrame: "publish.execute", cancel: "publish.execute", posted: "publish.execute", "not-posted": "publish.execute" } as const;
 
 /** Approval history, publishing history, and where this post can go (with Pinterest boards). */
 export async function GET(request: Request, context: Params) {
@@ -150,8 +153,8 @@ export async function POST(request: Request, context: Params) {
     };
     if (body.action === "rewrite") await aiCap();
     // Quality checks this draft now, or at the next daily run when today's allowance is spent.
-    const checkNow = async (version: number) => {
-      if (await postAiAllowed(scope.workspaceId)) await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId, version } }).catch(() => null);
+    const checkNow = async (version: number, id = itemId) => {
+      if (await postAiAllowed(scope.workspaceId)) await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "quality", trigger: "event", input: { itemId: id, version } }).catch(() => null);
     };
     if (body.action === "setOwner") {
       await setOwner(scope, itemId, body.userId);
@@ -188,6 +191,14 @@ export async function POST(request: Request, context: Params) {
       const copy = await duplicateStory(scope, itemId);
       return Response.json({ id: copy.id }, { status: 201 });
     }
+    if (body.action === "copyToFacebook") {
+      const copy = await copyStoryToFacebook(scope, itemId, body.version);
+      if (!copy.repeated) {
+        await checkNow(1, copy.id);
+        kickRunner();
+      }
+      return Response.json(copy, { status: copy.repeated ? 200 : 201 });
+    }
     if (body.action === "delete") {
       await deleteStory(scope, itemId);
       return new Response(null, { status: 204 });
@@ -223,7 +234,7 @@ export async function POST(request: Request, context: Params) {
         },
       });
       const latest = item?.versions[0];
-      const story = item?.channel === "INSTAGRAM_STORY";
+      const story = !!item && isStory(item.channel);
       // A story whose writer failed (or never started) is BLOCKED; "Fix it" reopens it.
       // A person's draft waiting for approval: only its optional check can be asked for. Once checked, or before an
       // approver asks for changes, the Creator leaves it alone.
