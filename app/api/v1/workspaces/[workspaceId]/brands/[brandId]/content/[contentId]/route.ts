@@ -99,6 +99,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("makeMain"), version: z.number().int().min(1), from: z.number().int().min(1) }),
   // The post on another channel too (addChannel): `tick` and what is that channel's own. Without a tick, as older apps
   // send it, Instagram's post goes on Facebook or the other way round; a reel is only marked, `off` unmarks it.
+  // An Instagram Reel with the tick facebook gets its own Facebook Reel, where they are on.
   // Strict: a server that doesn't know a field must refuse it, never drop it and make the wrong post.
   z.object({
     action: z.literal("addChannel"), version: z.number().int().min(1).optional(), off: z.boolean().optional(),
@@ -180,8 +181,8 @@ export async function POST(request: Request, context: Params) {
       return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), madeMain });
     }
     if (body.action === "addChannel") {
-      const { id, repeated } = await addChannel(scope, itemId, body);
-      return Response.json({ id, repeated }, { status: repeated || id === itemId ? 200 : 201 });
+      const { id, repeated, needsClip } = await addChannel(scope, itemId, body);
+      return Response.json({ id, repeated, ...(needsClip ? { needsClip } : {}) }, { status: repeated || id === itemId ? 200 : 201 });
     }
     if (body.action === "duplicate") {
       const copy = await duplicateStory(scope, itemId);

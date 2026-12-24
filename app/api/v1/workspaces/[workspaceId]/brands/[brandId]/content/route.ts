@@ -8,7 +8,8 @@ import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
-import { channelsOff, offByName, wontGoOut } from "@/server/services/x-allowed";
+import { facebookReelsOn } from "@/server/integrations/linkedin-api";
+import { channelsOff, ownSwitchName, wontGoOut } from "@/server/services/x-allowed";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
@@ -37,7 +38,9 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const picked = id ? null : parseProductParam(q.get("product"));
     if (picked === "invalid") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: `product: up to ${MAX_FILTER_PRODUCTS} product ids, comma-separated` });
     const byProduct = picked ? await productFilter(prisma, scope, picked) : null;
-    if (byProduct && !byProduct.ids.length) return Response.json({ items: [], filterProducts: [] });
+    // Whether Facebook Reels can be made here: the web offers them only then. Left out when off.
+    const reels = facebookReelsOn(scope.workspaceId) ? { facebookReels: true } : {};
+    if (byProduct && !byProduct.ids.length) return Response.json({ items: [], filterProducts: [], ...reels });
     // Spreading `open` after `base` replaces base.status safely (open never holds CANCELLED); ?id= of a cancelled post is a 404 on purpose.
     const base = { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" as const }, ...(byProduct ? { productIds: { hasSome: byProduct.ids } } : {}) };
     const [open, recent] = contentWindow(new Date()).OR;
@@ -102,8 +105,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       // Which posts a Creator run is writing this moment, as Track says it: only with agents.read.
       scope.perms.has("agents.read") && rows.some((r) => canBeWriting(r.status)) ? writingNow(scope, new Date()) : new Set<string>(),
       mainChoices(prisma, scope, blockedIds),
-      // Only a booked post on a channel behind a switch, or off by itself, asks for it.
-      rows.some((r) => r.status === "SCHEDULED" && (CHANNEL_SPEC[r.channel].handWhenUnconnected || offByName(r.channel))) ? channelsOff(scope.workspaceId) : () => false,
+      // Only a booked post on a channel behind a switch, or with one of its own, asks for it.
+      rows.some((r) => r.status === "SCHEDULED" && (CHANNEL_SPEC[r.channel].handWhenUnconnected || ownSwitchName(r.channel))) ? channelsOff(scope.workspaceId) : () => false,
     ]);
     const chosen = new Set(mains.map((m) => `${m.itemId} ${m.version}`));
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
@@ -125,6 +128,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       return !c ? null : { ...c, results: reveal ? revealRightsNote(c.results) : hideRightsNote(c.results, v.body) };
     };
     return Response.json({
+      ...reels,
       ...(range && openRows.length === RANGE_TAKE ? { truncated: true } : {}),
       // The filter's products by name, so the calendar can name them after a reload.
       ...(byProduct ? { filterProducts: byProduct.chosen } : {}),
@@ -231,6 +235,11 @@ const ReelPostInput = z.object({
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
+// The same for Facebook, where Reels are on (createWrittenPost refuses it elsewhere).
+const FacebookReelInput = ReelPostInput.omit({ alsoFacebook: true }).extend({
+  channel: z.literal("FACEBOOK_REEL"),
+  text: z.string({ error: "Write the reel's caption." }).max(5000, { error: `The caption takes ${captionMaxFor("FACEBOOK_REEL")} characters at most.` }),
+});
 
 // A YouTube post: its video from the brand's storage (a Studio reel or a verified upload), its settings checked by
 // createYouTubePost (youtubeProblem, the web's own check); these bounds only keep the request small.
@@ -273,7 +282,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
     const json = await request.json().catch(() => null);
     const channel = (json as { channel?: unknown } | null)?.channel;
     const isStory = channel === "INSTAGRAM_STORY";
-    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : isWritten(channel, json) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
+    const parsed = isStory ? NewStoryInput.safeParse(json) : channel === "YOUTUBE_VIDEO" ? YouTubePostInput.safeParse(json) : channel === REEL_POST_CHANNEL ? ReelPostInput.safeParse(json) : channel === "FACEBOOK_REEL" ? FacebookReelInput.safeParse(json) : isWritten(channel, json) ? WrittenPostInput.safeParse(json) : NewPostInput.safeParse(json);
     if (!parsed.success) return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: parsed.error.issues[0]?.message });
     const scope = await authorizeBrandRoute(request, context.params, "content.create");
     if (scope instanceof Response) return scope;
@@ -303,7 +312,7 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       const { item, repeated } = await createYouTubePost(scope, { ...yt, ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
       return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });
     }
-    if (parsed.data.channel === REEL_POST_CHANNEL) {
+    if (parsed.data.channel === REEL_POST_CHANNEL || parsed.data.channel === "FACEBOOK_REEL") {
       const { scheduledFor, ...reel } = parsed.data;
       const { item, repeated } = await createWrittenPost({ ...scope, ...reel, photoKeys: [], ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}) });
       return Response.json({ id: item.id }, { status: repeated ? 200 : 201 });

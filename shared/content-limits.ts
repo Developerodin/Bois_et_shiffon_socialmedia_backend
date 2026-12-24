@@ -148,7 +148,7 @@ export const VIDEO_POST_CHANNELS = ["YOUTUBE_VIDEO"] as const;
 /** Instagram's Reel. New post takes this with its caption and a video the person uploads, then or later (the server's ReelPostInput). */
 export const REEL_POST_CHANNEL = "INSTAGRAM_REEL";
 /** Every channel New post makes (one request-id space: a retry finds its post whatever the channel). */
-export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
+export const NEW_POST_CHANNELS = [...AI_POST_CHANNELS, REEL_POST_CHANNEL, "FACEBOOK_REEL", ...WRITTEN_POST_CHANNELS, ...VIDEO_POST_CHANNELS] as const;
 
 /**
  * Why a written post can't be made as it stands, or null. The server refuses with this message and the web shows it

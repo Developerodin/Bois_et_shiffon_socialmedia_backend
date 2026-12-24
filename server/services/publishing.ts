@@ -4,7 +4,7 @@ import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, 
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
-import { namedApart, publishingOff } from "@/server/integrations/linkedin-api";
+import { facebookReelsOn, namedApart, publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
@@ -17,7 +17,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
 import { resetAiLabel } from "@/server/content/ai-label";
-import { channelsOff, offByName, offWhere } from "@/server/services/x-allowed";
+import { channelsOff, offByItself, offWhere, ownSwitchName } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
@@ -551,9 +551,9 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * A post the person writes in New post (Facebook, Instagram, Pinterest, Threads, LinkedIn, X, or a reel);
  * `text` is its caption (a pin's description). `videoKey`: the reel's checked clip (clipProblem), absent when the person
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
- * the person means the reel for Facebook too, which the app can't publish yet.
+ * the person means the Instagram reel for Facebook too, which addChannel makes.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -563,8 +563,9 @@ export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANN
  */
 export async function createWrittenPost(input: { workspaceId: string; brandId: string; userId: string } & WrittenPost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
   const pin = input.channel === "PINTEREST_PIN";
-  const reel = input.channel === REEL_POST_CHANNEL;
-  const problem = input.channel === REEL_POST_CHANNEL ? reelPostProblem({ text: input.text }) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
+  const reel = isReelChannel(input.channel);
+  if (offByItself(input.workspaceId, input.channel)) throw new PublishingError(`${ownSwitchName(input.channel)} can't be made here: they are switched off ${offWhere("META", input.channel)}.`, 400, "channel.off");
+  const problem = input.channel === REEL_POST_CHANNEL || input.channel === "FACEBOOK_REEL" ? reelPostProblem({ text: input.text }, input.channel) : writtenPostProblem(input.channel, { text: input.text, pinTitle: input.pinTitle, pinLink: input.pinLink, photos: new Set(input.photoKeys).size });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   if (input.channel.startsWith("INSTAGRAM") && input.photoKeys.some((k) => !/\.jpe?g$/i.test(k))) throw new PublishingError("Instagram only accepts JPEG photos. Upload a .jpg instead.", 400);
@@ -602,7 +603,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         ...(pin && input.board ? { plannedBoardId: input.board.id, plannedBoardName: input.board.name } : {}),
-        brief: { written: true, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(reel && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -621,8 +622,11 @@ export type ChannelCopy = { tick?: PostTick; text?: string; photoKeys?: string[]
 /**
  * Puts a post on another channel too (`tick`; left out, as older apps do, the other of Instagram and Facebook): a new
  * post there from its saved draft, or from the text and pictures given, approved and edited apart, with a date still to
- * come. Not before its check and not once turned down, or the copy, a person's post, would skip both. A reel is only
- * marked (`off` unmarks it): the app can't publish a Facebook Reel yet. `version`: the draft the person was shown.
+ * come. Not before its check and not once turned down, or the copy, a person's post, would skip both. `version`: the
+ * draft the person was shown.
+ * An Instagram Reel (not a Studio one) gets its own Facebook Reel with the tick facebook, where those are on, with the
+ * same clip when Facebook takes it; else without one, and `needsClip` says why. Without a tick it is only marked as
+ * meant for Facebook too (`off` unmarks it), as older apps do; its Facebook Reel takes the mark off.
  * A copy names no account, so auto-publish leaves a LinkedIn one to a person (autoPublishNeedsAccount).
  *
  * One post per tick in a group (postGroup), from whichever of its posts this is asked:
@@ -631,19 +635,20 @@ export type ChannelCopy = { tick?: PostTick; text?: string; photoKeys?: string[]
  * - the first post deleted: the copies keep the group, so they still find each other, and its channel can be added again;
  * - a copy deleted: adding its channel makes a new one.
  */
-export async function addChannel(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, { version, off, tick, ...own }: { version?: number; off?: boolean } & ChannelCopy = {}): Promise<{ id: string; repeated: boolean }> {
+export async function addChannel(scope: { workspaceId: string; brandId: string; userId: string }, itemId: string, { version, off, tick, ...own }: { version?: number; off?: boolean } & ChannelCopy = {}): Promise<{ id: string; repeated: boolean; needsClip?: string }> {
   const { item, latest } = await loadItem(scope, itemId);
   if (item.channel === REEL_POST_CHANNEL && !tick) {
-    await prisma.$executeRaw`UPDATE "ContentItem" SET "updatedAt" = now(), brief = (CASE WHEN jsonb_typeof(brief) = 'object' THEN brief ELSE '{}'::jsonb END - 'alsoFacebook') || ${off ? "{}" : '{"alsoFacebook":true}'}::jsonb WHERE id = ${item.id}`;
+    await markForFacebook(item.id, !off);
     return { id: item.id, repeated: false };
   }
-  const from = CHANNEL_SPEC[item.channel].media.kind === "pictures" ? tickOfChannel(item.channel) : null;
+  const asReel = item.channel === REEL_POST_CHANNEL && tick === "facebook" && !item.studio && facebookReelsOn(scope.workspaceId);
+  const from = asReel || CHANNEL_SPEC[item.channel].media.kind === "pictures" ? tickOfChannel(item.channel) : null;
   if (!tick && from !== "instagram" && from !== "facebook") throw new PublishingError("Only Instagram and Facebook posts can be put on the other one.", 400);
   if (!from) throw new PublishingError("Only a post with text and pictures can be put on other channels.", 400);
   const to = tick ?? (from === "instagram" ? "facebook" : "instagram");
   const group = postGroup(item);
   const made = await onTick(prisma, groupWhere(scope, group, item.id), to);
-  if (made) return { id: made.id, repeated: true };
+  if (made) return asReel ? facebookReelMade(scope, item, latest?.body, made.id, true) : { id: made.id, repeated: true };
   if (!latest) throw new PublishingError("This post has no draft yet.", 409);
   if (version !== undefined && latest.version !== version) throw new PublishingError("This post has a newer draft. Reload it.", 409);
   // As the calendar shows it: some drafts people wrote are stored as in review though they wait for approval.
@@ -652,6 +657,15 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
+  if (asReel) {
+    const videoKey = (latest.body as { videoKey?: string }).videoKey;
+    const fits = videoKey !== undefined && !(await clipProblem(prisma, scope, videoKey, "FACEBOOK_REEL"));
+    const reel = await copyTo(group, to, {
+      ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, campaignId: item.campaignId, title: item.title,
+      ...(fits ? { videoKey } : {}), ...laterDate(item),
+    });
+    return facebookReelMade(scope, item, latest.body, reel.id, reel.repeated);
+  }
   const photoKeys = own.photoKeys ?? body.photoKeys ?? [];
   const channel = channelForTick(to, new Set(photoKeys).size);
   // Other pictures bring their own products, and those only the left-out pictures name go. One no picture names (an
@@ -662,20 +676,41 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
     const [named, before] = await Promise.all([photoKeys, firstKeys].map((keys) => productIdsForPhotos(scope.workspaceId, scope.brandId, keys)));
     productIds = [...new Set([...named!, ...item.productIds.filter((id) => !before!.includes(id))])];
   }
-  const copy = await createWrittenPost({
+  return copyTo(group, to, {
     ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds,
     // Whatever its words, as an edit keeps it: when the offer ends, both stop (owner, 2026-12-18).
     campaignId: item.campaignId,
     // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
     ...(channel === "PINTEREST_PIN" ? { pinTitle: own.pinTitle, pinLink: own.pinLink, board: own.board } : { title: item.title }),
     ...(photoKeys[0] === firstKeys[0] ? { altText: body.altText } : {}),
-    requestId: alsoKey(group, to), ...(item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {}),
-  }).catch((e: unknown) => {
-    // Another request put it on that channel since the look above: that post, as for any repeat.
-    if (e instanceof PublishingError && e.code === "group.channelTaken") return { item: { id: String(e.data!.id) }, repeated: true };
-    throw e;
+    ...laterDate(item),
   });
-  return { id: copy.item.id, repeated: copy.repeated };
+}
+const laterDate = (item: { scheduledFor: Date | null }) => (item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {});
+/** Makes a group's post on `tick`, or gives the one another request put there since addChannel looked, as for any repeat. */
+async function copyTo(group: string, tick: PostTick, post: Parameters<typeof createWrittenPost>[0]): Promise<{ id: string; repeated: boolean }> {
+  try {
+    const { item, repeated } = await createWrittenPost({ ...post, requestId: alsoKey(group, tick) });
+    return { id: item.id, repeated };
+  } catch (e) {
+    if (e instanceof PublishingError && e.code === "group.channelTaken") return { id: String(e.data!.id), repeated: true };
+    throw e;
+  }
+}
+/** An Instagram reel's mark as meant for Facebook too, on or off, whatever its brief holds. */
+const markForFacebook = (itemId: string, on: boolean) =>
+  prisma.$executeRaw`UPDATE "ContentItem" SET "updatedAt" = now(), brief = (CASE WHEN jsonb_typeof(brief) = 'object' THEN brief ELSE '{}'::jsonb END - 'alsoFacebook') || ${on ? '{"alsoFacebook":true}' : "{}"}::jsonb WHERE id = ${itemId}`;
+/**
+ * addChannel's answer for an Instagram reel's Facebook post, made now or there already: the mark comes off either way (a
+ * server that stopped between the two leaves it for the next try), and a Facebook Reel without a video says why:
+ * the Instagram clip doesn't fit, or there is none.
+ */
+async function facebookReelMade(scope: { workspaceId: string; brandId: string }, instagram: { id: string; brief: unknown }, body: unknown, id: string, repeated: boolean) {
+  if ((instagram.brief as { alsoFacebook?: unknown } | null)?.alsoFacebook) await markForFacebook(instagram.id, false);
+  const made = await prisma.contentItem.findFirst({ where: { id, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { channel: true, versions: { orderBy: { version: "desc" }, take: 1, select: { body: true } } } });
+  if (made?.channel !== "FACEBOOK_REEL" || (made.versions[0]?.body as { videoKey?: unknown } | undefined)?.videoKey) return { id, repeated };
+  const key = (body as { videoKey?: unknown } | null | undefined)?.videoKey;
+  return { id, repeated, needsClip: (key ? (await clipProblem(prisma, scope, key, "FACEBOOK_REEL"))?.message : undefined) ?? REFUSE.reelNoVideo };
 }
 
 /** The other posts made together with this one, for "Also on" and the channels still to add; any date or none. */
@@ -1455,7 +1490,7 @@ export async function schedulePublication(input: {
 
     const req = publishRequirements(item.channel, await channelByHand(input, item.channel, tx));
     if (!req.provider) throw new PublishingError(REFUSE.manual, 400);
-    // A channel off by itself (offByName); one whose provider is off is posted by hand and stopped above.
+    // A channel off by itself (offByItself); one whose provider is off is posted by hand and stopped above.
     if ((await channelsOff(input.workspaceId, tx))(req.provider, item.channel)) throw new PublishingError(switchedOffNow(req.provider, item.channel), 409, "channel.off");
     const conn = await tx.integrationConnection.findFirst({
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
@@ -1546,7 +1581,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
-const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${offByName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}. Nothing was posted. Post it by hand.`;
+const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${ownSwitchName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}. Nothing was posted. Post it by hand.`;
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
@@ -2423,6 +2458,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       : { text: sentText };
   return {
     readiness,
+    ...(facebookReelsOn(scope.workspaceId) && { facebookReels: true }),
     ...(x && { x }),
     posted,
     products,

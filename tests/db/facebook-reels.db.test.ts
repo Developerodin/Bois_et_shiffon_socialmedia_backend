@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const who = vi.hoisted(() => ({ userId: "" }));
@@ -12,13 +13,14 @@ vi.mock("@/server/services/x-allowed", async (orig) => {
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true) }));
 
 import type { ContentChannel, Prisma } from "@prisma/client";
+import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { POST as unsaved } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { setPostDate } from "@/server/services/post-date";
 import { executePublication, packageHash } from "@/server/services/publishing";
-import { channelsOff } from "@/server/services/x-allowed";
+import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 
 /** Facebook Reels, release 1: made, edited, approved and planned by Facebook's own rules. Nothing is sent anywhere. */
 const PERMS = ["brand.read", "content.read", "content.create", "content.approve", "publish.execute"];
@@ -68,6 +70,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  vi.mocked(channelsOff).mockReset(); // back to the real one
 });
 
 let n = 0;
@@ -212,5 +215,165 @@ describe("a Facebook Reel's clip", () => {
     const show = async (key: string) => (await send(id, { body: words({ videoKey: key }) }, unsaved as never)).body.unsaved.readiness.blockers.map((b: Json) => b.code);
     expect(await show(await clip({ durationSec: 130 }))).toEqual(["approval", "videoUnfit"]);
     expect(await show(await clip())).toEqual(["approval"]);
+  });
+});
+
+/** Turns Reels on as the server's setting does: for one workspace, or everyone. */
+const on = (setting = ws) => void vi.stubEnv("FACEBOOK_REELS_ENABLED", setting);
+const make = async (body: object, workspaceId = ws) => {
+  const res = await create(new Request("http://x/", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), params({ workspaceId }));
+  return { status: res.status, body: (await res.json()) as Json };
+};
+const items = async (query = "") => (await (await list(new Request(`http://x/api${query}`), params())).json()) as Json;
+const group = () => randomUUID();
+
+describe("the switch, FACEBOOK_REELS_ENABLED", () => {
+  const off = async (workspaceId: string) => (await channelsOff(workspaceId))("META", REEL);
+  it("empty: off for everyone; a list: on for those only; true: on for everyone; stories and posts don't follow it", async () => {
+    for (const [setting, mine, theirs] of [["", true, true], ["  ", true, true], [ws, false, true], [`x, ${ws} ,y`, false, true], ["true", false, false], [ws.slice(1), true, true]] as const) {
+      on(setting);
+      expect([await off(ws), await off("another")], JSON.stringify(setting)).toEqual([mine, theirs]);
+      expect([(await channelsOff(ws))("META", "FACEBOOK_STORY"), (await channelsOff(ws))("META", POST), (await channelsOff(ws))("META")]).toEqual([true, false, false]);
+    }
+    on("");
+    expect(wontGoOut("META", REEL)).toContain("posting to Facebook Reels is switched off on this server");
+    on("another");
+    expect(wontGoOut("META", REEL)).toContain("posting to Facebook Reels is switched off for this workspace");
+    expect(wontGoOut("META", "FACEBOOK_STORY")).toContain("switched off on this server");
+  });
+
+  it("the content list and a post say it is on, and nothing when it isn't", async () => {
+    const id = await post(IG, words());
+    const answers = async () => [await items(), await items("?product=none"), await see(id)].map((a) => a.facebookReels);
+    expect(await answers()).toEqual([undefined, undefined, undefined]);
+    on("another");
+    expect(await answers()).toEqual([undefined, undefined, undefined]);
+    for (const setting of [ws, "true"]) {
+      on(setting);
+      expect(await answers()).toEqual([true, true, true]);
+    }
+  });
+});
+
+describe("a Facebook Reel made in New post", () => {
+  const asked = (more: object = {}): Json => ({ channel: REEL, text: "Oak table", requestId: group(), ...more });
+  it("needs the switch", async () => {
+    for (const setting of ["", "another"]) {
+      on(setting);
+      expect(await make(asked())).toMatchObject({ status: 400, body: { code: "channel.off" } });
+    }
+    expect(await prisma.contentItem.count({ where: { workspaceId: ws } })).toBe(0);
+  });
+  it("is a person's Reel, dated, with its clip; the same request makes one", async () => {
+    on();
+    const body = asked({ videoKey: await clip(), scheduledFor: soon().toISOString() });
+    const [a, b] = await Promise.all([make(body), make(body)]);
+    expect(a.body.id).toBe(b.body.id);
+    expect((await make(body)).body).toEqual({ id: a.body.id, repeated: true });
+    expect(await prisma.contentItem.count({ where: { workspaceId: ws } })).toBe(1);
+    const made = await row(a.body.id);
+    expect(made).toMatchObject({ channel: REEL, status: "AWAITING_APPROVAL", brief: { written: true, handReel: true }, scheduledFor: new Date(body.scheduledFor!) });
+    expect(made.versions[0]!.body).toMatchObject({ caption: "Oak table", videoKey: body.videoKey, photoKeys: [] });
+    expect((await approve(a.body.id, 1, made.scheduledFor)).status).toBe(200);
+  });
+  it("may come without a clip, and past Instagram's 5 hashtags; an unfit clip, another brand's and an empty caption are refused", async () => {
+    on();
+    expect((await make(asked({ text: "Oak #a #b #c #d #e #f" }))).status).toBe(201);
+    expect(await make(asked({ videoKey: await clip({ durationSec: 130 }) }))).toMatchObject({ status: 400, body: { code: "reel.videoUnfit" } });
+    expect(await make(asked({ videoKey: await clip({ brandId: brand2 }) }))).toMatchObject({ status: 400, body: { code: "reel.videoUnknown" } });
+    expect((await make(asked({ text: " " }))).status).toBe(400);
+    expect((await make({ ...asked(), channel: IG, text: "Oak #a #b #c #d #e #f" })).status).toBe(400);
+  });
+  it("needs content.create", async () => {
+    on();
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: client, roleId: clientRole } });
+    who.userId = client;
+    expect((await make(asked())).status).toBe(403);
+  });
+});
+
+describe("an Instagram Reel on Facebook too", () => {
+  const tick = (id: string, more: object = {}) => send(id, { action: "addChannel", tick: "facebook", ...more });
+  const reel = async (body: object = {}, over: object = {}) => post(IG, words({ hashtags: ["#oak"], videoKey: await clip(), ...body }), { brief: { written: true, handReel: true, alsoFacebook: true }, ...over });
+  const marked = async (id: string) => ((await row(id)).brief as { alsoFacebook?: boolean }).alsoFacebook ?? false;
+  const reels = () => prisma.contentItem.findMany({ where: { workspaceId: ws, channel: REEL }, include: { versions: true } });
+
+  it("gets its own Reel: same caption, clip, products and date, to approve and book apart; the mark goes", async () => {
+    on();
+    const at = soon();
+    const key = await clip();
+    const id = await reel({ videoKey: key }, { scheduledFor: at, productIds: ["prod-x"], title: "Oak for Friday" });
+    const made = await tick(id, { version: 1 });
+    expect(made).toEqual({ status: 201, body: { id: expect.any(String), repeated: false } });
+    const copy = await row(made.body.id);
+    expect(copy).toMatchObject({ channel: REEL, status: "AWAITING_APPROVAL", title: "Oak for Friday", productIds: ["prod-x"], scheduledFor: at, brief: { written: true, handReel: true, group: id } });
+    expect(copy.versions[0]!.body).toMatchObject({ caption: "Oak table\n\n#oak", videoKey: key, photoKeys: [] });
+    expect(await marked(id)).toBe(false);
+    expect(await row(id)).toMatchObject({ status: "AWAITING_APPROVAL", scheduledFor: at });
+    expect((await see(id)).alsoOn.map((p: Json) => p.id)).toEqual([copy.id]);
+  });
+
+  it("an unfit or missing clip: made without one, saying why, and it can't go out until it has one; Instagram's is untouched", async () => {
+    on();
+    const id = await reel({ videoKey: await clip({ durationSec: 130 }) });
+    const before = await row(id);
+    const made = await tick(id);
+    expect(made).toMatchObject({ status: 201, body: { repeated: false, needsClip: expect.stringMatching(/2 min 10 s.*90 seconds/) } });
+    const fb = made.body.id;
+    expect((await row(fb)).versions[0]!.body).not.toHaveProperty("videoKey");
+    expect((await row(id)).versions).toEqual(before.versions);
+    expect((await row(id)).status).toBe(before.status);
+    // Asked again (the first answer was lost): the same post, still saying what it needs.
+    expect(await tick(id)).toEqual({ status: 200, body: { id: fb, repeated: true, needsClip: made.body.needsClip } });
+
+    expect((await approve(fb, 1)).body.code).toBe("reel.noVideo");
+    expect((await book(await approved(REEL, words()), 1)).body.code).toBe("reel.noVideo");
+    expect((await save(fb, 1, { videoKey: await clip() })).status).toBe(200);
+    expect((await tick(id)).body).toEqual({ id: fb, repeated: true });
+    expect((await approve(fb, 2)).status).toBe(200);
+    expect((await book(fb, 2)).status).toBe(200);
+    expect((await attempts(fb)).map((a) => a.status)).toEqual(["SCHEDULED"]);
+
+    const none = await tick(await post(IG, words()));
+    expect(none.body.needsClip).toBe("This reel has no video yet");
+  });
+
+  it("two at once make one; a copy that was there already takes the mark off too", async () => {
+    on();
+    const id = await reel();
+    const [a, b] = await Promise.all([tick(id), tick(id)]);
+    expect(a.body.id).toBe(b.body.id);
+    expect(await reels()).toHaveLength(1);
+    await prisma.contentItem.update({ where: { id }, data: { brief: { written: true, handReel: true, alsoFacebook: true } } });
+    expect((await tick(id)).body).toEqual({ id: a.body.id, repeated: true });
+    expect(await marked(id)).toBe(false);
+  });
+
+  it("one turned down, not checked yet, with claims to confirm, or an older draft isn't copied, and keeps its mark", async () => {
+    on();
+    for (const [id, more] of [[await reel({}, { status: "REJECTED" })], [await reel({}, { status: "PLANNED" })], [await reel({ needsConfirmation: ["Solid oak"] })], [await reel(), { version: 9 }]] as [string, object?][]) {
+      expect((await tick(id, more)).status).toBe(409);
+      expect(await marked(id)).toBe(true);
+    }
+    expect(await reels()).toEqual([]);
+  });
+
+  it("switched off, a Studio Reel, another brand and a missing right are refused; without a tick it is only marked", async () => {
+    const id = await reel();
+    for (const setting of ["", "another"]) {
+      on(setting);
+      expect(await tick(id)).toMatchObject({ status: 400, body: { title: "Only a post with text and pictures can be put on other channels." } });
+    }
+    on();
+    expect((await tick(await reel({}, { studio: true }))).status).toBe(400);
+    const theirs = await prisma.contentItem.create({ data: { workspaceId: ws, brandId: brand2, title: "Oak", channel: IG, status: "AWAITING_APPROVAL" } });
+    expect((await tick(theirs.id)).status).toBe(404);
+    expect((await tick(id)).status).toBe(201);
+    expect(await send(id, { action: "addChannel" })).toEqual({ status: 200, body: { id, repeated: false } });
+    expect(await marked(id)).toBe(true);
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: client, roleId: clientRole } });
+    who.userId = client;
+    expect((await tick(id)).status).toBe(403);
+    expect(await reels()).toHaveLength(1);
   });
 });

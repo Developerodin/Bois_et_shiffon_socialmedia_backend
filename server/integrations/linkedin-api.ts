@@ -16,6 +16,16 @@ export const LINKEDIN_REST = "https://api.linkedin.com/rest";
 export const linkedinHeaders = (token: string) => ({ authorization: `Bearer ${token}`, "x-restli-protocol-version": "2.0.0", "linkedin-version": LINKEDIN_VERSION });
 
 export const linkedinEnabled = () => process.env.LINKEDIN_ENABLED !== "false";
+/**
+ * Facebook Reels, FACEBOOK_REELS_ENABLED: empty is off, a comma-separated list of workspace ids is on for those only,
+ * "true" is on for everyone. Without a workspace: whether it is on for anyone. Read where a Reel is made or offered and
+ * in channelsOff, so turning it off also stops the booked ones at their time. Planned end: once Reels have run for
+ * everyone for a while, the setting and this go, and FACEBOOK_REEL leaves OWN_SWITCH (x-allowed.ts).
+ */
+export const facebookReelsOn = (workspaceId?: string): boolean => {
+  const setting = (process.env.FACEBOOK_REELS_ENABLED ?? "").trim();
+  return setting === "true" || (workspaceId === undefined ? setting !== "" : setting.split(",").some((id) => id.trim() === workspaceId));
+};
 /** A publishing provider behind a switch that is off: nothing is posted through it, and its connections count as not there. */
 export const publishingOff = (provider: IntegrationProvider | null) => (provider === "LINKEDIN" && !linkedinEnabled()) || (provider === "X" && !xEnabled());
 
