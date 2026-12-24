@@ -496,19 +496,19 @@ export async function itemForRequest(scope: { workspaceId: string; brandId: stri
 export const requestLockKey = (scope: { workspaceId: string; brandId: string }, requestId: string) => `content-request:${scope.workspaceId}:${scope.brandId}:${requestId}`;
 
 /** The request id of a group's copy for a tick: the tick, not the post type, as Instagram's type follows the picture count. */
-const alsoKey = (group: string, tick: PostTick) => `${ALSO}${group}:${tick}`;
+export const alsoKey = (group: string, tick: PostTick) => `${ALSO}${group}:${tick}`;
 /**
  * The posts made together (shared postGroup): those that store the group, the first post when the group is its id, and
  * copies made before groups were stored (`also:<id>`), of the group or of `itemId` itself.
  * ponytail: brief JSON paths with no index, so it scans the brand's posts, as itemForRequest does; fine at today's
  * sizes. A column with a (brandId, group) index if a brand gets tens of thousands.
  */
-const groupWhere = (scope: { workspaceId: string; brandId: string }, group: string, itemId = group) => ({
+export const groupWhere = (scope: { workspaceId: string; brandId: string }, group: string, itemId = group) => ({
   workspaceId: scope.workspaceId, brandId: scope.brandId,
   OR: [{ id: group }, { brief: { path: ["group"], equals: group } }, ...[...new Set([group, itemId])].map((id) => ({ brief: { path: ["requestId"], equals: ALSO + id } }))],
 }) satisfies Prisma.ContentItemWhereInput;
 /** The group's post on a tick, whatever its type now (a post changed to a carousel or a Reel is still Instagram's). */
-const onTick = (db: Prisma.TransactionClient | typeof prisma, where: Prisma.ContentItemWhereInput, tick: PostTick) =>
+export const onTick = (db: Prisma.TransactionClient | typeof prisma, where: Prisma.ContentItemWhereInput, tick: PostTick) =>
   db.contentItem.findFirst({ where: { ...where, channel: { in: [...PLATFORM_CHANNELS[tick]] } }, orderBy: { createdAt: "asc" }, select: { id: true } });
 
 /**
@@ -653,7 +653,7 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   if (version !== undefined && latest.version !== version) throw new PublishingError("This post has a newer draft. Reload it.", 409);
   // As the calendar shows it: some drafts people wrote are stored as in review though they wait for approval.
   const status = (await draftStandings(prisma, [item.id])).get(item.id)?.status ?? item.status;
-  if (["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"].includes(status)) throw new PublishingError("This post isn't ready to copy: it must be waiting for approval or approved.", 409);
+  if (NOT_COPIED.includes(status)) throw new PublishingError("This post isn't ready to copy: it must be waiting for approval or approved.", 409);
   const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
@@ -688,7 +688,9 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
     ...laterDate(item),
   });
 }
-const laterDate = (item: { scheduledFor: Date | null }) => (item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {});
+/** Not ready to be copied to another channel (addChannel, copyStoryToFacebook). */
+export const NOT_COPIED: string[] = ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"];
+export const laterDate = (item: { scheduledFor: Date | null }) => (item.scheduledFor && item.scheduledFor.getTime() > Date.now() ? { scheduledFor: item.scheduledFor } : {});
 /** Makes a group's post on `tick`, or gives the one another request put there since addChannel looked, as for any repeat. */
 async function copyTo(group: string, tick: PostTick, post: Parameters<typeof createWrittenPost>[0]): Promise<{ id: string; repeated: boolean }> {
   try {

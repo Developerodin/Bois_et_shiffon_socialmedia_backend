@@ -1,5 +1,5 @@
 import type { CheckResult } from "@/server/content/rules";
-import { ASSET_RIGHTS, FRAME_MAX_BYTES, rightsLines, STORY_LIMITS, type StoryBody } from "@/server/stories/body";
+import { ASSET_RIGHTS, FACEBOOK_MIN_CLIP_SECONDS, FRAME_MAX_BYTES, rightsLines, STORY_LIMITS, type StoryBody } from "@/server/stories/body";
 import { textFits } from "@/server/stories/render";
 
 import { STORY_MEDIA_CHECKS } from "@/server/stories/media-checks";
@@ -12,7 +12,7 @@ const row = (check: string, ok: boolean, okNote: string, badNote: string, bad: C
   ({ check, status: ok ? "pass" : bad, note: ok ? okNote : badNote });
 
 /** Story-only rules; the shared text, product and offer rows are added by the Quality agent. */
-export function checkStory(body: StoryBody): CheckResult[] {
+export function checkStory(body: StoryBody, channel?: string): CheckResult[] {
   const { frames } = body;
   const [min, max] = STORY_LIMITS.frames;
   const unrendered = frames.flatMap((f, i) => (f.renderedKey && f.file ? [] : [i + 1]));
@@ -28,6 +28,7 @@ export function checkStory(body: StoryBody): CheckResult[] {
     if (f.file.width !== 1080 || f.file.height !== 1920) p.push(`is ${f.file.width}×${f.file.height}, not 1080×1920`);
     if (f.file.bytes > FRAME_MAX_BYTES) p.push("is over 8 MB");
     if (clip && (f.file.durationSec ?? 0) > MAX_CLIP_SECONDS) p.push(`runs ${f.file.durationSec}s, over ${MAX_CLIP_SECONDS}s`);
+    if (channel === "FACEBOOK_STORY" && clip && (f.file.durationSec ?? 0) < FACEBOOK_MIN_CLIP_SECONDS) p.push(`runs ${f.file.durationSec ?? 0}s, under Facebook's ${FACEBOOK_MIN_CLIP_SECONDS}s`);
     return p.length ? [`Frame ${i + 1} ${p.join(" and ")}`] : [];
   });
 

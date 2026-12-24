@@ -24,6 +24,8 @@ import { prisma } from "@/server/db/prisma";
 import { autoPublish } from "@/server/services/automations";
 import { packageHash } from "@/server/services/publishing";
 import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
+import { getMediaBytes, mediaExists, putMedia } from "@/server/storage/media";
+import { checkStory } from "@/server/stories/checks";
 import { createStoryVersion, deleteStory, duplicateStory } from "@/server/stories/service";
 
 /** Facebook stories, release 2: a copy of an Instagram story, handled as a story everywhere. Nothing is sent anywhere. */
@@ -31,9 +33,11 @@ const PERMS = ["brand.read", "content.read", "content.create", "content.approve"
 const IG = "INSTAGRAM_STORY", FB = "FACEBOOK_STORY";
 let ws: string;
 let brand: string;
+let brand2: string;
 let owner: string;
 let second: string;
 let ownerRole: string;
+let readerRole: string;
 const pages: Record<string, string> = {};
 const scope = () => ({ workspaceId: ws, brandId: brand });
 const me = () => ({ ...scope(), userId: owner });
@@ -45,8 +49,10 @@ type Json = any;
 beforeAll(async () => {
   ws = (await prisma.workspace.create({ data: { name: "W", slug: "w-fb-stories" } })).id;
   brand = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b", displayName: "Oak & Co" } })).id;
+  brand2 = (await prisma.brand.create({ data: { workspaceId: ws, slug: "b2", displayName: "B2" } })).id;
   await prisma.brandProfile.create({ data: { ...scope(), timeZone: "UTC" } });
   ownerRole = (await prisma.role.create({ data: { workspaceId: ws, slug: "owner", name: "owner", permissions: PERMS } })).id;
+  readerRole = (await prisma.role.create({ data: { workspaceId: ws, slug: "reader", name: "reader", permissions: ["brand.read", "content.read"] } })).id;
   owner = (await prisma.user.create({ data: { email: "owner@fb-stories.test", name: "owner" } })).id;
   second = (await prisma.user.create({ data: { email: "second@fb-stories.test", name: "second" } })).id;
   await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: owner, roleId: ownerRole } });
@@ -60,6 +66,7 @@ beforeEach(async () => {
   who.userId = owner;
   outside.mockClear();
   vi.mocked(startAgentRun).mockClear();
+  vi.mocked(mediaExists).mockReset().mockResolvedValue(true);
   vi.stubGlobal("fetch", outside);
   for (const m of ["warn", "error"] as const) vi.spyOn(console, m).mockImplementation(() => {});
   await prisma.contentItem.deleteMany({ where: { workspaceId: ws } });
@@ -250,5 +257,160 @@ describe("the switch, FACEBOOK_STORIES_ENABLED", () => {
       expect((await see(id)).facebookStories).toBe(true);
       expect(await items()).not.toHaveProperty("facebookStories");
     }
+  });
+});
+
+const copy = (id: string, version = 1, brandId = brand) => send(id, { action: "copyToFacebook", version }, brandId);
+const facebookStories = () => prisma.contentItem.count({ where: { workspaceId: ws, channel: FB } });
+
+describe("the copy of an Instagram story", () => {
+  beforeEach(() => on());
+
+  it("is a story of its own with the same finished files, and waits for its own check and approval", async () => {
+    const when = new Date(Date.now() + 3 * 86_400_000);
+    const campaign = await prisma.campaign.create({ data: { ...scope(), name: "Sale", startsAt: new Date() } });
+    const same = body([frame(0), frame(1, 6), frame(2)], { productIds: ["p-1"] });
+    const draft = { ...same, renderId: "r-1" };
+    const id = await approved(IG, draft, { productIds: ["p-1"], campaignId: campaign.id, scheduledFor: when, brief: { goal: "sales", requestId: "paid-1", note: "for the writer" } });
+    const before = await row(id);
+    const made = await copy(id);
+    expect(made).toMatchObject({ status: 201, body: { repeated: false } });
+    const fb = await row(made.body.id);
+    expect(fb).toMatchObject({ channel: FB, status: "DRAFT_REVIEW", title: "Oak table", productIds: ["p-1"], campaignId: campaign.id, ownerId: owner, scheduledFor: when, byHand: false });
+    expect(fb.brief).toEqual({ goal: "sales", group: id });
+    expect(fb.versions).toHaveLength(1);
+    expect(fb.versions[0]).toMatchObject({ version: 1, createdBy: owner, body: same });
+    expect(fb.versions[0]!.body).not.toHaveProperty("renderId");
+    expect(await prisma.approvalDecision.count({ where: { contentItemId: fb.id } })).toBe(0);
+    expect(await row(id)).toEqual(before);
+    expect(vi.mocked(startAgentRun).mock.calls.map(([c]) => c)).toEqual([expect.objectContaining({ agentKey: "quality", input: { itemId: fb.id, version: 1 } })]);
+    expect(await prisma.auditEvent.findFirst({ where: { entityId: fb.id, action: "content.create" } })).toMatchObject({ actorUserId: owner, metadata: { channel: FB, copyOf: id } });
+    expect(await prisma.auditEvent.count({ where: { entityId: fb.id, action: "content.date.set" } })).toBe(1); // its date's history
+    // Each says the other is there.
+    expect(JSON.stringify((await see(id)).alsoOn)).toContain(fb.id);
+    expect(JSON.stringify((await see(fb.id)).alsoOn)).toContain(id);
+  });
+
+  it("no frame is prepared again and no source is looked up: a photo gone from the library doesn't matter", async () => {
+    const id = await approved(IG);
+    expect((await copy(id)).status).toBe(201);
+    expect(vi.mocked(mediaExists).mock.calls.map(([k]) => k).sort()).toEqual([key("f0.jpg"), key("f1.jpg"), key("f2.jpg")]);
+    expect(getMediaBytes).not.toHaveBeenCalled();
+    expect(putMedia).not.toHaveBeenCalled();
+  });
+
+  it("a past date isn't carried", async () => {
+    const made = await copy(await approved(IG, body(), { scheduledFor: new Date(Date.now() - 86_400_000) }));
+    expect((await row(made.body.id)).scheduledFor).toBeNull();
+  });
+
+  it("two presses at once make one; after deleting it a new one can be made", async () => {
+    const id = await approved(IG);
+    const both = await Promise.all([copy(id), copy(id)]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 201]);
+    expect(both[0]!.body.id).toBe(both[1]!.body.id);
+    expect(await facebookStories()).toBe(1);
+    expect(startAgentRun).toHaveBeenCalledTimes(1);
+    // Asked again it is given back, even with a newer draft or with the files out of reach.
+    vi.mocked(mediaExists).mockRejectedValue(new Error("storage is down"));
+    expect(await copy(id, 7)).toMatchObject({ status: 200, body: { id: both[0]!.body.id, repeated: true } });
+    vi.mocked(mediaExists).mockResolvedValue(true);
+    await deleteStory(me(), both[0]!.body.id);
+    const again = await copy(id);
+    expect(again.status).toBe(201);
+    expect(again.body.id).not.toBe(both[0]!.body.id);
+  });
+
+  it("a new version saved while its files are looked up is refused", async () => {
+    const id = await approved(IG);
+    vi.mocked(mediaExists).mockImplementationOnce(async () => {
+      await prisma.contentVersion.create({ data: { contentItemId: id, version: 2, createdBy: owner, body: body([frame(3), frame(4), frame(5)]) as Prisma.InputJsonValue } });
+      return true;
+    });
+    expect(await copy(id)).toMatchObject({ status: 409, body: { code: "story.stale" } });
+    expect(await facebookStories()).toBe(0);
+    expect((await copy(id, 2)).status).toBe(201);
+  });
+
+  it("only a story waiting for approval, approved, scheduled or published is copied", async () => {
+    for (const status of ["PLANNED", "BRIEF_READY", "DRAFT_REVIEW", "BLOCKED", "REJECTED", "CANCELLED"] as const) expect(await copy(await story(IG, status)), status).toMatchObject({ status: 409, body: { code: "story.notReady" } });
+    for (const status of ["AWAITING_APPROVAL", "APPROVED", "SCHEDULED", "PUBLISHED"] as const) expect((await copy(await story(IG, status))).status, status).toBe(201);
+  });
+
+  const SAVE = "Frame 2 has no finished picture. Save the Instagram story again on the phone, then copy it.";
+  const DUPLICATE = "Frame 2 has no finished picture. Duplicate it on the phone, save the duplicate, then copy that one.";
+  const refused = async (id: string, code: string, detail: string) => {
+    expect(await copy(id), detail).toMatchObject({ status: 409, body: { code, detail } });
+    expect(await facebookStories()).toBe(0);
+    expect(startAgentRun).not.toHaveBeenCalled();
+  };
+
+  it("frames that aren't finished are refused, and nothing is made", async () => {
+    const bad = [frame(1, undefined, { renderedKey: undefined }), frame(1, undefined, { file: undefined }), frame(1, undefined, { renderedKey: `${ws}/${brand}/p1.jpg` }), frame(1, undefined, { renderedKey: `${ws}/${brand2}/stories/f1.jpg` }), frame(1, undefined, { renderedKey: key("../../x.jpg") }), frame(1, 5, { file }), frame(1, 0)];
+    for (const f of bad) {
+      await refused(await story(IG, "AWAITING_APPROVAL", body([frame(0), f, frame(2)])), "story.frameUnfinished", SAVE);
+      await refused(await story(IG, "PUBLISHED", body([frame(0), f, frame(2)])), "story.frameUnfinished", DUPLICATE);
+    }
+    await refused(await story(IG, "APPROVED", body([frame(0), bad[0]!, frame(2)]), { byHand: true }), "story.frameUnfinished", DUPLICATE);
+  });
+
+  it("a file gone from storage is refused the same way; storage that doesn't answer says to try again", async () => {
+    vi.mocked(mediaExists).mockImplementation(async (k) => k !== key("f1.jpg"));
+    await refused(await story(IG, "AWAITING_APPROVAL"), "story.frameUnfinished", SAVE);
+    await refused(await story(IG, "SCHEDULED"), "story.frameUnfinished", DUPLICATE);
+    vi.mocked(mediaExists).mockRejectedValue(new Error("storage is down"));
+    const res = await copy(await story(IG, "APPROVED"));
+    expect(res).toMatchObject({ status: 503, body: { detail: "We couldn't check the story's pictures. Try again." } });
+    expect(await facebookStories()).toBe(0);
+  });
+
+  it("a clip under 3 seconds is refused; 3 and 15 seconds are fine", async () => {
+    await refused(await approved(IG, body([frame(0), frame(1, 2), frame(2)])), "story.clipShort", "Frame 2's clip is 2 seconds long. Facebook needs at least 3.");
+    await refused(await approved(IG, body([frame(0), frame(1, 2.99), frame(2)])), "story.clipShort", "Frame 2's clip is 2.9 seconds long. Facebook needs at least 3.");
+    expect((await copy(await approved(IG, body([frame(0), frame(1, 3), frame(2, 15)])))).status).toBe(201);
+  });
+
+  it("anything but a story of 3 to 5 frames is refused", async () => {
+    for (const draft of [{ caption: "Oak" }, body([frame(0), frame(1)]), body([0, 1, 2, 3, 4, 5].map((i) => frame(i))), null]) await refused(await story(IG, "AWAITING_APPROVAL", draft), "story.cantCopy", "This story can't be copied.");
+    for (const channel of [FB, "INSTAGRAM_POST"] as const) expect(await copy(await story(channel, "APPROVED")), channel).toMatchObject({ status: 404 });
+  });
+
+  it("the maker can't approve it where someone else can", async () => {
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: second, roleId: ownerRole } });
+    const { id } = (await copy(await approved(IG))).body;
+    await checked(id);
+    await prisma.contentItem.update({ where: { id }, data: { status: "AWAITING_APPROVAL" } });
+    expect((await approve(id, 1)).status).toBe(403);
+    who.userId = second;
+    expect((await approve(id, 1)).status).toBe(200);
+  });
+
+  it("refused: another brand, no right to create, the switch off", async () => {
+    const id = await approved(IG);
+    expect((await copy(id, 1, brand2)).status).toBe(404);
+    await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: second, roleId: readerRole } });
+    who.userId = second;
+    expect((await copy(id)).status).toBe(403);
+    who.userId = owner;
+    on("another");
+    expect(await copy(id)).toMatchObject({ status: 400, body: { code: "channel.off" } });
+    expect(await facebookStories()).toBe(0);
+  });
+});
+
+describe("the check's 3 seconds", () => {
+  const files = (clip: number | undefined, channel?: string) => checkStory(body([frame(0), frame(1, clip), frame(2)]) as never, channel).find((r) => r.check === "Frame files")!;
+  it("is Facebook's only, in the row about files", () => {
+    expect(files(2.9, FB)).toMatchObject({ status: "blocker", note: "Frame 2 runs 2.9s, under Facebook's 3s." });
+    for (const s of [3, 15, undefined]) expect(files(s, FB).status).toBe("pass");
+    expect(checkStory(body([frame(0), frame(1, 0.5), frame(2)]) as never, IG)).toEqual(checkStory(body([frame(0), frame(1, 0.5), frame(2)]) as never));
+    expect(files(0.5, IG).status).toBe("pass");
+    expect(checkStory(body() as never, FB).map((r) => r.check)).toEqual(checkStory(body() as never).map((r) => r.check));
+  });
+
+  it("the checker uses the story's own channel", async () => {
+    const id = await story(FB, "DRAFT_REVIEW", body([frame(0), frame(1, 2), frame(2)]));
+    await qualityAgent.run(ctx(), { itemId: id });
+    expect((await row(id)).status).toBe("DRAFT_REVIEW");
   });
 });

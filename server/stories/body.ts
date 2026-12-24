@@ -7,6 +7,8 @@ export const STORY_LIMITS = { frames: [3, 5], maxFrames: 5, label: 30, headline:
 export const FRAME_MAX_BYTES = 8 * 1024 * 1024;
 /** The shortest clip window worth rendering: a start this close to the clip's end is refused. */
 export const MIN_CLIP_SECONDS = 0.5;
+/** Facebook's shortest clip in a Page's story. */
+export const FACEBOOK_MIN_CLIP_SECONDS = 3;
 /** The brand logo burned into frames. */
 export const LOGO_MAX_BYTES = 5 * 1024 * 1024;
 

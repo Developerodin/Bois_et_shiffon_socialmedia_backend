@@ -9,10 +9,12 @@ import { enqueueJob } from "@/server/jobs/queue";
 import { liveOfferFor } from "@/server/content/knowledge";
 import { isStory } from "@/server/content/post-type";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
-import type { ContentGoal } from "@/shared";
-import { APP_GOALS, EDITABLE, itemForRequest, lock, postAiAllowed, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
-import { getMediaBytes, signedMediaUrl } from "@/server/storage/media";
-import { isStoryBody, LOGO_MAX_BYTES, MIN_CLIP_SECONDS, REEL_SIZE, type StoryBody, type StoryFrame, type StoryFrameInput, type StoryInput } from "@/server/stories/body";
+import { recordDateChange } from "@/server/services/date-history";
+import { facebookStoriesOn } from "@/server/integrations/linkedin-api";
+import { type ContentGoal, postGroup } from "@/shared";
+import { alsoKey, APP_GOALS, EDITABLE, groupWhere, itemForRequest, laterDate, lock, NOT_COPIED, onTick, postAiAllowed, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
+import { getMediaBytes, mediaExists, signedMediaUrl } from "@/server/storage/media";
+import { FACEBOOK_MIN_CLIP_SECONDS, isStoryBody, LOGO_MAX_BYTES, MIN_CLIP_SECONDS, REEL_SIZE, type StoryBody, STORY_LIMITS, type StoryFrame, type StoryFrameInput, type StoryInput } from "@/server/stories/body";
 import { posterKeyFor, renderClipFrame, renderPhotoFrame, type RenderOpts, textFits } from "@/server/stories/render";
 import { resolveSource } from "@/server/stories/sources";
 
@@ -407,6 +409,65 @@ export async function duplicateStory(scope: Scope, itemId: string) {
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.create", entityType: "ContentItem", entityId: copy.id, metadata: { channel: item.channel, duplicateOf: item.id } },
     });
     return copy;
+  }, TX);
+}
+
+/** Under this brand's finished frames: the only files a copy may take over. */
+const finishedKey = (scope: BrandScope, key: string | undefined): key is string => !!key && key.startsWith(`${scope.workspaceId}/${scope.brandId}/stories/`) && !key.includes("..");
+
+/**
+ * An Instagram story as a Facebook story of its own, made of the same finished frames: nothing is prepared again, so its
+ * sources needn't be there any more. It gets its own check and approval. One per group: asked again, that one is given
+ * back; once deleted, a new one is made. The files are named after what is in them and nothing deletes them, so the two
+ * stories can share them.
+ * The files are looked up before the transaction (storage can be slow); the version the person was shown is judged
+ * again inside it, so a draft saved in between is refused rather than copied unseen.
+ */
+export async function copyStoryToFacebook(scope: Scope, itemId: string, version: number): Promise<{ id: string; repeated: boolean }> {
+  if (!facebookStoriesOn(scope.workspaceId)) throw new PublishingError("Facebook stories are switched off here, so the story can't be copied.", 400, "channel.off");
+  const { item: { id, channel, brief: firstBrief }, latest: seen } = await loadStory(prisma, scope, itemId);
+  if (channel !== "INSTAGRAM_STORY") throw notFound();
+  const group = postGroup({ id, brief: firstBrief });
+  const keys = isStoryBody(seen?.body) ? [...new Set(seen.body.frames.map((f) => f.renderedKey).filter((k) => finishedKey(scope, k)))].slice(0, STORY_LIMITS.maxFrames) : [];
+  const stored = await Promise.all(keys.map((k) => mediaExists(k, AbortSignal.timeout(10_000)))).catch(() => null);
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(scope, alsoKey(group, "facebook"))}))`;
+    const made = await onTick(tx, groupWhere(scope, group, itemId), "facebook");
+    if (made) return { id: made.id, repeated: true };
+    const { item, latest } = await loadStory(tx, scope, itemId);
+    if (latest && latest.version !== version) throw new PublishingError("This story has a newer draft. Reload it, then copy it.", 409, "story.stale");
+    if (NOT_COPIED.includes(item.status)) throw new PublishingError("This story isn't ready to copy: it must be waiting for approval or approved.", 409, "story.notReady");
+    const [min, max] = STORY_LIMITS.frames;
+    if (!isStoryBody(latest?.body) || latest.body.frames.length < min || latest.body.frames.length > max) throw new PublishingError("This story can't be copied.", 409, "story.cantCopy");
+    if (!stored) throw new PublishingError("We couldn't check the story's pictures. Try again.", 503, "story.filesUnchecked");
+    const { renderId: _renderId, ...body } = latest.body as StoryBody & { renderId?: string };
+    body.frames.forEach((f, i) => {
+      const clip = f.mediaKind === "video" || !!f.renderedKey?.endsWith(".mp4");
+      const seconds = f.file?.durationSec ?? 0;
+      if (!f.file || !finishedKey(scope, f.renderedKey) || !stored[keys.indexOf(f.renderedKey)] || (clip && !(seconds > 0))) {
+        const editable = EDITABLE.includes(item.status) && !(item.status === "APPROVED" && item.byHand);
+        throw new PublishingError(`Frame ${i + 1} has no finished picture. ${editable ? "Save the Instagram story again on the phone, then copy it." : "Duplicate it on the phone, save the duplicate, then copy that one."}`, 409, "story.frameUnfinished", { frame: i + 1 });
+      }
+      if (clip && seconds < FACEBOOK_MIN_CLIP_SECONDS) {
+        // Rounded down, so 2.99 never reads as the 3 it isn't.
+        const shown = Math.floor(seconds * 10) / 10;
+        throw new PublishingError(`Frame ${i + 1}'s clip is ${shown} ${shown === 1 ? "second" : "seconds"} long. Facebook needs at least ${FACEBOOK_MIN_CLIP_SECONDS}.`, 409, "story.clipShort", { frame: i + 1, seconds: shown });
+      }
+    });
+    // The first story's payment and the note about its writing stay with it.
+    const { requestId: _requestId, note: _note, ...brief } = (item.brief ?? {}) as Record<string, unknown>;
+    const copy = await tx.contentItem.create({
+      data: {
+        workspaceId: scope.workspaceId, brandId: scope.brandId, title: item.title, channel: "FACEBOOK_STORY", status: "DRAFT_REVIEW",
+        productIds: item.productIds, opportunityId: item.opportunityId, campaignId: item.campaignId, ownerId: scope.userId, brief: { ...brief, group } as Prisma.InputJsonValue, ...laterDate(item),
+      },
+    });
+    await tx.contentVersion.create({ data: { contentItemId: copy.id, version: 1, body: body as unknown as Prisma.InputJsonValue, createdBy: scope.userId } });
+    await tx.auditEvent.create({
+      data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.create", entityType: "ContentItem", entityId: copy.id, metadata: { channel: copy.channel, copyOf: item.id } },
+    });
+    if (copy.scheduledFor) await recordDateChange(tx, { workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, item: copy, from: null, to: copy.scheduledFor, source: "create" });
+    return { id: copy.id, repeated: false };
   }, TX);
 }
 
