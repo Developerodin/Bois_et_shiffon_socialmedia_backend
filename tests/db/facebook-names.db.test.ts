@@ -6,22 +6,28 @@ vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: who.userId } }) }));
 vi.mock("@/server/jobs/runner", async (orig) => ({ ...(await orig<object>()), kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 vi.mock("@/server/services/subscriptions", async (orig) => ({ ...(await orig<object>()), requirePlan: vi.fn(async () => {}) }));
 vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), startAgentRun: vi.fn(async () => ({ id: "run" })) }));
+vi.mock("@/server/services/x-allowed", async (orig) => {
+  const real = await orig<typeof import("@/server/services/x-allowed")>();
+  return { ...real, channelsOff: vi.fn(real.channelsOff) };
+});
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true) }));
 
 import type { ContentChannel, Prisma } from "@prisma/client";
-import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
+import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { GET as summary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/summary/route";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as preview } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
+import { startWorkflow } from "@/server/content/workflow";
 import { parseTrackQuery, trackIdeas, type TrackQuery } from "@/server/content/idea-track";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { duePosts } from "@/server/data/post-metric-sync";
 import { postsWithMetrics } from "@/server/data/post-metrics-read";
 import { prisma } from "@/server/db/prisma";
 import { autoPublish } from "@/server/services/automations";
-import { ideaPlanStart } from "@/server/services/idea-plan";
+import { ideaPlanStart, planIdea } from "@/server/services/idea-plan";
 import { setPostDate } from "@/server/services/post-date";
 import { executePublication, packageHash } from "@/server/services/publishing";
+import { channelsOff } from "@/server/services/x-allowed";
 
 /**
  * A Facebook Reel or story in the database (made by a later release, then gone back): it can't be booked, moved or
@@ -143,6 +149,17 @@ describe.each(KINDS)("%s", (_name, channel, body, booking) => {
   });
 });
 
+// The switch opens in a later release: from then on the publisher's own stop is what keeps a Reel from going out as plain
+// text, and it only works while the post's channel reaches it.
+it.each([["with", clip], ["without", () => null]])("a booked Reel %s a clip is stopped by the publisher too, when the switch lets it through", async (_with, videoKey) => {
+  const key = videoKey();
+  const { id, attemptId } = await booked(REEL, words(key ? { videoKey: key } : {}), target({ videoKey: key }));
+  vi.mocked(channelsOff).mockResolvedValueOnce(() => false);
+  await executePublication({ attemptId });
+  expect(outside).not.toHaveBeenCalled();
+  expect((await attempts(id))[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining("Facebook Reels and stories can't be posted from here yet"), externalId: null });
+});
+
 describe("Facebook posts on the same Page", () => {
   it("a photo post is booked and goes out", async () => {
     const { id } = await approved(POST, words({ photoKeys: [pic()] }));
@@ -201,4 +218,23 @@ it("numbers: neither is read, so a refusal can't touch the Page's other posts; a
   expect(new Set(shown.map((p) => p.attemptId))).toEqual(new Set([post, reel]));
   expect(shown.map((p) => p.attemptId)).not.toContain(story);
   expect(shown.find((p) => p.attemptId === reel)).toMatchObject({ channel: REEL, metrics: null, final: false });
+});
+
+describe.each([REEL, STORY] as const)("asked for by name, %s is refused", (channel) => {
+  const made = () => prisma.contentItem.count({ where: { brandId: brand } });
+  it("by New post, whichever kind of post is asked for", async () => {
+    for (const more of [{ text: "Oak table" }, { text: "Oak table", videoKey: clip() }, { goal: "awareness" }]) {
+      const res = await create(new Request("http://x/", { method: "POST", body: JSON.stringify({ channel, requestId: crypto.randomUUID(), ...more }) }), params());
+      expect(res.status).toBe(400);
+    }
+    expect(await made()).toBe(0);
+  });
+  it("by Plan post and by a workflow", async () => {
+    const idea = await prisma.opportunity.create({ data: { ...scope(), title: "I", angle: "a", channels: [], dedupeKey: `ask-${channel}`, summary: "s", decision: "RECOMMEND", reason: "r", score: 50 } });
+    await expect(planIdea({ ...scope(), userId: owner }, idea.id, { requestId: crypto.randomUUID(), posts: [{ channel, connectionId: page, scheduledFor: soon().toISOString() }] })).rejects.toMatchObject({ code: "bad_channel" });
+    const flow = { requestId: crypto.randomUUID(), source: "web-wizard", targets: [{ channel, connectionId: page }], productMode: "none" };
+    await expect(startWorkflow(scope(), owner, flow, async () => {})).rejects.toThrow(`The agents can't plan ${channel}`);
+    expect(await made()).toBe(0);
+    expect(await prisma.contentWorkflow.count({ where: { brandId: brand } })).toBe(0);
+  });
 });
