@@ -15,7 +15,8 @@ type Row = {
 /**
  * The brand's Instagram, Facebook and Threads posts published in the brand-local range, each with its latest read that
  * gave numbers (else its latest), most reach first. The range's bounds are the brand's local midnights as instants. `stories`: Instagram stories too
- * (the Posts tab; read once, so final once read); the weekly digest's top posts leave them out.
+ * (the Posts tab; read once, so final once read); the weekly digest's top posts leave them out. Facebook stories have no
+ * numbers and are never listed; a Facebook Reel is, without numbers (duePosts leaves it out).
  * ponytail: a story still PARTIAL (some frames never posted) has no publishedAt, so it isn't listed.
  */
 export async function postsWithMetrics(scope: { workspaceId: string; brandId: string }, range: DateRange, now = new Date(), opts: { stories?: boolean } = {}): Promise<PostInsightDto[]> {
@@ -37,7 +38,7 @@ export async function postsWithMetrics(scope: { workspaceId: string; brandId: st
       ORDER BY (pm.views IS NOT NULL OR pm.reach IS NOT NULL OR pm.likes IS NOT NULL) DESC, pm.day DESC LIMIT 1
     ) m ON true
     WHERE a."workspaceId" = ${scope.workspaceId} AND a."brandId" = ${scope.brandId} AND a.status = 'PUBLISHED'
-      AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND (${!!opts.stories} OR c.channel <> 'INSTAGRAM_STORY')
+      AND a.provider IN ('INSTAGRAM', 'META', 'THREADS') AND (${!!opts.stories} OR c.channel <> 'INSTAGRAM_STORY') AND c.channel <> 'FACEBOOK_STORY'
       AND a."publishedAt" >= ((${range.from}::date)::timestamp AT TIME ZONE bp.tz) AT TIME ZONE 'UTC'
       AND a."publishedAt" < ((${range.to}::date + 1)::timestamp AT TIME ZONE bp.tz) AT TIME ZONE 'UTC'
     ORDER BY m.reach DESC NULLS LAST, a."publishedAt" DESC

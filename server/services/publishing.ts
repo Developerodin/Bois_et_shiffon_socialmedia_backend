@@ -17,11 +17,11 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
 import { resetAiLabel } from "@/server/content/ai-label";
-import { channelsOff, offWhere } from "@/server/services/x-allowed";
+import { channelsOff, offByName, offWhere } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
-import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
+import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, isReelChannel, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
@@ -70,6 +70,8 @@ type Body = { hook?: string; caption?: string; hashtags?: string[]; pinTitle?: s
 
 export const CHANNEL_PROVIDER: Record<ContentChannel, IntegrationProvider | null> = {
   FACEBOOK_POST: "META",
+  FACEBOOK_REEL: "META",
+  FACEBOOK_STORY: "META",
   INSTAGRAM_POST: "INSTAGRAM",
   THREADS_POST: "THREADS",
   PINTEREST_PIN: "PINTEREST",
@@ -129,7 +131,7 @@ export const postByHand = (post: { channel: ContentChannel; status: ContentStatu
 /** `byHand` (channelByHand, postByHand): the brand posts this channel by hand, so there is no provider to publish through. */
 export function publishRequirements(channel: ContentChannel, byHand = false) {
   const [minImages, maxImages] = IMAGES[channel];
-  const base = { provider: byHand ? null : CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: channel === "INSTAGRAM_REEL", needsBoard: channel === "PINTEREST_PIN" };
+  const base = { provider: byHand ? null : CHANNEL_PROVIDER[channel], needsImage: minImages > 0, minImages, maxImages, needsVideo: isReelChannel(channel), needsBoard: channel === "PINTEREST_PIN" };
   return channel === "INSTAGRAM_STORY" ? { ...base, frames: [3, 5] as [number, number] } : base;
 }
 
@@ -1437,6 +1439,8 @@ export async function schedulePublication(input: {
 
     const req = publishRequirements(item.channel, await channelByHand(input, item.channel, tx));
     if (!req.provider) throw new PublishingError(REFUSE.manual, 400);
+    // A channel off by itself (offByName); one whose provider is off is posted by hand and stopped above.
+    if ((await channelsOff(input.workspaceId, tx))(req.provider, item.channel)) throw new PublishingError(switchedOffNow(req.provider, item.channel), 409, "channel.off");
     const conn = await tx.integrationConnection.findFirst({
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
     });
@@ -1525,7 +1529,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
-const switchedOffNow = (provider: IntegrationProvider) => `Posting to this channel is switched off ${offWhere(provider)}. Nothing was posted. Post it by hand.`;
+const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${offByName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}. Nothing was posted. Post it by hand.`;
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
   if (postedLength("X_POST", text) > CAPTION_LIMITS.xMax && !xPremium(conn.xTier)) throw new PublishingError(REFUSE.needsPremium, 409, "x.needsPremium");
@@ -1698,8 +1702,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     await fail(refusal, "APPROVED");
     return;
   }
-  if ((await channelsOff(a.workspaceId))(a.provider)) {
-    await fail(switchedOffNow(a.provider), "APPROVED");
+  if ((await channelsOff(a.workspaceId))(a.provider, item.channel)) {
+    await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
     // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
     await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
       .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
@@ -1773,7 +1777,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     // Uploads are private: the platform gets a link valid for an hour, made at the moment of posting.
     const images = [...(await Promise.all((target.media ?? []).map((k) => signedMediaUrl(k, 3600)))), ...(target.links ?? (target.imageUrl ? [target.imageUrl] : []))];
     return publisher(
-      { ...payloadText(content), imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube, ...(a.provider === "LINKEDIN" && { pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, MAX_PICTURE_BYTES)) }), ...(a.provider === "X" && forX()) },
+      { ...payloadText(content), channel: item.channel, imageUrl: images[0] ?? null, imageUrls: images, videoUrl: youtube || !target.videoKey ? null : await signedMediaUrl(target.videoKey, 3600), boardId: target.boardId, beforePublish, youtube, ...(a.provider === "LINKEDIN" && { pictures: (target.media ?? []).map((k) => () => getMediaBytes(k, MAX_PICTURE_BYTES)) }), ...(a.provider === "X" && forX()) },
       { id: conn.externalAccountId, token },
     );
   });

@@ -123,8 +123,8 @@ export const isEcbCurrency = (c: unknown): c is EcbCurrency => typeof c === "str
 
 /** ContentItem.channel (prisma ContentChannel). */
 export type PostChannel =
-  | "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "INSTAGRAM_STORY" | "FACEBOOK_POST" | "PINTEREST_PIN"
-  | "THREADS_POST" | "LINKEDIN_POST" | "X_POST";
+  | "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "INSTAGRAM_STORY" | "FACEBOOK_POST" | "FACEBOOK_REEL"
+  | "FACEBOOK_STORY" | "PINTEREST_PIN" | "THREADS_POST" | "LINKEDIN_POST" | "X_POST";
 
 /** A post's numbers from its latest read; null where the platform gives none (show "—", not 0). */
 export type PostMetricsDto = {

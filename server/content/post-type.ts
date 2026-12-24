@@ -11,14 +11,18 @@ export type TypeChange = { from: ContentChannel; to: ContentChannel; version: nu
 /** Every audit action that can carry a type change: a saved draft, and an older version made the main one again. */
 const TYPE_ACTIONS = ["content.edit", "content.version.main"];
 
+const STORIES: readonly string[] = ["INSTAGRAM_STORY", "FACEBOOK_STORY"];
+const NEW_TYPES: readonly string[] = ["FACEBOOK_REEL"];
+
 /**
  * The types this post can change to: its platform's others. A story is made from frames and a Studio reel's video is
- * its plan's, so neither changes, and nothing becomes a story. Empty: no choice to offer.
+ * its plan's, so neither changes, and nothing becomes a story. Empty: no choice to offer. `offered`: the types behind a
+ * switch (NEW_TYPES) that are on; left out, none. Changing away from one is always allowed: with it off, that is the way out.
  */
-export function changeTypes(item: { channel: string; studio: boolean }): string[] {
+export function changeTypes(item: { channel: string; studio: boolean }, offered: readonly string[] = []): string[] {
   const platform = platformOfChannel(item.channel);
-  if (!platform || item.studio || item.channel === "INSTAGRAM_STORY") return [];
-  return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && c !== "INSTAGRAM_STORY");
+  if (!platform || item.studio || STORIES.includes(item.channel)) return [];
+  return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && !STORIES.includes(c) && (!NEW_TYPES.includes(c) || offered.includes(c)));
 }
 
 /** The post's type changes, oldest first, with who made each and when. */

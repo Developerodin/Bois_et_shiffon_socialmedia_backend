@@ -187,7 +187,7 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
   const names = new Map(accountIds.length ? (await prisma.integrationConnection.findMany({ where: { ...s, id: { in: accountIds } }, select: { id: true, displayName: true } })).map((c) => [c.id, c.displayName]) : []);
   const whyNot = (p: Post) => {
     const provider = CHANNEL_PROVIDER[p.channel];
-    return p.status === "SCHEDULED" && p.attempt === "SCHEDULED" && provider && off(provider) ? wontGoOut(provider) : null;
+    return p.status === "SCHEDULED" && p.attempt === "SCHEDULED" && provider && off(provider, p.channel) ? wontGoOut(provider, p.channel) : null;
   };
   const view = (p: Post): TrackPost => ({
     id: p.id, title: p.title, channel: p.channel, step: p.step, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand, channelByHand: postByHand(p, isLive(p), channelByHand(p.channel)), publishIssue: p.publishIssue, wontGoOut: whyNot(p), ...stageFields(p),

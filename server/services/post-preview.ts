@@ -39,9 +39,9 @@ async function loadPost(scope: Scope, itemId: string, perms: ReadonlySet<string>
 }
 
 /** Destination accounts of the post's own platform, `{ id, displayName, provider }` only, for people who publish or approve. */
-async function destinations(scope: Scope, channel: string, perms: ReadonlySet<string>) {
-  const provider = CHANNEL_SPEC[channel as SpecChannel]?.provider ?? null;
-  if (!provider || !(perms.has("publish.execute") || perms.has("content.approve")) || (await channelsOff(scope.workspaceId))(provider)) return [];
+async function destinations(scope: Scope, channel: ContentChannel, perms: ReadonlySet<string>) {
+  const provider = CHANNEL_SPEC[channel].provider;
+  if (!provider || !(perms.has("publish.execute") || perms.has("content.approve")) || (await channelsOff(scope.workspaceId))(provider, channel)) return [];
   const rows = await prisma.integrationConnection.findMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, provider, status: "ACTIVE" }, orderBy: { createdAt: "asc" }, select: { id: true, displayName: true, provider: true, externalAccountId: true } });
   return namedApart(rows).map(({ id, displayName, provider }) => ({ id, displayName, provider }));
 }
@@ -114,7 +114,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const booked = item.status === "SCHEDULED" ? live.find((a) => a.status === "SCHEDULED") : undefined;
   const base = {
     // Its channel was switched off since it was booked: why it won't go out at its time.
-    wontGoOut: booked && (await channelsOff(scope.workspaceId))(booked.provider) ? wontGoOut(booked.provider) : null,
+    wontGoOut: booked && (await channelsOff(scope.workspaceId))(booked.provider, item.channel) ? wontGoOut(booked.provider, item.channel) : null,
     item: { ...item, status: (standings.get(item.id)?.status as typeof item.status | undefined) ?? item.status },
     brandName: brand?.displayName ?? "",
     accounts,

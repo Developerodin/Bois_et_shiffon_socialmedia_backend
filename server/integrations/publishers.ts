@@ -1,4 +1,4 @@
-import type { IntegrationProvider } from "@prisma/client";
+import type { ContentChannel, IntegrationProvider } from "@prisma/client";
 import { classify as graphRefusal } from "@/server/data/post-metrics";
 import { pinterestApi } from "@/server/integrations/pinterest-api";
 import { isMetaProvider, META_APP_INACTIVE, META_APP_REFUSED, PINTEREST_TRIAL, type RefusalKind } from "@/shared/publish-refusal";
@@ -17,6 +17,8 @@ const PIN = CHANNEL_SPEC.PINTEREST_PIN;
  * other error (timeout, 5xx, network) means we don't know whether it posted.
  */
 export type PostPayload = {
+  /** The post's channel, where one network posts several (Facebook refuses the ones it can't post yet by it). */
+  channel?: ContentChannel;
   text: string; // caption + hashtags
   title: string; // Pinterest title
   altText: string;
@@ -149,6 +151,9 @@ export const PUBLISHERS: Partial<
 > = {
   X: postToX,
   async META(p, { id, token }) {
+    // By channel, not by its video: a Reel whose video is missing would go out as plain text. channelsOff stops both
+    // before this; this is the second lock.
+    if (p.channel === "FACEBOOK_REEL" || p.channel === "FACEBOOK_STORY") throw new PublishRefused("Facebook Reels and stories can't be posted from here yet. Nothing was posted.");
     if (p.imageUrls.length > 1) {
       // Every photo is uploaded unpublished, together (each call waits 30 s at most, so all of them do), then one feed
       // post names them in order. Nothing is public before that post, so any error here, even a timeout or a 5xx, means

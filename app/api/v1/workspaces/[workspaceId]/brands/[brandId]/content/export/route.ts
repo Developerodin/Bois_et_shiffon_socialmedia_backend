@@ -33,7 +33,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to < from) return bad("from and to must be ISO dates, from before to");
     if (to.getTime() - from.getTime() > 366 * DAY) return bad("The range can be at most 366 days");
     const channel = q.get("channel");
-    if (channel !== null && !isChannelGroup(channel) && !Object.hasOwn(ContentChannel, channel)) return bad("channel must be a channel or one of: meta, instagram");
+    if (channel !== null && !isChannelGroup(channel) && !Object.hasOwn(ContentChannel, channel)) return bad("channel must be a channel or one of: meta, instagram, facebook");
     if (!(await exportAllowed(scope.userId))) return tooManyExports();
     const reveal = scope.perms.has("project.members.manage");
     const { timeZone } = await brandZone(scope);

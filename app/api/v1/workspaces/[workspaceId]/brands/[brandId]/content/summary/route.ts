@@ -44,7 +44,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const { off, connections: accounts } = await connections;
     const stopped = (channel: ContentChannel, status: string) => {
       const provider = CHANNEL_PROVIDER[channel];
-      return status === "SCHEDULED" && provider && off(provider) ? { wontGoOut: wontGoOut(provider) } : {};
+      return status === "SCHEDULED" && provider && off(provider, channel) ? { wontGoOut: wontGoOut(provider, channel) } : {};
     };
     // Whether the X account takes more than 280, for a text being written.
     const premium = !off("X") && accounts.some((c) => c.provider === "X" && xPremium(c.xTier));
