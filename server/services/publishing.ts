@@ -4,7 +4,7 @@ import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, 
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
-import { facebookReelsOn, namedApart, publishingOff } from "@/server/integrations/linkedin-api";
+import { facebookReelsOn, facebookStoriesOn, namedApart, publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
 import { publicRefusal, REFUSALS, scrubRefusal } from "@/shared/publish-refusal";
 import { MAX_PICTURE_BYTES } from "@/server/integrations/linkedin";
@@ -2464,6 +2464,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
   return {
     readiness,
     ...(facebookReelsOn(scope.workspaceId) && { facebookReels: true }),
+    ...(facebookStoriesOn(scope.workspaceId) && { facebookStories: true }),
     ...(x && { x }),
     posted,
     products,

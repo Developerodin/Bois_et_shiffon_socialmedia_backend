@@ -23,7 +23,7 @@ import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { autoPublish } from "@/server/services/automations";
 import { packageHash } from "@/server/services/publishing";
-import { channelsOff } from "@/server/services/x-allowed";
+import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { createStoryVersion, deleteStory, duplicateStory } from "@/server/stories/service";
 
 /** Facebook stories, release 2: a copy of an Instagram story, handled as a story everywhere. Nothing is sent anywhere. */
@@ -211,5 +211,44 @@ describe("a Facebook story is a story everywhere", () => {
     const copy = await send(ig, { action: "duplicate" });
     expect(copy.status).toBe(201);
     expect(await row(copy.body.id)).toMatchObject({ channel: IG, status: "PLANNED" });
+  });
+});
+
+/** Turns stories on as the server's setting does: for one workspace, or everyone. */
+const on = (setting = ws) => void vi.stubEnv("FACEBOOK_STORIES_ENABLED", setting);
+
+describe("the switch, FACEBOOK_STORIES_ENABLED", () => {
+  const off = async (workspaceId: string, channel: ContentChannel = FB) => (await channelsOff(workspaceId))("META", channel);
+  it("empty: off for everyone; a list: on for those only; true: on for everyone; posts don't follow it", async () => {
+    for (const [setting, mine, theirs] of [["", true, true], [ws, false, true], [`x, ${ws} ,y`, false, true], ["true", false, false], [ws.slice(1), true, true]] as const) {
+      on(setting);
+      expect([await off(ws), await off("another")], JSON.stringify(setting)).toEqual([mine, theirs]);
+      expect(await off(ws, "FACEBOOK_POST")).toBe(false);
+    }
+    on("another");
+    expect(wontGoOut("META", FB)).toContain("Facebook stories is switched off for this workspace");
+    on("");
+    expect(wontGoOut("META", FB)).toContain("Facebook stories is switched off on this server");
+  });
+
+  it("Reels and stories each follow their own", async () => {
+    for (const [reels, stories] of [["true", ""], ["", "true"]] as const) {
+      vi.stubEnv("FACEBOOK_REELS_ENABLED", reels);
+      on(stories);
+      expect([await off(ws, "FACEBOOK_REEL"), await off(ws)]).toEqual([!reels, !stories]);
+    }
+  });
+
+  it("a post's own answer says it is on, and nothing when it isn't; the posts list never does", async () => {
+    const id = await story(IG, "AWAITING_APPROVAL");
+    for (const setting of ["", "another"]) {
+      on(setting);
+      expect(await see(id)).not.toHaveProperty("facebookStories");
+    }
+    for (const setting of [ws, "true"]) {
+      on(setting);
+      expect((await see(id)).facebookStories).toBe(true);
+      expect(await items()).not.toHaveProperty("facebookStories");
+    }
   });
 });
