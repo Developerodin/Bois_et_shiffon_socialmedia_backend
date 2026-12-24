@@ -334,9 +334,12 @@ export function storyTab(item: { status: string; byHand: boolean }, attempts: { 
   return "drafts";
 }
 
+/** A finished frame of this brand: the only files shown as one, or taken over by a copy. */
+const finishedKey = (scope: BrandScope, key: string | undefined): key is string => !!key && key.startsWith(`${scope.workspaceId}/${scope.brandId}/stories/`) && !key.includes("..");
+
 /** The rendered frame's URL (an hour), only for files under this brand's stories folder. */
 export function renderedUrl(scope: BrandScope, key: string | undefined) {
-  return key && key.startsWith(`${scope.workspaceId}/${scope.brandId}/stories/`) && !key.includes("..") ? signedMediaUrl(key, 3600) : null;
+  return finishedKey(scope, key) ? signedMediaUrl(key, 3600) : null;
 }
 
 /** A story's list thumbnail: frame 1's rendered picture, or its poster JPEG when frame 1 is a clip. */
@@ -411,9 +414,6 @@ export async function duplicateStory(scope: Scope, itemId: string) {
     return copy;
   }, TX);
 }
-
-/** Under this brand's finished frames: the only files a copy may take over. */
-const finishedKey = (scope: BrandScope, key: string | undefined): key is string => !!key && key.startsWith(`${scope.workspaceId}/${scope.brandId}/stories/`) && !key.includes("..");
 
 /**
  * An Instagram story as a Facebook story of its own, made of the same finished frames: nothing is prepared again, so its

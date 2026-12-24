@@ -22,6 +22,7 @@ vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), 
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { unzipSync } from "fflate";
 import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
+import { GET as summary } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/summary/route";
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { GET as pack } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/stories/[contentId]/package/route";
 import { creatorAgent } from "@/server/agents/definitions/creator";
@@ -425,6 +426,13 @@ describe("the check's 3 seconds", () => {
     expect(checkStory(body() as never, FB).map((r) => r.check)).toEqual(checkStory(body() as never).map((r) => r.check));
   });
 
+  it("a Facebook story needs no link, only its CTA", () => {
+    const cta = (more: object, channel: string) => checkStory(body(undefined, more) as never, channel).find((r) => r.check === "Link and CTA");
+    expect(cta({ link: "" }, FB)).toMatchObject({ status: "pass", note: "The CTA is set." });
+    expect(cta({ link: "", cta: "" }, FB)).toMatchObject({ status: "warn", note: "No CTA set." });
+    expect(cta({ link: "" }, IG)).toMatchObject({ status: "warn", note: "No link set." });
+  });
+
   it("the checker uses the story's own channel", async () => {
     const id = await story(FB, "DRAFT_REVIEW", body([frame(0), frame(1, 2), frame(2)]));
     await qualityAgent.run(ctx(), { itemId: id });
@@ -596,9 +604,39 @@ describe("a Facebook story at its time", () => {
     await expect(move(whole)).rejects.toMatchObject({ message: "Posting to Facebook stories is switched off on this server. Cancel the schedule and post it by hand." });
   });
 
+  it("a rest still booked says to cancel it first, in the summary too, and cancelling lets it be marked as done", async () => {
+    const later = new Date(Date.now() + 86_400_000);
+    const id = await approved(FB, four());
+    const a = await attempt(id, true, "SCHEDULED", later);
+    on("");
+    const said = OUT.replace("Wait, or mark it as done.", "Cancel the schedule, then wait or mark it as done.");
+    const next = async () => ((await (await summary(new Request("http://x/"), params())).json()) as Json).channels.find((c: Json) => c.channel === FB).next.wontGoOut;
+    expect(await next()).toBe(said);
+    expect((await items()).items.find((i: Json) => i.id === id).wontGoOut).toBe(said);
+    expect((await send(id, { action: "cancel", attemptId: a.id })).status).toBe(200);
+    expect((await send(id, { action: "markDone", attemptId: a.id })).status).toBe(200);
+    expect((await row(id)).status).toBe("PUBLISHED");
+    await prisma.contentItem.deleteMany({ where: { workspaceId: ws } });
+    await attempt(await approved(FB, four()), false, "SCHEDULED", later);
+    expect(await next()).toBe(wontGoOut("META", FB));
+  });
+
   it("one frame out, or one left, is said as one", () => {
     expect(wontGoOut("META", FB, { posted: 1, total: 3 })).toMatch(/^1 of 3 frames is already on Facebook\. The other 2 can't/);
     expect(wontGoOut("META", FB, { posted: 3, total: 4 })).toMatch(/^3 of 4 frames are already on Facebook\. The other one can't/);
     expect(wontGoOut("META", FB, { posted: 0, total: 4 })).toBe(wontGoOut("META", FB));
+  });
+});
+
+describe("the version logged with the AI's calls", () => {
+  it("is marked for a Facebook story only", async () => {
+    for (const [channel, version] of [[FB, "17+fbstory"], [IG, "17"]] as const) {
+      asked.length = 0;
+      await qualityAgent.run(ctx(), { itemId: await story(channel, "DRAFT_REVIEW") });
+      const back = await story(channel, "DRAFT_REVIEW");
+      await decided(back, channel, "CHANGES_REQUESTED", "Shorter");
+      await creatorAgent.run(ctx(), { itemId: back });
+      expect(asked.map((c) => (c as unknown as { promptVersion: string }).promptVersion)).toEqual([version, version]);
+    }
   });
 });

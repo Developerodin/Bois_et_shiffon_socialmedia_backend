@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CONTENT_PROMPT_VERSION, storySystem } from "@/server/agents/prompts/content";
+import { storyPromptVersion, storySystem } from "@/server/agents/prompts/content";
 import type { AgentContext } from "@/server/agents/types";
 import { answeredBy } from "@/server/ai/provider";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -127,7 +127,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
   const draft: Draft = last
     ? await ctx.ai.generateObject({
         workflowId: "creator.revise",
-        promptVersion: CONTENT_PROMPT_VERSION,
+        promptVersion: storyPromptVersion(item.channel),
         schema: Rewrite,
         schemaName: "story_rewrite",
         system: storySystem(item.channel),
@@ -137,7 +137,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
       })
     : await ctx.ai.generateObject({
         workflowId: "creator.draft",
-        promptVersion: CONTENT_PROMPT_VERSION,
+        promptVersion: storyPromptVersion(item.channel),
         schema: FirstDraft,
         schemaName: "story_draft",
         system: storySystem(item.channel),

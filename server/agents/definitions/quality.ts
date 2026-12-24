@@ -1,7 +1,7 @@
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { NothingToDoError } from "@/server/agents/engine";
-import { CONTENT_PROMPT_VERSION, QUALITY_SYSTEM } from "@/server/agents/prompts/content";
+import { QUALITY_SYSTEM, storyPromptVersion } from "@/server/agents/prompts/content";
 import type { AgentDefinition } from "@/server/agents/types";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { linkedProducts, productsAtLinks } from "@/server/catalog/linked";
@@ -160,7 +160,7 @@ export const qualityAgent: AgentDefinition = {
       const lt = await languageTool(story ? draftText : [body.hook, body.caption, ...(body.slides ?? [])].join("\n"));
       const ai = await ctx.ai.generateObject({
         workflowId: "quality.review",
-        promptVersion: CONTENT_PROMPT_VERSION,
+        promptVersion: storyPromptVersion(item.channel),
         schema: Review,
         schemaName: "quality_review",
         system: QUALITY_SYSTEM,

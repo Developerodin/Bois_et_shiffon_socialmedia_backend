@@ -138,7 +138,7 @@ async function moveBooking(tx: Prisma.TransactionClient, input: { workspaceId: s
   const a = old[0]!;
   if ((await channelsOff(input.workspaceId, tx))(a.provider, item.channel)) {
     const out = item.channel === "FACEBOOK_STORY" ? framesOut(a.target) : null;
-    throw new PublishingError(out?.posted ? restSwitchedOff(out) : `Posting to ${ownSwitchName(item.channel) ?? "this channel"} is switched off ${offWhere(a.provider, item.channel)}. Cancel the schedule and post it by hand.`, 409, "date.notConnected");
+    throw new PublishingError(out?.posted ? restSwitchedOff(out, true) : `Posting to ${ownSwitchName(item.channel) ?? "this channel"} is switched off ${offWhere(a.provider, item.channel)}. Cancel the schedule and post it by hand.`, 409, "date.notConnected");
   }
   // A booking on an account that was disconnected meanwhile isn't carried to a new time.
   if (!(await tx.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" }, select: { id: true } }))) {

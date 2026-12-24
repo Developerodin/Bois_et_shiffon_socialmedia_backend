@@ -12,7 +12,12 @@ export const BY_HAND_STEPS = [
 ];
 
 /** A Facebook Page's story: no line about a link, as we haven't confirmed a Page's story can have one. */
-const FACEBOOK_STEPS = [BY_HAND_STEPS[0], "Open Facebook as your Page, and choose Create story.", BY_HAND_STEPS[2], BY_HAND_STEPS[4]] as string[];
+const FACEBOOK_STEPS = [
+  "Unzip the download and send the frames to your phone.",
+  "Open Facebook as your Page, and choose Create story.",
+  "Add the frames in order, frame-1 first, as one story.",
+  "Post it, then come back and tap “I posted it”.",
+];
 
 /** The steps for a story's own channel. */
 export const byHandSteps = (channel?: string) => (channel === "FACEBOOK_STORY" ? FACEBOOK_STEPS : BY_HAND_STEPS);
