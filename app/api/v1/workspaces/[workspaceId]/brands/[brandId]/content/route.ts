@@ -30,6 +30,10 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     // ?id= opens one post whatever its age (a link to an old post); ?from&to= the posts dated in [from, to) (the
     // calendar's month view, past months included); otherwise the calendar window.
     const q = new URL(request.url).searchParams;
+    // Whether Facebook Reels can be made here: the web offers them only then. Left out when off.
+    const reels = facebookReelsOn(scope.workspaceId) ? { facebookReels: true } : {};
+    // ?only=features: that alone, for New post on pages that don't show the posts.
+    if (q.get("only") === "features") return Response.json(reels);
     const id = q.get("id");
     const range = id ? null : contentRange(q.get("from"), q.get("to"));
     if (typeof range === "string") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: range });
@@ -38,8 +42,6 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
     const picked = id ? null : parseProductParam(q.get("product"));
     if (picked === "invalid") return problemResponse({ type: "https://api.brandpilot/errors/validation", title: "Invalid request", status: 400, detail: `product: up to ${MAX_FILTER_PRODUCTS} product ids, comma-separated` });
     const byProduct = picked ? await productFilter(prisma, scope, picked) : null;
-    // Whether Facebook Reels can be made here: the web offers them only then. Left out when off.
-    const reels = facebookReelsOn(scope.workspaceId) ? { facebookReels: true } : {};
     if (byProduct && !byProduct.ids.length) return Response.json({ items: [], filterProducts: [], ...reels });
     // Spreading `open` after `base` replaces base.status safely (open never holds CANCELLED); ?id= of a cancelled post is a 404 on purpose.
     const base = { workspaceId: scope.workspaceId, brandId: scope.brandId, status: { not: "CANCELLED" as const }, ...(byProduct ? { productIds: { hasSome: byProduct.ids } } : {}) };
