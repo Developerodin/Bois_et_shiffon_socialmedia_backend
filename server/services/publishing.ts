@@ -658,7 +658,9 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
   if (asReel) {
-    const videoKey = (latest.body as { videoKey?: string }).videoKey;
+    const { videoKey, videoCarried } = latest.body as { videoKey?: string; videoCarried?: boolean };
+    // Nor does the copy ask whether a video the Creator carried over still fits (decide): the approval answers that first too.
+    if (status === "AWAITING_APPROVAL" && videoCarried) throw new PublishingError("Approve this post first: its video is from an earlier draft.", 409);
     const fits = videoKey !== undefined && !(await clipProblem(prisma, scope, videoKey, "FACEBOOK_REEL"));
     const reel = await copyTo(group, to, {
       ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, campaignId: item.campaignId, title: item.title,

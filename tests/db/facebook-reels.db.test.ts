@@ -256,6 +256,13 @@ describe("the switch, FACEBOOK_REELS_ENABLED", () => {
       expect(await answers()).toEqual([true, true, true]);
     }
   });
+
+  it("?only=features says it without the posts", async () => {
+    await post(IG, words());
+    expect(await items("?only=features")).toEqual({});
+    on();
+    expect(await items("?only=features")).toEqual({ facebookReels: true });
+  });
 });
 
 describe("a Facebook Reel made in New post", () => {
@@ -359,6 +366,13 @@ describe("an Instagram Reel on Facebook too", () => {
       expect(await marked(id)).toBe(true);
     }
     expect(await reels()).toEqual([]);
+  });
+
+  it("a video carried over from an earlier draft is settled by the approval before it is copied", async () => {
+    on();
+    expect((await tick(await reel({ videoCarried: true }))).status).toBe(409);
+    expect(await reels()).toEqual([]);
+    expect((await tick(await reel({ videoCarried: true }, { status: "APPROVED" }))).status).toBe(201);
   });
 
   it("switched off, a Studio Reel, another brand and a missing right are refused; without a tick it is only marked", async () => {

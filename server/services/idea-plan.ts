@@ -94,7 +94,7 @@ export async function planIdea(input: Scope & { userId: string }, ideaId: string
   const scope = { workspaceId: input.workspaceId, brandId: input.brandId };
   const parsed = Body.safeParse(raw);
   const channels = channelsIn(scope.workspaceId);
-  // One post per channel on offer at most, so where one is off the most is one less, as before it.
+  // The most in all, whatever the channels: one less where a channel is off, as before it.
   const most = IDEA_PLAN_MAX - (IDEA_PLAN_CHANNELS.length - channels.length);
   if (!parsed.success || parsed.data.posts.length > most) throw new IdeaPlanError(`Choose 1 to ${most} posts, each with a channel, an account or none, and a date and time`, 422);
   const { requestId } = parsed.data;
