@@ -7,9 +7,9 @@ import { renderedUrl } from "@/server/stories/service";
 import { publishReadiness } from "@/server/services/publish-readiness";
 import { draftStandings, mainChoices } from "@/server/content/draft-author";
 import { namedApart } from "@/server/integrations/linkedin-api";
-import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
+import { channelsOff, ownSwitchName, switchedOff, wontGoOut } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
-import { bodyForType, changeTypesIn, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { bodyForType, changeTypesIn, isStory, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, clipFacts } from "@/server/services/publishing";
 import { CAPTION_LIMITS, CHANNEL_SPEC, isReelChannel, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
@@ -57,7 +57,7 @@ async function rendered(scope: Scope, item: { channel: string; title: string }, 
   const [pictures, videoUrl, frames] = await Promise.all([
     Promise.all(content.mediaKeys.map(async (key) => ({ key, url: await sign(key, ownMediaKey(scope, key)) }))),
     content.videoKey ? sign(content.videoKey, ownVideoKey(scope, content.videoKey)) : null,
-    item.channel === "INSTAGRAM_STORY"
+    isStory(item.channel)
       ? Promise.all((Array.isArray(body.frames) ? body.frames : []).map(async (f, i) => ({ n: i + 1, url: (await renderedUrl(scope, f.renderedKey)) ?? null, kind: f.mediaKind ?? null, headline: typeof f.headline === "string" ? f.headline : "" })))
       : [],
   ]);
@@ -69,7 +69,7 @@ async function rendered(scope: Scope, item: { channel: string; title: string }, 
     pictures,
     video: content.videoKey ? { url: videoUrl } : null,
     frames,
-    story: item.channel === "INSTAGRAM_STORY" ? { cta: typeof body.cta === "string" ? body.cta : null, link: typeof body.link === "string" ? body.link : null } : null,
+    story: isStory(item.channel) ? { cta: typeof body.cta === "string" ? body.cta : null, link: typeof body.link === "string" ? body.link : null } : null,
   };
 }
 
@@ -193,7 +193,8 @@ export async function unsavedPreview(scope: Scope, itemId: string, perms: Readon
     requirements: req,
     studio: item.studio,
     youtube: item.channel === "YOUTUBE_VIDEO",
-    story: item.channel === "INSTAGRAM_STORY",
+    story: isStory(item.channel),
+    off: req.provider && ownSwitchName(item.channel) && (await channelsOff(scope.workspaceId))(req.provider, item.channel) ? switchedOff(req.provider, item.channel) : null,
     media: view.pictures.map((p) => p.key).filter((k) => ownMediaKey(scope, k)),
     mediaTypes: spec.media.types,
     hasVideo: !!view.video,
