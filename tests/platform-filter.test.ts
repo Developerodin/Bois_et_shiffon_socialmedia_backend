@@ -39,7 +39,7 @@ describe("platforms", () => {
   it("builds the Prisma filter: nothing chosen is no constraint, the rest an OR", () => {
     expect(channelsWhere({ platforms: [], unassigned: false })).toEqual({});
     expect(channelsWhere({ platforms: ["facebook", "pinterest"], unassigned: true })).toEqual({
-      OR: [{ channels: { hasSome: ["FACEBOOK_POST", "PINTEREST_PIN"] } }, { NOT: { channels: { hasSome: PLATFORM_MAP_ROWS.channels } } }],
+      OR: [{ channels: { hasSome: ["FACEBOOK_POST", "FACEBOOK_REEL", "FACEBOOK_STORY", "PINTEREST_PIN"] } }, { NOT: { channels: { hasSome: PLATFORM_MAP_ROWS.channels } } }],
     });
   });
 });

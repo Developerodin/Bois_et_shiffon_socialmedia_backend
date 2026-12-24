@@ -81,7 +81,7 @@ export async function ideaPlanStart(input: Scope, ideaId: string, now = new Date
       channel,
       suggested: channels.includes(channel),
       byHand: byHandNow(channel, connections, off),
-      accounts: namedApart(connections).filter((c) => c.provider === CHANNEL_PROVIDER[channel] && c.status === "ACTIVE" && !off(c.provider)).map((c) => ({ connectionId: c.id, name: c.displayName })),
+      accounts: namedApart(connections).filter((c) => c.provider === CHANNEL_PROVIDER[channel] && c.status === "ACTIVE" && !off(c.provider, channel)).map((c) => ({ connectionId: c.id, name: c.displayName })),
       next: nextSlot(channel, new Date(now.getTime() + DAY), taken, 30, undefined, timeZone, prefs)?.toISOString() ?? null,
     })),
     posts,

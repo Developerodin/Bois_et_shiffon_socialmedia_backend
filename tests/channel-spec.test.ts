@@ -22,7 +22,7 @@ describe("CHANNEL_SPEC agrees with the limits derived from it and the code that 
     const req = publishRequirements(channel);
     expect(req.provider).toBe(spec.provider);
     expect([req.minImages, req.maxImages]).toEqual([spec.media.min, spec.media.max]);
-    expect(req.needsVideo).toBe(channel === "INSTAGRAM_REEL");
+    expect(req.needsVideo).toBe(channel === "INSTAGRAM_REEL" || channel === "FACEBOOK_REEL");
     // Only pictures carry file types; Instagram takes JPEG only.
     if (spec.media.kind !== "pictures") expect(spec.media.types).toEqual([]);
     else expect(spec.media.types).toEqual(channel.startsWith("INSTAGRAM") ? ["jpg"] : ["jpg", "png"]);

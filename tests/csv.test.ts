@@ -116,7 +116,7 @@ describe("GET /content/export?channel=", () => {
   });
   it("takes the meta and instagram groups", async () => {
     await call("?channel=meta");
-    expect(where().OR).toEqual([{ channel: { in: ["FACEBOOK_POST", "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY"] } }, { brief: { path: ["alsoFacebook"], equals: true } }]);
+    expect(where().OR).toEqual([{ channel: { in: ["FACEBOOK_POST", "INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY", "FACEBOOK_REEL", "FACEBOOK_STORY"] } }, { brief: { path: ["alsoFacebook"], equals: true } }]);
     vi.clearAllMocks();
     await call("?channel=instagram");
     expect(where().OR).toEqual([{ channel: { in: ["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL", "INSTAGRAM_REEL", "INSTAGRAM_STORY"] } }]);

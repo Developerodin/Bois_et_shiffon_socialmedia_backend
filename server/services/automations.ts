@@ -89,7 +89,7 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (item.channel === "INSTAGRAM_STORY") return; // stories are packaged and posted by a person
     if (item.studio) return; // reels made in the studio are published from the reel page or the phone
     const req = publishRequirements(item.channel);
-    if (!req.provider || req.needsBoard || (await channelsOff(scope.workspaceId))(req.provider)) return;
+    if (!req.provider || req.needsBoard || (await channelsOff(scope.workspaceId))(req.provider, item.channel)) return;
     if (!item.connectionId && autoPublishNeedsAccount(item.channel)) return; // LinkedIn, X: a person chooses the account
     // A post planned for an account goes out on that account or not at all (never another one of the brand's).
     // A workflow post with none: its target for the channel says whether it was planned draft-only (draftOnly true:

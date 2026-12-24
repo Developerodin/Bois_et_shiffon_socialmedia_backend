@@ -1008,6 +1008,8 @@ enum ContentChannel {
   LINKEDIN_POST // posted from a connected company Page, or by hand without one
   X_POST // planned and posted by hand: no publishing API (Phase 1)
   YOUTUBE_VIDEO // a Short or a normal video, uploaded from our storage (body.youtube.short)
+  FACEBOOK_REEL // known, not posted yet (x-allowed.ts channelsOff)
+  FACEBOOK_STORY // known, not posted yet (x-allowed.ts channelsOff)
 }
 
 /**

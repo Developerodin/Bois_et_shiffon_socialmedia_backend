@@ -8,7 +8,7 @@ import { kickRunner } from "@/server/jobs/runner";
 import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
-import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
+import { channelsOff, offByName, wontGoOut } from "@/server/services/x-allowed";
 import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
@@ -102,8 +102,8 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       // Which posts a Creator run is writing this moment, as Track says it: only with agents.read.
       scope.perms.has("agents.read") && rows.some((r) => canBeWriting(r.status)) ? writingNow(scope, new Date()) : new Set<string>(),
       mainChoices(prisma, scope, blockedIds),
-      // Only a booked post on a channel behind a switch asks for it.
-      rows.some((r) => r.status === "SCHEDULED" && CHANNEL_SPEC[r.channel].handWhenUnconnected) ? channelsOff(scope.workspaceId) : () => false,
+      // Only a booked post on a channel behind a switch, or off by itself, asks for it.
+      rows.some((r) => r.status === "SCHEDULED" && (CHANNEL_SPEC[r.channel].handWhenUnconnected || offByName(r.channel))) ? channelsOff(scope.workspaceId) : () => false,
     ]);
     const chosen = new Set(mains.map((m) => `${m.itemId} ${m.version}`));
     const rendering = new Set(renders.map((j) => (j.payload as { itemId?: unknown } | null)?.itemId));
@@ -144,7 +144,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
         // Booked, and its channel was switched off since: why it won't go out at its time (its status stays Scheduled).
-        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider) ? wontGoOut(publications[0].provider) : null,
+        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider, i.channel) ? wontGoOut(publications[0].provider, i.channel) : null,
         writing: busy.has(i.id) && canBeWriting(i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,

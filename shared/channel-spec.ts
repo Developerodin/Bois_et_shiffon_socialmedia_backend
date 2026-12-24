@@ -11,7 +11,8 @@
  *   never a block (Facebook, owner's decision 2026-12-03: a subtle note past `advisory`, a stronger one past `strong`;
  *   X, owner's decision 2026-12-18: past 280 a post needs X Premium, premiumNote). X's `max` is the most a draft stores.
  * - `fields`: other posted fields' limits (a Pin's title and its alt text; Pinterest refuses longer ones).
- * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames.
+ * - `media`: what it posts besides the text: pictures (min, max, file types), a video, or a story's frames. `reel`: that
+ *   video is a Reel (isReelChannel).
  * - `altText`: sent with each picture, sent once for all of a carousel's pictures, or not sent at all.
  * - `hashtags`: the most a post should carry (hashtagLimitFor). Instagram: 5, its own cap since Dec 2025, a blocker
  *   past it (owner, 2026-12-04); elsewhere 5, past which it is only advised against.
@@ -19,14 +20,14 @@
  */
 export type SpecChannel =
   | "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL" | "INSTAGRAM_REEL" | "INSTAGRAM_STORY" | "FACEBOOK_POST"
-  | "PINTEREST_PIN" | "THREADS_POST" | "LINKEDIN_POST" | "X_POST" | "YOUTUBE_VIDEO";
+  | "FACEBOOK_REEL" | "FACEBOOK_STORY" | "PINTEREST_PIN" | "THREADS_POST" | "LINKEDIN_POST" | "X_POST" | "YOUTUBE_VIDEO";
 export type PictureType = "jpg" | "png";
 export type ChannelSpec = {
   provider: "INSTAGRAM" | "META" | "THREADS" | "PINTEREST" | "YOUTUBE" | "LINKEDIN" | "X" | null;
   handWhenUnconnected?: true;
   text: { max: number | null; soft?: { advisory: number; strong?: number } };
   fields: { pinTitle?: number; altText?: number };
-  media: { kind: "pictures" | "video" | "frames"; min: number; max: number; types: readonly PictureType[] };
+  media: { kind: "pictures" | "video" | "frames"; min: number; max: number; types: readonly PictureType[]; reel?: true };
   altText: "sent" | "sentOnce" | "none";
   hashtags: { max: number; over: "blocker" | "warn" };
   notPosted: readonly ("hook" | "slides" | "script" | "caption")[];
@@ -44,12 +45,15 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // Each child takes the one alt_text; the caption goes on the carousel container.
   INSTAGRAM_CAROUSEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "pictures", min: 2, max: 10, types: JPEG }, altText: "sentOnce", hashtags: IG_TAGS, notPosted: NOTES },
   // video_url and caption, share_to_feed fixed; no alt text. A non-Studio reel's picture is its calendar cover.
-  INSTAGRAM_REEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: NOTES },
+  INSTAGRAM_REEL: { provider: "INSTAGRAM", text: { max: 2200 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [], reel: true }, altText: "none", hashtags: IG_TAGS, notPosted: NOTES },
   // A story posts its frames only: no caption, no alt text.
   INSTAGRAM_STORY: { provider: "INSTAGRAM", text: { max: null }, fields: {}, media: { kind: "frames", min: 0, max: 0, types: [] }, altText: "none", hashtags: IG_TAGS, notPosted: [...NOTES, "caption"] },
   // publishers.ts META: a photo's caption or the feed message (text alone, or several photos: 10 is our own limit, as
   // Instagram's); no alt text, no link field. Facebook takes far more than 2,200, so its levels are advice only.
   FACEBOOK_POST: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "pictures", min: 0, max: 10, types: ANY }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  // Not posted yet: the server keeps both off (x-allowed.ts channelsOff). A Reel's text counts as a Facebook post's.
+  FACEBOOK_REEL: { provider: "META", text: { max: null, soft: { advisory: 2200, strong: 5000 } }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [], reel: true }, altText: "none", hashtags: TAGS, notPosted: NOTES },
+  FACEBOOK_STORY: { provider: "META", text: { max: null }, fields: {}, media: { kind: "frames", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: [...NOTES, "caption"] },
   // publishers.ts PINTEREST: title (the pin title), description (the posted text), alt_text, link; several pictures (5 at
   // most, Pinterest's own limit) make a carousel Pin.
   PINTEREST_PIN: { provider: "PINTEREST", text: { max: 500 }, fields: { pinTitle: 100, altText: 500 }, media: { kind: "pictures", min: 1, max: 5, types: ANY }, altText: "sent", hashtags: TAGS, notPosted: NOTES },
@@ -65,6 +69,9 @@ export const CHANNEL_SPEC: Record<SpecChannel, ChannelSpec> = {
   // The description is the posted text; its real limit is 5000 bytes, which youtubeProblem checks.
   YOUTUBE_VIDEO: { provider: "YOUTUBE", text: { max: 5000 }, fields: {}, media: { kind: "video", min: 0, max: 0, types: [] }, altText: "none", hashtags: TAGS, notPosted: NOTES },
 };
+
+/** Whether a channel posts a Reel, by its own mark: a YouTube video is a video too, but has other rules. */
+export const isReelChannel = (channel: string): boolean => (CHANNEL_SPEC as Record<string, ChannelSpec>)[channel]?.media?.reel === true;
 
 /**
  * Whether a brand's posts on a channel are posted by hand: always where nothing can post them, and elsewhere only on a
