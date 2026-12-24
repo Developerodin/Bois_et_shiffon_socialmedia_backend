@@ -5,7 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
-import { createPost, createWrittenPost, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
+import { createPost, createWrittenPost, framesOut, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { facebookReelsOn } from "@/server/integrations/linkedin-api";
@@ -150,7 +150,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         // The last publish went wrong: "FAILED" (back to Approved, reason in publishError) or "CHECK" (may have posted).
         publishIssue: publishIssueOf(publications[0]?.status, i.status),
         // Booked, and its channel was switched off since: why it won't go out at its time (its status stays Scheduled).
-        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider, i.channel) ? wontGoOut(publications[0].provider, i.channel) : null,
+        wontGoOut: i.status === "SCHEDULED" && publications[0]?.status === "SCHEDULED" && off(publications[0].provider, i.channel) ? wontGoOut(publications[0].provider, i.channel, framesOut(publications[0].target)) : null,
         writing: busy.has(i.id) && canBeWriting(i.status),
         // As the release state words it (publicRefusal: plain words for a known refusal, Meta's ids never shown).
         publishError: publications[0]?.status === "FAILED" || publications[0]?.status === "PENDING_VERIFY" ? publicRefusal(publications[0].provider, publications[0].error, publications[0].target).error : null,

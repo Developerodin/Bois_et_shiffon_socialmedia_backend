@@ -5,7 +5,7 @@ import { dayStart } from "@/server/content/offer-checks";
 import { heldWorkflowIds } from "@/server/content/workflow-ideas";
 import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
-import { brandConnections, CHANNEL_PROVIDER, handChannels, LIVE_STATUSES, postByHand } from "@/server/services/publishing";
+import { brandConnections, CHANNEL_PROVIDER, framesOut, handChannels, LIVE_STATUSES, postByHand } from "@/server/services/publishing";
 import { wontGoOut } from "@/server/services/x-allowed";
 import { IDEA_EXPIRABLE, POST_STEPS, postStep, publishIssueOf, STAGE_WAITING_STATUSES, STATUS_GROUPS, TRACK_PAGE_SIZE, TRACK_REST, TRACK_REST_MAX, type PostStep, type TrackGroup, type TrackIdea, type TrackPage, type TrackPost } from "@/shared";
 
@@ -42,6 +42,7 @@ type Row = {
   id: string; ideaId: string | null; title: string; channel: ContentChannel; status: ContentStatus; scheduledFor: Date | null; createdAt: Date;
   studio: boolean; byHand: boolean; workflowId: string | null; connectionId: string | null; handReel: boolean | null;
   written: boolean; byPerson: boolean | null; checkOptional?: boolean; overall: QualityOverall | null; attempt: PublicationStatus | null; attemptConnectionId: string | null;
+  /** Read only for a booked Facebook story: which frames are out (wontGoOut). */ attemptTarget: unknown;
 };
 type Post = Row & { step: PostStep; publishIssue: "FAILED" | "CHECK" | null };
 
@@ -74,11 +75,12 @@ async function readPosts(s: Scope, now: Date, writing: boolean): Promise<Post[]>
     prisma.$queryRaw<Row[]>`
       SELECT i.id, i."opportunityId" AS "ideaId", i.title, i.channel::text AS channel, i.status::text AS status, i."scheduledFor", i."createdAt", i.studio, i."byHand",
         i."workflowId", i."connectionId", CASE WHEN i.status IN ('PLANNED', 'BRIEF_READY') THEN i.brief->'handReel' = 'true'::jsonb END AS "handReel",
-        v.id IS NOT NULL AS written, v."createdBy" <> 'agent' AS "byPerson", c.overall::text AS overall, p.status::text AS attempt, p."connectionId" AS "attemptConnectionId"
+        v.id IS NOT NULL AS written, v."createdBy" <> 'agent' AS "byPerson", c.overall::text AS overall, p.status::text AS attempt, p."connectionId" AS "attemptConnectionId",
+        CASE WHEN i.channel = 'FACEBOOK_STORY' AND p.status = 'SCHEDULED' THEN p.target END AS "attemptTarget"
       FROM "ContentItem" i
       LEFT JOIN LATERAL (SELECT id, "createdBy" FROM "ContentVersion" WHERE "contentItemId" = i.id AND i.status NOT IN ('PUBLISHED', 'REVIEWED') ORDER BY version DESC LIMIT 1) v ON true
       LEFT JOIN LATERAL (SELECT overall FROM "QualityCheck" WHERE "contentVersionId" = v.id ORDER BY "createdAt" DESC LIMIT 1) c ON true
-      LEFT JOIN LATERAL (SELECT status, "connectionId" FROM "PublicationAttempt" WHERE "contentItemId" = i.id ORDER BY "createdAt" DESC LIMIT 1) p ON true
+      LEFT JOIN LATERAL (SELECT status, "connectionId", target FROM "PublicationAttempt" WHERE "contentItemId" = i.id ORDER BY "createdAt" DESC LIMIT 1) p ON true
       WHERE i."workspaceId" = ${s.workspaceId} AND i."brandId" = ${s.brandId} AND i.status <> 'CANCELLED'`,
     writing ? writingNow(s, now) : new Set<string>(),
   ]);
@@ -187,7 +189,7 @@ export async function trackIdeas(s: Scope, q: TrackQuery, can: { decide: boolean
   const names = new Map(accountIds.length ? (await prisma.integrationConnection.findMany({ where: { ...s, id: { in: accountIds } }, select: { id: true, displayName: true } })).map((c) => [c.id, c.displayName]) : []);
   const whyNot = (p: Post) => {
     const provider = CHANNEL_PROVIDER[p.channel];
-    return p.status === "SCHEDULED" && p.attempt === "SCHEDULED" && provider && off(provider, p.channel) ? wontGoOut(provider, p.channel) : null;
+    return p.status === "SCHEDULED" && p.attempt === "SCHEDULED" && provider && off(provider, p.channel) ? wontGoOut(provider, p.channel, framesOut(p.attemptTarget)) : null;
   };
   const view = (p: Post): TrackPost => ({
     id: p.id, title: p.title, channel: p.channel, step: p.step, scheduledFor: p.scheduledFor?.toISOString() ?? null, byHand: p.byHand, channelByHand: postByHand(p, isLive(p), channelByHand(p.channel)), publishIssue: p.publishIssue, wontGoOut: whyNot(p), ...stageFields(p),

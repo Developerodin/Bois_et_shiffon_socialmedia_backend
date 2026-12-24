@@ -17,7 +17,7 @@ import { enqueueJob, holdsLease, type Lease } from "@/server/jobs/queue";
 import { accessToken, markReconnect, ReconnectNeeded, xAccessToken } from "@/server/services/connections";
 import { endFault, faultLive, reportFault } from "@/server/services/our-faults";
 import { resetAiLabel } from "@/server/content/ai-label";
-import { channelsOff, offByItself, offWhere, ownSwitchName, switchedOff } from "@/server/services/x-allowed";
+import { channelsOff, type FramesOut, offByItself, offWhere, ownSwitchName, restSwitchedOff, switchedOff } from "@/server/services/x-allowed";
 import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSpendView } from "@/server/services/x-spend";
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
@@ -187,6 +187,11 @@ async function youtubePayload(body: Body, target: Target): Promise<YouTubeUpload
 }
 
 export const postedCount = (progress: FrameProgress) => progress.filter((f) => f.state === "published").length;
+/** An attempt's frames that are out, from its target; null for anything but a story. */
+export const framesOut = (target: unknown): FramesOut | null => {
+  const st = storyTargetOf(target);
+  return st && { posted: postedCount(st.progress), total: st.frames };
+};
 
 /** The story's frames as approved, refused unless every one has its rendered file. Nothing is sent before this holds. */
 function readyFrames(body: unknown) {
@@ -1587,6 +1592,7 @@ export async function schedulePublication(input: {
   return attempt;
 }
 
+const RECONNECT_REST = "Nothing more was posted. Reconnect it in Settings → Connections. Then press Post the rest.";
 const switchedOffNow = (provider: IntegrationProvider, channel?: ContentChannel) => `${switchedOff(provider, channel)} Nothing was posted. Post it by hand.`;
 /** What booking an X post checks besides the rest (over 280 only with X Premium, pictures X takes), and what the booking keeps. */
 function xBooking(item: { madeWithAi: boolean | null }, conn: { xTier: string | null }, text: string, media: string[], sizes: ReadonlyMap<string, number>) {
@@ -1705,6 +1711,10 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     !storyT ? finish("FAILED", { error }, itemStatus)
     : postedCount(progress) ? finishStory("PARTIAL", { error: `${postedCount(progress)} of ${storyT.frames} frames are posted. ${error}` }, "SCHEDULED", errorCode)
     : finishStory("FAILED", { error }, itemStatus, errorCode);
+  // The rest of a Facebook story: its reasons never say nothing was posted, nor to post or publish it again, as that
+  // would post the frames that are out twice. Instagram's texts stay as they were.
+  const out = a.provider === "META" ? framesOut(a.target) : null;
+  const say = (none: string, rest: string) => (out?.posted ? rest : none);
 
   // Immediately before the platform's irreversible call, the CAS a story makes per frame (save): this attempt must
   // still be PUBLISHING and this runner must still hold its job. Otherwise it was declared lost while the containers
@@ -1725,7 +1735,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   const { item, latest } = await loadItem(a, a.contentItemId);
   const approval = await currentApproval(item.id, latest, item.channel);
   if (!latest || latest.id !== a.contentVersionId || approval?.packageHash !== a.packageHash) {
-    await fail("The draft changed after approval. Approve the new version, then publish again.", "AWAITING_APPROVAL");
+    await fail(say("The draft changed after approval. Approve the new version, then publish again.", "The draft changed, so the rest can't be posted. Mark the story as done."), "AWAITING_APPROVAL");
     return;
   }
   // Exactly the approved version's pictures go out, in its order: checked again here for attempts booked before that
@@ -1758,25 +1768,27 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   let refusal: string | null;
   try {
     const refused = (await productGate(prisma, a, { latest, approval, at: new Date() })).find((i) => i.refuses);
-    refusal = refused ? `${refused.message.replace(/\.$/, "")}. Nothing was posted.` : null;
+    refusal = refused ? `${refused.message.replace(/\.$/, "")}. ${say("Nothing was posted.", "Nothing more was posted. Fix that first. Then press Post the rest.")}` : null;
   } catch {
-    refusal = "Couldn't check the linked products. Nothing was posted. Try again.";
+    refusal = `Couldn't check the linked products. ${say("Nothing was posted. Try again.", "Nothing more was posted. Wait a moment. Then press Post the rest.")}`;
   }
   if (refusal) {
     await fail(refusal, "APPROVED");
     return;
   }
   if (off) {
-    await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
+    const rest = out?.posted ? restSwitchedOff(out) : null;
+    if (rest) await finishStory("PARTIAL", { error: rest }, "SCHEDULED");
+    else await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
     // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
-    await notifyNotGoingOut(prisma, a, [{ ...a, item }], "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
+    await notifyNotGoingOut(prisma, a, [{ ...a, item }], rest ?? "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
       .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
     return;
   }
   const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });
   const publisher = PUBLISHERS[a.provider];
   if (!conn?.encryptedCredentials || !publisher) {
-    await fail("The account was disconnected or needs reconnecting. Reconnect it in Settings → Connections, then publish again.", "APPROVED");
+    await fail(`The account was disconnected or needs reconnecting. ${say("Reconnect it in Settings → Connections, then publish again.", RECONNECT_REST)}`, "APPROVED");
     return;
   }
   // Refresh an expiring token before posting. Nothing has been sent yet, so any failure here is safe to retry.
@@ -1788,8 +1800,8 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     token = await accessToken(conn);
   } catch (e) {
     const error = e instanceof ReconnectNeeded
-      ? `${conn.displayName}'s access expired. Reconnect it in Settings → Connections, then publish again.`
-      : "Couldn't reach the platform to refresh the account's access. Nothing was posted. Try again.";
+      ? `${conn.displayName}'s access expired. ${say("Reconnect it in Settings → Connections, then publish again.", RECONNECT_REST)}`
+      : `Couldn't reach the platform to refresh the account's access. ${say("Nothing was posted. Try again.", "Nothing more was posted. Wait a moment. Then press Post the rest.")}`;
     await fail(error, "APPROVED");
     return;
   }
@@ -1907,13 +1919,16 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   }
 
   /**
-   * Instagram story (spec "Going out"): the account's daily limit must have room for every frame still to post, then
-   * the publisher makes every container (nothing public) and publishes them in order, frame by frame. A frame is
-   * recorded "publishing" before its publish call and "published" with its media id after it, so whatever stops us,
-   * we know which frames are out and the one we can't be sure of.
+   * A story, Instagram's or a Facebook Page's (spec "Going out"): on Instagram the account's daily limit must have room
+   * for every frame still to post, then the publisher makes every container (nothing public) and publishes them in
+   * order, frame by frame. A frame is recorded "publishing" before its publish call and "published" with its media id
+   * after it, so whatever stops us, we know which frames are out and the one we can't be sure of.
+   * ponytail: a story holds one of the worker's four job slots until its last frame is out, so many stories booked for
+   * the same minute go out one after another, some late. A job per frame if brands do that.
    */
   async function publishStory() {
     const st = storyT!;
+    const instagram = a.provider === "INSTAGRAM";
     let frames: ReturnType<typeof readyFrames>;
     let todo: number[];
     try {
@@ -1921,33 +1936,11 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       if (frames.length !== st.frames) throw new PublishingError("The story's frames changed. Nothing was posted.", 409, "story.framesNotReady");
       todo = nextFramesToPublish(st.frames, progress);
     } catch (e) {
-      await fail(e instanceof Error ? e.message : "The frames aren't ready. Nothing was posted.", "APPROVED", e instanceof PublishingError ? e.code : "story.unconfirmed");
+      await fail(say(e instanceof Error ? e.message : "The frames aren't ready. Nothing was posted.", "The story's frames changed, so the rest can't be posted. Mark the story as done."), "APPROVED", e instanceof PublishingError ? e.code : "story.unconfirmed");
       return;
     }
     const account = { id: conn!.externalAccountId, token };
-    let room: number;
-    let duration: number;
-    try {
-      const limit = await instagramPublishingLimit(account);
-      room = publishingLimitRoom(limit);
-      duration = limit.config.quota_duration;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "";
-      if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
-      else if (refusalKind(a.provider, e)) {
-        const r = await settleRefusal(a, conn!, e, token);
-        await fail(r.message, "APPROVED", r.code!);
-      }
-      else await fail("Couldn't read Instagram's daily limit. Nothing was posted. Try again.", "APPROVED", "story.limitUnknown");
-      return;
-    }
-    if (room < todo.length) {
-      // A rolling 24 h window, and Instagram doesn't say when each use drops out: after one full window there is room.
-      // In the brand's zone, named (UTC when it has none), as the apps show every brand time.
-      const after = zonedText(new Date(Date.now() + duration * 1000), (await brandZone(a)).timeZone);
-      await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after}.`, "APPROVED", "story.dailyLimit");
-      return;
-    }
+    if (instagram && !(await roomToday())) return;
     const save = async (next: FrameProgress) => {
       const { count } = await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { target: { ...st, progress: next } } });
       if (count !== 1) throw new Error("Publishing was stopped");
@@ -1957,7 +1950,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       const urls = await Promise.all(frames.map((f, i) => (todo.includes(i) ? signedMediaUrl(f.renderedKey, 3600) : "")));
       const res = await publisher!(
         {
-          text: "", title: item.title, altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null,
+          text: "", title: item.title, altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null, channel: item.channel,
           story: {
             frames: frames.map((f, i) => ({ url: urls[i], kind: /\.mp4$/i.test(f.renderedKey) ? "video" : "photo" })),
             skip: frames.map((_, i) => i).filter((i) => !todo.includes(i)),
@@ -1979,27 +1972,55 @@ export async function executePublication(payload: unknown, lease?: Lease) {
       if (attemptOutcome(st.frames, progress) !== "PUBLISHED") throw new Error("Not every frame was posted");
       // Both describe frame 1: its link comes with the result when this attempt posted it, else it is asked for.
       const first = progress.find((f) => f.i === 0)?.mediaId ?? res.externalId;
-      const link = res.externalId === first ? res.externalUrl : await instagramPermalink(first, account).catch(() => null);
+      const link = res.externalId === first ? res.externalUrl : instagram ? await instagramPermalink(first, account).catch(() => null) : null;
       await finishStory("PUBLISHED", { externalId: first, externalUrl: safeHttpUrl(link)?.href ?? null, publishedAt: new Date(), error: null }, "PUBLISHED");
     } catch (e) {
       // A non-business account's refusal keeps its own answer (BUSINESS_ONLY below), whatever its error code; any other
       // is settled as a post's (settleRefusal: plain words for a kind, else Meta's ids masked).
       const raw = e instanceof Error ? e.message.slice(0, 300) : "Unknown error";
-      const business = e instanceof PublishRefused && NOT_BUSINESS.test(raw);
+      const business = instagram && e instanceof PublishRefused && NOT_BUSINESS.test(raw);
       const settled = business ? { message: scrubRefusal(a.provider, raw), code: null } : await settleRefusal(a, conn!, e, token);
-      const msg = settled.message;
       const inFlight = progress.find((f) => f.state === "publishing");
       // A publish call whose answer we didn't get: that frame may be out. A person checks it (settleFrame).
       if (inFlight && !(e instanceof PublishRefused)) {
         await finishStory("PENDING_VERIFY", { error: unconfirmedMessage(progress) }, "SCHEDULED");
         return;
       }
-      // Instagram refused that frame's publish: it isn't out.
+      // The platform refused that frame's publish: it isn't out.
       if (inFlight) progress = withFrame(progress, inFlight.i, { state: "not-posted" });
       const posted = postedCount(progress);
+      const msg = !instagram && posted ? settled.message.replace("Nothing was posted", "Nothing more was posted") : settled.message;
       if (!posted && business) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
       // A refusal of a kind keeps its code, partly posted or not, so the apps offer Reconnect.
       else await fail(posted ? `The next frame wasn't posted (${msg}).` : msg, "APPROVED", settled.code ?? (posted ? "story.partlyPosted" : "story.refused"));
+    }
+
+    /** Whether the account may still post every frame today; when not, or Instagram won't say, the story stops here. */
+    async function roomToday() {
+      let room: number;
+      let duration: number;
+      try {
+        const limit = await instagramPublishingLimit(account);
+        room = publishingLimitRoom(limit);
+        duration = limit.config.quota_duration;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "";
+        if (e instanceof PublishRefused && NOT_BUSINESS.test(msg)) await fail(BUSINESS_ONLY, "APPROVED", "story.businessOnly");
+        else if (refusalKind(a.provider, e)) {
+          const r = await settleRefusal(a, conn!, e, token);
+          await fail(r.message, "APPROVED", r.code!);
+        }
+        else await fail("Couldn't read Instagram's daily limit. Nothing was posted. Try again.", "APPROVED", "story.limitUnknown");
+        return false;
+      }
+      if (room < todo.length) {
+        // A rolling 24 h window, and Instagram doesn't say when each use drops out: after one full window there is room.
+        // In the brand's zone, named (UTC when it has none), as the apps show every brand time.
+        const after = zonedText(new Date(Date.now() + duration * 1000), (await brandZone(a)).timeZone);
+        await fail(`Instagram's daily limit leaves room for ${room} of ${todo.length} frames. Try after ${after}.`, "APPROVED", "story.dailyLimit");
+        return false;
+      }
+      return true;
     }
   }
 }
@@ -2222,6 +2243,7 @@ export async function postRest(input: AttemptRef & { confirm?: boolean }) {
     await lock(tx, input.itemId);
     const { a, st } = await storyAttempt(tx, input);
     if (a.status !== "PARTIAL") throw new PublishingError("This was already handled. Reload the story.", 409, "story.alreadyHandled");
+    if (a.provider === "META" && offByItself(a.workspaceId, "FACEBOOK_STORY")) throw new PublishingError(restSwitchedOff({ posted: postedCount(st.progress), total: st.frames }), 409, "channel.off");
     const expired = expiredFrames(st.progress, new Date());
     if (expired > 0 && !input.confirm) {
       const left = st.frames - postedCount(st.progress);

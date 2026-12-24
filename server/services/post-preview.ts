@@ -10,7 +10,7 @@ import { namedApart } from "@/server/integrations/linkedin-api";
 import { channelsOff, ownSwitchName, switchedOff, wontGoOut } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
 import { bodyForType, changeTypesIn, isStory, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, clipFacts } from "@/server/services/publishing";
+import { channelByHand, currentApproval, framesOut, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, clipFacts } from "@/server/services/publishing";
 import { CAPTION_LIMITS, CHANNEL_SPEC, isReelChannel, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
 /** How many versions the preview lists (newest first). */
@@ -106,7 +106,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   // post means cancelling it first). Status, time and version only.
   const live = await prisma.publicationAttempt.findMany({
     where: { contentItemId: item.id, status: { in: [...LIVE_STATUSES] } },
-    orderBy: { createdAt: "desc" }, take: 10, select: { status: true, provider: true, runAt: true, publishedAt: true, contentVersionId: true },
+    orderBy: { createdAt: "desc" }, take: 10, select: { status: true, provider: true, runAt: true, publishedAt: true, contentVersionId: true, target: true },
   });
   const numberOf = new Map(versions.map((v) => [v.id, v.version]));
   const missing = live.map((a) => a.contentVersionId).filter((id) => !numberOf.has(id));
@@ -114,7 +114,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
   const booked = item.status === "SCHEDULED" ? live.find((a) => a.status === "SCHEDULED") : undefined;
   const base = {
     // Its channel was switched off since it was booked: why it won't go out at its time.
-    wontGoOut: booked && (await channelsOff(scope.workspaceId))(booked.provider, item.channel) ? wontGoOut(booked.provider, item.channel) : null,
+    wontGoOut: booked && (await channelsOff(scope.workspaceId))(booked.provider, item.channel) ? wontGoOut(booked.provider, item.channel, framesOut(booked.target)) : null,
     item: { ...item, status: (standings.get(item.id)?.status as typeof item.status | undefined) ?? item.status },
     brandName: brand?.displayName ?? "",
     accounts,

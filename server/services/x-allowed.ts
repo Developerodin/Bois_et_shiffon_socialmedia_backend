@@ -40,9 +40,15 @@ export const offWhere = (provider: IntegrationProvider, channel?: ContentChannel
   publishingOff(provider) || ownSwitch(channel)?.on() === false ? "on this server" : "for this workspace";
 /** Said of a post whose channel is off by itself here (offByItself), before anything is booked. */
 export const switchedOff = (provider: IntegrationProvider, channel?: ContentChannel) => `Posting to ${ownSwitchName(channel) ?? "this channel"} is switched off ${offWhere(provider, channel)}.`;
-/** Why a booked post won't go out: its provider was switched off since. Its status and booking stay; it is refused at its time. */
-export const wontGoOut = (provider: IntegrationProvider, channel?: ContentChannel) =>
-  `This post won't go out at its time: posting to ${ownSwitchName(channel) ?? (provider === "X" ? "X" : "LinkedIn")} is switched off ${offWhere(provider, channel)}. Cancel the schedule and post it by hand.`;
+/** How many of a story's frames are out already (publishing.ts framesOut). */
+export type FramesOut = { posted: number; total: number };
+/** Part of a Facebook story is out and stories were switched off since: never "post it by hand", which would post those frames again. */
+export const restSwitchedOff = ({ posted, total }: FramesOut) =>
+  `${posted} of ${total} frames ${posted === 1 ? "is" : "are"} already on Facebook. The other ${total - posted === 1 ? "one" : total - posted} can't be posted while Facebook stories are switched off. Don't post the whole story again. Wait, or mark it as done.`;
+/** Why a booked post won't go out: its provider was switched off since. Its status and booking stay; it is refused at its time. `out`: a Facebook story's. */
+export const wontGoOut = (provider: IntegrationProvider, channel?: ContentChannel, out?: FramesOut | null) =>
+  channel === "FACEBOOK_STORY" && out?.posted ? restSwitchedOff(out)
+  : `This post won't go out at its time: posting to ${ownSwitchName(channel) ?? (provider === "X" ? "X" : "LinkedIn")} is switched off ${offWhere(provider, channel)}. Cancel the schedule and post it by hand.`;
 
 /** Platform admin: allow a workspace X, or take it away (its booked X posts then go back to Approved at their time). The same again changes nothing. */
 export async function setXAllowed(workspaceId: string, allowed: boolean, actorUserId: string) {

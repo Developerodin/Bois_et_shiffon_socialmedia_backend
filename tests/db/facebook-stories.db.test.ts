@@ -9,6 +9,14 @@ vi.mock("@/server/services/x-allowed", async (orig) => {
   const real = await orig<typeof import("@/server/services/x-allowed")>();
   return { ...real, channelsOff: vi.fn(real.channelsOff) };
 });
+vi.mock("@/server/services/connections", async (orig) => {
+  const real = await orig<typeof import("@/server/services/connections")>();
+  return { ...real, accessToken: vi.fn(real.accessToken) };
+});
+vi.mock("@/server/catalog/linked", async (orig) => {
+  const real = await orig<typeof import("@/server/catalog/linked")>();
+  return { ...real, linkedProducts: vi.fn(real.linkedProducts) };
+});
 vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true), getMediaBytes: vi.fn(async () => { throw new Error("no source is read"); }), putMedia: vi.fn(async () => {}) }));
 
 import type { ContentChannel, Prisma } from "@prisma/client";
@@ -20,11 +28,17 @@ import { creatorAgent } from "@/server/agents/definitions/creator";
 import { qualityAgent } from "@/server/agents/definitions/quality";
 import { startAgentRun } from "@/server/agents/engine";
 import { approvedExamples } from "@/server/content/examples";
+import { linkedProducts } from "@/server/catalog/linked";
 import { settlePersonDrafts } from "@/server/content/person-drafts";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { autoPublish } from "@/server/services/automations";
-import { packageHash } from "@/server/services/publishing";
+import { executePublication, packageHash, postRest } from "@/server/services/publishing";
+import { previewState } from "@/server/services/post-preview";
+import { setPostDate } from "@/server/services/post-date";
+import { PUBLISHERS } from "@/server/integrations/publishers";
+import { accessToken, ReconnectNeeded } from "@/server/services/connections";
+import { parseTrackQuery, trackIdeas, type TrackQuery } from "@/server/content/idea-track";
 import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { getMediaBytes, mediaExists, putMedia } from "@/server/storage/media";
 import { checkStory } from "@/server/stories/checks";
@@ -461,5 +475,130 @@ describe("posting a Facebook story by hand", () => {
     expect((await download(id, "", brand2)).status).toBe(404);
     expect((await send(id, { action: "byHand", at: null }, brand2)).status).toBe(404);
     expect((await send(id, { action: "postedByHand" }, brand2)).status).toBe(404);
+  });
+});
+
+describe("a Facebook story at its time", () => {
+  const OUT = "2 of 4 frames are already on Facebook. The other 2 can't be posted while Facebook stories are switched off. Don't post the whole story again. Wait, or mark it as done.";
+  const NEVER = /nothing was posted|post it by hand|publish again/i;
+  const four = () => body([frame(0), frame(1), frame(2), frame(3)]);
+  const published = [0, 1].map((i) => ({ i, state: "published" as const, mediaId: `m${i}`, at: new Date().toISOString() }));
+  /** An attempt on the Page; `out`: with two of the story's four frames posted earlier. */
+  const attempt = async (id: string, out: boolean, status: "PARTIAL" | "SCHEDULED" = "SCHEDULED", runAt = new Date()) => {
+    const v = await newest(id);
+    await prisma.contentItem.update({ where: { id }, data: { status: "SCHEDULED", scheduledFor: runAt } });
+    return prisma.publicationAttempt.create({ data: { ...scope(), contentItemId: id, contentVersionId: v.id, packageHash: packageHash({ id, channel: FB }, v), connectionId: pages.META!, provider: "META", status, target: { story: true, frames: 4, progress: out ? published : [] }, runAt, createdByUserId: owner } });
+  };
+  const after = (id: string) => prisma.publicationAttempt.findUniqueOrThrow({ where: { id }, include: { item: { select: { status: true } } } });
+  const run = async (out: boolean, change: (id: string) => Promise<unknown> = async () => {}, draft = four()) => {
+    const id = await approved(FB, draft);
+    const a = await attempt(id, out);
+    await change(id);
+    await executePublication({ attemptId: a.id });
+    return after(a.id);
+  };
+  const page = (data: object) => prisma.integrationConnection.update({ where: { id: pages.META! }, data });
+  beforeEach(() => on());
+  afterEach(() => page({ status: "ACTIVE", tokenExpiresAt: null, encryptedCredentials: encryptCredentials({ accessToken: "a" }, 1) }).then(() => {}));
+
+  it("asks Instagram nothing, and Facebook refuses it for now before anything is sent", async () => {
+    const a = await run(false);
+    expect(a).toMatchObject({ status: "FAILED", item: { status: "APPROVED" }, error: "Facebook Reels and stories can't be posted from here yet. Nothing was posted." });
+    expect((await run(true)).error).toBe("2 of 4 frames are posted. The next frame wasn't posted (Facebook Reels and stories can't be posted from here yet. Nothing more was posted.).");
+  });
+
+  it("the publisher is told the channel, and a story without its frames is refused", async () => {
+    const real = PUBLISHERS.META!;
+    const told = vi.fn(real);
+    PUBLISHERS.META = told;
+    try {
+      await run(false);
+    } finally {
+      PUBLISHERS.META = real;
+    }
+    expect(told.mock.calls[0]![0]).toMatchObject({ channel: FB, story: { skip: [], frames: [0, 1, 2, 3].map((i) => ({ url: `https://signed.example/${key(`f${i}.jpg`)}`, kind: "photo" })) } });
+    const plain = { text: "", title: "", altText: "", link: null, imageUrl: null, imageUrls: [], videoUrl: null, boardId: null };
+    const frames = { frames: [], skip: [], onPublishing: vi.fn(), onPublished: vi.fn() };
+    for (const p of [{ ...plain, channel: FB }, { ...plain, story: frames }]) await expect(real(p as never, { id: "1", token: "t" })).rejects.toThrow(/can't be posted from here yet/);
+  });
+
+  it("switched off since: says what is out, in the reason and in the notice", async () => {
+    const a = await run(true, async () => on(""));
+    expect(a).toMatchObject({ status: "PARTIAL", item: { status: "SCHEDULED" }, error: OUT });
+    const told = await prisma.notification.findMany({ where: { workspaceId: ws, kind: "PUBLISH_PROBLEM" } });
+    expect(told.map((n) => (n.data as { message: string }).message)).toEqual([OUT]);
+    await prisma.notification.deleteMany({ where: { workspaceId: ws } });
+    const none = await run(false, async () => on(""));
+    expect(none).toMatchObject({ status: "FAILED", error: "Posting to Facebook stories is switched off on this server. Nothing was posted. Post it by hand." });
+    expect((await prisma.notification.findFirstOrThrow({ where: { workspaceId: ws } })).data).toMatchObject({ message: "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand." });
+    await prisma.notification.deleteMany({ where: { workspaceId: ws } });
+  });
+
+  it("Post the rest while switched off is refused at once, and nothing is booked", async () => {
+    const id = await approved(FB, four());
+    const a = await attempt(id, true, "PARTIAL");
+    on("");
+    expect(await send(id, { action: "postRest", attemptId: a.id })).toMatchObject({ status: 409, body: { code: "channel.off", detail: OUT } });
+    expect(await attempts(id)).toHaveLength(1);
+    expect((await after(a.id)).status).toBe("PARTIAL");
+    on();
+    const next = await postRest({ ...me(), itemId: id, attemptId: a.id });
+    expect(next).toMatchObject({ provider: "META", status: "SCHEDULED", target: { progress: published } });
+  });
+
+  it("every other stop before the rest says nothing more was posted, and to press Post the rest", async () => {
+    const sells = { ...four(), productIds: ["gone"] }; // names a product the catalogue no longer has
+    const stops: [(id: string) => Promise<unknown>, string, string, typeof sells?][] = [
+      [() => page({ status: "ERROR" }), "The account was disconnected or needs reconnecting. Nothing more was posted. Reconnect it in Settings → Connections. Then press Post the rest.", "The account was disconnected or needs reconnecting. Reconnect it in Settings → Connections, then publish again."],
+      [async () => vi.mocked(accessToken).mockRejectedValueOnce(new ReconnectNeeded("x")), "Oak Page's access expired. Nothing more was posted. Reconnect it in Settings → Connections. Then press Post the rest.", "Oak Page's access expired. Reconnect it in Settings → Connections, then publish again."],
+      [async () => vi.mocked(accessToken).mockRejectedValueOnce(new Error("x")), "Couldn't reach the platform to refresh the account's access. Nothing more was posted. Wait a moment. Then press Post the rest.", "Couldn't reach the platform to refresh the account's access. Nothing was posted. Try again."],
+      [async () => {}, "Nothing more was posted. Fix that first. Then press Post the rest.", "Nothing was posted.", sells],
+      [async () => vi.mocked(linkedProducts).mockRejectedValueOnce(new Error("database")), "Couldn't check the linked products. Nothing more was posted. Wait a moment. Then press Post the rest.", "Couldn't check the linked products. Nothing was posted. Try again.", sells],
+    ];
+    for (const [stop, rest, none, draft] of stops) {
+      const a = await run(true, stop, draft);
+      expect(a).toMatchObject({ status: "PARTIAL", item: { status: "SCHEDULED" } });
+      expect(a.error).toContain(rest);
+      expect(a.error).toMatch(/^2 of 4 frames are posted\. .* Then press Post the rest\.$/);
+      expect(a.error).not.toMatch(NEVER);
+      const plain = await run(false, stop, draft);
+      expect(plain.status).toBe("FAILED");
+      expect(plain.error).toContain(none);
+      expect(plain.error).not.toContain("Nothing more");
+      await page({ status: "ACTIVE" });
+    }
+  });
+
+  it("the draft changed since: the rest can never go out, so only marking it as done is offered", async () => {
+    const change = (id: string) => prisma.contentVersion.create({ data: { contentItemId: id, version: 2, createdBy: owner, body: four() as Prisma.InputJsonValue } });
+    expect(await run(true, change)).toMatchObject({ status: "PARTIAL", error: "2 of 4 frames are posted. The draft changed, so the rest can't be posted. Mark the story as done." });
+    expect(await run(false, change)).toMatchObject({ status: "FAILED", error: "The draft changed after approval. Approve the new version, then publish again." });
+  });
+
+  it("the warnings on a booked rest, and the refusal to move it, say the same", async () => {
+    const later = new Date(Date.now() + 86_400_000);
+    const warnings = async (id: string) => {
+      const track = JSON.stringify(await trackIdeas(scope(), parseTrackQuery(new URLSearchParams()) as TrackQuery, { decide: true, accounts: false, runs: false }));
+      return { list: (await items()).items.find((i: Json) => i.id === id).wontGoOut, preview: (await previewState(me(), id, new Set(PERMS)) as Json).wontGoOut, track };
+    };
+    const move = (id: string) => setPostDate({ ...me(), perms: new Set(PERMS), itemId: id, from: later, to: new Date(later.getTime() + 86_400_000), requestId: `move-${id}` });
+    on("");
+    const rest = await approved(FB, four());
+    await attempt(rest, true, "SCHEDULED", later);
+    expect(await warnings(rest)).toEqual({ list: OUT, preview: OUT, track: expect.stringContaining(OUT) });
+    await expect(move(rest)).rejects.toMatchObject({ code: "date.notConnected", message: OUT });
+    await prisma.contentItem.deleteMany({ where: { workspaceId: ws } });
+    const whole = await approved(FB, four());
+    await attempt(whole, false, "SCHEDULED", later);
+    const said = wontGoOut("META", FB);
+    expect(said).toContain("post it by hand");
+    expect(await warnings(whole)).toEqual({ list: said, preview: said, track: expect.stringContaining(said) });
+    await expect(move(whole)).rejects.toMatchObject({ message: "Posting to Facebook stories is switched off on this server. Cancel the schedule and post it by hand." });
+  });
+
+  it("one frame out, or one left, is said as one", () => {
+    expect(wontGoOut("META", FB, { posted: 1, total: 3 })).toMatch(/^1 of 3 frames is already on Facebook\. The other 2 can't/);
+    expect(wontGoOut("META", FB, { posted: 3, total: 4 })).toMatch(/^3 of 4 frames are already on Facebook\. The other one can't/);
+    expect(wontGoOut("META", FB, { posted: 0, total: 4 })).toBe(wontGoOut("META", FB));
   });
 });
