@@ -488,6 +488,7 @@ describe("posting a Facebook story by hand", () => {
 
 describe("a Facebook story at its time", () => {
   const OUT = "2 of 4 frames are already on Facebook. The other 2 can't be posted while Facebook stories are switched off. Don't post the whole story again. Wait, or mark it as done.";
+  const BOOKED = OUT.replace("Wait, or mark it as done.", "Cancel the schedule, then wait or mark it as done.");
   const NEVER = /nothing was posted|post it by hand|publish again/i;
   const four = () => body([frame(0), frame(1), frame(2), frame(3)]);
   const published = [0, 1].map((i) => ({ i, state: "published" as const, mediaId: `m${i}`, at: new Date().toISOString() }));
@@ -593,8 +594,8 @@ describe("a Facebook story at its time", () => {
     on("");
     const rest = await approved(FB, four());
     await attempt(rest, true, "SCHEDULED", later);
-    expect(await warnings(rest)).toEqual({ list: OUT, preview: OUT, track: expect.stringContaining(OUT) });
-    await expect(move(rest)).rejects.toMatchObject({ code: "date.notConnected", message: OUT });
+    expect(await warnings(rest)).toEqual({ list: BOOKED, preview: BOOKED, track: expect.stringContaining(BOOKED) });
+    await expect(move(rest)).rejects.toMatchObject({ code: "date.notConnected", message: BOOKED });
     await prisma.contentItem.deleteMany({ where: { workspaceId: ws } });
     const whole = await approved(FB, four());
     await attempt(whole, false, "SCHEDULED", later);
@@ -609,10 +610,9 @@ describe("a Facebook story at its time", () => {
     const id = await approved(FB, four());
     const a = await attempt(id, true, "SCHEDULED", later);
     on("");
-    const said = OUT.replace("Wait, or mark it as done.", "Cancel the schedule, then wait or mark it as done.");
     const next = async () => ((await (await summary(new Request("http://x/"), params())).json()) as Json).channels.find((c: Json) => c.channel === FB).next.wontGoOut;
-    expect(await next()).toBe(said);
-    expect((await items()).items.find((i: Json) => i.id === id).wontGoOut).toBe(said);
+    expect(await next()).toBe(BOOKED);
+    expect((await items()).items.find((i: Json) => i.id === id).wontGoOut).toBe(BOOKED);
     expect((await send(id, { action: "cancel", attemptId: a.id })).status).toBe(200);
     expect((await send(id, { action: "markDone", attemptId: a.id })).status).toBe(200);
     expect((await row(id)).status).toBe("PUBLISHED");
