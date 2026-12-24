@@ -155,7 +155,7 @@ describe.each(KINDS)("%s", (_name, channel, body, booking) => {
 it.each([
   ["with", clip, "Facebook Reels and stories can't be posted from here yet"],
   ["without", () => null, "This post's video isn't the approved draft's. Nothing was posted."],
-])("a booked Reel %s a clip is stopped by the publisher too, when the switch lets it through", async (_with, videoKey, error) => {
+])("a booked Reel %s a clip is stopped before anything is sent, when the switch lets it through", async (_with, videoKey, error) => {
   const key = videoKey();
   const { id, attemptId } = await booked(REEL, words(key ? { videoKey: key } : {}), target({ videoKey: key }));
   vi.mocked(channelsOff).mockResolvedValueOnce(() => false);
