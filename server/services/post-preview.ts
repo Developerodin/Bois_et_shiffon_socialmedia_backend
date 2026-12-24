@@ -9,7 +9,7 @@ import { draftStandings, mainChoices } from "@/server/content/draft-author";
 import { namedApart } from "@/server/integrations/linkedin-api";
 import { channelsOff, wontGoOut } from "@/server/services/x-allowed";
 import { xPremium } from "@/server/integrations/x-api";
-import { bodyForType, changeTypes, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { bodyForType, changeTypesIn, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { channelByHand, currentApproval, hashtagsOver, LIVE_STATUSES, mainVersionRefusal, mergeYouTube, ownMediaKey, ownVideoKey, postByHand, publishRequirements, PublishingError, releaseState, TYPE_NOT_HERE, clipFacts } from "@/server/services/publishing";
 import { CAPTION_LIMITS, CHANNEL_SPEC, isReelChannel, pinTitleOf, platformFields, postedLength, publishContent, type PublishBody, type SpecChannel, youtubeProblem, type YouTubeSettings } from "@/shared";
 
@@ -161,7 +161,7 @@ export async function previewState(scope: Scope, itemId: string, perms: Readonly
 export async function unsavedPreview(scope: Scope, itemId: string, perms: ReadonlySet<string>, edits: Body, channel?: ContentChannel) {
   const post = await loadPost(scope, itemId, perms);
   const newType = channel !== undefined && channel !== post.channel;
-  if (newType && !changeTypes(post).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
+  if (newType && !changeTypesIn(scope.workspaceId, post).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
   const item = newType ? { ...post, channel } : post;
   const [profile, brand, accounts, saved] = await Promise.all([
     prisma.brandProfile.findFirst({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { websiteUrl: true, timeZone: true } }),

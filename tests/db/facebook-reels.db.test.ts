@@ -377,3 +377,58 @@ describe("an Instagram Reel on Facebook too", () => {
     expect(await reels()).toHaveLength(1);
   });
 });
+
+describe("a Facebook post's type", () => {
+  const makeMain = (id: string, version: number, from: number) => send(id, { action: "makeMain", version, from });
+  const typesOf = async (id: string) => (await items(`?id=${id}`)).items[0].changeTypes;
+  const preview = (id: string, channel: string) => send(id, { channel, body: words() }, unsaved as never);
+
+  it("to a Reel and back: each is a new version, and no approval holds", async () => {
+    on();
+    const at = soon();
+    const id = await post(POST, words(), { brief: { written: true }, scheduledFor: at });
+    expect((await approve(id, 1, at)).status).toBe(200);
+    expect(await typesOf(id)).toEqual([REEL]);
+    expect((await preview(id, REEL)).body.item.channel).toBe(REEL);
+    const key = await clip();
+    expect((await save(id, 1, { videoKey: key, script: ["One"] }, REEL)).status).toBe(200);
+    expect(await row(id)).toMatchObject({ channel: REEL, status: "AWAITING_APPROVAL", brief: { handReel: true } });
+    expect(await see(id)).toMatchObject({ approvalValid: false, videoUrl: expect.any(String) });
+    expect((await approve(id, 2, at)).status).toBe(200);
+    expect((await see(id)).approvalValid).toBe(true);
+    expect(await typesOf(id)).toEqual([POST]);
+    expect((await save(id, 2, {}, POST)).status).toBe(200);
+    const now = await row(id);
+    expect(now).toMatchObject({ channel: POST, status: "AWAITING_APPROVAL", brief: { written: true } });
+    expect(now.brief).not.toHaveProperty("handReel");
+    expect(now.versions[0]!.body).toMatchObject({ script: [] });
+    expect(now.versions[0]!.body).not.toHaveProperty("videoKey");
+    expect((await see(id)).approvalValid).toBe(false);
+    expect((await makeMain(id, 3, 2)).status).toBe(200);
+    expect((await row(id)).channel).toBe(REEL);
+  });
+
+  it("an unfit clip is refused as the post becomes a Reel", async () => {
+    on();
+    const id = await post(POST, words(), { brief: {} });
+    expect((await save(id, 1, { videoKey: await clip({ width: 1920, height: 1080 }) }, REEL)).body.code).toBe("reel.videoUnfit");
+    expect(await row(id)).toMatchObject({ channel: POST, versions: [{ version: 1 }] });
+  });
+
+  it("switched off: only from a Reel to a post, and an older Reel version doesn't come back", async () => {
+    on();
+    const id = await post(REEL, words({ videoKey: await clip() }));
+    const plain = await post(POST, words(), { brief: {} });
+    for (const setting of ["", "another"]) {
+      on(setting);
+      expect([await typesOf(id), await typesOf(plain)]).toEqual([[POST], []]);
+      expect((await save(plain, 1, {}, REEL)).body.code).toBe("type.notHere");
+      expect((await preview(plain, REEL)).body.code).toBe("type.notHere");
+    }
+    expect((await save(id, 1, {}, POST)).status).toBe(200);
+    expect(await makeMain(id, 2, 1)).toMatchObject({ status: 409, body: { code: "channel.off" } });
+    expect(await row(id)).toMatchObject({ channel: POST, versions: [{ version: 2 }, { version: 1 }] });
+    on();
+    expect((await makeMain(id, 2, 1)).status).toBe(200);
+  });
+});

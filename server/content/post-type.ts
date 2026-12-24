@@ -1,5 +1,6 @@
 import type { ContentChannel, Prisma } from "@prisma/client";
 import { HAND_REEL } from "@/server/agents/chain";
+import { facebookReelsOn } from "@/server/integrations/linkedin-api";
 import { isReelChannel, PLATFORM_CHANNELS, platformOfChannel } from "@/shared";
 
 /**
@@ -24,6 +25,9 @@ export function changeTypes(item: { channel: string; studio: boolean }, offered:
   if (!platform || item.studio || STORIES.includes(item.channel)) return [];
   return PLATFORM_CHANNELS[platform].filter((c) => c !== item.channel && !STORIES.includes(c) && (!NEW_TYPES.includes(c) || offered.includes(c)));
 }
+
+/** changeTypes with the switched types that are on for this workspace. */
+export const changeTypesIn = (workspaceId: string, item: { channel: string; studio: boolean }) => changeTypes(item, facebookReelsOn(workspaceId) ? NEW_TYPES : []);
 
 /** The post's type changes, oldest first, with who made each and when. */
 export async function typeChanges(db: Pick<Prisma.TransactionClient, "auditEvent">, itemId: string) {

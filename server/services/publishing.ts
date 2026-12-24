@@ -28,7 +28,7 @@ import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
-import { bodyForType, briefForType, changeTypes, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
+import { bodyForType, briefForType, changeTypesIn, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
@@ -961,7 +961,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     if (item.channel === "INSTAGRAM_STORY") throw new PublishingError("Stories are saved with editStory", 400, "story.useEditStory");
     const channel = input.channel ?? item.channel;
     const newType = channel !== item.channel;
-    if (newType && !changeTypes(item).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
+    if (newType && !changeTypesIn(input.workspaceId, item).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
     // Only now is the channel known: a carousel keeps a blank note between others (cleanSlides).
     if (channel === "INSTAGRAM_CAROUSEL") body.slides = cleanSlides(input.body.slides, channel);
     if ((latest?.version ?? 0) !== input.version) throw new PublishingError("Someone saved a newer draft while you were editing. Copy your changes, reload and try again.", 409, "draft.changed");
@@ -1132,6 +1132,8 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     const changes = await typeChanges(tx, now.id);
     const item = { ...now, channel: typeOfVersion(changes, input.from, now.channel) };
     const newType = item.channel !== now.channel;
+    // A type that can't be made now doesn't come back through the history either (saveDraft refuses it).
+    if (newType && offByItself(input.workspaceId, item.channel)) throw new PublishingError(`${ownSwitchName(item.channel)} are switched off ${offWhere("META", item.channel)}, so this version can't be the main one.`, 409, "channel.off");
     const attempts = await tx.publicationAttempt.findMany({ where: { contentItemId: item.id, status: LIVE }, select: { status: true } });
     const refusal = mainVersionRefusal(now, attempts);
     if (refusal) throw refusal;

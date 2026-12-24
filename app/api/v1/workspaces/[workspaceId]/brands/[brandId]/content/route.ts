@@ -16,7 +16,7 @@ import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
 import { mainChoices, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { withoutSaid } from "@/server/content/product-checks";
-import { changeTypes } from "@/server/content/post-type";
+import { changeTypesIn } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
 import { blockedRewriteCounts, MAX_AUTO_REWRITES, needsAttention } from "@/server/content/rewrite-cap";
 import { hideRightsNames, hideRightsNote, isStoryBody, revealRightsNames, revealRightsNote } from "@/server/stories/body";
@@ -141,7 +141,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
         ...stories[n],
         products: namedProducts(i.productIds, names),
         // The types a person can change it to when saving its draft (an Instagram post: carousel, reel); none: no choice.
-        changeTypes: changeTypes(i),
+        changeTypes: changeTypesIn(scope.workspaceId, i),
         // Out of automatic rewrites: the post shows its findings and a Rewrite button (one Creator run, the PATCH's "rewrite").
         // A blocked version a person made the main one waits for a person from the start.
         needsAttention: !byPerson.has(i.id) && needsAttention({ ...i, versions, decisions }, chosen.has(`${i.id} ${versions[0]?.version}`) ? MAX_AUTO_REWRITES : (rewrites.get(i.id) ?? 0)),
