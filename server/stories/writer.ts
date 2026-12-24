@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CONTENT_PROMPT_VERSION, STORY_SYSTEM } from "@/server/agents/prompts/content";
+import { CONTENT_PROMPT_VERSION, storySystem } from "@/server/agents/prompts/content";
 import type { AgentContext } from "@/server/agents/types";
 import { answeredBy } from "@/server/ai/provider";
 import { linkedProducts } from "@/server/catalog/linked";
@@ -38,7 +38,7 @@ type StoryShared = {
   report?: CheckResult[];
   chargeId?: string;
 };
-type StoryItem = { id: string; title: string; brief: unknown; productIds: string[]; versions: { version: number }[] };
+type StoryItem = { id: string; title: string; channel: string; brief: unknown; productIds: string[]; versions: { version: number }[] };
 
 /**
  * An approver's change request for the writer. A client reviewer is outside the team: their note is labelled data, one
@@ -121,7 +121,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
         last.frames.map((f) => ({ label: f.label, headline: f.headline, body: f.body, composition: f.composition ?? "", picture: f.mediaKind ?? "none" })),
       )}\nCurrent CTA: ${JSON.stringify(last.cta)}\n`
     : `\nPhotos you can use (id | what it shows):\n${offered.map((s) => `- ${s.id} | ${s.title.replace(/\s+/g, " ")}`).join("\n") || "(none yet: sourceId \"\" for every frame)"}\n`;
-  const prompt = `Brand: ${brand.displayName}\n\nBrand knowledge:\n${shared.knowledge}\n\n---\nThe story to write\nChannel: INSTAGRAM_STORY\nStory: ${item.title.replace(/\s+/g, " ")}\nBrief: ${JSON.stringify(item.brief)}\n${task}${changeRequest(shared.reviewer, shared.reviewerIsClient)}${shared.report?.length ? `\nQuality report to fix:\n${shared.report.map((r) => `- [${r.status}] ${r.check}: ${r.note}`).join("\n")}\n` : ""}${shared.productsLine}${shared.campaignLine}`;
+  const prompt = `Brand: ${brand.displayName}\n\nBrand knowledge:\n${shared.knowledge}\n\n---\nThe story to write\nChannel: ${item.channel}\nStory: ${item.title.replace(/\s+/g, " ")}\nBrief: ${JSON.stringify(item.brief)}\n${task}${changeRequest(shared.reviewer, shared.reviewerIsClient)}${shared.report?.length ? `\nQuality report to fix:\n${shared.report.map((r) => `- [${r.status}] ${r.check}: ${r.note}`).join("\n")}\n` : ""}${shared.productsLine}${shared.campaignLine}`;
 
   const sample = ["Nouvelle table Milo", "Chêne massif huilé", "Huit couverts", "Livrée montée", "Voir la table"];
   const draft: Draft = last
@@ -130,7 +130,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
         promptVersion: CONTENT_PROMPT_VERSION,
         schema: Rewrite,
         schemaName: "story_rewrite",
-        system: STORY_SYSTEM,
+        system: storySystem(item.channel),
         prompt,
         validate: (d) => storyDraftProblems(d, { count: [last.frames.length, last.frames.length] }),
         mock: { frames: last.frames.map((f) => ({ label: f.label, headline: f.headline, body: f.body, composition: f.composition ?? "" })), cta: last.cta },
@@ -140,7 +140,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
         promptVersion: CONTENT_PROMPT_VERSION,
         schema: FirstDraft,
         schemaName: "story_draft",
-        system: STORY_SYSTEM,
+        system: storySystem(item.channel),
         prompt,
         validate: (d) => storyDraftProblems(d, { count: [...STORY_LIMITS.frames], sources: new Set(refOf.keys()) }),
         mock: {

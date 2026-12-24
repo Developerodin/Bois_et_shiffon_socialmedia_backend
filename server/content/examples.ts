@@ -1,4 +1,5 @@
 import { Prisma, type ContentChannel } from "@prisma/client";
+import { isStory } from "@/server/content/post-type";
 import { prisma } from "@/server/db/prisma";
 
 const SHOWN = 3;
@@ -12,7 +13,7 @@ const CAPTION_MAX = 500;
  * channel; if a busy brand's newest 20 are all one post's, fewer than 3 come back, which is fine.
  */
 export async function approvedExamples(scope: { workspaceId: string; brandId: string }, channel: ContentChannel): Promise<{ itemId: string; caption: string }[]> {
-  if (channel === "INSTAGRAM_STORY") return [];
+  if (isStory(channel)) return [];
   const decisions = await prisma.approvalDecision.findMany({
     where: { ...scope, verdict: "APPROVED", byClient: false, item: { channel }, OR: [{ productOverride: { equals: Prisma.DbNull } }, { productOverride: { path: ["anyway"], equals: false } }] },
     orderBy: { createdAt: "desc" },

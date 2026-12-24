@@ -303,7 +303,7 @@ async function gateWithLinks(db: Prisma.TransactionClient, scope: { workspaceId:
   const override = parsed.success ? parsed.data : null;
   const kept = saidOf(loaded.latest?.body);
   // Studio reels and stories keep their check as it is: their text isn't judged again here.
-  const draft = loaded.latest && !loaded.approval && loaded.item && !loaded.item.studio && loaded.item.channel !== "INSTAGRAM_STORY" ? loaded.item : null;
+  const draft = loaded.latest && !loaded.approval && loaded.item && !loaded.item.studio && !isStory(loaded.item.channel) ? loaded.item : null;
   const unkept = draft && !check && !kept ? draft : null;
   const rows = kept || check ? [...(kept ?? []), ...(Array.isArray(check?.results) ? check.results : [])] : override?.said;
   // Offer posts often link no product (whole-catalogue and category offers): their issues don't need any.
@@ -387,7 +387,7 @@ async function draftStanding(
 ) {
   if (!latest) return { status: item.status, checkOptional: false, blocked: false };
   const checkOptional = (await personDrafts(db, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [latest] }])).has(item.id);
-  const failed = !checkOptional && !item.studio && item.channel !== "INSTAGRAM_STORY" && latest.checks[0]?.overall === "BLOCKER";
+  const failed = !checkOptional && !item.studio && !isStory(item.channel) && latest.checks[0]?.overall === "BLOCKER";
   if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
   const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
   return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: failed && !back };
@@ -960,7 +960,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
     // A story version is only ever made by createStoryVersion, after its frames are rendered (server/stories/service.ts).
-    if (item.channel === "INSTAGRAM_STORY") throw new PublishingError("Stories are saved with editStory", 400, "story.useEditStory");
+    if (isStory(item.channel)) throw new PublishingError("Stories are saved with editStory", 400, "story.useEditStory");
     const channel = input.channel ?? item.channel;
     const newType = channel !== item.channel;
     if (newType && !changeTypesIn(input.workspaceId, item).includes(channel)) throw new PublishingError(TYPE_NOT_HERE, 400, "type.notHere");
@@ -1093,7 +1093,7 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
  * by scheduling (it looks at the version), so a new version mustn't be approved straight away beside one.
  */
 export function mainVersionRefusal(item: { status: string; channel: string; studio: boolean }, attempts: readonly { status: string }[]): PublishingError | null {
-  if (item.studio || item.channel === "INSTAGRAM_STORY") return new PublishingError("Reels made in the Studio and stories don't have a main version to choose", 400, "main.notHere");
+  if (item.studio || isStory(item.channel)) return new PublishingError("Reels made in the Studio and stories don't have a main version to choose", 400, "main.notHere");
   if (item.status === "SCHEDULED") return new PublishingError("This post is scheduled. Cancel it first, then choose the main version.", 409, "main.notNow");
   if (!EDITABLE.includes(item.status) || attempts.some((a) => (LIVE_STATUSES as readonly string[]).includes(a.status))) return new PublishingError("This post is out or going out. Its main version can't change.", 409, "main.notNow");
   return null;
@@ -1315,10 +1315,10 @@ export async function decide(input: {
       // or a story). A person's draft needs none: its check, if any, is advice.
       const check = latest.checks[0];
       const blockers = check?.overall === "BLOCKER" && !standing.checkOptional ? blockersOf(check.results).map((b) => b.check) : null;
-      const quality = blockers && input.override && !input.byClient && !item.studio && item.channel !== "INSTAGRAM_STORY" ? [...new Set(blockers.length ? blockers : ["Quality check"])] : [];
+      const quality = blockers && input.override && !input.byClient && !item.studio && !isStory(item.channel) ? [...new Set(blockers.length ? blockers : ["Quality check"])] : [];
       if (!standing.checkOptional && (!check || (blockers && !quality.length))) throw new PublishingError("The quality check must pass before approval");
       // What the platform would refuse stays refused, whoever wrote it and whatever was overridden.
-      if (!item.studio && item.channel !== "INSTAGRAM_STORY") {
+      if (!item.studio && !isStory(item.channel)) {
         const body = latest.body as Body & { videoKey?: string; youtube?: YouTubeSettings };
         const refused = textRefusal(item.channel, body, item.title);
         if (refused) throw refused;
@@ -1500,7 +1500,7 @@ export async function schedulePublication(input: {
       where: { id: input.connectionId, brandId: input.brandId, provider: req.provider, status: "ACTIVE" },
     });
     if (!conn) throw new PublishingError("Choose a connected account for this channel", 400);
-    const story = item.channel === "INSTAGRAM_STORY";
+    const story = isStory(item.channel);
     let target: Target | StoryTarget;
     if (story) {
       if (input.boardId || input.imageUrl?.trim() || input.imageLinks?.length || input.mediaKeys?.length || input.videoUrl?.trim()) throw new PublishingError("A story posts its own frames", 400, "story.ownFrames");

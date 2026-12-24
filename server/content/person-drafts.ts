@@ -1,5 +1,6 @@
 import { prisma } from "@/server/db/prisma";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
+import { STORIES } from "@/server/content/post-type";
 import { lock, TX } from "@/server/services/publishing";
 
 /** A person's draft left at review from before its check became optional: on to approval, unless it changed meanwhile. */
@@ -25,7 +26,7 @@ export async function settlePersonDrafts(): Promise<number> {
   let moved = 0;
   for (let after = ""; ; ) {
     const items = await prisma.contentItem.findMany({
-      where: { id: { gt: after }, status: "DRAFT_REVIEW", studio: false, channel: { not: "INSTAGRAM_STORY" }, versions: { some: { createdBy: { not: "agent" } } } },
+      where: { id: { gt: after }, status: "DRAFT_REVIEW", studio: false, channel: { notIn: STORIES }, versions: { some: { createdBy: { not: "agent" } } } },
       orderBy: { id: "asc" }, take: BATCH,
       select: {
         id: true, channel: true, studio: true,

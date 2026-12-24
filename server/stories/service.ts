@@ -7,6 +7,7 @@ import { hitRateLimit } from "@/server/auth/rate-limit";
 import { prisma } from "@/server/db/prisma";
 import { enqueueJob } from "@/server/jobs/queue";
 import { liveOfferFor } from "@/server/content/knowledge";
+import { isStory } from "@/server/content/post-type";
 import { CREDIT_COSTS, InsufficientCreditsError, refundCharge, spendCredits } from "@/server/services/credits";
 import type { ContentGoal } from "@/shared";
 import { APP_GOALS, EDITABLE, itemForRequest, lock, postAiAllowed, PublishingError, requestLockKey, TX } from "@/server/services/publishing";
@@ -54,7 +55,7 @@ async function loadStory(db: Db, scope: BrandScope, itemId: string) {
     where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId },
     include: { versions: { orderBy: { version: "desc" }, take: 1 } },
   });
-  if (!item || item.channel !== "INSTAGRAM_STORY") throw notFound();
+  if (!item || !isStory(item.channel)) throw notFound();
   return { item, latest: item.versions[0] ?? null };
 }
 
@@ -388,9 +389,11 @@ function sourceUrl(scope: BrandScope, key: string | undefined) {
 /**
  * A new planned story with a copy of the latest version, without its rendered files (the next save renders it again).
  * The copy keeps each frame's source and resolved mediaKey, so the upload sweep still sees the file as used.
+ * Instagram's only: a Facebook story is made as a copy of one, behind a switch and one per story.
  */
 export async function duplicateStory(scope: Scope, itemId: string) {
   const { item, latest } = await loadStory(prisma, scope, itemId);
+  if (item.channel !== "INSTAGRAM_STORY") throw notFound();
   const body = isStoryBody(latest?.body) ? latest.body : null;
   return prisma.$transaction(async (tx) => {
     const copy = await tx.contentItem.create({

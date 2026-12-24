@@ -16,6 +16,7 @@ import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
 import { xSpendWarning } from "@/server/services/x-spend";
 import { registerManualPost } from "@/server/services/manual-post";
 import { personDrafts, sentBack } from "@/server/content/draft-author";
+import { isStory } from "@/server/content/post-type";
 import { rewriteCantHelp } from "@/server/content/rewrite-cap";
 import { setByHand } from "@/server/stories/by-hand";
 import { parseStoryInput } from "@/server/stories/body";
@@ -223,7 +224,7 @@ export async function POST(request: Request, context: Params) {
         },
       });
       const latest = item?.versions[0];
-      const story = item?.channel === "INSTAGRAM_STORY";
+      const story = !!item && isStory(item.channel);
       // A story whose writer failed (or never started) is BLOCKED; "Fix it" reopens it.
       // A person's draft waiting for approval: only its optional check can be asked for. Once checked, or before an
       // approver asks for changes, the Creator leaves it alone.
