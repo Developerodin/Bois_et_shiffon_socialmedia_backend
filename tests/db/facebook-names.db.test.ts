@@ -151,13 +151,17 @@ describe.each(KINDS)("%s", (_name, channel, body, booking) => {
 
 // The switch opens in a later release: from then on the publisher's own stop is what keeps a Reel from going out as plain
 // text, and it only works while the post's channel reaches it.
-it.each([["with", clip], ["without", () => null]])("a booked Reel %s a clip is stopped by the publisher too, when the switch lets it through", async (_with, videoKey) => {
+// Without its clip it is stopped a step earlier: a Reel's video must be the approved draft's.
+it.each([
+  ["with", clip, "Facebook Reels and stories can't be posted from here yet"],
+  ["without", () => null, "This post's video isn't the approved draft's. Nothing was posted."],
+])("a booked Reel %s a clip is stopped by the publisher too, when the switch lets it through", async (_with, videoKey, error) => {
   const key = videoKey();
   const { id, attemptId } = await booked(REEL, words(key ? { videoKey: key } : {}), target({ videoKey: key }));
   vi.mocked(channelsOff).mockResolvedValueOnce(() => false);
   await executePublication({ attemptId });
   expect(outside).not.toHaveBeenCalled();
-  expect((await attempts(id))[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining("Facebook Reels and stories can't be posted from here yet"), externalId: null });
+  expect((await attempts(id))[0]).toMatchObject({ status: "FAILED", error: expect.stringContaining(error), externalId: null });
 });
 
 describe("Facebook posts on the same Page", () => {
