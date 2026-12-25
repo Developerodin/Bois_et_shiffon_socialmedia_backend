@@ -98,11 +98,12 @@ export const tellDecided = (
     // A Studio reel is approved by sending it, so nobody is asked to schedule it.
     const ready = event === "approved" && item.status === "APPROVED" && !item.studio;
     const holding = (...keys: Parameters<typeof keyHolders>[3]) => keyHolders(prisma, scope.workspaceId, scope.brandId, keys, { clients: false, activeOnly: true });
-    const [readers, publishers] = await Promise.all([holding("brand.read"), ready || undone ? holding("brand.read", "publish.execute") : []]);
+    const [readers, publishers, editors] = await Promise.all([holding("brand.read"), ready || undone ? holding("brand.read", "publish.execute") : [], event === "changes" && edit ? holding("brand.read", "content.create") : []]);
     const others = (ids: readonly (string | null | undefined)[]) => [...new Set(ids)].filter((id): id is string => !!id && id !== decision.userId && readers.includes(id));
     const authors = others([byAgent ? starter : version?.createdBy, item.ownerId, undone?.approvedBy, undone?.bookedBy]);
     if (undone && !authors.length) authors.push(...others(publishers));
-    const state = ready ? "ready" : event === "approved" && item.status === "SCHEDULED" ? "scheduled" : event === "changes" && edit ? "edit" : null;
+    const state = ready ? "ready" : event === "approved" && item.status === "SCHEDULED" ? "scheduled" : null;
+    const next = (id: string) => (event === "changes" && edit ? (editors.some((e) => e === id) ? "edit" : "teamEdits") : state);
     const notice = (userId: string, of: string, data: Prisma.InputJsonObject) => ({
       userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "POST_NOTICE" as const, actorId: decision.userId,
       data: { event: of, itemId: item.id, title: item.title, ...data }, dedupeKey: `POST_NOTICE:${userId}:${of}:${decision.id}`,
@@ -110,7 +111,7 @@ export const tellDecided = (
     await prisma.notification.createMany({
       data: [
         // An approval's note is why it was approved anyway: it stays with the post.
-        ...authors.map((id) => notice(id, event, { text: event === "approved" ? "" : cut(decision.note), ...(state ? { state } : {}), ...(undone?.bookedBy ? { wasScheduled: true } : {}) })),
+        ...authors.map((id) => notice(id, event, { text: event === "approved" ? "" : cut(decision.note), ...(next(id) ? { state: next(id) } : {}), ...(undone?.bookedBy ? { wasScheduled: true } : {}) })),
         ...(ready ? others(publishers) : []).filter((id) => !authors.includes(id)).map((id) => notice(id, "ready", {})),
       ],
       skipDuplicates: true,

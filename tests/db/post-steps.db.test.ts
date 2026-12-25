@@ -315,6 +315,13 @@ describe("a decision", () => {
     expect((await rows())[0]!.data).toMatchObject({ event: "changes", state: "edit" });
   });
 
+  it("who can't edit is told that the team has to", async () => {
+    const id = await post("AWAITING_APPROVAL", { by: u.writer, item: { channel: "YOUTUBE_VIDEO", ownerId: u.viewer } });
+    await back(u.approver, id);
+    expect(Object.fromEntries((await rows()).map((n) => [nameOf(n.userId), (n.data as Data).state]))).toEqual({ writer: "edit", viewer: "teamEdits" });
+    expect((await bell(u.viewer))[0]!.postNotice!.state).toBe("teamEdits");
+  });
+
   it("someone who becomes a client stops seeing the team's note", async () => {
     await back(u.approver, await post("AWAITING_APPROVAL", { by: u.writer }));
     expect(await lines(u.writer)).toEqual([["changes", 1]]);

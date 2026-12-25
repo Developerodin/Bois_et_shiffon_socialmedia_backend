@@ -154,7 +154,7 @@ export type NotificationDto = {
    * make (`edit`); `wasScheduled`: asking for them took the post off the schedule. `text`: the message's or note's first 140 characters. Fixed when written. Optional: servers before
    * this field don't send it.
    */
-  postNotice?: { event: string; itemId: string; title: string; text: string; clientName?: string; state?: "ready" | "scheduled" | "edit"; wasScheduled?: true; project?: string } | null;
+  postNotice?: { event: string; itemId: string; title: string; text: string; clientName?: string; state?: "ready" | "scheduled" | "edit" | "teamEdits"; wasScheduled?: true; project?: string } | null;
   /**
    * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
    * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
