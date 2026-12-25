@@ -146,6 +146,12 @@ export type NotificationDto = {
    */
   reviewReply?: { event: "drafts" | "ai_failed" | "problems"; count: number } | null;
   /**
+   * POST_NOTICE notices (null or absent for the others): what happened on the post. `message`: someone wrote to you;
+   * `answer`: someone answered you; `toClient`: a colleague wrote to a client (`clientName`) on a post you look after.
+   * `text`: the message's first 140 characters. Fixed when written. Optional: servers before this field don't send it.
+   */
+  postNotice?: { event: string; itemId: string; title: string; text: string; clientName?: string } | null;
+  /**
    * ACCOUNT_PROBLEM notices (null or absent for the others), sent only to a caller that asks for them (`?problems=1` on
    * the list and the count): `text` is the sentence to show, `cause` an id from account-problems.ts for the "How to fix
    * it" window (one this version may not know), `since` when it was first noticed. `attempt`: a connect this person

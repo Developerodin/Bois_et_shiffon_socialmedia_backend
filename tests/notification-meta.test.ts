@@ -5,6 +5,7 @@ import { WORKFLOW_NOTICE_EVENTS, notificationMeta, type NotificationMetaInput, t
 const task = (kind: string, count = 1): NotificationMetaInput => ({ kind, count, taskId: "t 1", workflow: null, alert: null });
 const flow = (event: WorkflowNoticeEvent, count = 2): NotificationMetaInput => ({ kind: "WORKFLOW", count: 1, taskId: null, workflow: { id: "w1", event, count }, alert: null });
 const problem = (place: ProblemPlace, provider = "SHOPIFY", fixedAt: string | null = null): NotificationMetaInput => ({ kind: "ACCOUNT_PROBLEM", count: 1, taskId: null, workflow: null, alert: null, problem: { provider, place, fixedAt } });
+const postNotice = (event: string): NotificationMetaInput => ({ kind: "POST_NOTICE", count: 1, taskId: null, workflow: null, alert: null, postNotice: { event, itemId: "p 1" } });
 const wf = "/calendar?workflow=w1";
 
 const cases: [string, NotificationMetaInput, string, { label: string; href: string } | null][] = [
@@ -48,6 +49,11 @@ const cases: [string, NotificationMetaInput, string, { label: string; href: stri
   ["low Google reviews, grouped", { kind: "REVIEW_ALERT", count: 2, taskId: null, workflow: null, alert: null, review: { reviewId: "r1" } }, "action", { label: "Open reviews", href: "/reviews" }],
   ["a low Google review without its id", { kind: "REVIEW_ALERT", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
   ["review replies waiting", { kind: "REVIEW_REPLY", count: 1, taskId: null, workflow: null, alert: null }, "action", { label: "Open reviews", href: "/reviews" }],
+  ["a message on a post", postNotice("message"), "action", { label: "Open post", href: "/calendar?post=p%201" }],
+  ["an answer on a post", postNotice("answer"), "activity", { label: "Open post", href: "/calendar?post=p%201" }],
+  ["a colleague's message to a client", postNotice("toClient"), "activity", { label: "Open post", href: "/calendar?post=p%201" }],
+  ["a post notice of an event it doesn't know", postNotice("someday"), "activity", { label: "Open post", href: "/calendar?post=p%201" }],
+  ["a post notice it can't read", { ...postNotice("message"), postNotice: null }, "activity", null],
   ["a workflow notice whose workflow is gone", { kind: "WORKFLOW", count: 1, taskId: null, workflow: null, alert: null }, "activity", null],
 ];
 

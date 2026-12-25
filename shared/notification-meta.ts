@@ -40,6 +40,8 @@ export type NotificationMetaInput = {
   problem?: { provider: string; place: ProblemPlace; fixedAt: string | null } | null;
   /** REVIEW_ALERT notices: the Google review it is about (optional: older callers don't send it). */
   review?: { reviewId: string } | null;
+  /** POST_NOTICE notices: what happened on which post (optional: older callers don't send it). */
+  postNotice?: { event: string; itemId: string } | null;
 };
 
 const q = encodeURIComponent;
@@ -109,6 +111,10 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
   if (n.kind === "PUBLISH_PROBLEM") {
     if (n.count > 1) return { category: "error", action: { label: "Open calendar", href: "/calendar" } };
     return { category: "error", action: n.publishProblem?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.publishProblem.itemId)}` } : null };
+  }
+  // A message on a post: always one row each, opening its post, also for an event this build doesn't know.
+  if (n.kind === "POST_NOTICE") {
+    return { category: n.postNotice?.event === "message" ? "action" : "activity", action: n.postNotice?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.postNotice.itemId)}` } : null };
   }
   // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
   if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };
