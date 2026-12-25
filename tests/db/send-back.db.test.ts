@@ -24,7 +24,7 @@ import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { PUBLISHERS } from "@/server/integrations/publishers";
-import { executePublication, packageHash, schedulePublication } from "@/server/services/publishing";
+import { executePublication, onPublishJobLost, packageHash, schedulePublication } from "@/server/services/publishing";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 /** An approved or scheduled post sent back by the team or a client, through the real routes. Nothing reaches a platform. */
@@ -328,6 +328,19 @@ describe("auto-publish afterwards", () => {
     const now = await row(id);
     expect(now.status).toBe("APPROVED");
     expect(now.publications.map((a) => [a.status, a.connectionId])).toEqual([["CANCELLED", b]]);
+    expect(await prisma.notification.count({ where: { brandId: brand, userId: u.publisher, data: { path: ["event"], equals: "ready" } } })).toBe(1);
+  });
+
+  it("failed on account B, moved, sent back, corrected and approved again: a person schedules it too", async () => {
+    const b = await auto();
+    const { id, attemptId } = await booked("second", at(), b, { channel: "INSTAGRAM_POST" });
+    await onPublishJobLost({ attemptId });
+    expect((await send("publisher", id, { action: "set-date", from: (await row(id)).scheduledFor!.toISOString(), scheduledFor: at(12).toISOString(), requestId: `move-${++seq}-${Date.now()}` })).status).toBe(200);
+    expect((await back("approver", id, { cancelSchedule: undefined })).status).toBe(200);
+    await correct(id);
+    const now = await row(id);
+    expect(now).toMatchObject({ status: "APPROVED", scheduledFor: at(12) });
+    expect(now.publications.map((a) => [a.status, a.connectionId])).toEqual([["FAILED", b]]);
     expect(await prisma.notification.count({ where: { brandId: brand, userId: u.publisher, data: { path: ["event"], equals: "ready" } } })).toBe(1);
   });
 
