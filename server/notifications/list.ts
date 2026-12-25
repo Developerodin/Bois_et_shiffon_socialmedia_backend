@@ -197,7 +197,7 @@ function postDateOf(r: Row): NotificationDto["postDate"] {
 function publishProblemOf(r: Row): NotificationDto["publishProblem"] {
   const d = r.workflowData as unknown as { itemId?: unknown; title?: unknown; message?: unknown; cause?: unknown } | null;
   if (r.kind !== "PUBLISH_PROBLEM" || !d || typeof d.itemId !== "string") return null;
-  return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", message: typeof d.message === "string" ? d.message : "", ...(d.cause === "disconnected" && { cause: "disconnected" as const }) };
+  return { itemId: d.itemId, title: typeof d.title === "string" ? d.title : "", message: typeof d.message === "string" ? d.message : "", ...(d.cause === "disconnected" && { cause: "disconnected" as const }), ...((r.count ?? 1) > 1 && r.brandName ? { project: r.brandName } : {}) };
 }
 
 /** A CHANNEL_DISCONNECTED notice's network and post count, as stored when written (server/content/disconnected.ts). */

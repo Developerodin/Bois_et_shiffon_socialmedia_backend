@@ -125,9 +125,9 @@ export type NotificationDto = {
   /**
    * PUBLISH_PROBLEM notices (null or absent for the others): auto-publish couldn't book this approved post, and why.
    * `cause` "disconnected": it was booked, and its account was disconnected; `message` is then the whole sentence.
-   * Fixed when written. Optional: servers before this field don't send it.
+   * Fixed when written. `project`: the project's name, on a line for several posts. Optional: servers before this field don't send it.
    */
-  publishProblem?: { itemId: string; title: string; message: string; cause?: "disconnected" } | null;
+  publishProblem?: { itemId: string; title: string; message: string; cause?: "disconnected"; project?: string } | null;
   /**
    * CHANNEL_DISCONNECTED notices (null or absent for the others): the network (an IntegrationProvider) whose account
    * isn't connected, and how many future posts were planned for it when written.
