@@ -455,6 +455,19 @@ export type DraftInput = { hook: string; caption: string; hashtags: string[]; sl
 export const MAX_EDIT_PRODUCTS = 10;
 
 /**
+ * A new post's products: the ones its pictures name, then the one the person chose with it (New post under the calendar's
+ * product filter), checked and stored as an added product is (productChange). `chosen` goes in the
+ * brief, so a copy with other pictures keeps it (addChannel).
+ */
+export async function withChosen(scope: { workspaceId: string; brandId: string }, named: string[], productId?: string): Promise<{ productIds: string[]; chosen: { chosenProduct?: string } }> {
+  if (!productId) return { productIds: named, chosen: {} };
+  const [id] = await productChange(prisma, scope, [], [productId]);
+  const productIds = [...new Set([...named, id!])];
+  if (productIds.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products, and its pictures already name that many. Take the calendar filter's product off, or use fewer pictures.`, 400, "product.tooMany");
+  return { productIds, chosen: { chosenProduct: id } };
+}
+
+/**
  * A YouTube post's settings after an edit: title, privacy, made for kids and tags as sent, over the version's; the
  * Short flag stays what the video made it (youtube/posts.ts), and the video itself isn't in the editor at all.
  */
@@ -481,7 +494,7 @@ export async function postAiAllowed(workspaceId: string) {
 }
 
 /** `scheduledFor`: the day and time it is planned for (the calendar's empty day); omitted, it is unscheduled. */
-export type NewPost = { channel: "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL"; goal: keyof typeof APP_GOALS; product: { title: string; photoKey: string }; direction?: string; requestId?: string; scheduledFor?: Date };
+export type NewPost = { channel: "INSTAGRAM_POST" | "INSTAGRAM_CAROUSEL"; goal: keyof typeof APP_GOALS; product: { title: string; photoKey: string }; direction?: string; /** withChosen. */ productId?: string; requestId?: string; scheduledFor?: Date };
 
 /**
  * The post or story already made for this request id in this brand, if it still exists. Posts and stories share one
@@ -527,7 +540,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
   if (!ownMediaKey(input, input.product.photoKey)) throw new PublishingError("Unknown image", 400);
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const direction = input.direction?.trim() || null;
-  const productIds = await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]);
+  const { productIds, chosen } = await withChosen(input, await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]), input.productId);
   // A special offer links the live offer covering the photo's product, so the Creator gets its facts.
   const campaignId = input.goal === "specialOffer" ? await liveOfferFor(input, productIds) : null;
   return prisma.$transaction(async (tx) => {
@@ -540,7 +553,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title: input.product.title, channel: input.channel, status: "BRIEF_READY", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { goal: APP_GOALS[input.goal], products: [input.product.title], keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { goal: APP_GOALS[input.goal], products: [input.product.title], keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], ...chosen, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.auditEvent.create({
@@ -558,7 +571,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the Instagram reel for Facebook too, which addChannel makes.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; /** withChosen. */ productId?: string; /** A copy's, from its first post's brief (addChannel): already in productIds, so not checked again. */ chosenProduct?: string; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -580,7 +593,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   });
   // Every picture's product, so each one is checked before it goes out. A picture has one at most, so ten pictures stay
   // within MAX_EDIT_PRODUCTS.
-  const productIds = input.productIds ?? (await productIdsForPhotos(input.workspaceId, input.brandId, body.photoKeys ?? []));
+  const { productIds, chosen } = await withChosen(input, input.productIds ?? (await productIdsForPhotos(input.workspaceId, input.brandId, body.photoKeys ?? [])), input.productId);
   // What the text says about prices and an offer is kept with the version (saidOn); an offer whose discount it states is linked.
   const at = new Date(Math.max(Date.now(), input.scheduledFor?.getTime() ?? 0));
   const campaignId = input.campaignId ?? (await offerStated(input, draftText(body), productIds, at));
@@ -608,7 +621,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         ...(pin && input.board ? { plannedBoardId: input.board.id, plannedBoardName: input.board.name } : {}),
-        brief: { written: true, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...(input.chosenProduct ? { chosenProduct: input.chosenProduct } : {}), ...chosen, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -662,13 +675,15 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
+  // Kept by the copy as well, so one made from it still knows.
+  const chosenProduct = (item.brief as { chosenProduct?: string } | null)?.chosenProduct;
   if (asReel) {
     const { videoKey, videoCarried } = latest.body as { videoKey?: string; videoCarried?: boolean };
     // Nor does the copy ask whether a video the Creator carried over still fits (decide): the approval answers that first too.
     if (status === "AWAITING_APPROVAL" && videoCarried) throw new PublishingError("Approve this post first: its video is from an earlier draft.", 409);
     const fits = videoKey !== undefined && !(await clipProblem(prisma, scope, videoKey, "FACEBOOK_REEL"));
     const reel = await copyTo(group, to, {
-      ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, campaignId: item.campaignId, title: item.title,
+      ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, chosenProduct, campaignId: item.campaignId, title: item.title,
       ...(fits ? { videoKey } : {}), ...laterDate(item),
     });
     return facebookReelMade(scope, item, latest.body, reel.id, reel.repeated);
@@ -676,15 +691,15 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   const photoKeys = own.photoKeys ?? body.photoKeys ?? [];
   const channel = channelForTick(to, new Set(photoKeys).size);
   // Other pictures bring their own products, and those only the left-out pictures name go. One no picture names (an
-  // agent's post, one linked by hand) stays, so its stock and price are still checked.
+  // agent's post, one linked by hand) stays, so its stock and price are still checked; so does the one chosen with the post.
   const firstKeys = body.photoKeys ?? [];
   let productIds = item.productIds;
   if (photoKeys.join() !== firstKeys.join()) {
     const [named, before] = await Promise.all([photoKeys, firstKeys].map((keys) => productIdsForPhotos(scope.workspaceId, scope.brandId, keys)));
-    productIds = [...new Set([...named!, ...item.productIds.filter((id) => !before!.includes(id))])];
+    productIds = [...new Set([...named!, ...item.productIds.filter((id) => id === chosenProduct || !before!.includes(id))])];
   }
   return copyTo(group, to, {
-    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds,
+    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds, chosenProduct,
     // Whatever its words, as an edit keeps it: when the offer ends, both stop (owner, 2026-12-18).
     campaignId: item.campaignId,
     // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
@@ -1207,7 +1222,7 @@ async function productChange(tx: Prisma.TransactionClient, scope: { workspaceId:
   if (sent.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
   const added = sent.filter((id) => !had.includes(id));
   const stored = added.length ? await storedProductIds(tx, scope, added) : [];
-  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Reload the products and try again.", 400, "product.unknown");
+  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Take it off, or reload the products, and try again.", 400, "product.unknown");
   const next = [...new Set([...sent.filter((id) => had.includes(id)), ...stored])];
   if (next.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
   return next;

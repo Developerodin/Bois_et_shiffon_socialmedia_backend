@@ -5,7 +5,7 @@ import { authorizeBrandRoute, type BrandRouteParams } from "@/server/api/brand-r
 import { startAgentRun } from "@/server/agents/engine";
 import { prisma } from "@/server/db/prisma";
 import { kickRunner } from "@/server/jobs/runner";
-import { createPost, createWrittenPost, framesOut, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError } from "@/server/services/publishing";
+import { createPost, createWrittenPost, framesOut, LIVE_STATUSES, ownMediaKey, packageHash, postAiAllowed, PublishingError, withChosen } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { AI_POST_CHANNELS, captionMaxFor, CHANNEL_SPEC, CONTENT_GOALS, MAX_FILTER_PRODUCTS, NEW_POST_CHANNELS, publicRefusal, publishIssueOf, REEL_POST_CHANNEL, WRITTEN_POST_CHANNELS, YOUTUBE_LIMITS, YOUTUBE_PRIVACY } from "@/shared";
 import { facebookReelsOn } from "@/server/integrations/linkedin-api";
@@ -196,6 +196,8 @@ const ASK = {
 const requestId = z.string({ error: ASK.requestId }).uuid({ error: ASK.requestId });
 const scheduledFor = z.string({ error: ASK.scheduledFor }).datetime({ offset: true, error: ASK.scheduledFor });
 const goal = z.enum(CONTENT_GOALS, { error: ASK.goal });
+// The product chosen with the post, whatever its pictures name (withChosen checks it is this brand's).
+const productId = z.string({ error: "Choose a product for the post." }).min(1, { error: "Choose a product for the post." }).max(100, { error: "Choose a product for the post." });
 
 const NewPostInput = z.object({
   channel: z.enum(["INSTAGRAM_POST", "INSTAGRAM_CAROUSEL"], { error: ASK.channel }),
@@ -205,6 +207,7 @@ const NewPostInput = z.object({
     { error: "Choose a product for the post." },
   ),
   direction: z.string({ error: "Write the direction as text." }).max(2000, { error: "The direction takes 2000 characters at most." }).optional(),
+  productId: productId.optional(),
   requestId: requestId.optional(),
   // An instant with its offset, as a scheduled publish's runAt: the web sends the browser's local time as ISO.
   scheduledFor: scheduledFor.optional(),
@@ -221,6 +224,7 @@ const WrittenPostInput = z.object({
   // One post of several made together: the dialog's uuid, the same on each (shared postGroup). A pin's board is planned with it.
   group: requestId.optional(),
   board: z.object({ id: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(200) }, { error: "Choose the pin's board." }).optional(),
+  productId: productId.optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
@@ -234,6 +238,7 @@ const ReelPostInput = z.object({
   videoKey: z.string({ error: "Choose the reel's video." }).max(300, { error: "Choose the reel's video." }).optional(),
   // Meant for Facebook too: kept in the brief only, as the app can't publish a Facebook Reel yet.
   alsoFacebook: z.literal(true).optional(),
+  productId: productId.optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
@@ -265,6 +270,7 @@ const YouTubePostInput = z.object({
     { kind: z.enum(["reel", "upload"], { error: YOUTUBE_ASK.source }), id: z.string({ error: YOUTUBE_ASK.source }).min(1, { error: YOUTUBE_ASK.source }).max(100, { error: YOUTUBE_ASK.source }) },
     { error: YOUTUBE_ASK.source },
   ),
+  productId: productId.optional(),
   requestId: requestId.optional(),
   scheduledFor: scheduledFor.optional(),
 });
@@ -292,6 +298,8 @@ export async function POST(request: Request, context: { params: Promise<BrandRou
       ? await itemForRequest(scope, parsed.data.requestId, { channel: parsed.data.channel === "INSTAGRAM_STORY" ? "INSTAGRAM_STORY" : [...NEW_POST_CHANNELS] })
       : null;
     if (again) return Response.json({ id: again.id, repeated: true });
+    // A chosen product that is refused (withChosen, asked again as the post is made) mustn't count as an AI post.
+    if (parsed.data.channel !== "INSTAGRAM_STORY" && "goal" in parsed.data && parsed.data.productId) await withChosen(scope, [], parsed.data.productId);
     // Only what the AI writes counts: words, a reel or a YouTube post of one's own start no AI run.
     const byAi = parsed.data.channel === "INSTAGRAM_STORY" || "goal" in parsed.data;
     if (byAi && !(await postAiAllowed(scope.workspaceId))) return problemResponse({ type: "https://api.brandpilot/errors/limit", title: "Too many posts written today. Try again tomorrow.", status: 429 });

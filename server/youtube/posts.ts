@@ -2,7 +2,7 @@ import { recordDateChange } from "@/server/services/date-history";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
-import { itemForRequest, ownVideoKey, PublishingError, requestLockKey, saidOn, TX } from "@/server/services/publishing";
+import { itemForRequest, ownVideoKey, PublishingError, requestLockKey, saidOn, TX, withChosen } from "@/server/services/publishing";
 import { NEW_POST_CHANNELS, youtubeProblem, youtubeShort, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 
 type Scope = { workspaceId: string; brandId: string; userId: string };
@@ -15,6 +15,8 @@ export type NewYouTubePost = {
   madeForKids: boolean;
   tags: string[];
   source: YouTubeSource;
+  /** withChosen. */
+  productId?: string;
   requestId?: string;
   scheduledFor?: Date;
 };
@@ -52,10 +54,11 @@ export async function youtubeVideo(scope: Omit<Scope, "userId">, source: YouTube
 export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Promise<{ item: { id: string }; version: number; repeated: boolean }> {
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const video = await youtubeVideo(scope, input.source);
+  const { productIds } = await withChosen(scope, video.productIds, input.productId);
   const youtube: YouTubeSettings = { title: input.title.trim(), privacy: input.privacy, madeForKids: input.madeForKids, short: video.short, tags: [...new Set(input.tags.map((t) => t.trim()))] };
   const body = {
     hook: "", caption: input.description.trim(), hashtags: [] as string[], slides: [] as string[], script: [] as string[], pinTitle: "", altText: "",
-    videoKey: video.key, youtube, aiDisclosure: video.aiDisclosure, ...(video.language ? { language: video.language } : {}), source: input.source, productIds: video.productIds,
+    videoKey: video.key, youtube, aiDisclosure: video.aiDisclosure, ...(video.language ? { language: video.language } : {}), source: input.source, productIds,
   };
   const problem = youtubeProblem({ ...youtube, description: postText(body) });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
@@ -68,7 +71,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
     }
     const item = await tx.contentItem.create({
       data: {
-        workspaceId: scope.workspaceId, brandId: scope.brandId, title: youtube.title, channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL", productIds: video.productIds, ownerId: scope.userId,
+        workspaceId: scope.workspaceId, brandId: scope.brandId, title: youtube.title, channel: "YOUTUBE_VIDEO", status: "AWAITING_APPROVAL", productIds, ownerId: scope.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         brief: { written: true, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
