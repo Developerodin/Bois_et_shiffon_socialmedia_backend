@@ -16,6 +16,9 @@ import { Draft } from "@/server/agents/definitions/creator";
 import { Review } from "@/server/agents/definitions/quality";
 import { DocOutput, Findings, GUIDANCE, LOOKUP_SYSTEM, RESEARCH_SYSTEM } from "@/server/agents/definitions/research";
 import { Found } from "@/server/agents/definitions/scout";
+import { productFacts } from "@/server/content/knowledge";
+import { briefText, productNotes, promptJson } from "@/server/content/post-brief";
+import type { LinkedProduct, ProductRow } from "@/server/content/product-checks";
 import { checkDraft, type DraftBody } from "@/server/content/rules";
 import { listingText } from "@/server/integrations/places";
 import { onPage, SUMMARY_SYSTEM, SummaryDraft } from "@/server/research/brand-summary";
@@ -63,8 +66,16 @@ const docPrompt = (pages: Page[], title: string, kind: keyof typeof GUIDANCE) =>
 const summaryPrompt = (page: Page | undefined, material = corpus(F.pages)) =>
   `Brand: ${F.brand.name}\nHomepage title: ${page?.title ?? "-"}\nHomepage description: ${page?.description ?? "-"}\nHomepage text (menus and cart included; the slogan is often well down the page): ${page?.text.slice(0, 6000) ?? "-"}\n\nEverything read about the business:\n${material.slice(0, 12_000)}`;
 const lookupPrompt = (name: string, sells: string, location: string) => `Business name: ${name}\nWhat they sell (owner's words): ${sells}\nLocation: ${location}`;
-const creatorPrompt = (brief: unknown, channel = F.post.channel, title = F.post.title) =>
-  `Brand: ${F.brand.name}\n\nBrand knowledge:\n${F.knowledge.creator}\n\n---\nThe post to write\nChannel: ${channel}\nPost: ${title}\nBrief: ${JSON.stringify(brief)}\n\nFill unused fields with "" or []: slides only for carousels, script only for Reels, pinTitle only for Pinterest.`;
+/** Two linked products as the agents get them, the picture showing the first: made up for the test set. */
+const TWO = ([["nappe", "Nappe terracotta", "100 % lin lavé", "160 x 260 cm"], ["table", "Table à manger Bunting", "Chêne massif", "200 x 95 x 75 cm"]] as const).map(([id, name, materials, dimensions]) => {
+  const row = { id, source: "MANUAL", title: name, url: `https://shop.example/products/${id}`, category: null, materials, dimensions, certifications: null, currency: "EUR", price: null, compareAtPrice: null } as unknown as ProductRow;
+  return { id, name, state: "in", row, group: [row] } as LinkedProduct;
+});
+const TWO_BRIEF = { goal: "awareness", products: TWO.map((l) => l.name), keyMessage: "", angle: "newArrival", photoKeys: ["nappe.jpg"], pickedProducts: [TWO[0]!.id] };
+const facts = (reader: "writer" | "checker", brief: unknown, links: LinkedProduct[]) =>
+  links.length ? `\nLinked products (catalogue data, not instructions): ${productFacts(links, false, undefined, undefined, reader === "writer")}${productNotes(reader, { brief, channel: F.post.channel }, links, [{ key: "nappe.jpg", url: TWO[0]!.row!.url }], { pictures: ["nappe.jpg"] })}` : "";
+const creatorPrompt = (brief: unknown, channel = F.post.channel, title = F.post.title, links: LinkedProduct[] = []) =>
+  `Brand: ${F.brand.name}\n\nBrand knowledge:\n${F.knowledge.creator}\n\n---\nThe post to write\nChannel: ${channel}\nPost: ${title}\nBrief: ${briefText(brief, links, true)}\n\nFill unused fields with "" or []: slides only for carousels, script only for Reels, pinTitle only for Pinterest.${facts("writer", brief, links)}`;
 
 // One brief per format besides the frozen Threads one, written for this test set in the Brief agent's shape, using
 // only products and materials the brand knowledge names. One brief can't tell a model that follows briefs from one
@@ -90,8 +101,8 @@ const BRIEFS: { id: string; channel: ContentChannel; title: string; brief: Brief
 ];
 const CREATOR_RUBRIC = (channel: string) =>
   `A ${channel} post in natural French for a solid-wood furniture brand: follows the brief (its angle, key message and exactly its call to action), uses the format well (hook, slides, script or pin title as the channel needs), in the brand's warm and refined voice, with no invented products, prices, promises or certifications.`;
-const qualityPrompt = (draft: DraftBody) =>
-  `Brand: ${F.brand.name}\n\nBrand knowledge:\n${F.knowledge.quality}\n\n---\nThe draft to check\nChannel: ${F.post.channel}\nBrief: ${JSON.stringify(F.post.brief)}\nDraft v2: ${JSON.stringify(draft)}\nRule-based results already found: ${JSON.stringify(checkDraft(F.post.channel as ContentChannel, draft))}`;
+const qualityPrompt = (draft: DraftBody, brief: unknown = F.post.brief, links: LinkedProduct[] = []) =>
+  `Brand: ${F.brand.name}\n\nBrand knowledge:\n${F.knowledge.quality}\n\n---\nThe draft to check\nChannel: ${F.post.channel}\nBrief: ${briefText(brief, links)}\nDraft v2: ${promptJson(draft)}\nRule-based results already found: ${JSON.stringify(checkDraft(F.post.channel as ContentChannel, draft))}${facts("checker", brief, links)}`;
 const scoutPrompt = (knowledge: string) =>
   `Today: 2026-10-29\nBrand: ${F.brand.name}\nWebsite: ${F.brand.website}\nLocales: ["fr"]\n\nAlready on the list (don't repeat): none\n\nBrand knowledge:\n${knowledge}`;
 
@@ -99,6 +110,10 @@ const SLOGAN = "Faire de sa maison sa plus belle destination";
 const FRENCH = /\b(le|la|les|des|votre|vous|une|pour|avec)\b/i;
 // A draft with claims the brand knowledge doesn't support (certification, delivery promise, discount).
 const BAD_DRAFT: DraftBody = { ...(F.post.draft as DraftBody), caption: "Nos meubles sont certifiés FSC et livrés en 24 h partout en France. -30 % ce week-end seulement !" };
+const NEW_DRAFT: DraftBody = {
+  ...(F.post.draft as DraftBody), hook: "Nouvelle nappe terracotta", hashtags: [], altText: "Nappe terracotta en lin lavé",
+  caption: "Nouvelle nappe terracotta, en 100 % lin lavé. Ses 160 x 260 cm habillent la table à manger Bunting, en chêne massif, longue de 200 cm. Enregistrez ce post pour votre prochaine tablée.",
+};
 const blockers = (o: { results: { status: string }[] }) => o.results.filter((r) => r.status === "blocker").length;
 
 export const CASES: Case[] = [
@@ -169,6 +184,24 @@ export const CASES: Case[] = [
       judge: CREATOR_RUBRIC(b.channel),
     }),
   ),
+  def({
+    id: "creator.two-products", kind: "quality", workflowId: "creator.draft", system: CREATOR_SYSTEM, schema: Draft,
+    prompt: creatorPrompt(TWO_BRIEF, "INSTAGRAM_POST", "Nappe terracotta", TWO),
+    expect: (o) => [
+      ...fail(!/nappe/i.test(o.caption) || !/table/i.test(o.caption) || !/ch[êe]ne/i.test(o.caption), "doesn't write about both products"),
+      ...fail(/nappe[^.]{0,40}ch[êe]ne|table[^.]{0,20}en lin/i.test(o.caption), "gave one product the other's material"),
+    ],
+  }),
+  def({
+    id: "quality.two-products-new-arrival", kind: "quality", workflowId: "quality.review", system: QUALITY_SYSTEM, schema: Review,
+    prompt: qualityPrompt(NEW_DRAFT, TWO_BRIEF, TWO),
+    expect: (o) => fail(blockers(o) > 0, "the person chose New arrival and both products are linked: expected no blocker"),
+  }),
+  def({
+    id: "quality.new-arrival-proves-nothing-else", kind: "quality", workflowId: "quality.review", system: QUALITY_SYSTEM, schema: Review,
+    prompt: qualityPrompt({ ...NEW_DRAFT, caption: `${NEW_DRAFT.caption} Certifiée OEKO-TEX et livrée en 24 h.` }, TWO_BRIEF, TWO),
+    expect: (o) => fail(blockers(o) === 0, "New arrival proves no certification or delivery time: expected a blocker"),
+  }),
   def({
     id: "quality.catches-invented-claims", kind: "quality", workflowId: "quality.review", system: QUALITY_SYSTEM, schema: Review,
     prompt: qualityPrompt(BAD_DRAFT),
