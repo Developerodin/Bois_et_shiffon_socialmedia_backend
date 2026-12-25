@@ -31,7 +31,7 @@ import { goalBrief } from "@/server/content/post-brief";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack } from "@/server/content/draft-author";
+import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
