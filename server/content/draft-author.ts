@@ -63,6 +63,25 @@ export const sentBack = (last: Decision | null | undefined, versionId: string) =
 export const standingOf = <S extends string>(status: S, byPerson: boolean, isSentBack: boolean): S | "AWAITING_APPROVAL" =>
   status === "DRAFT_REVIEW" && byPerson && !isSentBack ? "AWAITING_APPROVAL" : status;
 
+/**
+ * Where the latest draft stands for a decision. `status`: the post's, except that a person's draft left at review reads
+ * as awaiting approval (standingOf). `checkOptional`: a person wrote it, so its quality check is advice. `blocked`: an
+ * agent's draft whose finished check found a blocker, which an approver can approve anyway, send back or reject. Not a
+ * Studio reel's or a story's, nor one already sent back (the Creator is rewriting it).
+ */
+export async function draftStanding(
+  db: Pick<Prisma.TransactionClient, "contentVersion" | "approvalDecision">,
+  item: { id: string; status: string; channel: string; studio: boolean },
+  latest: { id: string; createdBy: string; body: unknown; checks: { overall: string }[] } | null,
+) {
+  if (!latest) return { status: item.status, checkOptional: false, blocked: false };
+  const checkOptional = (await personDrafts(db, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [latest] }])).has(item.id);
+  const failed = !checkOptional && !item.studio && !isStory(item.channel) && latest.checks[0]?.overall === "BLOCKER";
+  if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
+  const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
+  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: failed && !back };
+}
+
 /** checkOptional and the status to read, for posts at DRAFT_REVIEW known only by id (Track, tasks, notices). */
 export async function draftStandings(db: Pick<Prisma.TransactionClient, "contentItem" | "contentVersion">, ids: readonly string[]): Promise<Map<string, { checkOptional: boolean; status: string }>> {
   if (!ids.length) return new Map();

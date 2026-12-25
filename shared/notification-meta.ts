@@ -44,6 +44,14 @@ export type NotificationMetaInput = {
   postNotice?: { event: string; itemId: string } | null;
 };
 
+/**
+ * The post notices that are one bell line per project, counting its posts, and the calendar filter that line opens. All
+ * others are a line each. The server groups by these (server/notifications/list.ts) and marks a line read by its event.
+ */
+const GROUP_FILTER = { waiting: "cf_status=awaiting", check: "cf_status=toWrite&cf_need=blocked", ready: "cf_status=approved" } as const;
+export const GROUPED_POST_EVENTS = Object.keys(GROUP_FILTER) as (keyof typeof GROUP_FILTER)[];
+const POST_CATEGORY: Record<string, NotificationCategory> = { message: "action", waiting: "action", check: "action", ready: "action", changes: "action", approved: "success" };
+
 const q = encodeURIComponent;
 /** The task list a group of task notices opens: review requests Approvals, overdue Overdue, the rest My tasks. */
 const groupView = (kind: string) => (kind === "REVIEW_REQUESTED" ? "approvals" : kind === "TASK_OVERDUE" ? "overdue" : "mine");
@@ -112,9 +120,13 @@ export function notificationMeta(n: NotificationMetaInput): { category: Notifica
     if (n.count > 1) return { category: "error", action: { label: "Open calendar", href: "/calendar" } };
     return { category: "error", action: n.publishProblem?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.publishProblem.itemId)}` } : null };
   }
-  // A message on a post: always one row each, opening its post, also for an event this build doesn't know.
+  // A post's message or step opens its post, also for an event this build doesn't know. Several of a step open the
+  // calendar's list of them: Month would show only the one month.
   if (n.kind === "POST_NOTICE") {
-    return { category: n.postNotice?.event === "message" ? "action" : "activity", action: n.postNotice?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.postNotice.itemId)}` } : null };
+    const category = POST_CATEGORY[n.postNotice?.event ?? ""] ?? "activity";
+    const filter = GROUP_FILTER[n.postNotice?.event as keyof typeof GROUP_FILTER];
+    if (n.count > 1 && filter) return { category, action: { label: "Open calendar", href: `/calendar?${filter}&view=list` } };
+    return { category, action: n.postNotice?.itemId ? { label: "Open post", href: `/calendar?post=${q(n.postNotice.itemId)}` } : null };
   }
   // Future posts on a channel that isn't connected: the people who can reconnect it open the channels (/social marks the row).
   if (n.kind === "CHANNEL_DISCONNECTED") return { category: "action", action: { label: "Open channels", href: "/social" } };

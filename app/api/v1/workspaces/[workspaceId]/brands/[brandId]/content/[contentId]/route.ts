@@ -10,6 +10,7 @@ import { boardsByAccount } from "@/server/services/pinterest-boards";
 import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { autoPublish } from "@/server/services/automations";
+import { tellDecided } from "@/server/notifications/post-steps";
 import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, renamePost, saveDraft, schedulePublication, setOwner, setPlannedBoard, setMadeWithAi, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
@@ -280,6 +281,7 @@ export async function POST(request: Request, context: Params) {
         await autoPublish(scope, itemId);
         kickRunner();
       }
+      await tellDecided(scope, decision, { edit: !rewrite });
       if (rewrite) {
         await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId, decisionId: decision.id } }).catch(() => null);
         kickRunner();

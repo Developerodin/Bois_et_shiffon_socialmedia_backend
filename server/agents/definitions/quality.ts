@@ -18,6 +18,7 @@ import { toApproval } from "@/server/content/person-drafts";
 import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
+import { tellWaiting } from "@/server/notifications/post-steps";
 import { lock, TX } from "@/server/services/publishing";
 import { postGroup, STAGE_WAITING_STATUSES } from "@/shared";
 
@@ -209,6 +210,8 @@ export const qualityAgent: AgentDefinition = {
         continue;
       }
       checked++;
+      // A workflow's drafts are told together, once it has settled (notifyWorkflowSettled).
+      if (!workflowId) await tellWaiting(brand, { id: item.id });
       const problems = results.filter((r) => r.status !== "pass").length;
       await ctx.log(
         overall === "BLOCKER" && !advice ? "WARN" : "SUCCESS",

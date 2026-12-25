@@ -2,16 +2,19 @@ import { NotificationKind } from "@prisma/client";
 import { z } from "zod";
 import { problemResponse } from "@/server/api/http-error";
 import { markRead, notificationRoute } from "@/server/notifications/list";
+import { GROUPED_POST_EVENTS } from "@/shared";
 
 const Body = z.union([
   z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(100) }),
   z.object({ all: z.literal(true) }),
   // A bell group: one kind on one business (a WORKFLOW group: on one workflow), up to (and including) its newest notice the bell showed.
-  // A WORKFLOW group must name its workflow: without it the read would clear every workflow notice on the business.
+  // A WORKFLOW group must name its workflow: without it the read would clear every workflow notice on the business. A
+  // POST_NOTICE group must name its event, or it would clear a colleague's message too.
   z.object({
     group: z
-      .object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime(), workflowId: z.string().min(1).max(100).optional() })
-      .refine((g) => g.kind !== "WORKFLOW" || g.workflowId !== undefined, { message: "Name the workflow whose notices to mark read." }),
+      .object({ kind: z.enum(NotificationKind), brandId: z.string().min(1).max(100), upTo: z.iso.datetime(), workflowId: z.string().min(1).max(100).optional(), event: z.enum(GROUPED_POST_EVENTS).optional() })
+      .refine((g) => g.kind !== "WORKFLOW" || g.workflowId !== undefined, { message: "Name the workflow whose notices to mark read." })
+      .refine((g) => g.kind !== "POST_NOTICE" || g.event !== undefined, { message: "Name the event whose notices to mark read." }),
   }),
 ]);
 

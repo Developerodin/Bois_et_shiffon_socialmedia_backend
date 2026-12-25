@@ -3,6 +3,7 @@ import { needsAiDisclosure, postText } from "@/server/content/post-text";
 import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, IntegrationProvider, Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { tellWaiting } from "@/server/notifications/post-steps";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
 import { facebookReelsOn, facebookStoriesOn, namedApart, publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
@@ -30,7 +31,7 @@ import { goalBrief } from "@/server/content/post-brief";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
@@ -380,25 +381,6 @@ async function earlierPrices(db: Prisma.TransactionClient, itemId: string): Prom
   return uniquePrices([...snapshotOf(check?.results), ...snapshotOf(kept.success ? kept.data.said : null)]);
 }
 
-/**
- * Where the latest draft stands for a decision. `status`: the post's, except that a person's draft left at review reads
- * as awaiting approval (standingOf). `checkOptional`: a person wrote it, so its quality check is advice. `blocked`: an
- * agent's draft whose finished check found a blocker, which an approver can approve anyway, send back or reject. Not a
- * Studio reel's or a story's, nor one already sent back (the Creator is rewriting it).
- */
-async function draftStanding(
-  db: Prisma.TransactionClient,
-  item: { id: string; status: string; channel: string; studio: boolean },
-  latest: { id: string; createdBy: string; body: unknown; checks: { overall: string }[] } | null,
-) {
-  if (!latest) return { status: item.status, checkOptional: false, blocked: false };
-  const checkOptional = (await personDrafts(db, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [latest] }])).has(item.id);
-  const failed = !checkOptional && !item.studio && !isStory(item.channel) && latest.checks[0]?.overall === "BLOCKER";
-  if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
-  const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
-  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: failed && !back };
-}
-
 /** A check's blockers by name and note. */
 const blockersOf = (results: unknown) =>
   (Array.isArray(results) ? results : []).flatMap((r: { check?: unknown; status?: unknown; note?: unknown } | null) => (r?.status === "blocker" && typeof r.check === "string" ? [{ check: r.check, note: typeof r.note === "string" ? r.note : "" }] : []));
@@ -609,7 +591,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   // The calendar's name for it: the pin's title, else the text's first line.
   const firstLine = body.caption.split("\n")[0]!.trim();
   const title = input.title ?? (pin ? body.pinTitle : firstLine.length > 80 ? `${firstLine.slice(0, 79).trimEnd()}…` : firstLine);
-  return prisma.$transaction(async (tx) => {
+  const made = await prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(input, input.requestId)}))`;
       const existing = await itemForRequest(input, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
@@ -640,6 +622,8 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
+  await tellWaiting(input, { id: made.item.id });
+  return made;
 }
 
 /** What a copy gets of its own (addChannel); what is left out comes from the first post. `pinTitle`, `pinLink`, `board`: Pinterest's; only the title is needed, as for a pin made alone. */
@@ -986,7 +970,7 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
  */
 export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput; channel?: ContentChannel }) {
   const body = cleanDraft(input, input.body);
-  return prisma.$transaction(async (tx) => {
+  const saved = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
     // A story version is only ever made by createStoryVersion, after its frames are rendered (server/stories/service.ts).
@@ -1115,6 +1099,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     }
     return { ...version, status };
   }, TX);
+  await tellWaiting(input, { id: input.itemId });
+  return saved;
 }
 
 /**
@@ -1158,7 +1144,7 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
   const keptBody = (kept?.body ?? {}) as { videoKey?: unknown };
   const stored = kept && keptType ? [...approvedMedia(keptType, kept.body), ...(publishRequirements(keptType).needsVideo || keptType === "YOUTUBE_VIDEO" ? [String(keptBody.videoKey ?? "")] : [])] : [];
   const mediaThere = (await Promise.all(stored.map((k) => (k ? mediaExists(k).catch(() => false) : false)))).every(Boolean);
-  return prisma.$transaction(async (tx) => {
+  const main = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item: now, latest } = await loadItem(input, input.itemId, tx);
     const changes = await typeChanges(tx, now.id);
@@ -1218,6 +1204,8 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     }
     return { version, from: from.version, status, approvalKept: holds, checked: !!check };
   }, TX);
+  await tellWaiting(input, { id: input.itemId }, { by: input.userId });
+  return main;
 }
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -1770,6 +1758,7 @@ async function runPublication(payload: unknown, lease?: Lease): Promise<string |
   const approval = await currentApproval(item.id, latest, item.channel);
   if (!latest || latest.id !== a.contentVersionId || approval?.packageHash !== a.packageHash) {
     await fail(say("The draft changed after approval. Approve the new version, then publish again.", "The draft changed, so the rest can't be posted. Mark the story as done."), "AWAITING_APPROVAL");
+    await tellWaiting(a, { id: item.id });
     return;
   }
   // Exactly the approved version's pictures go out, in its order: checked again here for attempts booked before that

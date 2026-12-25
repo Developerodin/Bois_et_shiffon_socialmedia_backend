@@ -15,7 +15,7 @@ import { seoAlertGroupText, seoAlertUrl } from "@/server/seo/declines";
 import { fromCursor, toCursor } from "@/server/tasks/cursor";
 import { taskProblem } from "@/server/tasks/errors";
 import type { WorkflowNoticeData } from "@/server/notifications/workflow";
-import { notificationMeta } from "@/shared";
+import { GROUPED_POST_EVENTS, notificationMeta } from "@/shared";
 import type { AdAlertKind, NotificationDto, NotificationPageDto, SeoAlertKind, StartWorkflowRequest } from "@/shared";
 
 const PAGE = 20; // the query reads PAGE + 1 (LIMIT 21) to know if there is more
@@ -49,7 +49,7 @@ type Row = {
   actorName: string | null; actorEmail: string | null; actorGone: boolean | null; actorClient: boolean | null; readAt: Date | null; createdAt: Date;
   alertKind: AdAlertKind | null; alertPlatform: AdPlatform | null; alertAccountId: string | null; alertCampaignName: string | null; alertCurrency: string | null; alertValues: unknown;
   seoKind: SeoAlertKind | null; seoPageKey: string | null; seoValues: unknown; seoRunCount: number | null;
-  workflowId: string | null; workflowData: WorkflowNoticeData | null; workflowInput: Partial<StartWorkflowRequest> | null;
+  brandName: string | null; workflowId: string | null; workflowData: WorkflowNoticeData | null; workflowInput: Partial<StartWorkflowRequest> | null;
   count?: number;
 };
 
@@ -59,7 +59,7 @@ const COLUMNS = (n: Prisma.Sql) => Prisma.sql`n.id, n.kind::text AS kind, n."bra
            al."campaignName" AS "alertCampaignName", al.currency AS "alertCurrency", al."values" AS "alertValues",
            sa.kind::text AS "seoKind", sa."pageKey" AS "seoPageKey", sa."values" AS "seoValues",
            (SELECT count(DISTINCT x."pageKey")::int FROM "SeoAlert" x WHERE x."brandId" = sa."brandId" AND x."runKey" = sa."runKey") AS "seoRunCount",
-           n."workflowId", n.data AS "workflowData", w.input AS "workflowInput"`;
+           (SELECT b."displayName" FROM "Brand" b WHERE b.id = n."brandId") AS "brandName", n."workflowId", n.data AS "workflowData", w.input AS "workflowInput"`;
 /**
  * An alert notice's alert, for its text: AD_ALERT's AdAlert (same brand), SEO_ALERT's lead SeoAlert (same workspace and
  * brand), so a notice can't show another brand's alert. A SEO notice counts its run's alerts by runKey. A WORKFLOW
@@ -81,21 +81,26 @@ const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
         WHERE "userId" = ${userId} AND "workspaceId" = ${workspaceId} AND "readAt" IS NULL OFFSET 0
       ) n`;
 
+/** A post notice that shares its line with the others of its event (GROUPED_POST_EVENTS, the one list). */
+const SHARED_LINE = Prisma.sql`n.data->>'event' IN (${Prisma.raw(GROUPED_POST_EVENTS.map((e) => `'${e}'`).join(", "))})`;
+
 /**
  * What a bell group counts: one per notice, except where several notices can be about the same thing. A disconnected
  * channel is noticed once a week (server/content/disconnected.ts) and a refused post once per version (automations.ts),
  * so those count distinct networks and posts ("N channels need connecting", "N posts have a publishing problem").
+ * A post waiting in its second round has two notices and is one post, so those count posts too (by event: the badge
+ * counts these keys over all events at once).
  * Counted as the number of distinct keys in the partition (Postgres has no count(DISTINCT) OVER): the rank of a key from
  * either end, minus one, is the same for every row.
  */
-const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) ELSE n.id END)`;
+const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) WHEN 'POST_NOTICE' THEN CASE WHEN ${SHARED_LINE} THEN n.data->>'event' || ':' || coalesce(n.data->>'itemId', n.id) ELSE n.id END ELSE n.id END)`;
 
 /**
- * An ACCOUNT_PROBLEM notice is a bell row of its own: each has its own way to fix it. So is a POST_NOTICE: each opens its
- * post and shows its message. NULL for every other kind, so
- * their groups are as they were. The badge already counts these one each (GROUP_KEY).
+ * An ACCOUNT_PROBLEM notice is a bell row of its own: each has its own way to fix it. So is a POST_NOTICE, a message or a
+ * decision (owner, 2026-12-25: every approval its own line), except the steps that share a line per project
+ * (SHARED_LINE), one row an event. NULL for every other kind, so their groups are as they were.
  */
-const ALONE = Prisma.sql`(CASE WHEN n.kind IN ('ACCOUNT_PROBLEM', 'POST_NOTICE') THEN n.id END)`;
+const ALONE = Prisma.sql`(CASE n.kind WHEN 'ACCOUNT_PROBLEM' THEN n.id WHEN 'POST_NOTICE' THEN CASE WHEN ${SHARED_LINE} THEN n.data->>'event' ELSE n.id END END)`;
 
 /**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
@@ -103,7 +108,8 @@ const ALONE = Prisma.sql`(CASE WHEN n.kind IN ('ACCOUNT_PROBLEM', 'POST_NOTICE')
  * is NULL for every other kind, so their groups are as before); then read ones newest first, 20 a page (`nextCursor` pages the read ones).
  * The groups pick one id per group from the fenced unread rows (unreadRows), visibility checked there, and join the
  * task, actor and alert for those ids only.
- * ponytail: groups are recounted on every open; at most kinds × businesses rows, so no paging for them.
+ * ponytail: groups are recounted on every open and not paged: kinds × businesses rows, plus one for each unread message
+ * and decision on a post. Fine for hundreds; page the unread ones when somebody leaves thousands.
  */
 export async function listNotifications(userId: string, workspaceId: string, cursor?: string, problems = false): Promise<NotificationPageDto> {
   const after = cursor ? fromCursor(Cursor, cursor) : null;
@@ -208,12 +214,13 @@ function reviewOf(r: Row): NotificationDto["review"] {
   return { reviewId: d.reviewId, rating: d.rating, changed: d.changed === true };
 }
 
-/** A POST_NOTICE notice's event and message, as stored when written (server/content/post-messages.ts). The client's id stays here. */
+/** A POST_NOTICE notice's event and message, as stored when written (server/content/post-messages.ts, server/notifications/post-steps.ts), and the project of one that shares a line. The client's id stays here. */
 function postNoticeOf(r: Row): NotificationDto["postNotice"] {
   const d = r.workflowData as unknown as Record<string, unknown> | null;
   if (r.kind !== "POST_NOTICE" || !d || typeof d.itemId !== "string") return null;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
-  return { event: text(d.event), itemId: d.itemId, title: text(d.title), text: text(d.text), ...(d.clientName ? { clientName: text(d.clientName) } : {}) };
+  return { event: text(d.event), itemId: d.itemId, title: text(d.title), text: text(d.text), ...(d.clientName ? { clientName: text(d.clientName) } : {}),
+    ...(d.state === "ready" || d.state === "scheduled" || d.state === "edit" ? { state: d.state } : {}), ...((GROUPED_POST_EVENTS as string[]).includes(text(d.event)) && r.brandName ? { project: r.brandName } : {}) };
 }
 
 /** A REVIEW_REPLY notice's event and count, as stored when written (server/google/review-drafts.ts): counts only. */
@@ -226,7 +233,7 @@ function reviewReplyOf(r: Row): NotificationDto["reviewReply"] {
 /**
  * The bell's red number: what the bell's unread lines count, one per member of a bell group (listNotifications). A
  * network once for CHANNEL_DISCONNECTED (noticed weekly per network), a post once for PUBLISH_PROBLEM (noticed per
- * version), a workflow's newest notice only (its "started" and later "ready for review" are one line), and each other
+ * version), a post once for each step it waits at, a workflow's newest notice only (its "started" and later "ready for review" are one line), and each other
  * notice once. Counted as distinct keys: the group's partition (kind, brand, workflow) plus GROUP_KEY. The newer
  * workflow notice needs no visibility check of its own: a workflow's notices share its brand, so they are visible or
  * hidden together.
@@ -238,7 +245,10 @@ function reviewReplyOf(r: Row): NotificationDto["reviewReply"] {
  * passes jit_above_cost, and every poll paid ~30 ms of JIT for a 3-10 ms query. EXPLAIN ANALYZE on the test DB,
  * 2026-12-08, one person among 200,000 others' unread rows and 20,000 of their own read: the first read ~3 ms, no JIT
  * (cost ~37k); the distinct read ~35-50 ms, of it ~30 ms JIT (cost ~300k), 132 to 5,000 unread alike.
- * ceiling: a person past 100 unread pays the second read on each poll; when that matters, keep a counter.
+ * Again 2026-12-25, with 20,000 posts and mostly post notices: 8 ms (cost ~44k), 50 ms (~40 of it JIT, cost ~150k), and a
+ * page of read notices 9 ms at cost ~79k: measure again before adding a condition to visibleNotificationsSql.
+ * ceiling: a person past 100 unread pays the second read on each poll (one line for each decision on a post makes that
+ * likelier); when that matters, keep a counter.
  * The same grouping lives in countUnread, listNotifications (the groups) and the web bell's header count (noticesIn in
  * web components/shell/notification-bell.tsx, which the DB check's bellUnread mirrors): change the three together. The
  * badge equals the sum of noticesIn over the unread rows.
@@ -260,18 +270,18 @@ export async function countUnread(userId: string, workspaceId: string, problems 
 }
 
 /** Mark the person's own notifications read in this workspace; ids of anyone else's match nothing. */
-export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: string; upTo: string; workflowId?: string };
+export type ReadWhich = string[] | "all" | { kind: NotificationKind; brandId: string; upTo: string; workflowId?: string; event?: string };
 
 /**
  * Mark the person's own unread notices read: by id, all, or a bell group (one kind on one business, up to its newest;
- * a WORKFLOW group also names its workflow, so another workflow's stay unread). Read all and a group leave the alerts of
+ * a WORKFLOW group also names its workflow, so another workflow's stay unread, a POST_NOTICE group its event). Read all and a group leave the alerts of
  * a platform switched off (hidden by notificationWhereSql) unread: the person never saw them.
  */
 export async function markRead(userId: string, workspaceId: string, which: ReadWhich, problems = false) {
   const filter: Prisma.NotificationWhereInput =
     which === "all" ? (problems ? {} : { kind: { not: "ACCOUNT_PROBLEM" } }) // a web that can't show them hasn't read them
     : Array.isArray(which) ? { id: { in: which } }
-    : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) }, ...(which.workflowId ? { workflowId: which.workflowId } : {}) };
+    : { kind: which.kind, brandId: which.brandId, createdAt: { lte: new Date(which.upTo) }, ...(which.workflowId ? { workflowId: which.workflowId } : {}), ...(which.event ? { data: { path: ["event"], equals: which.event } } : {}) };
   const shown = shownAdPlatforms();
   const unseen: Prisma.NotificationWhereInput = Array.isArray(which) || AD_BUDGET_PLATFORMS.length === shown.length ? {} : { NOT: { adAlert: { is: { platform: { notIn: [...shown] } } } } };
   const { count } = await prisma.notification.updateMany({
