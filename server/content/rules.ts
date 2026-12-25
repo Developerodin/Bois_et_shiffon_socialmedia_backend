@@ -1,5 +1,5 @@
 import type { ContentChannel } from "@prisma/client";
-import { CAPTION_LIMITS, CHANNEL_SPEC, countedHashtags, isReelChannel, postedLength, premiumNote, youtubeProblem, type YouTubeSettings } from "@/shared";
+import { CAPTION_LIMITS, CHANNEL_SPEC, countedHashtags, hashtagCount, isReelChannel, postedLength, premiumNote, youtubeProblem, type YouTubeSettings } from "@/shared";
 import { POST_LINK, refusedLinks, type LinkAllowance } from "@/server/content/post-links";
 import { postText } from "@/server/content/post-text";
 import { REFUSE } from "@/server/services/publish-readiness";
@@ -24,6 +24,8 @@ export type DraftBody = {
   pinLink?: string; // a Pin's destination, the person's (the Creator keeps it)
   needsConfirmation?: string[]; // the Creator's claims to confirm (since prompt 13); a person's edit drops it
 };
+/** An AI draft's hashtag list without those its caption already has: postText puts the list under the caption, so they'd be posted twice. */
+export const newHashtags = (caption: string, hashtags: string[]) => hashtags.filter((h) => hashtagCount(caption, [h]) > hashtagCount(caption));
 export type CheckStatus = "pass" | "warn" | "blocker";
 /** `fix`: what to change (Quality's AI and product rows; older checks have none). */
 /** `person`: only a person can clear it (rewrite-cap.ts), as product-checks.ts marks its own. */

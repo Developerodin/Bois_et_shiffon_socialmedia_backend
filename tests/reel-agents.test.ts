@@ -36,6 +36,12 @@ describe("reel scriptwriter checks", () => {
     expect(reply).toBeTruthy();
   });
 
+  it("leaves out of the list a hashtag the caption already has", async () => {
+    vi.mocked(generateObject).mockImplementationOnce((async (_c: unknown, input: { mock: object }) => ({ ...input.mock, caption: "Save this. #Oak", hashtags: ["#oak", "#linen"] })) as never);
+    const { plan: p } = await writePlan(scope, { knowledge: "k", photos });
+    expect(p.hashtags).toEqual(["#linen"]);
+  });
+
   it("lets the caption link the brand's own site only (the security check judges it like a post)", async () => {
     await writePlan(scope, { knowledge: "k", photos });
     const input = vi.mocked(generateObject).mock.calls.at(-1)![1] as { links?: unknown };
