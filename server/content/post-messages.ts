@@ -4,7 +4,7 @@ import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { TEAM_MEMBER } from "@/server/content/person-name";
 import { prisma } from "@/server/db/prisma";
-import { brandOwners, PublishingError } from "@/server/services/publishing";
+import { brandOwners, PublishingError, TX } from "@/server/services/publishing";
 import type { PostMessageBody, PostMessagesDto } from "@/shared";
 
 /**
@@ -13,6 +13,11 @@ import type { PostMessageBody, PostMessagesDto } from "@/shared";
  *
  * The client rule is `clientId`: the one client whose conversation a message belongs to, null for the team only. A
  * client's reads all filter on it in the query itself. "Client" is always THE client rule (isClientMember), as it is now.
+ *
+ * shortcut: some 10 to 13 small reads each time a post is opened, and brandOwners reads everyone in the workspace; read
+ * only the people a thread names when a workspace has hundreds.
+ * shortcut: one unread line in the bell for each message, and the bell doesn't page unread lines; group them by post
+ * when people come back to long lists.
  */
 type Scope = { workspaceId: string; brandId: string; userId: string; perms: ReadonlySet<PermissionKey>; clientReviewer: boolean };
 type Item = { id: string; title: string; ownerId: string | null };
@@ -199,7 +204,7 @@ export async function sendPostMessage(scope: Scope, itemId: string, input: PostM
           ...(owner ? [notice(owner.id, { event: "toClient", ...said, clientId, clientName: clientName! })] : []),
         ],
       });
-    });
+    }, TX);
   } catch (error) {
     const code = error instanceof Prisma.PrismaClientKnownRequestError ? error.code : null;
     if (code === "P2002") return replay(); // the same request twice at once
