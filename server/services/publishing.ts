@@ -2599,9 +2599,9 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none, for a draft only copy beside others, or
-    // where auto-publish waits for a person: autoPublishNeedsAccount, taken off the schedule). With several Pinterest
+    // where auto-publish waits for a person: autoPublishNeedsAccount, taken off the schedule, failed). With several Pinterest
     // accounts a pin goes to its planned board's, which this read doesn't know, so none is named.
-    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts || attempts[0]?.status === "CANCELLED" || (req.needsBoard && connected.length > 1 && !copyFor && (item.plannedBoardId || !item.connectionId)) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor || autoPublishNeedsAccount(item.channel) ? undefined : accounts[0]))?.displayName ?? null },
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts || ["CANCELLED", "FAILED"].includes(attempts[0]?.status ?? "") || (req.needsBoard && connected.length > 1 && !copyFor && (item.plannedBoardId || !item.connectionId)) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor || autoPublishNeedsAccount(item.channel) ? undefined : accounts[0]))?.displayName ?? null },
     ...(copyFor ? { copyFor } : {}),
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),

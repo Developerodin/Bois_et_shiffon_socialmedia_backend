@@ -24,7 +24,7 @@ import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { PUBLISHERS } from "@/server/integrations/publishers";
-import { executePublication, onPublishJobLost, packageHash, schedulePublication } from "@/server/services/publishing";
+import { executePublication, onPublishJobLost, packageHash, releaseState, schedulePublication } from "@/server/services/publishing";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 /** An approved or scheduled post sent back by the team or a client, through the real routes. Nothing reaches a platform. */
@@ -380,6 +380,14 @@ describe("auto-publish afterwards", () => {
     expect(now).toMatchObject({ status: "APPROVED", scheduledFor: later });
     expect(now.publications.map((a) => [a.status, a.connectionId])).toEqual([["FAILED", b]]);
     expect(await prisma.notification.count({ where: { brandId: brand, userId: u.publisher, data: { path: ["event"], equals: "ready" } } })).toBe(1);
+  });
+
+  it("while a person has to schedule it, the approver reads no account name", async () => {
+    const goesOut = async (id: string) => ((await releaseState(scope(), id, new Set(["content.approve"]), u.approver)) as { goesOut: { account: string | null } }).goesOut.account;
+    const { id, attemptId } = await booked("second", at(), await account("META", "Second"));
+    expect(await goesOut(id)).toBe("Page");
+    await onPublishJobLost({ attemptId });
+    expect(await goesOut(id)).toBeNull();
   });
 
   it("the same after a plain Cancel; a post never booked is still booked by itself", async () => {
