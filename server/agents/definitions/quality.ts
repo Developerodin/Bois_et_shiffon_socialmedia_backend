@@ -18,7 +18,7 @@ import { toApproval } from "@/server/content/person-drafts";
 import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
-import { tellWaiting } from "@/server/notifications/post-steps";
+import { approversOf, tellWaiting } from "@/server/notifications/post-steps";
 import { lock, TX } from "@/server/services/publishing";
 import { postGroup, STAGE_WAITING_STATUSES } from "@/shared";
 
@@ -130,6 +130,7 @@ export const qualityAgent: AgentDefinition = {
     const byAgent = edited.length ? await prisma.contentVersion.findMany({ where: { contentItemId: { in: edited.flatMap(from) }, createdBy: "agent" }, select: { contentItemId: true, body: true } }) : [];
     const ownWords = new Set([...byPerson, ...edited.filter((i) => !byAgent.some((a) => from(i).includes(a.contentItemId) && draftLinks(a.body as unknown as DraftBody).draftText === drafts.get(i.id)!.draftText)).map((i) => i.id)]);
     let checked = 0;
+    let people: ReturnType<typeof approversOf> | undefined;
 
     for (const item of todo) {
       const v = item.versions[0];
@@ -211,7 +212,7 @@ export const qualityAgent: AgentDefinition = {
       }
       checked++;
       // A workflow's drafts are told together, once it has settled (notifyWorkflowSettled).
-      if (!workflowId) await tellWaiting(brand, { id: item.id });
+      if (!workflowId) await tellWaiting(brand, { id: item.id }, { approvers: () => (people ??= approversOf(brand)) });
       const problems = results.filter((r) => r.status !== "pass").length;
       await ctx.log(
         overall === "BLOCKER" && !advice ? "WARN" : "SUCCESS",

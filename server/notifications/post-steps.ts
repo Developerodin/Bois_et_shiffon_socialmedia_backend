@@ -26,13 +26,20 @@ async function safely({ brandId }: Scope, tell: () => Promise<unknown>) {
   }
 }
 
+/** Who approves here: everybody, and the team without clients. */
+export async function approversOf(scope: Scope) {
+  const keys = ["brand.read", "content.approve"] as const;
+  const [all, team] = await Promise.all([alertRecipients(scope, keys), keyHolders(prisma, scope.workspaceId, scope.brandId, keys, { clients: false, activeOnly: true })]);
+  return { all, team };
+}
+
 /**
  * These posts' approvers hear that they wait for a decision, once a round: the key names the post's newest decision, so
  * saving a waiting draft again tells nobody and a draft made after "Request changes" is told anew. A failed check is the
  * team's to decide (draftStanding), so clients aren't told. Not told: who wrote the draft, `by` (who put it there), and
- * `except` (people another notice already tells).
+ * `except` (people another notice already tells). `approvers`: read once by a caller that tells of many posts.
  */
-export const tellWaiting = (scope: Scope, posts: { id: string } | { workflowId: string }, { by, except = [] }: { by?: string; except?: readonly string[] } = {}) =>
+export const tellWaiting = (scope: Scope, posts: { id: string } | { workflowId: string }, { by, except = [], approvers = () => approversOf(scope) }: { by?: string; except?: readonly string[]; approvers?: () => ReturnType<typeof approversOf> } = {}) =>
   safely(scope, async () => {
     const items = await prisma.contentItem.findMany({
       where: { ...posts, workspaceId: scope.workspaceId, brandId: scope.brandId, status: { in: ["AWAITING_APPROVAL", "DRAFT_REVIEW"] } },
@@ -45,8 +52,7 @@ export const tellWaiting = (scope: Scope, posts: { id: string } | { workflowId: 
     const blocked = await Promise.all(items.map(async (i) => i.status === "DRAFT_REVIEW" && (await draftStanding(prisma, i, i.versions[0] ?? null)).blocked));
     const steps = items.flatMap((i, n) => (i.status === "AWAITING_APPROVAL" || blocked[n] ? [{ ...i, event: blocked[n] ? "check" : "waiting" }] : []));
     if (!steps.length) return;
-    const keys = ["brand.read", "content.approve"] as const;
-    const [all, team] = await Promise.all([alertRecipients(scope, keys), keyHolders(prisma, scope.workspaceId, scope.brandId, keys, { clients: false, activeOnly: true })]);
+    const { all, team } = await approvers();
     await prisma.notification.createMany({
       data: steps.flatMap((i) =>
         all

@@ -8,6 +8,11 @@ vi.mock("@/server/storage/media", async (orig) => ({
   signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true), mediaSize: vi.fn(async () => 1000),
 }));
 vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), startAgentRun: vi.fn(async () => ({ id: "run" })) }));
+const people = vi.hoisted(() => ({ reads: 0 }));
+vi.mock("@/server/notifications/ads", async (orig) => {
+  const real = await orig<typeof import("@/server/notifications/ads")>();
+  return { ...real, alertRecipients: (...a: Parameters<typeof real.alertRecipients>) => (people.reads++, real.alertRecipients(...a)) };
+});
 vi.mock("@/server/jobs/runner", async (orig) => ({ ...(await orig<object>()), kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 
 import { POST as readRoute } from "@/app/api/v1/me/notifications/read/route";
@@ -173,6 +178,14 @@ describe("an AI draft after its quality check", () => {
     expect(await lines(u.approver)).toEqual([["check", 1], ["waiting", 1]]);
     await back(u.both, bad, "Say ash");
     expect(await lines(u.approver)).toEqual([["waiting", 1]]);
+  });
+
+  it("several in one run: everybody hears of each, and who approves is read once", async () => {
+    for (let i = 0; i < 3; i++) await post("DRAFT_REVIEW", { check: null });
+    people.reads = 0;
+    await qualityAgent.run(ctx(), {});
+    expect(await lines(u.approver)).toEqual([["waiting", 3]]);
+    expect(people.reads).toBe(1);
   });
 
   it("not for a Studio reel, nor a person's draft that was only advised", async () => {
