@@ -186,7 +186,7 @@ describe("the worker claims it between the check and the write", () => {
       // The claim, not committed yet: the send-back still reads SCHEDULED, then waits for this row at its own write.
       await tx.publicationAttempt.updateMany({ where: { id: attemptId, status: "SCHEDULED" }, data: { status: "PUBLISHING" } });
       answer = back("client", id);
-      await vi.waitFor(async () => expect(await tx.$queryRaw`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%PublicationAttempt%'`).toHaveLength(1), { timeout: 5_000 });
+      await vi.waitFor(async () => expect(await prisma.$queryRaw`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%PublicationAttempt%'`).toHaveLength(1), { timeout: 5_000 });
     }, { timeout: 10_000 });
     expect(await answer).toMatchObject({ status: 409, body: { title: "It's already going out, so it can't be sent back." } });
     expect(await row(id)).toMatchObject({ status: "SCHEDULED", publications: [{ status: "PUBLISHING" }], decisions: [{ verdict: "APPROVED" }] });
