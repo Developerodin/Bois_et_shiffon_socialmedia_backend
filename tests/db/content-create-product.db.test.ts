@@ -9,6 +9,7 @@ vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), 
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { prisma } from "@/server/db/prisma";
+import { postAiKey } from "@/server/services/publishing";
 
 /** New post under the calendar's product filter: the post is linked to that product, whatever its pictures name. */
 let ws: string;
@@ -76,6 +77,18 @@ describe("POST content with productId", () => {
       expect(await res.json()).toMatchObject({ code: "product.unknown" });
     }
     expect(await prisma.contentItem.count()).toBe(before);
+  });
+
+  it("a refused product doesn't count as an AI post, and a repeat gets its post back whatever became of the product", async () => {
+    const hits = async () => (await prisma.rateLimitBucket.findUnique({ where: { key: postAiKey(ws) } }))?.count ?? 0;
+    const was = await hits();
+    expect((await post({ ...kinds().ai, productId: "nope" })).status).toBe(400);
+    expect(await hits()).toBe(was);
+    const requestId = "5d2b8f1a-3c4e-4f6a-9b7c-1e2d3f4a5b6d";
+    const first = await made({ ...kinds().ai, productId: ids.oak1, requestId });
+    expect(await hits()).toBe(was + 1);
+    const again = await post({ ...kinds().ai, productId: "nope", requestId });
+    expect(await again.json()).toEqual({ id: first.id, repeated: true });
   });
 
   it("beside the products its pictures name, each once; left out, only those", async () => {

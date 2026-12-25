@@ -456,14 +456,13 @@ export const MAX_EDIT_PRODUCTS = 10;
 
 /**
  * A new post's products: the ones its pictures name, then the one the person chose with it (New post under the calendar's
- * product filter), which must be a live product of this brand, stored as storedProductIds maps it. `chosen` goes in the
+ * product filter), checked and stored as an added product is (productChange). `chosen` goes in the
  * brief, so a copy with other pictures keeps it (addChannel).
  */
 export async function withChosen(scope: { workspaceId: string; brandId: string }, named: string[], productId?: string): Promise<{ productIds: string[]; chosen: { chosenProduct?: string } }> {
   if (!productId) return { productIds: named, chosen: {} };
-  const [id] = (await storedProductIds(prisma, scope, [productId])) ?? [];
-  if (!id) throw new PublishingError("The chosen product isn't in this brand's catalogue any more. Take it off and try again.", 400, "product.unknown");
-  const productIds = [...new Set([...named, id])];
+  const [id] = await productChange(prisma, scope, [], [productId]);
+  const productIds = [...new Set([...named, id!])];
   if (productIds.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
   return { productIds, chosen: { chosenProduct: id } };
 }
@@ -1222,7 +1221,7 @@ async function productChange(tx: Prisma.TransactionClient, scope: { workspaceId:
   if (sent.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
   const added = sent.filter((id) => !had.includes(id));
   const stored = added.length ? await storedProductIds(tx, scope, added) : [];
-  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Reload the products and try again.", 400, "product.unknown");
+  if (!stored) throw new PublishingError("A chosen product isn't in this brand's catalogue. Take it off, or reload the products, and try again.", 400, "product.unknown");
   const next = [...new Set([...sent.filter((id) => had.includes(id)), ...stored])];
   if (next.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
   return next;
