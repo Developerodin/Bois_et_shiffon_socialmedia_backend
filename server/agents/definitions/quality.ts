@@ -212,7 +212,7 @@ export const qualityAgent: AgentDefinition = {
       }
       checked++;
       // A workflow's drafts are told together, once it has settled (notifyWorkflowSettled).
-      if (!workflowId) await tellWaiting(brand, { id: item.id }, { approvers: () => (people ??= approversOf(brand)) });
+      if (!workflowId) await tellWaiting(brand, { id: item.id }, { approvers: () => (people ??= approversOf(brand).catch((e) => { people = undefined; throw e; })) }); // a failed read isn't kept
       const problems = results.filter((r) => r.status !== "pass").length;
       await ctx.log(
         overall === "BLOCKER" && !advice ? "WARN" : "SUCCESS",

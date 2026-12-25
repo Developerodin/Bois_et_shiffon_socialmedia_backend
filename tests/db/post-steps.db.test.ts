@@ -8,10 +8,14 @@ vi.mock("@/server/storage/media", async (orig) => ({
   signedMediaUrl: vi.fn(async (k: string) => `https://signed.example/${k}`), mediaExists: vi.fn(async () => true), mediaSize: vi.fn(async () => 1000),
 }));
 vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), startAgentRun: vi.fn(async () => ({ id: "run" })) }));
-const people = vi.hoisted(() => ({ reads: 0 }));
+const people = vi.hoisted(() => ({ reads: 0, fail: false }));
 vi.mock("@/server/notifications/ads", async (orig) => {
   const real = await orig<typeof import("@/server/notifications/ads")>();
-  return { ...real, alertRecipients: (...a: Parameters<typeof real.alertRecipients>) => (people.reads++, real.alertRecipients(...a)) };
+  return { ...real, alertRecipients: async (...a: Parameters<typeof real.alertRecipients>) => {
+    people.reads++;
+    if (people.fail) { people.fail = false; throw new Error("down"); }
+    return real.alertRecipients(...a);
+  } };
 });
 vi.mock("@/server/jobs/runner", async (orig) => ({ ...(await orig<object>()), kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
 
@@ -186,6 +190,14 @@ describe("an AI draft after its quality check", () => {
     await qualityAgent.run(ctx(), {});
     expect(await lines(u.approver)).toEqual([["waiting", 3]]);
     expect(people.reads).toBe(1);
+  });
+
+  it("the read of who approves fails once: only that post isn't told", async () => {
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    for (let i = 0; i < 3; i++) await post("DRAFT_REVIEW", { check: null });
+    people.fail = true;
+    await qualityAgent.run(ctx(), {});
+    expect(await lines(u.approver)).toEqual([["waiting", 2]]);
   });
 
   it("not for a Studio reel, nor a person's draft that was only advised", async () => {
