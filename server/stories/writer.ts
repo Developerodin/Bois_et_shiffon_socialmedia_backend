@@ -4,7 +4,9 @@ import type { AgentContext } from "@/server/agents/types";
 import { answeredBy } from "@/server/ai/provider";
 import { linkedProducts } from "@/server/catalog/linked";
 import { linkSources } from "@/server/content/knowledge";
+import { briefText } from "@/server/content/post-brief";
 import { linkAllowance, linkVerdict } from "@/server/content/post-links";
+import type { LinkedProduct } from "@/server/content/product-checks";
 import type { CheckResult } from "@/server/content/rules";
 import { prisma } from "@/server/db/prisma";
 import { refundCharge } from "@/server/services/credits";
@@ -29,6 +31,7 @@ const MAX_SOURCES = 20;
 
 type StoryShared = {
   knowledge: string;
+  links?: LinkedProduct[];
   productsLine: string;
   campaignLine: string;
   last?: StoryBody;
@@ -121,7 +124,7 @@ export async function writeStory(ctx: AgentContext, item: StoryItem, shared: Sto
         last.frames.map((f) => ({ label: f.label, headline: f.headline, body: f.body, composition: f.composition ?? "", picture: f.mediaKind ?? "none" })),
       )}\nCurrent CTA: ${JSON.stringify(last.cta)}\n`
     : `\nPhotos you can use (id | what it shows):\n${offered.map((s) => `- ${s.id} | ${s.title.replace(/\s+/g, " ")}`).join("\n") || "(none yet: sourceId \"\" for every frame)"}\n`;
-  const prompt = `Brand: ${brand.displayName}\n\nBrand knowledge:\n${shared.knowledge}\n\n---\nThe story to write\nChannel: ${item.channel}\nStory: ${item.title.replace(/\s+/g, " ")}\nBrief: ${JSON.stringify(item.brief)}\n${task}${changeRequest(shared.reviewer, shared.reviewerIsClient)}${shared.report?.length ? `\nQuality report to fix:\n${shared.report.map((r) => `- [${r.status}] ${r.check}: ${r.note}`).join("\n")}\n` : ""}${shared.productsLine}${shared.campaignLine}`;
+  const prompt = `Brand: ${brand.displayName}\n\nBrand knowledge:\n${shared.knowledge}\n\n---\nThe story to write\nChannel: ${item.channel}\nStory: ${item.title.replace(/\s+/g, " ")}\nBrief: ${briefText(item.brief, shared.links ?? [])}\n${task}${changeRequest(shared.reviewer, shared.reviewerIsClient)}${shared.report?.length ? `\nQuality report to fix:\n${shared.report.map((r) => `- [${r.status}] ${r.check}: ${r.note}`).join("\n")}\n` : ""}${shared.productsLine}${shared.campaignLine}`;
 
   const sample = ["Nouvelle table Milo", "Chêne massif huilé", "Huit couverts", "Livrée montée", "Voir la table"];
   const draft: Draft = last

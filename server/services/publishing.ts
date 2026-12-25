@@ -26,13 +26,14 @@ import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMembe
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
+import { goalBrief } from "@/server/content/post-brief";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
 import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
-import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content/knowledge";
+import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { brandRefusalLanguage, CANT_HELP, refusedRequest } from "@/server/ai/refusal";
 import { listProjectPeople } from "@/server/services/project-members";
@@ -540,9 +541,16 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
   if (!ownMediaKey(input, input.product.photoKey)) throw new PublishingError("Unknown image", 400);
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const direction = input.direction?.trim() || null;
-  const { productIds, chosen } = await withChosen(input, await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]), input.productId);
+  const named = await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]);
+  const { productIds, chosen } = await withChosen(input, named, input.productId);
+  // What the goal is about (post-brief.ts): the photo's product, or the one chosen with an upload. A library photo of a
+  // product the catalogue doesn't have isn't of the chosen one.
+  const upload = !named.length && !!input.productId && !(await productPhotos(input.workspaceId, input.brandId)).some((p) => p.key === input.product.photoKey && p.url);
+  const pickedProducts = upload ? productIds : named;
   // A special offer links the live offer covering the photo's product, so the Creator gets its facts.
   const campaignId = input.goal === "specialOffer" ? await liveOfferFor(input, productIds) : null;
+  // Every product the post is linked to, the photo's first: it is written about all of them.
+  const products = productIds.length > 1 ? (await linkedProducts(prisma, input, productIds)).map((l) => l.name) : [input.product.title];
   return prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(input, input.requestId)}))`;
@@ -553,7 +561,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title: input.product.title, channel: input.channel, status: "BRIEF_READY", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { goal: APP_GOALS[input.goal], products: [input.product.title], keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], ...chosen, ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { goal: APP_GOALS[input.goal], products, keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], pickedProducts, ...chosen, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.auditEvent.create({
@@ -571,7 +579,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the Instagram reel for Facebook too, which addChannel makes.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; /** withChosen. */ productId?: string; /** A copy's, from its first post's brief (addChannel): already in productIds, so not checked again. */ chosenProduct?: string; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; /** withChosen. */ productId?: string; /** A copy's, from its first post's brief (addChannel): already in productIds, so not checked again. */ chosenProduct?: string; /** A copy's: the goal chosen with its first post (goalBrief). */ goal?: Record<string, unknown>; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -621,7 +629,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         ...(pin && input.board ? { plannedBoardId: input.board.id, plannedBoardName: input.board.name } : {}),
-        brief: { written: true, ...(input.chosenProduct ? { chosenProduct: input.chosenProduct } : {}), ...chosen, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...input.goal, ...(input.chosenProduct ? { chosenProduct: input.chosenProduct } : {}), ...chosen, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -699,7 +707,7 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
     productIds = [...new Set([...named!, ...item.productIds.filter((id) => id === chosenProduct || !before!.includes(id))])];
   }
   return copyTo(group, to, {
-    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds, chosenProduct,
+    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds, chosenProduct, goal: goalBrief(item.brief),
     // Whatever its words, as an edit keeps it: when the offer ends, both stop (owner, 2026-12-18).
     campaignId: item.campaignId,
     // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
