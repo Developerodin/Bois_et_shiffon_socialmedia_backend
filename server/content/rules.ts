@@ -24,8 +24,8 @@ export type DraftBody = {
   pinLink?: string; // a Pin's destination, the person's (the Creator keeps it)
   needsConfirmation?: string[]; // the Creator's claims to confirm (since prompt 13); a person's edit drops it
 };
-/** An AI draft's hashtag list without those its caption already has: postText puts the list under the caption, so they'd be posted twice. */
-export const newHashtags = (caption: string, hashtags: string[]) => hashtags.filter((h) => hashtagCount(caption, [h]) > hashtagCount(caption));
+/** An AI draft's hashtag list with each tag once, and none its caption already has: postText puts the list under the caption, so they'd be posted twice. */
+export const newHashtags = (caption: string, hashtags: string[]) => hashtags.filter((_, i) => hashtagCount(caption, hashtags.slice(0, i + 1)) > hashtagCount(caption, hashtags.slice(0, i)));
 export type CheckStatus = "pass" | "warn" | "blocker";
 /** `fix`: what to change (Quality's AI and product rows; older checks have none). */
 /** `person`: only a person can clear it (rewrite-cap.ts), as product-checks.ts marks its own. */
