@@ -302,6 +302,15 @@ describe("who hears it", () => {
     expect((await prisma.notification.findFirstOrThrow({ where: { brandId: brand } })).data).not.toHaveProperty("wasScheduled");
   });
 
+  it("the lines that say it didn't go out go with it, another post's stay", async () => {
+    const [one, other] = [await booked(), await booked()];
+    for (const { attemptId } of [one, other]) await onPublishJobLost({ attemptId });
+    const problems = async () => (await prisma.notification.findMany({ where: { brandId: brand, userId: u.publisher, kind: "PUBLISH_PROBLEM" } })).map((n) => (n.data as { itemId: string }).itemId).sort();
+    expect(await problems()).toEqual([one.id, other.id].sort());
+    expect((await back("approver", one.id)).status).toBe(200);
+    expect(await problems()).toEqual([other.id]);
+  });
+
   it("nobody left to tell: the people who publish", async () => {
     const id = await post("APPROVED", "client");
     await prisma.contentVersion.updateMany({ where: { contentItemId: id }, data: { createdBy: "agent" } });

@@ -84,6 +84,8 @@ export const tellDecided = (
     if (!item) return;
     const event = DECIDED[decision.verdict];
     const undone = event === "changes" ? decision.undone : null;
+    // Sent back: that it didn't go out, or couldn't be scheduled, is settled.
+    if (event === "changes") await prisma.notification.deleteMany({ where: { workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "PUBLISH_PROBLEM", data: { path: ["itemId"], equals: item.id } } });
     const version = item.versions[0];
     const byAgent = version?.createdBy === "agent";
     const starter = byAgent && !item.ownerId && version.agentRunId ? (await prisma.agentRun.findFirst({ where: { id: version.agentRunId }, select: { triggeredByUserId: true } }))?.triggeredByUserId : null;
