@@ -15,7 +15,7 @@ import { briefText, chosenGoal, earlierNote, productNotes, promptJson } from "@/
 import { linkAllowance } from "@/server/content/post-links";
 import { isStory } from "@/server/content/post-type";
 import { blockedRewriteCounts, capReached, personOnlyBlockers } from "@/server/content/rewrite-cap";
-import { checkDraft, type CheckResult } from "@/server/content/rules";
+import { checkDraft, newHashtags, type CheckResult } from "@/server/content/rules";
 import { activeWorkflow, workflowCancelled, workflowIdInput, workflowProductScopes } from "@/server/content/workflow-context";
 import { mainChoices, personDrafts } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
@@ -295,7 +295,7 @@ export const creatorAgent: AgentDefinition = {
       // A reel's video is the person's too: a rewrite keeps it, marked so the approver says whether it still goes with
       // the new text (decide's keepVideo) or chooses a new one (owner's call, 2026-12-03).
       const videoKey = item.channel === "INSTAGRAM_REEL" ? (last?.body as { videoKey?: string } | undefined)?.videoKey : undefined;
-      const body = { ...draft, ...(pinLink ? { pinLink } : {}), ...(videoKey ? { videoKey, videoCarried: true } : {}), photoKeys, hashtags: draft.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`)), productIds };
+      const body = { ...draft, ...(pinLink ? { pinLink } : {}), ...(videoKey ? { videoKey, videoCarried: true } : {}), photoKeys, hashtags: newHashtags(draft.caption, draft.hashtags).map((h) => (h.startsWith("#") ? h : `#${h}`)), productIds };
       const version = (last?.version ?? 0) + 1;
       const names = alternatives.filter((c) => productIds.includes(c.id)).map((c) => c.name);
       // Writing takes a while: if someone edited, approved, rejected or scheduled the post meanwhile, keep their work. A

@@ -67,6 +67,12 @@ beforeEach(() => {
 });
 
 describe("Creator and linked products", () => {
+  it("a hashtag already in the caption isn't also in the list, which is posted under it", async () => {
+    db.contentItem.findMany.mockResolvedValue([item()]);
+    ai.mockImplementationOnce(async () => ({ ...draftBody, caption: "Save this. #OakTable #Été", hashtags: ["#oaktable", "été", "#Oak", "linen", "#oak"] }));
+    await creatorAgent.run(ctx, {});
+    expect(savedBody()).toMatchObject({ caption: "Save this. #OakTable #Été", hashtags: ["#Oak", "#linen"] });
+  });
   it("copies the brief's item.productIds into v1", async () => {
     db.contentItem.findMany.mockResolvedValue([item()]);
     await creatorAgent.run(ctx, {});
