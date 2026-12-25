@@ -191,7 +191,7 @@ describe("the worker claims it between the check and the write", () => {
     const { id, attemptId } = await booked();
     let answer: Promise<Answer> | undefined;
     await prisma.$transaction(async (tx) => {
-      // The claim, not committed yet: the send-back still reads SCHEDULED, then waits for this row at its own write.
+      // The claim, not committed yet: the send-back's first check still reads SCHEDULED, then it waits for this row at its lock.
       await tx.publicationAttempt.updateMany({ where: { id: attemptId, status: "SCHEDULED" }, data: { status: "PUBLISHING" } });
       answer = back("client", id);
       await vi.waitFor(async () => expect(await prisma.$queryRaw`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%PublicationAttempt%'`).toHaveLength(1), { timeout: 5_000 });
