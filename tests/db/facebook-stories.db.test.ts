@@ -630,7 +630,7 @@ describe("a Facebook story at its time", () => {
 
 describe("the version logged with the AI's calls", () => {
   it("is marked for a Facebook story only", async () => {
-    for (const [channel, version] of [[FB, "17+fbstory"], [IG, "17"]] as const) {
+    for (const [channel, version] of [[FB, "18+fbstory"], [IG, "18"]] as const) {
       asked.length = 0;
       await qualityAgent.run(ctx(), { itemId: await story(channel, "DRAFT_REVIEW") });
       const back = await story(channel, "DRAFT_REVIEW");

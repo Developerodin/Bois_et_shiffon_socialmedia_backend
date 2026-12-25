@@ -136,9 +136,9 @@ const DESCRIPTION_CHARS = 300;
  * (from `descriptions`, read by `shortDescriptions`), the person-entered facts and each variant's title and prices (up
  * to 20, then the min–max range). `brief`: only id, name, url, category and price range (the Creator's switch
  * alternatives). One-line JSON, so it can sit after the prompt's last "---" divider without making a new one; labelled
- * as catalogue data by the caller.
+ * as catalogue data by the caller. `ids` false: for the checker, whose notes people read.
  */
-export function productFacts(linked: LinkedProduct[], brief = false, descriptions?: Map<string, string>, allowance?: LinkAllowance) {
+export function productFacts(linked: LinkedProduct[], brief = false, descriptions?: Map<string, string>, allowance?: LinkAllowance, ids = true) {
   const num = (v: { toString(): string } | string | number | null) => (v === null ? null : Number(v.toString()));
   return JSON.stringify(
     linked.map(({ id, name, state, row, group }) => {
@@ -149,7 +149,7 @@ export function productFacts(linked: LinkedProduct[], brief = false, description
       if (brief) return { id, name, url, category: row?.category ?? null, currency: row?.currency ?? null, priceRange };
       const description = row ? descriptions?.get(row.id) : undefined;
       return {
-        id,
+        ...(ids ? { id } : {}),
         name,
         stock: state,
         ...(row && {
