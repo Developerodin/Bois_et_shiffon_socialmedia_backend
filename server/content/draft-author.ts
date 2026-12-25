@@ -52,6 +52,14 @@ export async function mainChoices(db: Pick<Prisma.TransactionClient, "auditEvent
 }
 
 type Decision = { verdict: string; contentVersionId: string };
+/**
+ * A decision's note as this reader may see it. What the team writes with one, an approval too, is the team's: a client reads
+ * only their own, as with messages (post-messages.ts). Every answer to a person that carries a note goes through here;
+ * the agents read the stored one.
+ */
+export const noteFor = (reader: { userId?: string; clientReviewer?: boolean }, d: { note: string | null; userId: string }) =>
+  reader.clientReviewer && d.userId !== reader.userId ? null : d.note;
+
 /** The approver asked for changes on this very draft (`last`: the post's newest decision). */
 export const sentBack = (last: Decision | null | undefined, versionId: string) => last?.verdict === "CHANGES_REQUESTED" && last.contentVersionId === versionId;
 

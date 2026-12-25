@@ -220,7 +220,7 @@ function postNoticeOf(r: Row): NotificationDto["postNotice"] {
   if (r.kind !== "POST_NOTICE" || !d || typeof d.itemId !== "string") return null;
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   return { event: text(d.event), itemId: d.itemId, title: text(d.title), text: text(d.text), ...(d.clientName ? { clientName: text(d.clientName) } : {}),
-    ...(d.state === "ready" || d.state === "scheduled" || d.state === "edit" ? { state: d.state } : {}), ...(d.wasScheduled === true ? { wasScheduled: true as const } : {}), ...((GROUPED_POST_EVENTS as string[]).includes(text(d.event)) && r.brandName ? { project: r.brandName } : {}) };
+    ...(d.state === "ready" || d.state === "scheduled" || d.state === "edit" || d.state === "teamEdits" ? { state: d.state } : {}), ...(d.wasScheduled === true ? { wasScheduled: true as const } : {}), ...((GROUPED_POST_EVENTS as string[]).includes(text(d.event)) && r.brandName ? { project: r.brandName } : {}) };
 }
 
 /** A REVIEW_REPLY notice's event and count, as stored when written (server/google/review-drafts.ts): counts only. */

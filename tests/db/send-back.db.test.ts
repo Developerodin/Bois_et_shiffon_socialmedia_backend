@@ -21,10 +21,13 @@ vi.mock("@/server/content/draft-author", async (orig) => {
 vi.mock("@/server/auth/rate-limit", async (orig) => ({ ...(await orig<object>()), hitRateLimit: vi.fn(async (key: string) => ({ allowed: ![...who.limits].some((l) => key.startsWith(l)), retryAfterSec: 60 })) }));
 
 import { GET as view, POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { GET as list } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
+import { GET as preview } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/preview/route";
+import { GET as timeline } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/timeline/route";
 import { encryptCredentials } from "@/server/crypto/credentials";
 import { prisma } from "@/server/db/prisma";
 import { PUBLISHERS } from "@/server/integrations/publishers";
-import { executePublication, onPublishJobLost, packageHash, schedulePublication } from "@/server/services/publishing";
+import { executePublication, onPublishJobLost, packageHash, releaseState, schedulePublication } from "@/server/services/publishing";
 import { addMember, settingsWorkspace } from "./settings-helpers";
 
 /** An approved or scheduled post sent back by the team or a client, through the real routes. Nothing reaches a platform. */
@@ -266,6 +269,35 @@ describe("who may", () => {
     expect(await on("client")).toEqual([undefined]);
   });
 
+  it.each(["CHANGES_REQUESTED", "REJECTED", "APPROVED"])("%s: a note is read by the team and by the client who wrote it, by no other client, in any answer", async (verdict) => {
+    const url = "http://x";
+    const answers = async (as: Who, id: string) => {
+      who.userId = u[as];
+      const all = await Promise.all([
+        view(new Request(url), params(id)), preview(new Request(url), params(id)), timeline(new Request(url), params(id)),
+        ...["", `?id=${id}`, `?from=${at(-1).toISOString()}&to=${at(20).toISOString()}`].map((q) => list(new Request(url + q), { params: Promise.resolve(scope()) })),
+      ]);
+      expect(all.map((r) => r.status)).toEqual(all.map(() => 200));
+      return Promise.all(all.map((r) => r.text()));
+    };
+    const reads = async (as: Who, id: string) => (await answers(as, id)).map((t) => t.includes("Zebra"));
+    const decided = async (by: Who) => {
+      const id = await post("AWAITING_APPROVAL", "second", { scheduledFor: at() });
+      expect((await send(by, id, { action: "decide", version: 1, verdict, note: "Zebra", seenScheduledFor: at().toISOString() })).status).toBe(200);
+      return id;
+    };
+    const [yes, no] = [[true, false, false, true, true, true], Array(6).fill(false)];
+    const team = await decided("approver");
+    expect([await reads("writer", team), await reads("client", team), await reads("client2", team)]).toEqual([yes, no, no]);
+    const own = await decided("client");
+    expect([await reads("writer", own), await reads("client", own), await reads("client2", own)]).toEqual([yes, yes, no]);
+    // That it was decided is still told, and an answer to their own action holds no more than the page.
+    const seen = JSON.parse((await answers("client", team))[0]!) as { decisions: { verdict: string; note: string | null }[] };
+    expect(seen.decisions).toMatchObject([{ verdict, note: null }]);
+    const theirs = await send("client", await decided("approver"), { action: "decide", version: 1, verdict: "REJECTED", note: "Mine" });
+    expect(JSON.stringify(theirs.body)).not.toContain("Zebra");
+  });
+
   it("nobody without the right to approve is offered it, nor on a post that isn't approved or scheduled", async () => {
     const { id } = await booked();
     expect([await see("writer", id), await see("publisher", id)]).toEqual([null, null]);
@@ -380,6 +412,14 @@ describe("auto-publish afterwards", () => {
     expect(now).toMatchObject({ status: "APPROVED", scheduledFor: later });
     expect(now.publications.map((a) => [a.status, a.connectionId])).toEqual([["FAILED", b]]);
     expect(await prisma.notification.count({ where: { brandId: brand, userId: u.publisher, data: { path: ["event"], equals: "ready" } } })).toBe(1);
+  });
+
+  it("while a person has to schedule it, the approver reads no account name", async () => {
+    const goesOut = async (id: string) => ((await releaseState(scope(), id, new Set(["content.approve"]), u.approver)) as { goesOut: { account: string | null } }).goesOut.account;
+    const { id, attemptId } = await booked("second", at(), await account("META", "Second"));
+    expect(await goesOut(id)).toBe("Page");
+    await onPublishJobLost({ attemptId });
+    expect(await goesOut(id)).toBeNull();
   });
 
   it("the same after a plain Cancel; a post never booked is still booked by itself", async () => {
