@@ -534,7 +534,7 @@ export async function createStory(scope: Scope, input: { goal: ContentGoal; prod
     const item = await tx.contentItem.create({
       data: {
         workspaceId: scope.workspaceId, brandId: scope.brandId, title: product.title, channel: "INSTAGRAM_STORY", status: "BRIEF_READY", productIds: [product.id], campaignId, ownerId: scope.userId,
-        brief: { goal: APP_GOALS[input.goal], products: [product.title], keyMessage: direction, angle: input.goal, requestId: input.requestId },
+        brief: { goal: APP_GOALS[input.goal], products: [product.title], keyMessage: direction, angle: input.goal, pickedProducts: [product.id], requestId: input.requestId },
       },
     });
     await tx.auditEvent.create({

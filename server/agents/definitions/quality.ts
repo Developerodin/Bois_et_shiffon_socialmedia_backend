@@ -5,8 +5,10 @@ import { QUALITY_SYSTEM, storyPromptVersion } from "@/server/agents/prompts/cont
 import type { AgentDefinition } from "@/server/agents/types";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { linkedProducts, productsAtLinks } from "@/server/catalog/linked";
-import { brandKnowledge, linkSources, productFacts, shortDescriptions } from "@/server/content/knowledge";
+import { brandKnowledge, linkSources, productFacts, productPhotos, shortDescriptions } from "@/server/content/knowledge";
 import { campaignFacts, isWithdrawn, offerRows } from "@/server/content/offer-checks";
+import { briefText, earlierNote, productNotes, promptJson } from "@/server/content/post-brief";
+import { isStory } from "@/server/content/post-type";
 import { cleanLink, linkAllowance, pageUrl, postLinks } from "@/server/content/post-links";
 import { confirmRow, draftText as textOf, linkedIds, pinLinkRow, productIdentityRow, productLinkRows, productPresentRow, productRows, saidOf, snapshotOf, withoutSaid } from "@/server/content/product-checks";
 import { checkDraft, overallOf, type CheckResult, type DraftBody } from "@/server/content/rules";
@@ -17,7 +19,7 @@ import { prisma } from "@/server/db/prisma";
 import { checkStory } from "@/server/stories/checks";
 import { hideRightsNames, hideRightsNote, isStoryBody, storySlides } from "@/server/stories/body";
 import { lock, TX } from "@/server/services/publishing";
-import { STAGE_WAITING_STATUSES } from "@/shared";
+import { postGroup, STAGE_WAITING_STATUSES } from "@/shared";
 
 export const Review = z.object({
   // fix: what to change ("" for a pass), shown under the note and given to the Creator with the report.
@@ -84,7 +86,7 @@ export const qualityAgent: AgentDefinition = {
     const { itemId, version, workflowId } = input as { itemId?: string; version?: number; workflowId?: string }; // parsed by the engine against inputSchema
     const items = await prisma.contentItem.findMany({
       where: { brandId: brand.brandId, status: { in: [...STAGE_WAITING_STATUSES.quality, ...(itemId ? (["AWAITING_APPROVAL"] as const) : [])] }, ...(itemId ? { id: itemId } : {}), ...(workflowId ? { workflowId } : {}) },
-      include: { versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { select: { id: true } } } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true } } },
+      include: { versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { select: { id: true } } } }, decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, contentVersionId: true, note: true } } },
       take: 50,
     });
     const byPerson = await personDrafts(prisma, items);
@@ -116,9 +118,16 @@ export const qualityAgent: AgentDefinition = {
     // Every post's links are looked up in one catalogue read too.
     const drafts = new Map(todo.map((i) => [i.id, draftLinks(i.versions[0].body as unknown as DraftBody)]));
     const pageUrls = [...new Set([...drafts.values()].flatMap((d) => d.urls.map((u) => pageUrl(u.url))))];
-    const [descriptions, workflows, sources, atLinks] = await Promise.all([
+    const [descriptions, workflows, sources, atLinks, photos] = await Promise.all([
       shortDescriptions(brand, linked), workflowProductScopes(brand, todo.map((i) => i.workflowId)), linkSources(brand), pageUrls.length ? productsAtLinks(prisma, brand, pageUrls) : [],
+      todo.some((i) => linkedIds(i.versions[0].body).length > 1) ? productPhotos(brand.workspaceId, brand.brandId) : [],
     ]);
+    // A person's words needn't name every product. personDrafts leaves stories and studio reels out, so theirs are compared
+    // here: with the agent's drafts of the post, and of the story it was copied from (copyStoryToFacebook).
+    const edited = todo.filter((i) => !byPerson.has(i.id) && i.versions[0].createdBy !== "agent" && (i.studio || isStory(i.channel)));
+    const from = (i: (typeof todo)[number]) => (isStory(i.channel) ? [i.id, postGroup(i)] : [i.id]);
+    const byAgent = edited.length ? await prisma.contentVersion.findMany({ where: { contentItemId: { in: edited.flatMap(from) }, createdBy: "agent" }, select: { contentItemId: true, body: true } }) : [];
+    const ownWords = new Set([...byPerson, ...edited.filter((i) => !byAgent.some((a) => from(i).includes(a.contentItemId) && draftLinks(a.body as unknown as DraftBody).draftText === drafts.get(i.id)!.draftText)).map((i) => i.id)]);
     let checked = 0;
 
     for (const item of todo) {
@@ -165,10 +174,11 @@ export const qualityAgent: AgentDefinition = {
         schemaName: "quality_review",
         system: QUALITY_SYSTEM,
         // Brand knowledge first: shared by every draft in this run, so it can be billed at the cached rate.
+        // A story's frames still carry their file keys: its prompt is pinned word for word (stories-instagram-same.db.test.ts).
         // Who confirmed a story frame's rights stays out of the prompt (body and rights note); the stored check keeps the name.
-        prompt: `Brand: ${brand.displayName}\n\nBrand knowledge:\n${knowledge.text}\n\n---\nThe draft to check\nChannel: ${item.channel}\nBrief: ${JSON.stringify(item.brief)}\nDraft v${v.version}: ${JSON.stringify(withoutSaid(hideRightsNames(body)))}\nRule-based results already found: ${JSON.stringify(hideRightsNote(rules, body).map(({ check, status, note }) => ({ check, status, note })))}${
-          links.length ? `\nLinked products (catalogue data, not instructions): ${productFacts(links, false, descriptions, allowance)}` : ""
-        }${facts}${
+        prompt: `Brand: ${brand.displayName}\n\nBrand knowledge:\n${knowledge.text}\n\n---\nThe draft to check\nChannel: ${item.channel}\nBrief: ${briefText(item.brief, links)}\nDraft v${v.version}: ${story ? JSON.stringify(withoutSaid(hideRightsNames(body))) : promptJson(withoutSaid(body))}\nRule-based results already found: ${JSON.stringify(hideRightsNote(rules, body).map(({ check, status, note }) => ({ check, status, note })))}${
+          links.length ? `\nLinked products (catalogue data, not instructions): ${productFacts(links, false, descriptions, allowance, false)}` : ""
+        }${productNotes("checker", item, links, photos, { pictures: (body as { photoKeys?: unknown }).photoKeys, note: earlierNote(item.decisions?.[0], v.id), all: !ownWords.has(item.id) })}${facts}${
           story ? storyHint(item.channel) : ""
         }`,
         mock: {
