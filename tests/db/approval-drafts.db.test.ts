@@ -142,6 +142,14 @@ describe("an agent's draft the quality check blocked", () => {
     expect((await see("client", id)).approvalBlockers).toBeNull();
   });
 
+  it("approved anyway: a client reads that it was and past what, not the team's reason", async () => {
+    const id = await blockedPost();
+    expect((await anyway("boss", id, 1)).status).toBe(200);
+    const last = async (as: string) => ((await see(as, id)) as unknown as { decisions: object[] }).decisions[0];
+    expect(await last("editor")).toMatchObject({ verdict: "APPROVED", note: "It is oak: the supplier confirmed it", override: ["Product accuracy"] });
+    expect(await last("client")).toMatchObject({ verdict: "APPROVED", note: null, override: ["Product accuracy"] });
+  });
+
   it("is approved anyway with rules.approve and a reason: recorded, needing no more attention, and it can be scheduled", async () => {
     const id = await blockedPost();
     expect((await approve("boss", id, 1)).body.title).toBe("The quality check must pass before approval");

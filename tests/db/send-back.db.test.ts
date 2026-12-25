@@ -269,7 +269,7 @@ describe("who may", () => {
     expect(await on("client")).toEqual([undefined]);
   });
 
-  it.each(["CHANGES_REQUESTED", "REJECTED"])("%s: a note is read by the team and by the client who wrote it, by no other client, in any answer", async (verdict) => {
+  it.each(["CHANGES_REQUESTED", "REJECTED", "APPROVED"])("%s: a note is read by the team and by the client who wrote it, by no other client, in any answer", async (verdict) => {
     const url = "http://x";
     const answers = async (as: Who, id: string) => {
       who.userId = u[as];
