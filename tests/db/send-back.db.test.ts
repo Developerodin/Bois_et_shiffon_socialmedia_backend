@@ -311,6 +311,21 @@ describe("who hears it", () => {
     expect(await problems()).toEqual([other.id]);
   });
 
+  it("a failure told late, or twice, says nothing once the post was sent back; the next booking's failure is told", async () => {
+    const problems = () => prisma.notification.count({ where: { brandId: brand, userId: u.publisher, kind: "PUBLISH_PROBLEM" } });
+    const { id, attemptId } = await booked();
+    await onPublishJobLost({ attemptId });
+    expect(await problems()).toBe(1);
+    expect((await back("approver", id)).status).toBe(200);
+    await onPublishJobLost({ attemptId });
+    expect(await problems()).toBe(0);
+    expect((await send("writer", id, { action: "edit", version: 1, body: words("It seats eight.") })).status).toBe(200);
+    expect((await send("approver", id, { action: "decide", version: 2, verdict: "APPROVED", seenScheduledFor: (await row(id)).scheduledFor })).status).toBe(200);
+    const again = await schedulePublication({ ...scope(), userId: u.publisher, itemId: id, version: 2, connectionId: conn, runAt: at() });
+    await onPublishJobLost({ attemptId: again.id });
+    expect(await problems()).toBe(1);
+  });
+
   it("nobody left to tell: the people who publish", async () => {
     const id = await post("APPROVED", "client");
     await prisma.contentVersion.updateMany({ where: { contentItemId: id }, data: { createdBy: "agent" } });

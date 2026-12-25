@@ -1687,9 +1687,11 @@ async function tellPublishOutcome(attemptId: string, failed?: string) {
   try {
     const a = await prisma.publicationAttempt.findFirst({
       where: { id: attemptId, status: { in: ["FAILED", "PENDING_VERIFY", "PARTIAL"] } },
-      select: { id: true, workspaceId: true, brandId: true, contentItemId: true, createdByUserId: true, status: true, error: true, item: { select: { title: true, ownerId: true } } },
+      select: { id: true, workspaceId: true, brandId: true, contentItemId: true, createdByUserId: true, status: true, error: true, createdAt: true, item: { select: { title: true, ownerId: true } } },
     });
     if (!a) return;
+    // Sent back since: settled, and tellDecided has taken its lines away.
+    if (a.status === "FAILED" && (await prisma.approvalDecision.findFirst({ where: { contentItemId: a.contentItemId, verdict: "CHANGES_REQUESTED", createdAt: { gt: a.createdAt } }, select: { id: true } }))) return;
     const publishers = await keyHolders(prisma, a.workspaceId, a.brandId, ["brand.read", "publish.execute"], { clients: false, activeOnly: true });
     await notifyNotGoingOut(prisma, a, [a], (a.status === "FAILED" && failed) || a.error || "This post didn't go out.", publishers);
   } catch (e) {
