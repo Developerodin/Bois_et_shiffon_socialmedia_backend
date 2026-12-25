@@ -91,10 +91,11 @@ const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
 const GROUP_KEY = Prisma.sql`(CASE n.kind WHEN 'CHANNEL_DISCONNECTED' THEN coalesce(n.data->>'provider', n.id) WHEN 'PUBLISH_PROBLEM' THEN coalesce(n.data->>'itemId', n.id) ELSE n.id END)`;
 
 /**
- * An ACCOUNT_PROBLEM notice is a bell row of its own: each has its own way to fix it. NULL for every other kind, so
+ * An ACCOUNT_PROBLEM notice is a bell row of its own: each has its own way to fix it. So is a POST_NOTICE: each opens its
+ * post and shows its message. NULL for every other kind, so
  * their groups are as they were. The badge already counts these one each (GROUP_KEY).
  */
-const ALONE = Prisma.sql`(CASE n.kind WHEN 'ACCOUNT_PROBLEM' THEN n.id END)`;
+const ALONE = Prisma.sql`(CASE WHEN n.kind IN ('ACCOUNT_PROBLEM', 'POST_NOTICE') THEN n.id END)`;
 
 /**
  * Unread notices come first, one row per kind and business (the newest, with `count`), so a morning of overdue tasks
@@ -159,8 +160,9 @@ function toDto(r: Row): NotificationDto {
   const problem = r.kind === "ACCOUNT_PROBLEM" ? problemOfNotice(r.workflowData) : null;
   const review = reviewOf(r);
   const reviewReply = reviewReplyOf(r);
-  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem, review });
-  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, review, reviewReply, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
+  const postNotice = postNoticeOf(r);
+  const meta = notificationMeta({ kind: r.kind, count, taskId: r.taskId, workflow, alert, adPlatform: r.alertPlatform, postDate, publishProblem, problem, review, postNotice });
+  return { id: r.id, kind: r.kind, count, brandId: r.brandId, taskId: r.taskId, taskTitle: r.taskTitle, actor, alert, workflow, workflowId: r.workflowId, postDate, publishProblem, disconnected, problem, review, reviewReply, postNotice, ...meta, readAt: r.readAt?.toISOString() ?? null, createdAt: r.createdAt.toISOString() };
 }
 
 /** A WORKFLOW notice's workflow: what it stored when written, and the workflow's products and destinations (scope line). */
@@ -204,6 +206,14 @@ function reviewOf(r: Row): NotificationDto["review"] {
   const d = r.workflowData as unknown as { reviewId?: unknown; rating?: unknown; changed?: unknown } | null;
   if (r.kind !== "REVIEW_ALERT" || !d || typeof d.reviewId !== "string" || typeof d.rating !== "number") return null;
   return { reviewId: d.reviewId, rating: d.rating, changed: d.changed === true };
+}
+
+/** A POST_NOTICE notice's event and message, as stored when written (server/content/post-messages.ts). The client's id stays here. */
+function postNoticeOf(r: Row): NotificationDto["postNotice"] {
+  const d = r.workflowData as unknown as Record<string, unknown> | null;
+  if (r.kind !== "POST_NOTICE" || !d || typeof d.itemId !== "string") return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  return { event: text(d.event), itemId: d.itemId, title: text(d.title), text: text(d.text), ...(d.clientName ? { clientName: text(d.clientName) } : {}) };
 }
 
 /** A REVIEW_REPLY notice's event and count, as stored when written (server/google/review-drafts.ts): counts only. */

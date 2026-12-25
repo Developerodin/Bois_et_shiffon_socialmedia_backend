@@ -193,6 +193,11 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
   // Auto-publish couldn't book a post (PUBLISH_PROBLEM): while they still read the brand.
   const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
+  // A message on a post (POST_NOTICE): while they still read the brand; where they are a client now, only what was
+  // written to them as one, so a team member who became a client stops seeing the team's own talk.
+  const clientOf = own ? access.grants.filter((g) => isClientMember(isClientGrant(g.role), own)).map((g) => g.brandId) : [];
+  const forThem = clientOf.length ? Prisma.sql`(n."brandId" NOT IN (${Prisma.join(clientOf)}) OR n.data->>'forClient' = 'true')` : Prisma.sql`TRUE`;
+  const postNotice = Prisma.sql`(n.kind = 'POST_NOTICE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${forThem} AND ${liveBrand(n, workspaceId)})`;
   // Posts on a channel that isn't connected (CHANNEL_DISCONNECTED): while they can still reconnect it.
   const disconnected = Prisma.sql`(n.kind = 'CHANNEL_DISCONNECTED' AND ${alertBrandsSql(own, access, ["integrations.manage"])} AND ${liveBrand(n, workspaceId)})`;
   // A 1–2 star Google review (REVIEW_ALERT): while they are still an owner who reads reviews there.
@@ -202,7 +207,7 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   // A connection or a sync that fails (ACCOUNT_PROBLEM): while they can still fix it, and open the page it leads to.
   const places = DATA_SOURCE_KINDS.map((k) => Prisma.sql`(n.data->>'place' IS DISTINCT FROM ${k} OR ${alertBrandsSql(own, access, problemNoticeKeys(k))})`);
   const problem = Prisma.sql`(n.kind = 'ACCOUNT_PROBLEM' AND ${alertBrandsSql(own, access, PROBLEM_NOTICE_KEYS)} AND ${Prisma.join(places, " AND ")} AND ${liveBrand(n, workspaceId)})`;
-  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem} OR ${disconnected} OR ${review} OR ${replies} OR ${problem})`;
+  return Prisma.sql`((n."taskId" IS NOT NULL AND ${tasks}) OR ${ads} OR ${seo} OR ${workflow} OR ${postDate} OR ${publishProblem} OR ${postNotice} OR ${disconnected} OR ${review} OR ${replies} OR ${problem})`;
 }
 
 /**
