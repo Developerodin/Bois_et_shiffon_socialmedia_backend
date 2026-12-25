@@ -1329,9 +1329,12 @@ export async function decide(input: {
   const { byClient } = input;
   return prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
+    // The worker takes no post lock. Holding its booking's row, before the post is read, keeps it from claiming or
+    // settling the booking meanwhile: the post and its booking are read as of one moment, however the booking ended.
+    // Booking first, then post: the worker's own order, so neither waits for the other.
+    await tx.$queryRaw`SELECT "id" FROM "PublicationAttempt" WHERE "contentItemId" = ${input.itemId} ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`;
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
     const { latest, standing, booking, approvedBy } = await assertDecidable(item, loaded, input, tx);
-    // The worker's claim takes no lock: whoever moves the booking first wins, and the other changes nothing.
     if (booking && !(await cancelBooking(tx, booking, input.userId))) throw new PublishingError(GOING_OUT);
     let productOverride: ProductOverride | undefined;
     // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody

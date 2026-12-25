@@ -1,7 +1,7 @@
 import type { ContentStatus, Prisma } from "@prisma/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const who = vi.hoisted(() => ({ userId: "", start: vi.fn(async () => ({ id: "run" })), limits: new Set<string>() }));
+const who = vi.hoisted(() => ({ userId: "", start: vi.fn(async () => ({ id: "run" })), limits: new Set<string>(), between: null as null | (() => Promise<void>) }));
 vi.mock("@/server/auth/request-user", () => ({ requestUserId: vi.fn(async () => who.userId) }));
 vi.mock("@/server/storage/media", async (orig) => ({
   ...(await orig<object>()),
@@ -9,6 +9,14 @@ vi.mock("@/server/storage/media", async (orig) => ({
 }));
 vi.mock("@/server/agents/engine", async (orig) => ({ ...(await orig<object>()), startAgentRun: who.start }));
 vi.mock("@/server/jobs/runner", async (orig) => ({ ...(await orig<object>()), kickRunner: vi.fn(), kickIfDue: vi.fn(async () => {}) }));
+// Runs once the decision has read the post under its lock.
+vi.mock("@/server/content/draft-author", async (orig) => {
+  const real = await orig<typeof import("@/server/content/draft-author")>();
+  return { ...real, draftStanding: async (...a: Parameters<typeof real.draftStanding>) => {
+    if (a[0] !== prisma) await who.between?.();
+    return real.draftStanding(...a);
+  } };
+});
 // A limit named here is used up; the others never are.
 vi.mock("@/server/auth/rate-limit", async (orig) => ({ ...(await orig<object>()), hitRateLimit: vi.fn(async (key: string) => ({ allowed: ![...who.limits].some((l) => key.startsWith(l)), retryAfterSec: 60 })) }));
 
@@ -192,6 +200,37 @@ describe("the worker claims it between the check and the write", () => {
     expect(await row(id)).toMatchObject({ status: "SCHEDULED", publications: [{ status: "PUBLISHING" }], decisions: [{ verdict: "APPROVED" }] });
     expect((await row(id)).decisions).toHaveLength(1);
   });
+});
+
+describe("the worker starts right after the send-back has read the post", () => {
+  it.each([
+    ["it would post", async () => ({ externalId: "e", externalUrl: null })],
+    ["it would end unconfirmed", async () => { throw new Error("socket hang up"); }],
+    ["it would fail", null],
+  ] as const)("%s: it waits, finds the booking gone and posts nothing", async (_, publish) => {
+    const real = PUBLISHERS.META!;
+    const posted = vi.fn(publish ?? (async () => ({ externalId: "e", externalUrl: null })));
+    PUBLISHERS.META = posted as never;
+    try {
+      const { id, attemptId } = await booked();
+      if (!publish) await prisma.publicationAttempt.update({ where: { id: attemptId }, data: { connectionId: "gone" } });
+      let worker: Promise<void> | undefined;
+      who.between = async () => {
+        let ended = false;
+        worker = executePublication({ attemptId }).then(() => void (ended = true));
+        await vi.waitFor(async () => expect(ended || (await prisma.$queryRaw<unknown[]>`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%PublicationAttempt%'`).length === 1).toBe(true), { timeout: 10_000 });
+      };
+      const res = await back("client", id);
+      await worker;
+      expect(worker).toBeDefined();
+      expect(posted).not.toHaveBeenCalled();
+      expect(res.status).toBe(200);
+      expect(await row(id)).toMatchObject({ status: "DRAFT_REVIEW", publications: [{ status: "CANCELLED" }] });
+    } finally {
+      who.between = null;
+      PUBLISHERS.META = real;
+    }
+  }, 30_000);
 });
 
 describe("who may", () => {
