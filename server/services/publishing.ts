@@ -31,7 +31,7 @@ import { goalBrief } from "@/server/content/post-brief";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts } from "@/server/content/draft-author";
+import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, noteFor, personDrafts } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
@@ -2632,7 +2632,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
-      id: d.id, verdict: d.verdict, note: d.note, by: who(d.userId), byClient: d.byClient, at: d.createdAt, scheduledFor: d.scheduledFor, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
+      id: d.id, verdict: d.verdict, note: noteFor({ userId, clientReviewer: scope.clientReviewer }, d), by: who(d.userId), byClient: d.byClient, at: d.createdAt, scheduledFor: d.scheduledFor, current: d.verdict === "APPROVED" && d.packageHash === approval?.packageHash,
       version: versionOf.get(d.contentVersionId) ?? null, override: overrides.has(d.id) ? overrideNames(overrides.get(d.id)!) : null,
       // Given on that version and kept for this copy of it (makeMainVersion).
       carriedFrom: ProductOverride.safeParse(d.productOverride).data?.carried?.from ?? null,

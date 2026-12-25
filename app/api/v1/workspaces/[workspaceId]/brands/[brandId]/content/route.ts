@@ -14,7 +14,7 @@ import { createYouTubePost } from "@/server/youtube/posts";
 import { canBeWriting, writingNow } from "@/server/content/idea-track";
 import { contentRange, contentWindow } from "@/server/content/window";
 import { namedProducts, parseProductParam, productFilter, productNames } from "@/server/content/product-filter";
-import { mainChoices, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { mainChoices, noteFor, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { withoutSaid } from "@/server/content/product-checks";
 import { changeTypesIn, isStory } from "@/server/content/post-type";
 import { personName } from "@/server/content/person-name";
@@ -53,7 +53,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
       campaign: { select: { id: true, name: true } },
       owner: { select: { id: true, name: true, email: true } },
       versions: { orderBy: { version: "desc" }, take: 1, include: { checks: { orderBy: { createdAt: "desc" }, take: 1 } } },
-      decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, note: true, contentVersionId: true } },
+      decisions: { orderBy: { createdAt: "desc" }, take: 1, select: { verdict: true, note: true, userId: true, contentVersionId: true } },
       publications: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true, error: true, connectionId: true, provider: true, target: true } },
     } as const;
     // Unscheduled first (a post just made in the app has no date yet), then by date.
@@ -171,7 +171,7 @@ export async function GET(request: Request, context: { params: Promise<BrandRout
               // A person wrote these words: the check is optional and only advice.
               checkOptional: byPerson.has(i.id),
               // The approver's last word on this exact draft (e.g. the changes they asked for).
-              review: decisions[0]?.contentVersionId === versions[0].id ? { verdict: decisions[0].verdict, note: decisions[0].note } : null,
+              review: decisions[0]?.contentVersionId === versions[0].id ? { verdict: decisions[0].verdict, note: noteFor(scope, decisions[0]) } : null,
             }
           : null,
       })),
