@@ -191,8 +191,9 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const workflow = Prisma.sql`(n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND ${alertBrandsSql(own, access, WORKFLOW_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   // A post's date change (POST_DATE): while they still read the brand.
   const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
-  // Auto-publish couldn't book a post (PUBLISH_PROBLEM): while they still read the brand.
-  const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
+  // A post that couldn't be booked or didn't go out (PUBLISH_PROBLEM): while they still read the brand, until the post is out.
+  const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)}
+    AND NOT EXISTS (SELECT 1 FROM "ContentItem" ci WHERE ci.id = n.data->>'itemId' AND ci."brandId" = n."brandId" AND ci.status IN ('PUBLISHED', 'REVIEWED')))`;
   // A message on a post (POST_NOTICE): while they still read the brand; where they are a client now, only what was
   // written to them as one, so a team member who became a client stops seeing the team's own talk.
   const clientOf = own ? access.grants.filter((g) => isClientMember(isClientGrant(g.role), own)).map((g) => g.brandId) : [];

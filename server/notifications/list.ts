@@ -84,7 +84,7 @@ const unreadRows = (userId: string, workspaceId: string) => Prisma.sql`(
 /**
  * What a bell group counts: one per notice, except where several notices can be about the same thing. A disconnected
  * channel is noticed once a week (server/content/disconnected.ts) and a refused post once per version (automations.ts),
- * so those count distinct networks and posts ("N channels need connecting", "N approved posts couldn't be scheduled").
+ * so those count distinct networks and posts ("N channels need connecting", "N posts have a publishing problem").
  * Counted as the number of distinct keys in the partition (Postgres has no count(DISTINCT) OVER): the rank of a key from
  * either end, minus one, is the same for every row.
  */

@@ -617,7 +617,7 @@ describe("a workspace X isn't allowed in", () => {
     else await allow(false);
     await run(id);
     expect(await attempt(id)).toMatchObject({ status: "FAILED", error: expect.stringContaining("Nothing was posted") });
-    expect([await status(id), tweets(), await spent(), await prisma.notification.count({ where: { kind: "PUBLISH_PROBLEM" } })]).toEqual(["APPROVED", 0, 0, 1]);
+    expect([await status(id), tweets(), await spent(), await prisma.notification.count({ where: { kind: "PUBLISH_PROBLEM" } })]).toEqual(["APPROVED", 0, 0, 2]); // whoever booked it, and the other publisher
   });
 
   it("a platform admin sets it, recorded once; nobody else can", async () => {

@@ -22,7 +22,7 @@ import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSp
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, facebookReelProblem, isReelChannel, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
-import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
+import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, keyHolders, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
@@ -1632,19 +1632,20 @@ async function xPictureSizes(input: { workspaceId: string; brandId: string; item
 }
 
 /**
- * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone, one per booking. Only people who
- * can still open the brand. `cause` is a disconnect's: the apps then show `message` whole.
+ * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone or didn't go out, one per booking,
+ * and for `others`. Only people who can still open the brand. With `cause` the apps show `message` whole.
  */
 export async function notifyNotGoingOut(
   db: Prisma.TransactionClient,
   scope: { workspaceId: string; brandId: string },
   bookings: readonly { id: string; contentItemId: string; createdByUserId: string; item: { title: string; ownerId: string | null } }[],
   message: string,
+  others: readonly string[] = [],
 ) {
   if (!bookings.length) return;
   const people = new Set(await alertRecipients(scope, ["brand.read"], db));
   await db.notification.createMany({
-    data: bookings.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId])].flatMap((userId) => (userId && people.has(userId) ? [{
+    data: bookings.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId, ...others])].flatMap((userId) => (userId && people.has(userId) ? [{
       userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "PUBLISH_PROBLEM" as const,
       data: { itemId: a.contentItemId, title: a.item.title, message, cause: "disconnected" },
       dedupeKey: `PUBLISH_PROBLEM:${userId}:${a.contentItemId}:disconnected:${a.id}`,
@@ -1654,23 +1655,35 @@ export async function notifyNotGoingOut(
 }
 
 /**
- * An X post that didn't go out: whoever booked or owns it hears why, as nobody may be looking when its time comes (the
- * month's allowance, a login that ended). A notice that fails changes nothing.
+ * A booking that failed, isn't confirmed or went out only in part: whoever booked or owns the post and the team's
+ * publishers hear why, as nobody may be looking when its time comes. Read from the booking, so it can be called again
+ * for one loss; any other status sends nothing. `failed`: other words for a failure. A notice that fails changes nothing.
  */
-async function tellXFailed(a: { id: string; workspaceId: string; brandId: string; contentItemId: string; createdByUserId: string }, message: string) {
+async function tellPublishOutcome(attemptId: string, failed?: string) {
   try {
-    const item = await prisma.contentItem.findFirst({ where: { id: a.contentItemId }, select: { title: true, ownerId: true } });
-    if (item) await notifyNotGoingOut(prisma, a, [{ ...a, item }], message);
+    const a = await prisma.publicationAttempt.findFirst({
+      where: { id: attemptId, status: { in: ["FAILED", "PENDING_VERIFY", "PARTIAL"] } },
+      select: { id: true, workspaceId: true, brandId: true, contentItemId: true, createdByUserId: true, status: true, error: true, item: { select: { title: true, ownerId: true } } },
+    });
+    if (!a) return;
+    const publishers = await keyHolders(prisma, a.workspaceId, a.brandId, ["brand.read", "publish.execute"], { clients: false, activeOnly: true });
+    await notifyNotGoingOut(prisma, a, [a], (a.status === "FAILED" && failed) || a.error || "This post didn't go out.", publishers);
   } catch (e) {
-    console.error("[notifications] failed X post not told", a.id, e);
+    console.error("[notifications] publishing problem not told", attemptId, e);
   }
 }
 
 /** beforePublish stopped the post before the platform's final call: nothing was sent. */
 class PublishStopped extends Error {}
 
-/** Job handler. Never throws: a retry could double-post, so every outcome is recorded instead. */
+/** Job handler. Never throws: a retry could double-post, so every outcome is recorded instead, and a problem told. */
 export async function executePublication(payload: unknown, lease?: Lease) {
+  const told = await runPublication(payload, lease);
+  await tellPublishOutcome((payload as { attemptId: string }).attemptId, told || undefined);
+}
+
+/** Publishes one booking and records how it ended. Returns other words for the notice, where the reason isn't them. */
+async function runPublication(payload: unknown, lease?: Lease): Promise<string | void> {
   const { attemptId, resume } = payload as { attemptId: string; resume?: number };
   // `resume`: a YouTube upload whose job was lost midway, picked up again (onPublishJobLost). It claims the attempt
   // still PUBLISHING with that resume number, so two pick-ups of one loss can't both run.
@@ -1690,18 +1703,16 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   type ItemStatus = "PUBLISHED" | "APPROVED" | "SCHEDULED" | "AWAITING_APPROVAL";
   // Only while still PUBLISHING: a slow worker must not overwrite PENDING_VERIFY or a person's settle (then reschedule).
   const finish = async (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) => {
-    const settled = await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       // FAILED: X didn't post it, so it costs nothing, also when the attempt was declared lost meanwhile.
       if (status === "FAILED" && a.provider === "X") await releaseXSpend(tx, a.id);
       const { count } = await tx.publicationAttempt.updateMany({ where: ours(), data: { status, ...data } });
-      if (count !== 1) return false;
+      if (count !== 1) return;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: itemStatus } });
       await tx.auditEvent.create({
         data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: a.createdByUserId, action: `content.publish.${status.toLowerCase()}`, entityType: "PublicationAttempt", entityId: a.id, metadata: { provider: a.provider, overrideUsed } },
       });
-      return true;
     }, TX);
-    if (settled && status === "FAILED" && a.provider === "X") await tellXFailed(a, String(data.error));
   };
   // A story records its frames as it goes. Its every write needs the attempt still PUBLISHING: once the lost-job
   // handler has settled it, a worker that is somehow still running can neither post another frame nor overwrite that.
@@ -1803,10 +1814,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     const rest = out?.posted ? restSwitchedOff(out) : null;
     if (rest) await finishStory("PARTIAL", { error: rest }, "SCHEDULED");
     else await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
-    // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
-    await notifyNotGoingOut(prisma, a, [{ ...a, item }], rest ?? "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
-      .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
-    return;
+    return postedCount(progress) ? undefined : "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.";
   }
   const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });
   const publisher = PUBLISHERS[a.provider];
@@ -2054,8 +2062,14 @@ export async function executePublication(payload: unknown, lease?: Lease) {
  * (or its next story frame) and stops.
  * A job that died before it claimed its attempt left it SCHEDULED, with no job left to run it: nothing was sent, so it
  * fails like a refusal before posting (a story with frames already out goes back to PARTIAL).
+ * Told in every case: the process may have stopped after its booking was settled and before anybody heard.
  */
 export async function onPublishJobLost(payload: unknown) {
+  await settleLostJob(payload);
+  await tellPublishOutcome((payload as { attemptId: string }).attemptId);
+}
+
+async function settleLostJob(payload: unknown) {
   const { attemptId, resume } = payload as { attemptId: string; resume?: number };
   const a = await prisma.publicationAttempt.findFirst({ where: { id: attemptId, status: { in: ["SCHEDULED", "PUBLISHING"] } } });
   if (a?.status === "SCHEDULED") return publishNeverStarted(a);
@@ -2112,11 +2126,10 @@ async function youtubeJobLost(a: Prisma.PublicationAttemptGetPayload<object>, lo
 async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object>) {
   const st = storyTargetOf(a.target);
   const posted = st ? postedCount(st.progress) : 0;
-  const error = "Publishing didn't start. Nothing was posted. Publish it again.";
   await prisma.$transaction(async (tx) => {
     const { count } = await tx.publicationAttempt.updateMany({
       where: { id: a.id, status: "SCHEDULED" },
-      data: posted ? { status: "PARTIAL", error: `${posted} of ${st!.frames} frames are posted. Posting the rest didn't start.` } : { status: "FAILED", error },
+      data: posted ? { status: "PARTIAL", error: `${posted} of ${st!.frames} frames are posted. Posting the rest didn't start.` } : { status: "FAILED", error: "Publishing didn't start. Nothing was posted. Publish it again." },
     });
     if (count !== 1) return;
     if (!posted) await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: "APPROVED" } });
@@ -2125,7 +2138,6 @@ async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object
     });
   }, TX);
   if (posted) await enqueueStoryRead(a.id);
-  if (a.provider === "X") await tellXFailed(a, error);
 }
 
 /**
@@ -2358,11 +2370,13 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       if (storyTargetOf(a.target)) {
         // A story is settled from its recorded frames (storyJobLost); read back what that decided.
         await storyJobLost(a.id);
+        await tellPublishOutcome(a.id);
         Object.assign(a, (await prisma.publicationAttempt.findFirst({ where: { id: a.id } })) ?? {});
         continue;
       }
       await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { status: "PENDING_VERIFY", error: "Publishing stopped midway. Check the account before trying again." } });
       a.status = "PENDING_VERIFY";
+      await tellPublishOutcome(a.id);
     }
   }
   // Issues only matter while the post can still be approved, scheduled or published. Judged when it would go out:

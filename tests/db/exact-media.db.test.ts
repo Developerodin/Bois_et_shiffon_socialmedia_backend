@@ -293,6 +293,7 @@ describe("no more pictures than the channel posts", () => {
 
 describe("auto-publish's refusals are kept and told", () => {
   it("audits the refusal, notifies the approver and the owner once, and shows it until a booking is made", async () => {
+    await prisma.notification.deleteMany({ where: { workspaceId: ws } }); // the posts above that didn't go out were told too
     const owner = (await prisma.user.create({ data: { email: "owner@exact-media.test", name: "Owner" } })).id;
     await prisma.workspaceMember.create({ data: { workspaceId: ws, userId: owner, roleId: (await prisma.role.findFirstOrThrow({ where: { workspaceId: ws } })).id } });
     // An Instagram post approved with no picture: scheduling refuses it.

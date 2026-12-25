@@ -532,6 +532,7 @@ describe("a Facebook story at its time", () => {
   });
 
   it("switched off since: says what is out, in the reason and in the notice", async () => {
+    await prisma.notification.deleteMany({ where: { workspaceId: ws } }); // the stories above that didn't go out were told too
     const a = await run(true, async () => on(""));
     expect(a).toMatchObject({ status: "PARTIAL", item: { status: "SCHEDULED" }, error: OUT });
     const told = await prisma.notification.findMany({ where: { workspaceId: ws, kind: "PUBLISH_PROBLEM" } });
