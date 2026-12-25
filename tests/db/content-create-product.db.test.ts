@@ -8,6 +8,7 @@ vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), 
 
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
+import { chosenGoal } from "@/server/content/post-brief";
 import { prisma } from "@/server/db/prisma";
 import { postAiKey, withChosen } from "@/server/services/publishing";
 
@@ -98,6 +99,22 @@ describe("POST content with productId", () => {
     const plain = await made(elm);
     expect(plain.productIds).toEqual([ids.elm]);
     expect(plain.brief).toEqual({ written: true });
+  });
+
+  it("an AI post's brief names every product, the photo's first; its copies keep the goal chosen with it", async () => {
+    const ai = { ...kinds().ai, product: { title: "Elm photo", photoKey: pic("elm") } };
+    expect((await made(ai)).brief).toMatchObject({ products: ["Elm photo"] });
+    const first = await made({ ...ai, productId: ids.oak1 });
+    expect(first.brief).toMatchObject({ products: ["Elm", "Oak"], angle: "newArrival" });
+    // Written and checked, it waits for approval.
+    await prisma.contentVersion.create({ data: { contentItemId: first.id, version: 1, createdBy: "agent", body: { caption: "Hello", hashtags: [], photoKeys: [pic("elm")], productIds: first.productIds } } });
+    await prisma.contentItem.update({ where: { id: first.id }, data: { status: "AWAITING_APPROVAL" } });
+    const copy = await add(first.id, { tick: "facebook" });
+    expect(copy.productIds).toEqual([ids.elm, ids.oak1]);
+    for (const p of [copy, await add(copy.id, { tick: "threads" })]) {
+      expect(p.brief).toMatchObject({ written: true, goal: "awareness", angle: "newArrival", photoKeys: [pic("elm")] });
+      expect(chosenGoal(p.brief)).toBe("newArrival");
+    }
   });
 
   it.each([null, new Date()])("a copy made from a copy keeps it too (archived meanwhile: %s)", async (archivedAt) => {
