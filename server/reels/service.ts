@@ -19,6 +19,7 @@ import { settleRecordings } from "@/server/reels/recordings";
 import { renderFailure, renderView } from "@/server/reels/render";
 import { templateById } from "@/server/reels/templates";
 import { creditBalance } from "@/server/services/credits";
+import { tellDecided } from "@/server/notifications/post-steps";
 import { decide, lock, PublishingError, TX } from "@/server/services/publishing";
 import { signedMediaUrl } from "@/server/storage/media";
 import { PlanRequiredError, requirePlan } from "@/server/services/subscriptions";
@@ -341,7 +342,7 @@ export async function sendReel(scope: Scope & { clientReviewer: boolean }, itemI
   const body = latest?.body as { videoKey?: string } | undefined;
   if (!latest || latest.version !== version) throw new PublishingError("A newer version exists. Review it first.");
   if (!body?.videoKey) throw new PublishingError("This reel has no video yet", 400);
-  if (item.status === "AWAITING_APPROVAL") await decide({ workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, itemId, version, verdict: "APPROVED", seenScheduledFor, byClient: scope.clientReviewer });
+  if (item.status === "AWAITING_APPROVAL") await tellDecided(scope, await decide({ workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, itemId, version, verdict: "APPROVED", seenScheduledFor, byClient: scope.clientReviewer }));
   else if (!["APPROVED", "SCHEDULED", "PUBLISHED"].includes(item.status)) throw new PublishingError("The checks are still running. Try again in a moment.", 409);
   return { videoUrl: await signedMediaUrl(body.videoKey, 3600), downloadUrl: await signedMediaUrl(body.videoKey, 3600, `reel-${itemId.slice(0, 8)}.mp4`) };
 }

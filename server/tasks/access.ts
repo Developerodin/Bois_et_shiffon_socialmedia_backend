@@ -191,13 +191,25 @@ export async function visibleNotificationsSql(userId: string, workspaceId: strin
   const workflow = Prisma.sql`(n.kind = 'WORKFLOW' AND n."workflowId" IS NOT NULL AND ${alertBrandsSql(own, access, WORKFLOW_NOTICE_KEYS)} AND ${liveBrand(n, workspaceId)})`;
   // A post's date change (POST_DATE): while they still read the brand.
   const postDate = Prisma.sql`(n.kind = 'POST_DATE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
-  // Auto-publish couldn't book a post (PUBLISH_PROBLEM): while they still read the brand.
-  const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)})`;
-  // A message on a post (POST_NOTICE): while they still read the brand; where they are a client now, only what was
+  // A post that couldn't be booked or didn't go out (PUBLISH_PROBLEM): while they still read the brand, until the post is out.
+  const publishProblem = Prisma.sql`(n.kind = 'PUBLISH_PROBLEM' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${liveBrand(n, workspaceId)}
+    AND NOT EXISTS (SELECT 1 FROM "ContentItem" ci WHERE ci.id = n.data->>'itemId' AND ci."brandId" = n."brandId" AND ci.status IN ('PUBLISHED', 'REVIEWED')))`;
+  // A message or a step on a post (POST_NOTICE): while they still read the brand; where they are a client now, only what was
   // written to them as one, so a team member who became a client stops seeing the team's own talk.
   const clientOf = own ? access.grants.filter((g) => isClientMember(isClientGrant(g.role), own)).map((g) => g.brandId) : [];
   const forThem = clientOf.length ? Prisma.sql`(n."brandId" NOT IN (${Prisma.join(clientOf)}) OR n.data->>'forClient' = 'true')` : Prisma.sql`TRUE`;
-  const postNotice = Prisma.sql`(n.kind = 'POST_NOTICE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${forThem} AND ${liveBrand(n, workspaceId)})`;
+  // A step (server/notifications/post-steps.ts) only while it is still true and theirs to take: a post waiting for their
+  // approval; a failed draft nobody decided on since; a post to schedule, not booked since (else an old notice would come
+  // back when a booking fails or is cancelled). One lookup of the post for all three: one each made the planner's estimate
+  // for a page of read notices pass jit_above_cost, and a 1 ms query took 160 ms.
+  const [approves, publishes] = [alertBrandsSql(own, access, ["brand.read", "content.approve"]), alertBrandsSql(own, access, ["brand.read", "publish.execute"])];
+  const stillTrue = Prisma.sql`(CASE WHEN n.data->>'event' IN ('waiting', 'check', 'ready') THEN EXISTS (
+    SELECT 1 FROM "ContentItem" ci WHERE ci.id = n.data->>'itemId' AND ci."brandId" = n."brandId" AND CASE n.data->>'event'
+      WHEN 'waiting' THEN ci.status = 'AWAITING_APPROVAL' AND ${approves}
+      WHEN 'check' THEN ci.status = 'DRAFT_REVIEW' AND ${approves} AND NOT EXISTS (SELECT 1 FROM "ApprovalDecision" d WHERE d."contentItemId" = ci.id AND d."createdAt" > n."createdAt")
+      ELSE ci.status = 'APPROVED' AND ${publishes} AND NOT EXISTS (SELECT 1 FROM "PublicationAttempt" p WHERE p."contentItemId" = ci.id AND p."createdAt" > n."createdAt") END)
+    ELSE TRUE END)`;
+  const postNotice = Prisma.sql`(n.kind = 'POST_NOTICE' AND ${alertBrandsSql(own, access, ["brand.read"])} AND ${forThem} AND ${liveBrand(n, workspaceId)} AND ${stillTrue})`;
   // Posts on a channel that isn't connected (CHANNEL_DISCONNECTED): while they can still reconnect it.
   const disconnected = Prisma.sql`(n.kind = 'CHANNEL_DISCONNECTED' AND ${alertBrandsSql(own, access, ["integrations.manage"])} AND ${liveBrand(n, workspaceId)})`;
   // A 1–2 star Google review (REVIEW_ALERT): while they are still an owner who reads reviews there.

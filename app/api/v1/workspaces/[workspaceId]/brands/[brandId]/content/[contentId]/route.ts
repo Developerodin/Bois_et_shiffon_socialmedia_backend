@@ -10,6 +10,7 @@ import { boardsByAccount } from "@/server/services/pinterest-boards";
 import { withBoards } from "@/server/services/publish-readiness";
 import { kickRunner } from "@/server/jobs/runner";
 import { autoPublish } from "@/server/services/automations";
+import { tellDecided } from "@/server/notifications/post-steps";
 import { addChannel, decide, makeMainVersion, markDone, postAiAllowed, postRest, PublishingError, releaseState, renamePost, saveDraft, schedulePublication, setOwner, setPlannedBoard, setMadeWithAi, settleFrame, settlePublication } from "@/server/services/publishing";
 import { deletePost } from "@/server/services/idea-plan";
 import { loginEndsWarning, setPostDate } from "@/server/services/post-date";
@@ -50,11 +51,12 @@ const Action = z.discriminatedUnion("action", [
   }),
   // noAutoPublish: the app's Schedule approves and then schedules itself, so auto-publish stays out of its way.
   // override: "Approve anyway" past product availability issues; switchProducts: a send-back asking for another product.
+  // cancelSchedule: a send-back that also takes a scheduled post off the schedule.
   // packageHash: the latest.packageHash of the draft the person was shown (the content list's); optional, the phone omits it.
   // seenScheduledFor: the planned date the approver was shown (null: none); another date now is a 409 unless dateOverride,
   // which names the date it approves (overrideScheduledFor: the 409's date). Optional here only so a missing one reaches
   // decide, which refuses an approval without it (409 approval.dateUnknown); a send-back or rejection doesn't need it.
-  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), shownMadeWithAi: z.boolean().optional() }),
+  z.object({ action: z.literal("decide"), version: z.number().int(), verdict: z.enum(["APPROVED", "CHANGES_REQUESTED", "REJECTED"]), note: z.string().max(2000).optional(), noAutoPublish: z.boolean().optional(), override: z.boolean().optional(), switchProducts: z.boolean().optional(), cancelSchedule: z.boolean().optional(), keepVideo: z.boolean().optional(), packageHash: z.string().max(128).optional(), seenScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), dateOverride: z.boolean().optional(), overrideScheduledFor: z.string().datetime({ offset: true }).nullable().optional(), shownMadeWithAi: z.boolean().optional() }),
   z.object({
     action: z.literal("publish"),
     version: z.number().int(),
@@ -269,20 +271,30 @@ export async function POST(request: Request, context: Params) {
       // Sent back: the Creator rewrites the post (studio reels are rewritten in the app's chat instead; a YouTube post's
       // settings and video, and a hand-planned reel, are the person's, so they edit it themselves).
       let rewrite = false;
-      const beforeWrite = async (item: { studio: boolean; channel: string; brief: unknown }) => {
+      let limit = false;
+      const beforeWrite = async (item: { studio: boolean; channel: string; brief: unknown }, { stops, limited }: { stops: boolean; limited: boolean }) => {
         rewrite = body.verdict === "CHANGES_REQUESTED" && !item.studio && item.channel !== "YOUTUBE_VIDEO" && !isHandReel(item.brief);
-        if (rewrite) await aiCap();
+        if (!rewrite) return;
+        if (!stops) return aiCap();
+        // An approved or scheduled post is stopped all the same; only its rewrite is left out.
+        limit = limited || !(await postAiAllowed(scope.workspaceId));
+        rewrite = !limit;
       };
-      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, shownMadeWithAi: body.shownMadeWithAi, beforeWrite });
+      const decision = await decide({ ...scope, itemId, version: body.version, verdict: body.verdict, note: body.note, override: body.override, switchProducts: body.switchProducts, cancelSchedule: body.cancelSchedule, keepVideo: body.keepVideo, packageHash: body.packageHash, seenScheduledFor: body.seenScheduledFor === undefined ? undefined : body.seenScheduledFor ? new Date(body.seenScheduledFor) : null, dateOverride: body.dateOverride, overrideScheduledFor: body.overrideScheduledFor === undefined ? undefined : body.overrideScheduledFor ? new Date(body.overrideScheduledFor) : null, byClient: scope.clientReviewer, shownMadeWithAi: body.shownMadeWithAi, beforeWrite });
       // After an override the person schedules: auto-publish would re-book the first account after a cancelled schedule.
       // A client reviewer's approval never publishes by itself: staff schedule or post it.
       if (body.verdict === "APPROVED" && !body.noAutoPublish && !body.override && !decision.byClient) {
         await autoPublish(scope, itemId);
         kickRunner();
       }
-      if (rewrite) {
-        await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId, decisionId: decision.id } }).catch(() => null);
-        kickRunner();
+      // Not started (the Creator is switched off here): the person edits it.
+      if (rewrite) rewrite = await startAgentRun({ workspaceId: scope.workspaceId, brandId: scope.brandId, agentKey: "creator", trigger: "event", input: { itemId, decisionId: decision.id } }).then(() => true, () => false);
+      await tellDecided(scope, decision, { edit: !rewrite });
+      if (rewrite) kickRunner();
+      // What happens now, for the sentence after sending it back. A client isn't told of limits or who writes.
+      if (body.verdict === "CHANGES_REQUESTED") {
+        const sentBack = scope.clientReviewer ? "told" : rewrite ? "rewriting" : limit ? "limit" : "edit";
+        return Response.json({ ...(await releaseState(scope, itemId, scope.perms, scope.userId)), sentBack });
       }
     } else if (body.action === "publish") {
       const a = await schedulePublication({ ...scope, itemId, version: body.version, connectionId: body.connectionId, boardId: body.boardId, boardName: body.boardName, imageUrl: body.imageUrl, imageLinks: body.imageLinks, mediaKeys: body.mediaKeys, videoUrl: body.videoUrl, runAt: body.runAt ? new Date(body.runAt) : undefined, shownMadeWithAi: body.shownMadeWithAi });

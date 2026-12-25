@@ -112,7 +112,11 @@ describe("disconnected channels", () => {
     expect(one.count).toBe(1);
     expect(one.action).toEqual({ label: "Open post", href: "/calendar?post=post-a" });
     await notice("post-b", "pp-b-v1");
-    expect((await listNotifications(owner.id, ws)).notifications.find((n) => n.kind === "PUBLISH_PROBLEM")!.count).toBe(2);
+    const two = (await listNotifications(owner.id, ws)).notifications.find((n) => n.kind === "PUBLISH_PROBLEM")!;
+    expect(two.count).toBe(2);
+    // Several at once name their project, one its post.
+    const name = (await prisma.brand.findUniqueOrThrow({ where: { id: brand } })).displayName;
+    expect([one.publishProblem?.project, two.publishProblem?.project]).toEqual([undefined, name]);
   });
 
   it("weeks start on Monday (UTC)", () => {

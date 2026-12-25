@@ -2,6 +2,7 @@ import { recordDateChange } from "@/server/services/date-history";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
+import { tellWaiting } from "@/server/notifications/post-steps";
 import { itemForRequest, ownVideoKey, PublishingError, requestLockKey, saidOn, TX, withChosen } from "@/server/services/publishing";
 import { NEW_POST_CHANNELS, youtubeProblem, youtubeShort, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
 
@@ -63,7 +64,7 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
   const problem = youtubeProblem({ ...youtube, description: postText(body) });
   if (problem) throw new PublishingError(problem, 400, "post.invalid");
   const kept = { ...body, said: await saidOn(prisma, scope, { channel: "YOUTUBE_VIDEO", campaignId: null, scheduledFor: input.scheduledFor ?? null, body }) };
-  return prisma.$transaction(async (tx) => {
+  const made = await prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(scope, input.requestId)}))`;
       const existing = await itemForRequest(scope, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
@@ -83,4 +84,6 @@ export async function createYouTubePost(scope: Scope, input: NewYouTubePost): Pr
     if (input.scheduledFor) await recordDateChange(tx, { workspaceId: scope.workspaceId, brandId: scope.brandId, userId: scope.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
+  await tellWaiting(scope, { id: made.item.id });
+  return made;
 }

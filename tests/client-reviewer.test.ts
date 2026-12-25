@@ -344,32 +344,33 @@ describe("a client reviewer's decisions", () => {
       const { decide } = await vi.importActual<typeof import("@/server/services/publishing")>("@/server/services/publishing");
       return decide({ ...scope, userId, itemId: "i1", version: 2, verdict: "CHANGES_REQUESTED", note: "Not this one", byClient, beforeWrite });
     };
-    const TEAM = "This post was approved by the team. Ask them to reopen it.";
     beforeEach(() => db.contentItem.findFirst.mockResolvedValue(approved));
     afterEach(() => db.$transaction.mockImplementation(async () => ({ id: "d1" })));
 
-    it("client send-back of an approved post needs their own approval", async () => {
+    // Owner, 2026-12-25: any approved post, whoever approved it (until then only their own approval).
+    it("a client can send back any approved post", async () => {
       const ai = vi.fn(async () => undefined);
-      // Approved by the team: refused before anything is spent.
+      // Approved by the team.
       db.approvalDecision.findFirst.mockResolvedValue(staff);
       let written = tx(staff);
-      await expect(sendBack(true, "u1", ai)).rejects.toMatchObject({ status: 409, message: TEAM });
-      expect(db.$transaction).not.toHaveBeenCalled();
-      expect(ai).not.toHaveBeenCalled();
-      expect(m.buckets.size).toBe(0);
-      // Approved by another client: still not theirs.
-      db.approvalDecision.findFirst.mockResolvedValue(approval({ byClient: true, userId: "u8" }));
-      await expect(sendBack(true)).rejects.toMatchObject({ status: 409, message: TEAM });
+      await expect(sendBack(true)).resolves.toMatchObject({ byClient: true, verdict: "CHANGES_REQUESTED" });
+      expect(written).toHaveLength(1);
+      // Approved by another client.
+      const other = approval({ byClient: true, userId: "u8" });
+      db.approvalDecision.findFirst.mockResolvedValue(other);
+      written = tx(other);
+      await expect(sendBack(true)).resolves.toMatchObject({ byClient: true });
+      expect(written).toHaveLength(1);
       // Their own approval: they can reopen it.
       db.approvalDecision.findFirst.mockResolvedValue(own);
       written = tx(own);
       await expect(sendBack(true, "u1", ai)).resolves.toMatchObject({ byClient: true, verdict: "CHANGES_REQUESTED" });
       expect(written).toHaveLength(1);
       expect(ai).toHaveBeenCalledTimes(1);
-      // The team re-approved it between the first check and the write: refused inside the transaction, nothing written.
+      // The team re-approved it between the first check and the write: theirs to send back all the same.
       written = tx(staff);
-      await expect(sendBack(true)).rejects.toMatchObject({ status: 409, message: TEAM });
-      expect(written).toHaveLength(0);
+      await expect(sendBack(true)).resolves.toMatchObject({ byClient: true });
+      expect(written).toHaveLength(1);
       // Staff can send back anyone's approval.
       db.approvalDecision.findFirst.mockResolvedValue(own);
       written = tx(own);
@@ -404,6 +405,7 @@ describe("a client reviewer's decisions", () => {
 
     it("refused client send-backs spend no cap", async () => {
       db.approvalDecision.findFirst.mockResolvedValue(staff);
+      db.contentItem.findFirst.mockResolvedValue({ ...approved, status: "SCHEDULED" }); // without cancelSchedule
       for (let i = 0; i < 25; i++) await expect(sendBack(true)).rejects.toMatchObject({ status: 409 });
       expect(m.buckets.has("client-send-back:w1:b1")).toBe(false);
       db.contentItem.findFirst.mockResolvedValue(waiting);

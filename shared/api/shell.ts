@@ -14,6 +14,11 @@ export type ShellResponse = {
   roleLabel: string | null;
   /** Permission keys in the active workspace; empty when there is none. */
   workspacePermissions: string[];
+  /**
+   * Only for somebody who sees no project here and can't create one. `exists`: the workspace has one. `helpers`: the names
+   * (five at most, never an address) of who can add them to it, or who can add the first one.
+   */
+  noProject?: { exists: boolean; helpers: string[] };
   /** Permission keys in the active workspace plus the active brand's grant; empty when there is no active brand. */
   brandPermissions: string[];
   isPlatformAdmin: boolean;

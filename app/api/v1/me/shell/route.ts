@@ -5,6 +5,7 @@ import { effectivePermissions } from "@/server/auth/permissions";
 import { isPlatformAdmin } from "@/server/auth/platform-admin";
 import { prisma } from "@/server/db/prisma";
 import { openRequestCount } from "@/server/services/support-requests";
+import { loadNoProject } from "@/server/shell/load-no-project";
 import { loadRoleLabel } from "@/server/shell/load-role-label";
 import { loadShellContext } from "@/server/shell/load-shell-context";
 import { withReadMemo } from "@/server/auth/read-memo";
@@ -35,6 +36,8 @@ export async function GET(request: Request) {
       adminRead,
     ]);
 
+    const stuck = activeWorkspaceId && !shell.brands.length && !workspacePermissions.has("brand.create");
+
     const body = {
       user,
       workspaces: shell.workspaces.map(({ id, name, slug }) => ({ id, name, slug })),
@@ -46,6 +49,7 @@ export async function GET(request: Request) {
       brandPermissions: [...brandPermissions],
       isPlatformAdmin: platformAdmin.is,
       openRequests: platformAdmin.openRequests,
+      noProject: stuck ? await loadNoProject(activeWorkspaceId, userId) : undefined,
     } satisfies ShellResponse;
     return Response.json(body);
   });

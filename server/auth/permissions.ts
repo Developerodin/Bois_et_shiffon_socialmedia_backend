@@ -131,12 +131,12 @@ export function holdsAll(rolePerms: readonly string[] | null | undefined, grantP
 
 /**
  * Who holds every one of `keys` on this brand: workspace members (their DB role, or the legacy enum's role) with
- * role ∪ grant holding them all (holdsAll). `clients`: count a client reviewer's grant (permissionsOf does; the
+ * role ∪ grant holding them all (holdsAll). `brandId` null: by their workspace role alone. `clients`: count a client reviewer's grant (permissionsOf does; the
  * "other staff member" rules don't). `activeOnly`: only active, not deleted people. Three queries, computed in memory;
  * never `Role.permissions { has }`, a possibly stale stored copy (Owner and Admin are read from code).
  * ponytail: reads every member of the workspace; a joined query if workspaces get large.
  */
-export async function keyHolders(db: Db, workspaceId: string, brandId: string, keys: readonly PermissionKey[], opts: { clients: boolean; activeOnly: boolean }) {
+export async function keyHolders(db: Db, workspaceId: string, brandId: string | null, keys: readonly PermissionKey[], opts: { clients: boolean; activeOnly: boolean }) {
   const role = { select: { isSystem: true, slug: true, permissions: true } } as const;
   const [members, legacy, grants] = await Promise.all([
     db.workspaceMember.findMany({
@@ -144,7 +144,7 @@ export async function keyHolders(db: Db, workspaceId: string, brandId: string, k
       select: { userId: true, role: true, roleRef: role },
     }),
     db.role.findMany({ where: { workspaceId, slug: { in: Object.values(LEGACY_ROLE_SLUG) } }, select: { isSystem: true, slug: true, permissions: true } }),
-    db.brandMember.findMany({ where: { workspaceId, brandId }, select: { userId: true, role } }),
+    brandId === null ? [] : db.brandMember.findMany({ where: { workspaceId, brandId }, select: { userId: true, role } }),
   ]);
   const legacyPerms = new Map(legacy.map((r) => [r.slug, rolePermissions(r)]));
   const grantOf = new Map(grants.filter((g) => opts.clients || !isClientGrant(g.role)).map((g) => [g.userId, rolePermissions(g.role)]));

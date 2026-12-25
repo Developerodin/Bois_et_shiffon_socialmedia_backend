@@ -4,6 +4,7 @@ import type { PermissionKey } from "@/server/auth/permissions.catalog";
 import { draftStandings } from "@/server/content/draft-author";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { tellWaiting } from "@/server/notifications/post-steps";
 import { enqueuePush } from "@/server/notifications/push-subscriptions";
 import type { WorkflowNoticeEvent, WorkflowStage, WorkflowView } from "@/shared";
 
@@ -38,6 +39,9 @@ const actingKeys = (event: WorkflowNoticeEvent): readonly PermissionKey[] | null
   : event === "drafts" || event === "blocked" ? [...WORKFLOW_NOTICE_KEYS, "content.approve"]
   : null;
 
+/** A stage is queued or running. */
+const going = (view: Pick<WorkflowView, "stages">) => view.stages.some((s) => s.state === "queued" || s.state === "running");
+
 /**
  * Which notice a workflow's state calls for, or null: nothing while any stage is queued or running (only a settled
  * workflow is told), a gate when it waits at one, drafts when it is done. Stopped short (FAILED, NEEDS_ATTENTION): a
@@ -46,7 +50,7 @@ const actingKeys = (event: WorkflowNoticeEvent): readonly PermissionKey[] | null
  * (notifyWorkflowCancelled tells that once).
  */
 export function workflowNotice(view: Pick<WorkflowView, "status" | "stages">, blocked: number): WorkflowNotice | null {
-  if (view.stages.some((s) => s.state === "queued" || s.state === "running")) return null;
+  if (going(view)) return null;
   if (view.status in GATES) return { event: GATES[view.status as keyof typeof GATES] };
   if (view.status === "DONE") return { event: "drafts" };
   if (view.status !== "FAILED" && view.status !== "NEEDS_ATTENTION") return null;
@@ -113,7 +117,11 @@ export async function notifyWorkflowSettled(scope: Scope, workflowId: string): P
     const view = await workflowStatus(scope, workflowId);
     const blocked = view.status === "NEEDS_ATTENTION" ? await blockedDrafts(scope, workflowId) : 0;
     const notice = workflowNotice(view, blocked);
-    if (!notice) return;
+    if (!notice) {
+      // A run that finished after a cancel: its drafts still wait. While a stage is going, its end calls this again.
+      if (!going(view)) await tellWaiting(scope, { workflowId });
+      return;
+    }
     const posts = (s: string) => view.posts[s] ?? 0;
     const count =
       notice.event === "ideas"
@@ -131,6 +139,10 @@ export async function notifyWorkflowSettled(scope: Scope, workflowId: string): P
     const newest = await prisma.agentRun.findFirst({ where: { workflowId, brandId: scope.brandId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true } });
     const to = await recipients(scope, notice.event, wf.createdByUserId);
     await write(scope, workflowId, to, data, `${notice.event}:${newest?.id ?? "none"}`);
+    // The drafts themselves, to the approvers this notice didn't tell about them: those who don't read the agents
+    // (clients too), and everyone when it is about something else.
+    const drafts = notice.event === "drafts" || notice.event === "blocked";
+    await tellWaiting(scope, { workflowId }, { except: drafts ? await alertRecipients(scope, WORKFLOW_NOTICE_KEYS) : [] });
   } catch (e) {
     console.warn("[notifications] couldn't write a workflow notice:", e instanceof Error ? e.message : e);
   }
@@ -155,6 +167,8 @@ export async function notifyWorkflowStarted(scope: Scope, workflowId: string, ac
  * did). Called by cancelWorkflow when it moved the workflow to CANCELLED. Never throws.
  */
 export async function notifyWorkflowCancelled(scope: Scope, workflowId: string, actorId?: string): Promise<void> {
+  // Drafts already written stay, and wait for approval.
+  await tellWaiting(scope, { workflowId });
   try {
     const wf = await prisma.contentWorkflow.findFirst({ where: { id: workflowId, workspaceId: scope.workspaceId, brandId: scope.brandId }, select: { createdByUserId: true } });
     if (!wf?.createdByUserId || wf.createdByUserId === actorId) return;

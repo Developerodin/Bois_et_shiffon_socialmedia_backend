@@ -82,10 +82,14 @@ export async function autoPublish(scope: Scope & { userId: string }, itemId: str
     if (!(await readAutomations(scope)).autoPublish) return;
     const item = await prisma.contentItem.findFirst({
       where: { id: itemId, workspaceId: scope.workspaceId, brandId: scope.brandId, status: "APPROVED" },
-      select: { title: true, ownerId: true, channel: true, studio: true, scheduledFor: true, workflowId: true, connectionId: true, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
+      select: { title: true, ownerId: true, channel: true, studio: true, scheduledFor: true, workflowId: true, connectionId: true, publications: { orderBy: { createdAt: "desc" }, take: 1, select: { status: true } }, versions: { orderBy: { version: "desc" }, take: 1, select: { version: true, body: true } } },
     });
     const latest = item?.versions[0];
     if (!item || !latest || !item.scheduledFor || item.scheduledFor.getTime() < Date.now() + 5 * 60_000) return;
+    // Taken off the schedule (sent back, cancelled, its account disconnected) or failed: a person schedules it again
+    // (owner, 2026-12-25). The post doesn't keep its account, so this would book the oldest one.
+    const last = item.publications?.[0]?.status;
+    if (last === "CANCELLED" || last === "FAILED") return;
     if (isStory(item.channel)) return; // stories are packaged and posted by a person
     if (item.studio) return; // reels made in the studio are published from the reel page or the phone
     const req = publishRequirements(item.channel);

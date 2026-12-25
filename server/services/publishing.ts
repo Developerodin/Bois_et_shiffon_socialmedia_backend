@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { needsAiDisclosure, postText } from "@/server/content/post-text";
-import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, IntegrationProvider, Prisma } from "@prisma/client";
+import type { ApprovalVerdict, ConnectionStatus, ContentChannel, ContentStatus, IntegrationProvider, Prisma, PublicationAttempt } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { alertRecipients } from "@/server/notifications/ads";
+import { tellWaiting } from "@/server/notifications/post-steps";
 import { brandZone, resolveBrandZone, zonedText } from "@/server/brand-zone";
 import { facebookReelsOn, facebookStoriesOn, namedApart, publishingOff } from "@/server/integrations/linkedin-api";
 import { instagramPermalink, instagramPublishingLimit, PUBLISHERS, PublishRefused, refusalKind } from "@/server/integrations/publishers";
@@ -22,7 +23,7 @@ import { releaseXSpend, reserveXSpend, overXLimit, xLimitReached, xPostCost, xSp
 import { loginProblem } from "@/server/services/reconnect-needed";
 import { postDateMode, postDateRefusal, type PostDateChange } from "@/shared/post-date";
 import { ALSO, approvedMedia, autoPublishNeedsAccount, CAPTION_LIMITS, CHAT_CHANNELS, CHANNEL_IMAGES, CHANNEL_SPEC, CHANNEL_TEXT_MAX, channelForTick, cleanPinLink, countedHashtags, EDITABLE_STATUSES, facebookReelProblem, isReelChannel, NEW_POST_CHANNELS, payloadText, pinDestination, pinTitleOf, PLATFORM_CHANNELS, POST_NAME_MAX, postedLength, postGroup, postsByHand, publishContent, REEL_POST_CHANNEL, reelPostProblem, renameRefusal, safeHttpUrl, tickOfChannel, writtenPostProblem, youtubeProblem, type PostTick, type WrittenPostChannel, type XPostView, type YouTubePrivacy, type YouTubeSettings } from "@/shared";
-import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
+import { brandMemberPerms, effectivePermissions, hasOtherApprover, isClientMember, keyHolders, OWN_WORK_KEY, requirePermission } from "@/server/auth/permissions";
 import { rolePermissions, type PermissionKey } from "@/server/auth/permissions.catalog";
 import { linkedProducts, storedProductIds } from "@/server/catalog/linked";
 import { recordDateChange, sameInstant } from "@/server/services/date-history";
@@ -30,7 +31,7 @@ import { goalBrief } from "@/server/content/post-brief";
 import { draftText, gateIssues, linkedIds, type LinkedProduct, overrideOf, type PriceEntry, ProductOverride, productRows, type ProductRow, saidOf, snapshotOf, type TextIssue, withoutSaid } from "@/server/content/product-checks";
 import { HAND_REEL } from "@/server/agents/chain";
 import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, typeChanges, typeOfVersion } from "@/server/content/post-type";
-import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
+import { draftStanding, draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
 import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
@@ -380,25 +381,6 @@ async function earlierPrices(db: Prisma.TransactionClient, itemId: string): Prom
   return uniquePrices([...snapshotOf(check?.results), ...snapshotOf(kept.success ? kept.data.said : null)]);
 }
 
-/**
- * Where the latest draft stands for a decision. `status`: the post's, except that a person's draft left at review reads
- * as awaiting approval (standingOf). `checkOptional`: a person wrote it, so its quality check is advice. `blocked`: an
- * agent's draft whose finished check found a blocker, which an approver can approve anyway, send back or reject. Not a
- * Studio reel's or a story's, nor one already sent back (the Creator is rewriting it).
- */
-async function draftStanding(
-  db: Prisma.TransactionClient,
-  item: { id: string; status: string; channel: string; studio: boolean },
-  latest: { id: string; createdBy: string; body: unknown; checks: { overall: string }[] } | null,
-) {
-  if (!latest) return { status: item.status, checkOptional: false, blocked: false };
-  const checkOptional = (await personDrafts(db, [{ id: item.id, channel: item.channel, studio: item.studio, versions: [latest] }])).has(item.id);
-  const failed = !checkOptional && !item.studio && !isStory(item.channel) && latest.checks[0]?.overall === "BLOCKER";
-  if (item.status !== "DRAFT_REVIEW" || !(checkOptional || failed)) return { status: item.status, checkOptional, blocked: false };
-  const back = sentBack(await db.approvalDecision.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" }, select: { verdict: true, contentVersionId: true } }), latest.id);
-  return { status: standingOf(item.status, checkOptional, back), checkOptional, blocked: failed && !back };
-}
-
 /** A check's blockers by name and note. */
 const blockersOf = (results: unknown) =>
   (Array.isArray(results) ? results : []).flatMap((r: { check?: unknown; status?: unknown; note?: unknown } | null) => (r?.status === "blocker" && typeof r.check === "string" ? [{ check: r.check, note: typeof r.note === "string" ? r.note : "" }] : []));
@@ -609,7 +591,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
   // The calendar's name for it: the pin's title, else the text's first line.
   const firstLine = body.caption.split("\n")[0]!.trim();
   const title = input.title ?? (pin ? body.pinTitle : firstLine.length > 80 ? `${firstLine.slice(0, 79).trimEnd()}…` : firstLine);
-  return prisma.$transaction(async (tx) => {
+  const made = await prisma.$transaction(async (tx) => {
     if (input.requestId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${requestLockKey(input, input.requestId)}))`;
       const existing = await itemForRequest(input, input.requestId, { channel: [...NEW_POST_CHANNELS] }, tx);
@@ -640,6 +622,8 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
     if (input.scheduledFor) await recordDateChange(tx, { workspaceId: input.workspaceId, brandId: input.brandId, userId: input.userId, item, from: null, to: input.scheduledFor, source: "create" });
     return { item, version: 1, repeated: false };
   }, TX);
+  await tellWaiting(input, { id: made.item.id });
+  return made;
 }
 
 /** What a copy gets of its own (addChannel); what is left out comes from the first post. `pinTitle`, `pinLink`, `board`: Pinterest's; only the title is needed, as for a pin made alone. */
@@ -986,7 +970,7 @@ export function cleanDraft(scope: { workspaceId: string; brandId: string }, raw:
  */
 export async function saveDraft(input: { workspaceId: string; brandId: string; userId: string; itemId: string; version: number; body: DraftInput; channel?: ContentChannel }) {
   const body = cleanDraft(input, input.body);
-  return prisma.$transaction(async (tx) => {
+  const saved = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item, latest } = await loadItem(input, input.itemId, tx);
     // A story version is only ever made by createStoryVersion, after its frames are rendered (server/stories/service.ts).
@@ -1115,6 +1099,8 @@ export async function saveDraft(input: { workspaceId: string; brandId: string; u
     }
     return { ...version, status };
   }, TX);
+  await tellWaiting(input, { id: input.itemId });
+  return saved;
 }
 
 /**
@@ -1158,7 +1144,7 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
   const keptBody = (kept?.body ?? {}) as { videoKey?: unknown };
   const stored = kept && keptType ? [...approvedMedia(keptType, kept.body), ...(publishRequirements(keptType).needsVideo || keptType === "YOUTUBE_VIDEO" ? [String(keptBody.videoKey ?? "")] : [])] : [];
   const mediaThere = (await Promise.all(stored.map((k) => (k ? mediaExists(k).catch(() => false) : false)))).every(Boolean);
-  return prisma.$transaction(async (tx) => {
+  const main = await prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
     const { item: now, latest } = await loadItem(input, input.itemId, tx);
     const changes = await typeChanges(tx, now.id);
@@ -1218,6 +1204,8 @@ export async function makeMainVersion(input: { workspaceId: string; brandId: str
     }
     return { version, from: from.version, status, approvalKept: holds, checked: !!check };
   }, TX);
+  await tellWaiting(input, { id: input.itemId }, { by: input.userId });
+  return main;
 }
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -1251,6 +1239,11 @@ export async function decide(input: {
   override?: boolean;
   /** CHANGES_REQUESTED: the Creator may link another product instead. */
   switchProducts?: boolean;
+  /**
+   * CHANGES_REQUESTED: the person was told that a scheduled post comes off the schedule (owner, 2026-12-25: whoever may
+   * approve may, clients too). Its booking is cancelled in the decision's transaction. Without it such a post is refused.
+   */
+  cancelSchedule?: boolean;
   /**
    * The packageHash of the draft the person was shown (the content list's latest.packageHash): another one gets a 409
    * "approval.stale". Optional: the phone sends none, and then the version number alone pins it.
@@ -1286,9 +1279,10 @@ export async function decide(input: {
   /**
    * Runs once the decision is known to be possible (a send-back: also within the send-back limits), before
    * anything is written: the route spends the workspace's post-AI allowance here, so a made-up id or a send-back that
-   * can't happen spends nothing. Throw to refuse.
+   * can't happen spends nothing. Throw to refuse. `stops`: a send-back that stops an approved or scheduled post, which
+   * no limit on rewrites may refuse; `limited`: this person's hour of rewrites is used up.
    */
-  beforeWrite?: (item: { studio: boolean; channel: ContentChannel; brief: unknown }) => Promise<void>;
+  beforeWrite?: (item: { studio: boolean; channel: ContentChannel; brief: unknown }, limits: { stops: boolean; limited: boolean }) => Promise<void>;
 }) {
   const note = input.note?.trim() || null;
   if (input.verdict !== "APPROVED" && !note) throw new PublishingError("Say what needs to change", 400);
@@ -1298,6 +1292,7 @@ export async function decide(input: {
   if (input.override && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can go past an issue", 400);
   if (input.override && (!note || note.length > 500)) throw new PublishingError("Say why it can go out anyway (500 characters at most)", 400);
   if (input.switchProducts && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can ask for another product", 400);
+  if (input.cancelSchedule && input.verdict !== "CHANGES_REQUESTED") throw new PublishingError("Only a request for changes can take a post off the schedule", 400);
   // Checked here, not only in the route: reels and future callers call decide too.
   if (input.override) await requirePermission(input.workspaceId, input.userId, "rules.approve", input.brandId);
   if (input.dateOverride && input.verdict !== "APPROVED") throw new PublishingError("Only an approval can override a date change", 400);
@@ -1318,21 +1313,29 @@ export async function decide(input: {
   const otherApprover = input.verdict === "APPROVED" && (await ownDraftNeedsOther(input, pre.item, preLatest, input.userId));
   // Each send-back starts a free rewrite: capped per brand for its clients (so they can't use up the workspace's post-AI
   // allowance), then per person, so one reviewer can't loop the writer. One after the other: a send-back refused by the
-  // first cap spends nothing from the second.
+  // first cap spends nothing from the second. On an approved or scheduled post only the clients' cap refuses (it keeps one
+  // client from emptying the calendar): a post with a mistake must be possible to stop, so past the other one it isn't
+  // rewritten.
+  const stops = input.verdict === "CHANGES_REQUESTED" && ["APPROVED", "SCHEDULED"].includes(pre.item.status);
+  let limited = false;
   if (input.verdict === "CHANGES_REQUESTED") {
     if (input.byClient && !(await hitRateLimit(`client-send-back:${input.workspaceId}:${input.brandId}`, 20, 86_400_000)).allowed) {
-      throw new PublishingError("This project's clients have sent back a lot of posts today. Try again tomorrow.", 429);
+      throw new PublishingError(`This project's clients have sent back a lot of posts today. ${stops ? "Ask the team to stop this post." : "Try again tomorrow."}`, 429);
     }
-    if (!(await hitRateLimit(`send-back:${input.userId}`, 30, 3_600_000)).allowed) {
-      throw new PublishingError("You've sent back a lot of posts this hour. Try again later.", 429);
-    }
+    limited = !(await hitRateLimit(`send-back:${input.userId}`, 30, 3_600_000)).allowed;
+    if (limited && !stops) throw new PublishingError("You've sent back a lot of posts this hour. Try again later.", 429);
   }
-  await input.beforeWrite?.(pre.item);
+  await input.beforeWrite?.(pre.item, { stops, limited });
   const { byClient } = input;
   return prisma.$transaction(async (tx) => {
     await lock(tx, input.itemId);
+    // The worker takes no post lock. Holding its booking's row, before the post is read, keeps it from claiming or
+    // settling the booking meanwhile: the post and its booking are read as of one moment, however the booking ended.
+    // Booking first, then post: the worker's own order, so neither waits for the other.
+    await tx.$executeRaw`SELECT "id" FROM "PublicationAttempt" WHERE "contentItemId" = ${input.itemId} ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`;
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
-    const { latest, standing } = await assertDecidable(item, loaded, input, tx);
+    const { latest, standing, booking, approvedBy } = await assertDecidable(item, loaded, input, tx);
+    if (booking && !(await cancelBooking(tx, booking, input.userId))) throw new PublishingError(GOING_OUT);
     let productOverride: ProductOverride | undefined;
     // The date shown isn't the post's date any more (someone changed it while this was open): refused, so nobody
     // approves a post to go out at a time they never saw, unless they override it knowingly. Read under the lock.
@@ -1439,8 +1442,18 @@ export async function decide(input: {
         },
       });
     }
-    return decision;
+    // For the notices (tellDecided): whose approval and whose booking a send-back undid.
+    return { ...decision, undone: approvedBy ? { approvedBy, bookedBy: booking?.createdByUserId ?? null } : null };
   }, TX);
+}
+
+const GOING_OUT = "It's already going out, so it can't be sent back.";
+/** Why a scheduled post can't be sent back any more, from its newest booking; null while it can. */
+function sendBackRefusal(booking: { status: string; target: unknown } | null | undefined): string | null {
+  if (booking?.status === "PUBLISHING") return GOING_OUT;
+  if (booking?.status === "PENDING_VERIFY") return "Check the account first. It may already be out.";
+  // Also the rest of such a story, booked again.
+  return booking?.status === "PARTIAL" || (booking?.status === "SCHEDULED" && storyTargetOf(booking.target)?.progress.some((f) => f.state === "published")) ? "Part of this story is already out." : null;
 }
 
 /**
@@ -1463,9 +1476,9 @@ async function dateChangedError(db: Prisma.TransactionClient, input: { workspace
 async function assertDecidable<V extends { id: string; version: number; body: unknown; createdBy: string; checks: { overall: string }[] }>(
   item: { id: string; status: string; channel: string; studio: boolean; madeWithAi: boolean | null },
   latest: V | null,
-  input: { version: number; verdict: ApprovalVerdict; override?: boolean; userId: string; byClient: boolean; packageHash?: string; shownMadeWithAi?: boolean },
+  input: { version: number; verdict: ApprovalVerdict; override?: boolean; cancelSchedule?: boolean; userId: string; byClient: boolean; packageHash?: string; shownMadeWithAi?: boolean },
   db: Prisma.TransactionClient = prisma,
-) {
+): Promise<{ latest: V; standing: Awaited<ReturnType<typeof draftStanding>>; booking?: PublicationAttempt | null; approvedBy?: string }> {
   // The draft the person was shown isn't the latest any more (a new version arrived while they reviewed): the decision
   // would be on something they never saw. Checked before anything is spent, and again under the lock.
   if (input.packageHash !== undefined && (!latest || input.packageHash !== packageHash(item, latest))) {
@@ -1474,17 +1487,28 @@ async function assertDecidable<V extends { id: string; version: number; body: un
   if (!latest || latest.version !== input.version) throw new PublishingError("A newer draft exists. Review the latest version.");
   if (input.verdict === "APPROVED") assertLabelShown(item, latest.body, input.shownMadeWithAi);
   // An approved, not yet scheduled post can still be approved anyway or sent back (a product sold out since),
-  // as long as its approval holds. A client sends back only what they approved themselves, not the team's approval.
+  // as long as its approval holds. Clients too, whoever approved it (owner, 2026-12-25).
+  let approvedBy: string | undefined;
   const afterApproval = item.status === "APPROVED" && (input.override || input.verdict === "CHANGES_REQUESTED");
   if (afterApproval) {
     const approval = await currentApproval(item.id, latest, item.channel, db);
     if (!approval) throw new PublishingError("The approval no longer holds. Review the latest version.");
-    if (input.byClient && !(approval.byClient && approval.userId === input.userId)) throw new PublishingError("This post was approved by the team. Ask them to reopen it.", 409);
+    approvedBy = approval.userId;
   }
   // A blocked agent draft is the team's to decide; a client waits for one that passed, as before.
   const standing = await draftStanding(db, item, latest);
+  if (item.status === "SCHEDULED" && input.verdict === "CHANGES_REQUESTED") {
+    // With a code, so the website reloads and asks about the schedule; an older one shows the sentence.
+    if (!input.cancelSchedule) throw new PublishingError("This post isn't waiting for approval", 409, "approval.scheduled");
+    // Whether its approval still holds doesn't matter: it must be possible to stop it.
+    const booking = await db.publicationAttempt.findFirst({ where: { contentItemId: item.id }, orderBy: { createdAt: "desc" } });
+    const refused = sendBackRefusal(booking);
+    if (refused) throw new PublishingError(refused);
+    const last = await db.approvalDecision.findFirst({ where: { contentItemId: item.id, verdict: "APPROVED" }, orderBy: { createdAt: "desc" }, select: { userId: true } });
+    return { latest, standing, booking: booking?.status === "SCHEDULED" ? booking : null, approvedBy: last?.userId };
+  }
   if (standing.status !== "AWAITING_APPROVAL" && !afterApproval && !(standing.blocked && !input.byClient)) throw new PublishingError("This post isn't waiting for approval");
-  return { latest, standing };
+  return { latest, standing, approvedBy };
 }
 
 export async function schedulePublication(input: {
@@ -1632,19 +1656,20 @@ async function xPictureSizes(input: { workspaceId: string; brandId: string; item
 }
 
 /**
- * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone, one per booking. Only people who
- * can still open the brand. `cause` is a disconnect's: the apps then show `message` whole.
+ * A PUBLISH_PROBLEM notice for whoever booked or owns each post whose booking is gone or didn't go out, one per booking,
+ * and for `others`. Only people who can still open the brand. With `cause` the apps show `message` whole.
  */
 export async function notifyNotGoingOut(
   db: Prisma.TransactionClient,
   scope: { workspaceId: string; brandId: string },
   bookings: readonly { id: string; contentItemId: string; createdByUserId: string; item: { title: string; ownerId: string | null } }[],
   message: string,
+  others: readonly string[] = [],
 ) {
   if (!bookings.length) return;
   const people = new Set(await alertRecipients(scope, ["brand.read"], db));
   await db.notification.createMany({
-    data: bookings.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId])].flatMap((userId) => (userId && people.has(userId) ? [{
+    data: bookings.flatMap((a) => [...new Set([a.createdByUserId, a.item.ownerId, ...others])].flatMap((userId) => (userId && people.has(userId) ? [{
       userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "PUBLISH_PROBLEM" as const,
       data: { itemId: a.contentItemId, title: a.item.title, message, cause: "disconnected" },
       dedupeKey: `PUBLISH_PROBLEM:${userId}:${a.contentItemId}:disconnected:${a.id}`,
@@ -1654,23 +1679,37 @@ export async function notifyNotGoingOut(
 }
 
 /**
- * An X post that didn't go out: whoever booked or owns it hears why, as nobody may be looking when its time comes (the
- * month's allowance, a login that ended). A notice that fails changes nothing.
+ * A booking that failed, isn't confirmed or went out only in part: whoever booked or owns the post and the team's
+ * publishers hear why, as nobody may be looking when its time comes. Read from the booking, so it can be called again
+ * for one loss; any other status sends nothing. `failed`: other words for a failure. A notice that fails changes nothing.
  */
-async function tellXFailed(a: { id: string; workspaceId: string; brandId: string; contentItemId: string; createdByUserId: string }, message: string) {
+async function tellPublishOutcome(attemptId: string, failed?: string) {
   try {
-    const item = await prisma.contentItem.findFirst({ where: { id: a.contentItemId }, select: { title: true, ownerId: true } });
-    if (item) await notifyNotGoingOut(prisma, a, [{ ...a, item }], message);
+    const a = await prisma.publicationAttempt.findFirst({
+      where: { id: attemptId, status: { in: ["FAILED", "PENDING_VERIFY", "PARTIAL"] } },
+      select: { id: true, workspaceId: true, brandId: true, contentItemId: true, createdByUserId: true, status: true, error: true, createdAt: true, item: { select: { title: true, ownerId: true } } },
+    });
+    if (!a) return;
+    // Sent back since: settled, and tellDecided has taken its lines away.
+    if (a.status === "FAILED" && (await prisma.approvalDecision.findFirst({ where: { contentItemId: a.contentItemId, verdict: "CHANGES_REQUESTED", createdAt: { gt: a.createdAt } }, select: { id: true } }))) return;
+    const publishers = await keyHolders(prisma, a.workspaceId, a.brandId, ["brand.read", "publish.execute"], { clients: false, activeOnly: true });
+    await notifyNotGoingOut(prisma, a, [a], (a.status === "FAILED" && failed) || a.error || "This post didn't go out.", publishers);
   } catch (e) {
-    console.error("[notifications] failed X post not told", a.id, e);
+    console.error("[notifications] publishing problem not told", attemptId, e);
   }
 }
 
 /** beforePublish stopped the post before the platform's final call: nothing was sent. */
 class PublishStopped extends Error {}
 
-/** Job handler. Never throws: a retry could double-post, so every outcome is recorded instead. */
+/** Job handler. Never throws: a retry could double-post, so every outcome is recorded instead, and a problem told. */
 export async function executePublication(payload: unknown, lease?: Lease) {
+  const told = await runPublication(payload, lease);
+  await tellPublishOutcome((payload as { attemptId: string }).attemptId, told || undefined);
+}
+
+/** Publishes one booking and records how it ended. Returns other words for the notice, where the reason isn't them. */
+async function runPublication(payload: unknown, lease?: Lease): Promise<string | void> {
   const { attemptId, resume } = payload as { attemptId: string; resume?: number };
   // `resume`: a YouTube upload whose job was lost midway, picked up again (onPublishJobLost). It claims the attempt
   // still PUBLISHING with that resume number, so two pick-ups of one loss can't both run.
@@ -1690,18 +1729,16 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   type ItemStatus = "PUBLISHED" | "APPROVED" | "SCHEDULED" | "AWAITING_APPROVAL";
   // Only while still PUBLISHING: a slow worker must not overwrite PENDING_VERIFY or a person's settle (then reschedule).
   const finish = async (status: "PUBLISHED" | "FAILED" | "PENDING_VERIFY", data: Prisma.PublicationAttemptUpdateManyMutationInput, itemStatus: ItemStatus) => {
-    const settled = await prisma.$transaction(async (tx) => {
+    await prisma.$transaction(async (tx) => {
       // FAILED: X didn't post it, so it costs nothing, also when the attempt was declared lost meanwhile.
       if (status === "FAILED" && a.provider === "X") await releaseXSpend(tx, a.id);
       const { count } = await tx.publicationAttempt.updateMany({ where: ours(), data: { status, ...data } });
-      if (count !== 1) return false;
+      if (count !== 1) return;
       await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: itemStatus } });
       await tx.auditEvent.create({
         data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: a.createdByUserId, action: `content.publish.${status.toLowerCase()}`, entityType: "PublicationAttempt", entityId: a.id, metadata: { provider: a.provider, overrideUsed } },
       });
-      return true;
     }, TX);
-    if (settled && status === "FAILED" && a.provider === "X") await tellXFailed(a, String(data.error));
   };
   // A story records its frames as it goes. Its every write needs the attempt still PUBLISHING: once the lost-job
   // handler has settled it, a worker that is somehow still running can neither post another frame nor overwrite that.
@@ -1759,6 +1796,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
   const approval = await currentApproval(item.id, latest, item.channel);
   if (!latest || latest.id !== a.contentVersionId || approval?.packageHash !== a.packageHash) {
     await fail(say("The draft changed after approval. Approve the new version, then publish again.", "The draft changed, so the rest can't be posted. Mark the story as done."), "AWAITING_APPROVAL");
+    await tellWaiting(a, { id: item.id });
     return;
   }
   // Exactly the approved version's pictures go out, in its order: checked again here for attempts booked before that
@@ -1803,10 +1841,7 @@ export async function executePublication(payload: unknown, lease?: Lease) {
     const rest = out?.posted ? restSwitchedOff(out) : null;
     if (rest) await finishStory("PARTIAL", { error: rest }, "SCHEDULED");
     else await fail(switchedOffNow(a.provider, item.channel), "APPROVED");
-    // Nobody is looking at the post when its time comes. A notice that fails never changes the outcome above.
-    await notifyNotGoingOut(prisma, a, [{ ...a, item }], rest ?? "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.")
-      .catch((e) => console.error("[notifications] switched-off post not told", a.id, e));
-    return;
+    return postedCount(progress) ? undefined : "Posting to this channel was switched off, so this post didn't go out. Nothing was posted. Post it by hand.";
   }
   const conn = await prisma.integrationConnection.findFirst({ where: { id: a.connectionId, status: "ACTIVE" } });
   const publisher = PUBLISHERS[a.provider];
@@ -2054,8 +2089,14 @@ export async function executePublication(payload: unknown, lease?: Lease) {
  * (or its next story frame) and stops.
  * A job that died before it claimed its attempt left it SCHEDULED, with no job left to run it: nothing was sent, so it
  * fails like a refusal before posting (a story with frames already out goes back to PARTIAL).
+ * Told in every case: the process may have stopped after its booking was settled and before anybody heard.
  */
 export async function onPublishJobLost(payload: unknown) {
+  await settleLostJob(payload);
+  await tellPublishOutcome((payload as { attemptId: string }).attemptId);
+}
+
+async function settleLostJob(payload: unknown) {
   const { attemptId, resume } = payload as { attemptId: string; resume?: number };
   const a = await prisma.publicationAttempt.findFirst({ where: { id: attemptId, status: { in: ["SCHEDULED", "PUBLISHING"] } } });
   if (a?.status === "SCHEDULED") return publishNeverStarted(a);
@@ -2112,11 +2153,10 @@ async function youtubeJobLost(a: Prisma.PublicationAttemptGetPayload<object>, lo
 async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object>) {
   const st = storyTargetOf(a.target);
   const posted = st ? postedCount(st.progress) : 0;
-  const error = "Publishing didn't start. Nothing was posted. Publish it again.";
   await prisma.$transaction(async (tx) => {
     const { count } = await tx.publicationAttempt.updateMany({
       where: { id: a.id, status: "SCHEDULED" },
-      data: posted ? { status: "PARTIAL", error: `${posted} of ${st!.frames} frames are posted. Posting the rest didn't start.` } : { status: "FAILED", error },
+      data: posted ? { status: "PARTIAL", error: `${posted} of ${st!.frames} frames are posted. Posting the rest didn't start.` } : { status: "FAILED", error: "Publishing didn't start. Nothing was posted. Publish it again." },
     });
     if (count !== 1) return;
     if (!posted) await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: "APPROVED" } });
@@ -2125,7 +2165,6 @@ async function publishNeverStarted(a: Prisma.PublicationAttemptGetPayload<object
     });
   }, TX);
   if (posted) await enqueueStoryRead(a.id);
-  if (a.provider === "X") await tellXFailed(a, error);
 }
 
 /**
@@ -2158,6 +2197,20 @@ async function storyJobLost(attemptId: string) {
   await enqueueStoryRead(attemptId);
 }
 
+/**
+ * Take a booking off the schedule, under the post's lock; the caller sets the post's status. False when it is no longer
+ * scheduled: the worker's claim (executePublication) takes no lock, so this compare-and-set is the fence against it.
+ */
+async function cancelBooking(tx: Prisma.TransactionClient, a: PublicationAttempt, userId: string, to: "CANCELLED" | "PARTIAL" = "CANCELLED", metadata: Prisma.InputJsonObject = {}) {
+  const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "SCHEDULED" }, data: { status: to } });
+  if (count !== 1) return false;
+  // Its job, if not yet picked up, is retired with it (as Move does); one already picked up finds the attempt no longer
+  // SCHEDULED and posts nothing.
+  await tx.job.updateMany({ where: { idempotencyKey: `publish:${a.id}`, status: "PENDING" }, data: { status: "COMPLETED", lastError: "Cancelled", updatedAt: new Date() } });
+  await tx.auditEvent.create({ data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: userId, action: "content.publish.cancel", entityType: "PublicationAttempt", entityId: a.id, metadata } });
+  return true;
+}
+
 /** Cancel a scheduled post, or settle a PENDING_VERIFY one after someone looked at the account. */
 export async function settlePublication(input: {
   workspaceId: string;
@@ -2169,42 +2222,33 @@ export async function settlePublication(input: {
   /** When given, the attempt must belong to this content item (the one in the URL). */
   itemId?: string;
 }) {
-  const from = input.action === "cancel" ? "SCHEDULED" : "PENDING_VERIFY";
-  const to = input.action === "posted" ? "PUBLISHED" : input.action === "cancel" ? "CANCELLED" : "FAILED";
+  const to = input.action === "posted" ? "PUBLISHED" : "FAILED";
   const where = { id: input.attemptId, workspaceId: input.workspaceId, brandId: input.brandId, ...(input.itemId ? { contentItemId: input.itemId } : {}) };
   // Read once outside only to learn the post to lock; everything below is decided on the row read under the lock.
   const found = await prisma.publicationAttempt.findFirst({ where, select: { contentItemId: true } });
   if (!found) throw new PublishingError("Not found", 404);
   // One transaction under the post's lock (as Move and scheduling take it): the attempt, the post's status and the audit
-  // row are written together or not at all, so a failure halfway can't leave a post SCHEDULED with nothing booked. The
-  // worker's claim (executePublication) takes no lock: the compare-and-set on the attempt is the fence against it.
+  // row are written together or not at all, so a failure halfway can't leave a post SCHEDULED with nothing booked.
   await prisma.$transaction(async (tx) => {
     await lock(tx, found.contentItemId);
     const a = await tx.publicationAttempt.findFirst({ where });
     if (!a) throw new PublishingError("Not found", 404);
-    // A cancelled booking's job, if not yet picked up, is retired with it (as Move does); one already picked up finds
-    // the attempt no longer SCHEDULED and posts nothing. Called only once the compare-and-set below has won.
-    const retireJob = () => tx.job.updateMany({ where: { idempotencyKey: `publish:${a.id}`, status: "PENDING" }, data: { status: "COMPLETED", lastError: "Cancelled", updatedAt: new Date() } });
     const st = storyTargetOf(a.target);
     // A story is settled frame by frame (settleFrame): "it didn't post" could otherwise let posted frames go out again.
     if (st && input.action !== "cancel") throw new PublishingError("Say whether the unconfirmed frame appeared", 409, "story.settleFrame");
-    // Cancelling Post the rest goes back to the partly posted story, not to an approved one that could post every frame again.
-    if (st && postedCount(st.progress)) {
-      const { count } = await tx.publicationAttempt.updateMany({ where: { id: a.id, status: "SCHEDULED" }, data: { status: "PARTIAL" } });
-      if (count !== 1) throw new PublishingError("It's no longer scheduled");
-      await retireJob();
-      await tx.auditEvent.create({
-        data: { workspaceId: a.workspaceId, brandId: a.brandId, actorUserId: input.userId, action: "content.publish.cancel", entityType: "PublicationAttempt", entityId: a.id, metadata: { posted: postedCount(st.progress), total: st.frames } },
-      });
+    if (input.action === "cancel") {
+      // Cancelling Post the rest goes back to the partly posted story, not to an approved one that could post every frame again.
+      const posted = st ? postedCount(st.progress) : 0;
+      if (!(await cancelBooking(tx, a, input.userId, posted ? "PARTIAL" : "CANCELLED", posted ? { posted, total: st!.frames } : {}))) throw new PublishingError("It's no longer scheduled");
+      if (!posted) await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: "APPROVED" } });
       return;
     }
     const externalUrl = input.url ? safeHttpUrl(input.url)?.href ?? null : null;
     const { count } = await tx.publicationAttempt.updateMany({
-      where: { id: a.id, status: from },
+      where: { id: a.id, status: "PENDING_VERIFY" },
       data: { status: to, ...(to === "PUBLISHED" ? { publishedAt: new Date(), externalUrl, error: null } : {}), ...(to === "FAILED" ? { error: "Checked: it didn't post. You can publish again." } : {}) },
     });
-    if (count !== 1) throw new PublishingError(input.action === "cancel" ? "It's no longer scheduled" : "This was already settled");
-    if (input.action === "cancel") await retireJob();
+    if (count !== 1) throw new PublishingError("This was already settled");
     if (input.action === "not-posted") await releaseXSpend(tx, a.id); // a person looked: X didn't post it, so it costs nothing
     await tx.contentItem.update({ where: { id: a.contentItemId }, data: { status: to === "PUBLISHED" ? "PUBLISHED" : "APPROVED" } });
     await tx.auditEvent.create({
@@ -2358,11 +2402,13 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       if (storyTargetOf(a.target)) {
         // A story is settled from its recorded frames (storyJobLost); read back what that decided.
         await storyJobLost(a.id);
+        await tellPublishOutcome(a.id);
         Object.assign(a, (await prisma.publicationAttempt.findFirst({ where: { id: a.id } })) ?? {});
         continue;
       }
       await prisma.publicationAttempt.updateMany({ where: { id: a.id, status: "PUBLISHING" }, data: { status: "PENDING_VERIFY", error: "Publishing stopped midway. Check the account before trying again." } });
       a.status = "PENDING_VERIFY";
+      await tellPublishOutcome(a.id);
     }
   }
   // Issues only matter while the post can still be approved, scheduled or published. Judged when it would go out:
@@ -2553,12 +2599,16 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
     canMakeMain: perms.has("content.create") && !scope.clientReviewer && mainVersionRefusal(item, attempts) === null,
     // Where an approval sends it (the approver's summary line): the channel, and the account auto-publish would use
     // (the planned one while active, else the first active one; null with none, for a draft only copy beside others, or
-    // where auto-publish waits for a person to choose one: autoPublishNeedsAccount). With several Pinterest
+    // where auto-publish waits for a person: autoPublishNeedsAccount, taken off the schedule). With several Pinterest
     // accounts a pin goes to its planned board's, which this read doesn't know, so none is named.
-    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts || (req.needsBoard && connected.length > 1 && !copyFor && (item.plannedBoardId || !item.connectionId)) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor || autoPublishNeedsAccount(item.channel) ? undefined : accounts[0]))?.displayName ?? null },
+    goesOut: { channel: req.provider ? PLATFORM_NAME[req.provider] : CHAT_CHANNELS[item.channel], account: !seesAccounts || attempts[0]?.status === "CANCELLED" || (req.needsBoard && connected.length > 1 && !copyFor && (item.plannedBoardId || !item.connectionId)) ? null : (accounts.find((a) => a.id === item.connectionId) ?? (item.connectionId || copyFor || autoPublishNeedsAccount(item.channel) ? undefined : accounts[0]))?.displayName ?? null },
     ...(copyFor ? { copyFor } : {}),
     approvedVersionId: approval?.contentVersionId ?? null,
     approvalValid: Boolean(approval),
+    // This person can send it back although it is approved or scheduled (decide), and in which words they are asked; else null.
+    sendBack: perms.has("content.approve") && (item.status === "SCHEDULED" ? !sendBackRefusal(attempts[0]) : item.status === "APPROVED" && !!approval)
+      ? { from: item.status === "SCHEDULED" ? "scheduled" as const : "approved" as const, client: !!scope.clientReviewer }
+      : null,
     // Why this person can't approve the latest draft (decide's four-eyes rule, the same check), or null. The server
     // still refuses on its own; this only lets the app say so before Approve is pressed.
     approveRefusal: ownDraft ? OWN_DRAFT_REFUSAL : null,
@@ -2578,7 +2628,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
           videoCarried: (latest?.body as { videoCarried?: unknown } | undefined)?.videoCarried === true,
         }
       : {}),
-    // Where it can go: for people who publish (attempts below still name their account).
+    // Where it can go: for people who publish (attempts below still name their account; its id only for them too).
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
@@ -2595,7 +2645,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       // is worded as its kind; Meta's ids and links never shown).
       const { error, code } = publicRefusal(a.provider, a.error, a.target);
       // The draft version the attempt carries (its contentVersionId and that version's number), so the apps say which.
-      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
+      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", ...(perms.has("publish.execute") ? { connectionId: a.connectionId } : {}), runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
     }),
     productIssues,
     // Auto-publish tried to book the latest version and was refused, and nothing was booked since; else null.
