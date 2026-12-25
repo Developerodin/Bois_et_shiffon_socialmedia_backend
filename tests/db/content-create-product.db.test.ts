@@ -92,6 +92,19 @@ describe("POST content with productId", () => {
     expect(await again.json()).toEqual({ id: first.id, repeated: true });
   });
 
+  it("a library photo of a product the catalogue lacks doesn't make the chosen product the picked one", async () => {
+    const { id, assets } = await prisma.brandProfile.findFirstOrThrow({ where: { brandId: brand } });
+    const { products } = assets as { products: object[] };
+    await prisma.brandProfile.update({ where: { id }, data: { assets: { products: [...products, { title: "Lamp", kind: null, url: "https://shop.example/products/lamp", imageKey: pic("lamp") }] } } });
+    try {
+      const p = await made({ ...kinds().ai, product: { title: "Lamp", photoKey: pic("lamp") }, productId: ids.oak1 });
+      expect(p.productIds).toEqual([ids.oak1]);
+      expect(p.brief).toMatchObject({ pickedProducts: [] });
+    } finally {
+      await prisma.brandProfile.update({ where: { id }, data: { assets: { products } } });
+    }
+  });
+
   it("beside the products its pictures name, each once; left out, only those", async () => {
     const elm = { channel: "FACEBOOK_POST", text: "Hello", photoKeys: [pic("elm")] };
     expect((await made({ ...elm, productId: ids.oak1 })).productIds).toEqual([ids.elm, ids.oak1]);
@@ -103,16 +116,21 @@ describe("POST content with productId", () => {
 
   it("an AI post's brief names every product, the photo's first; its copies keep the goal chosen with it", async () => {
     const ai = { ...kinds().ai, product: { title: "Elm photo", photoKey: pic("elm") } };
-    expect((await made(ai)).brief).toMatchObject({ products: ["Elm photo"] });
+    expect((await made(ai)).brief).toMatchObject({ products: ["Elm photo"], pickedProducts: [ids.elm] });
     const first = await made({ ...ai, productId: ids.oak1 });
-    expect(first.brief).toMatchObject({ products: ["Elm", "Oak"], angle: "newArrival" });
+    expect(first.brief).toMatchObject({ products: ["Elm", "Oak"], angle: "newArrival", pickedProducts: [ids.elm] });
+    // An upload: the product chosen with it, or none. A caller can't name them.
+    expect((await made({ ...kinds().ai, productId: ids.oak1 })).brief).toMatchObject({ pickedProducts: [ids.oak1] });
+    const sent = await post({ ...kinds().ai, pickedProducts: [ids.elm], brief: { pickedProducts: [ids.elm] } });
+    if (sent.status === 201) expect((await item(((await sent.json()) as { id: string }).id)).brief).toMatchObject({ pickedProducts: [] });
+    else expect(sent.status).toBe(400);
     // Written and checked, it waits for approval.
     await prisma.contentVersion.create({ data: { contentItemId: first.id, version: 1, createdBy: "agent", body: { caption: "Hello", hashtags: [], photoKeys: [pic("elm")], productIds: first.productIds } } });
     await prisma.contentItem.update({ where: { id: first.id }, data: { status: "AWAITING_APPROVAL" } });
     const copy = await add(first.id, { tick: "facebook" });
     expect(copy.productIds).toEqual([ids.elm, ids.oak1]);
     for (const p of [copy, await add(copy.id, { tick: "threads" })]) {
-      expect(p.brief).toMatchObject({ written: true, goal: "awareness", angle: "newArrival", photoKeys: [pic("elm")] });
+      expect(p.brief).toMatchObject({ written: true, goal: "awareness", angle: "newArrival", photoKeys: [pic("elm")], pickedProducts: [ids.elm] });
       expect(chosenGoal(p.brief)).toBe("newArrival");
     }
   });
