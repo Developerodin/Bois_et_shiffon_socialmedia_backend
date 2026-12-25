@@ -1332,7 +1332,7 @@ export async function decide(input: {
     // The worker takes no post lock. Holding its booking's row, before the post is read, keeps it from claiming or
     // settling the booking meanwhile: the post and its booking are read as of one moment, however the booking ended.
     // Booking first, then post: the worker's own order, so neither waits for the other.
-    await tx.$queryRaw`SELECT "id" FROM "PublicationAttempt" WHERE "contentItemId" = ${input.itemId} ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`;
+    await tx.$executeRaw`SELECT "id" FROM "PublicationAttempt" WHERE "contentItemId" = ${input.itemId} ORDER BY "createdAt" DESC LIMIT 1 FOR UPDATE`;
     const { item, latest: loaded } = await loadItem(input, input.itemId, tx);
     const { latest, standing, booking, approvedBy } = await assertDecidable(item, loaded, input, tx);
     if (booking && !(await cancelBooking(tx, booking, input.userId))) throw new PublishingError(GOING_OUT);
