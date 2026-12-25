@@ -33,7 +33,7 @@ import { bodyForType, briefForType, changeTypesIn, isStory, savedTypeChanges, ty
 import { draftStandings, draftWords, MAIN_VERSION, mainChoices, type MainChoice, personDrafts, sentBack, standingOf } from "@/server/content/draft-author";
 import { campaignsById } from "@/server/catalog/campaigns";
 import { type CampaignRow, campaignKind, isWithdrawn, offerIssues, offerRows, offerSnapshotOf, wallTime } from "@/server/content/offer-checks";
-import { liveOfferFor, offerStated, productIdsForPhotos } from "@/server/content/knowledge";
+import { liveOfferFor, offerStated, productIdsForPhotos, productPhotos } from "@/server/content/knowledge";
 import { hitRateLimit } from "@/server/auth/rate-limit";
 import { brandRefusalLanguage, CANT_HELP, refusedRequest } from "@/server/ai/refusal";
 import { listProjectPeople } from "@/server/services/project-members";
@@ -541,7 +541,12 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
   if (!ownMediaKey(input, input.product.photoKey)) throw new PublishingError("Unknown image", 400);
   if (input.scheduledFor && input.scheduledFor.getTime() < Date.now() - 60_000) throw new PublishingError("Pick a time in the future", 400);
   const direction = input.direction?.trim() || null;
-  const { productIds, chosen } = await withChosen(input, await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]), input.productId);
+  const named = await productIdsForPhotos(input.workspaceId, input.brandId, [input.product.photoKey]);
+  const { productIds, chosen } = await withChosen(input, named, input.productId);
+  // What the goal is about (post-brief.ts): the photo's product, or the one chosen with an upload. A library photo of a
+  // product the catalogue doesn't have isn't of the chosen one.
+  const upload = !named.length && !!input.productId && !(await productPhotos(input.workspaceId, input.brandId)).some((p) => p.key === input.product.photoKey && p.url);
+  const pickedProducts = upload ? productIds : named;
   // A special offer links the live offer covering the photo's product, so the Creator gets its facts.
   const campaignId = input.goal === "specialOffer" ? await liveOfferFor(input, productIds) : null;
   // Every product the post is linked to, the photo's first: it is written about all of them.
@@ -556,7 +561,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
       data: {
         workspaceId: input.workspaceId, brandId: input.brandId, title: input.product.title, channel: input.channel, status: "BRIEF_READY", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
-        brief: { goal: APP_GOALS[input.goal], products, keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], ...chosen, ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { goal: APP_GOALS[input.goal], products, keyMessage: direction ?? "", angle: input.goal, photoKeys: [input.product.photoKey], pickedProducts, ...chosen, ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.auditEvent.create({

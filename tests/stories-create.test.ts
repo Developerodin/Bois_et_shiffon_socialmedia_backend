@@ -62,6 +62,11 @@ describe("createStory", () => {
     expect(db.auditEvent.create).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps which product was picked with the goal", async () => {
+    await createStory(scope, input);
+    expect(db.contentItem.create.mock.calls[0][0].data.brief).toMatchObject({ pickedProducts: ["p1"] });
+  });
+
   it("links the live offer for a special offer", async () => {
     m.offer.mockResolvedValue("camp1");
     await createStory(scope, { ...input, goal: "specialOffer" });
