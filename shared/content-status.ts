@@ -10,6 +10,7 @@ export const STATUS_GROUPS = {
   approved: ["APPROVED"],
   scheduled: ["SCHEDULED"],
   published: ["PUBLISHED", "REVIEWED"],
+  rejected: ["REJECTED"],
 } as const;
 
 /**
