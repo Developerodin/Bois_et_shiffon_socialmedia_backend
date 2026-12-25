@@ -103,6 +103,11 @@ describe("a post linked to two products", () => {
     expect(alone).not.toContain("Oak dining table");
   });
 
+  it("neither is to have the post say that a product isn't pictured", async () => {
+    expect(await written(item())).toContain("Never write in either that a product isn't in the picture");
+    expect(await checked(draft())).toContain("never ask for a remark that a product isn't in the picture");
+  });
+
   it("a person's own text isn't held to naming every product", async () => {
     db.contentItem.findMany.mockResolvedValue([draft({ status: "AWAITING_APPROVAL", brief: { written: true } }, { createdBy: "u1" })]);
     await qualityAgent.run(ctx, { itemId: "i1", version: 1 });
@@ -176,7 +181,13 @@ describe("internal ids and keys", () => {
   it("don't reach the checker, whose notes people read", async () => {
     const prompt = await checked(draft({}, { body: { ...body, videoKey: "w1/b1/clip.mp4" } }));
     for (const s of ["chosenProduct", "pickedProducts", "requestId", RID, "productIds", "photoKeys", "videoKey", "w1/b1", "newArrival", '"id"']) expect(prompt).not.toContain(s);
-    expect(prompt).toContain('"pictures":1');
+    expect(prompt).toContain('"number of pictures":1');
+  });
+  it("the checker isn't told how many photos a carousel started with, only how many it has", async () => {
+    const prompt = await checked(draft({ channel: "INSTAGRAM_CAROUSEL" }, { body: { ...body, photoKeys: [pic("cloth"), pic("oak")] } }));
+    expect(/\nBrief: (.*)/.exec(prompt)![1]).not.toMatch(/picture|photo/i);
+    expect(/\nDraft v1: (.*)/.exec(prompt)![1]).toContain('"number of pictures":2');
+    expect(prompt).not.toContain('"pictures"');
   });
   it("nor the writer, but for the photo keys it picks from", async () => {
     const prompt = await written(draft({ decisions: [{ id: "d1", verdict: "CHANGES_REQUESTED", contentVersionId: "v1", note: "Shorter" }] }));
