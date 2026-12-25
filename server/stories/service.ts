@@ -479,6 +479,8 @@ export async function deleteStory(scope: Scope, itemId: string) {
     const attempts = await tx.publicationAttempt.findMany({ where: { contentItemId: item.id, status: { in: ["PARTIAL", "PENDING_VERIFY"] } }, select: { status: true } });
     if (storyTab(item, attempts) !== "drafts") throw new PublishingError("Only draft stories can be deleted.", 409, "story.notDeletable");
     await tx.contentItem.delete({ where: { id: item.id } });
+    // As deletePost: the messages go with the post, and their notices hold the text too.
+    await tx.$executeRaw`DELETE FROM "Notification" WHERE "workspaceId" = ${scope.workspaceId} AND "brandId" = ${scope.brandId} AND data->>'itemId' = ${item.id}`;
     await tx.auditEvent.create({
       data: { workspaceId: scope.workspaceId, brandId: scope.brandId, actorUserId: scope.userId, action: "content.delete", entityType: "ContentItem", entityId: item.id, metadata: { channel: item.channel, status: item.status } },
     });

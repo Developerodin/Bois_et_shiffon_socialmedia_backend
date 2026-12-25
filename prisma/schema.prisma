@@ -1120,6 +1120,7 @@ model ContentItem {
   renders      ReelRender[]
   recordings   ReelRecording[]
   tasks        Task[]
+  messages     PostMessage[]
 
   @@index([workspaceId, brandId, status])
   @@index([brandId, scheduledFor])
@@ -1132,6 +1133,28 @@ model ContentItem {
   @@index([brandId, ownerId])
   // The calendar's product filter (productIds && ...). Built CONCURRENTLY in a migration of its own (20261130500000).
   @@index([productIds], type: Gin)
+}
+
+/// A message on a post ("Tell the team"). Only server/content/post-messages.ts reads or writes it: `clientId` is the
+/// client rule. The person ids are plain strings, as TaskComment.authorId: someone who left keeps their words here.
+/// The unique index starts with the post, so it also serves the thread and the cascade.
+model PostMessage {
+  id            String   @id @default(cuid())
+  contentItemId String
+  authorId      String
+  /// the one person told; null: several people of the team
+  toId          String?
+  /// the client whose conversation this is, the only client who may read it; null: team only
+  clientId      String?
+  /// the message this answers; null: a new message. Tells "the team wrote to this client first" from an answer
+  replyToId     String?
+  body          String
+  requestId     String
+  createdAt     DateTime @default(now())
+
+  item ContentItem @relation(fields: [contentItemId], references: [id], onDelete: Cascade)
+
+  @@unique([contentItemId, authorId, requestId])
 }
 
 enum ReelRenderStep {
@@ -1668,6 +1691,9 @@ enum NotificationKind {
   /// review replies: drafts waiting or drafts that couldn't be written (Notification.data { event, count }: counts only,
   /// no review id); added in 20261222110000, unused there
   REVIEW_REPLY
+  /// something that happened on a post, named by Notification.data.event (server/content/post-messages.ts: a message, an
+  /// answer, a colleague's message to a client); later events need no migration. Added in 20261225100000, unused there
+  POST_NOTICE
 }
 
 enum TaskAttachmentRole {
