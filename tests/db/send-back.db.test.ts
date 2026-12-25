@@ -58,7 +58,7 @@ beforeEach(async () => {
   who.start.mockClear();
   brand = (await prisma.brand.create({ data: { workspaceId: w.ws, slug: `b${++seq}`, displayName: "Oak" } })).id;
   for (const [name, permissions] of Object.entries(PEOPLE)) {
-    const { user } = await addMember(w.ws, w.roles, `${name}${++seq}@back.test`, "member", name);
+    const { user } = await addMember(w.ws, w.roles, `${name}-${++seq}@back.test`, "member", name);
     const role = await prisma.role.create({ data: { workspaceId: w.ws, slug: `r${++seq}`, name: `R${seq}`, scope: "PROJECT", permissions: [...permissions] } });
     await prisma.brandMember.create({ data: { ...scope(), userId: user.id, roleId: role.id } });
     u[name as Who] = user.id;
@@ -344,11 +344,12 @@ describe("auto-publish afterwards", () => {
     const b = await auto();
     const { id, attemptId } = await booked("second", at(), b, { channel: "INSTAGRAM_POST" });
     await onPublishJobLost({ attemptId });
-    expect((await send("publisher", id, { action: "set-date", from: (await row(id)).scheduledFor!.toISOString(), scheduledFor: at(12).toISOString(), requestId: `move-${++seq}-${Date.now()}` })).status).toBe(200);
+    const later = at(12);
+    expect((await send("writer", id, { action: "set-date", from: (await row(id)).scheduledFor!.toISOString(), scheduledFor: later.toISOString(), requestId: `move-${++seq}-${Date.now()}` })).status).toBe(200);
     expect((await back("approver", id, { cancelSchedule: undefined })).status).toBe(200);
     await correct(id);
     const now = await row(id);
-    expect(now).toMatchObject({ status: "APPROVED", scheduledFor: at(12) });
+    expect(now).toMatchObject({ status: "APPROVED", scheduledFor: later });
     expect(now.publications.map((a) => [a.status, a.connectionId])).toEqual([["FAILED", b]]);
     expect(await prisma.notification.count({ where: { brandId: brand, userId: u.publisher, data: { path: ["event"], equals: "ready" } } })).toBe(1);
   });
