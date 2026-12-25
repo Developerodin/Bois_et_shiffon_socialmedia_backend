@@ -13,7 +13,7 @@ const MAX_HELPERS = 5;
  */
 export async function loadNoProject(workspaceId: string, userId: string): Promise<NonNullable<ShellResponse["noProject"]>> {
   const exists = (await prisma.brand.count({ where: { workspaceId, status: "ACTIVE" } })) > 0;
-  const ids = await keyHolders(prisma, workspaceId, null, [exists ? "project.members.manage" : "brand.create"], { clients: false, activeOnly: true });
+  const ids = await keyHolders(prisma, workspaceId, null, exists ? ["brand.read", "project.members.manage"] : ["brand.create"], { clients: false, activeOnly: true });
   const people = await prisma.user.findMany({ where: { id: { in: ids, not: userId } }, select: { name: true }, orderBy: { createdAt: "asc" } });
   const names = people.map((p) => p.name?.trim()).filter((name): name is string => !isHiddenName(name));
   return { exists, helpers: names.slice(0, MAX_HELPERS) };

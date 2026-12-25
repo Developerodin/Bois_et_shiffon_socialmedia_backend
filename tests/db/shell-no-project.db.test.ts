@@ -33,11 +33,12 @@ describe("GET /api/v1/me/shell: noProject", () => {
   });
 
   it("goes by the permission of a role, not its name", async () => {
-    const role = await prisma.role.create({ data: { workspaceId: w.ws, slug: "helper", name: "Helper", scope: "WORKSPACE", permissions: ["project.members.manage"] } });
-    const { user } = await addMember(w.ws, { helper: role.id }, "kim@w-noproject.test", "helper", "Kim");
-    expect((await shell(newcomer)).noProject.helpers).toEqual(["Olive Owner", "Dana", "Kim"]);
-    // Kim can't create a project and sees none either: Kim isn't told to ask Kim.
-    expect((await shell(user.id)).noProject.helpers).toEqual(["Olive Owner", "Dana"]);
+    const role = (slug: string, permissions: string[]) => prisma.role.create({ data: { workspaceId: w.ws, slug, name: slug, scope: "WORKSPACE", permissions } });
+    const [helper, blind] = [await role("helper", ["brand.read", "project.members.manage"]), await role("blind", ["project.members.manage"])];
+    await addMember(w.ws, { helper: helper.id }, "kim@w-noproject.test", "helper", "Kim");
+    // Without a project of their own to open, somebody can't add anyone to one.
+    const { user } = await addMember(w.ws, { blind: blind.id }, "pat@w-noproject.test", "blind", "Pat");
+    for (const id of [newcomer, user.id]) expect((await shell(id)).noProject.helpers).toEqual(["Olive Owner", "Dana", "Kim"]);
   });
 
   it("leaves out people without a name, with an address for one, suspended or deleted, and never sends an address", async () => {
