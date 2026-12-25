@@ -253,6 +253,19 @@ describe("who may", () => {
     expect((await back("client", theirs.id)).status).toBe(404);
   });
 
+  it("which account it was booked on is told to the people who publish only", async () => {
+    const { id } = await booked();
+    await back("approver", id);
+    const on = async (as: Who) => {
+      who.userId = u[as];
+      const { attempts } = (await (await view(new Request("http://x"), params(id))).json()) as { attempts: { connectionId?: string }[] };
+      return attempts.map((a) => a.connectionId);
+    };
+    expect(await on("publisher")).toEqual([conn]);
+    expect(await on("approver")).toEqual([undefined]);
+    expect(await on("client")).toEqual([undefined]);
+  });
+
   it("nobody without the right to approve is offered it, nor on a post that isn't approved or scheduled", async () => {
     const { id } = await booked();
     expect([await see("writer", id), await see("publisher", id)]).toEqual([null, null]);

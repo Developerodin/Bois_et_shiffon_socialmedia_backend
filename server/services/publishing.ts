@@ -2628,7 +2628,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
           videoCarried: (latest?.body as { videoCarried?: unknown } | undefined)?.videoCarried === true,
         }
       : {}),
-    // Where it can go: for people who publish (attempts below still name their account).
+    // Where it can go: for people who publish (attempts below still name their account; its id only for them too).
     accounts: perms.has("publish.execute") ? accounts : [],
     // An earlier approval of the same package (before an "approve anyway") still holds too.
     decisions: decisions.map((d) => ({
@@ -2645,7 +2645,7 @@ export async function releaseState(scope: { workspaceId: string; brandId: string
       // is worded as its kind; Meta's ids and links never shown).
       const { error, code } = publicRefusal(a.provider, a.error, a.target);
       // The draft version the attempt carries (its contentVersionId and that version's number), so the apps say which.
-      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
+      return { id: a.id, status: a.status, provider: a.provider, account: accountName.get(a.connectionId) ?? "Disconnected account", ...(perms.has("publish.execute") ? { connectionId: a.connectionId } : {}), runAt: a.runAt, publishedAt: a.publishedAt, externalUrl: a.externalUrl, error, by: who(a.createdByUserId), contentVersionId: a.contentVersionId, version: versionOf.get(a.contentVersionId) ?? null, ...story, code };
     }),
     productIssues,
     // Auto-publish tried to book the latest version and was refused, and nothing was booked since; else null.
