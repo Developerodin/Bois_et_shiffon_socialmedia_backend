@@ -9,7 +9,7 @@ vi.mock("@/server/storage/media", async (orig) => ({ ...(await orig<object>()), 
 import { GET as list, POST as create } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/route";
 import { POST as act } from "@/app/api/v1/workspaces/[workspaceId]/brands/[brandId]/content/[contentId]/route";
 import { prisma } from "@/server/db/prisma";
-import { postAiKey } from "@/server/services/publishing";
+import { postAiKey, withChosen } from "@/server/services/publishing";
 
 /** New post under the calendar's product filter: the post is linked to that product, whatever its pictures name. */
 let ws: string;
@@ -98,6 +98,23 @@ describe("POST content with productId", () => {
     const plain = await made(elm);
     expect(plain.productIds).toEqual([ids.elm]);
     expect(plain.brief).toEqual({ written: true });
+  });
+
+  it.each([null, new Date()])("a copy made from a copy keeps it too (archived meanwhile: %s)", async (archivedAt) => {
+    const both = [pic("oak"), pic("elm")];
+    const first = await made({ channel: "FACEBOOK_POST", text: "Hello", photoKeys: both, productId: ids.oak1 });
+    const copy = await add(first.id, { tick: "threads", photoKeys: both });
+    await prisma.product.update({ where: { id: ids.oak1 }, data: { archivedAt } });
+    try {
+      expect((await add(copy.id, { tick: "linkedin", photoKeys: [pic("elm")] })).productIds).toEqual([ids.elm, ids.oak1]);
+    } finally {
+      await prisma.product.update({ where: { id: ids.oak1 }, data: { archivedAt: null } });
+    }
+  });
+
+  it("with ten products named by the pictures the refusal says to take the filter's off", async () => {
+    const named = Array.from({ length: 10 }, (_, n) => `named-${n}`);
+    await expect(withChosen({ workspaceId: ws, brandId: brand }, named, ids.oak1)).rejects.toMatchObject({ code: "product.tooMany", message: expect.stringContaining("Take the calendar filter's product off") });
   });
 
   it("a copy on another channel keeps it, also without the picture that names it too; the Facebook copy of a reel has it", async () => {

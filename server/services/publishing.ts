@@ -463,7 +463,7 @@ export async function withChosen(scope: { workspaceId: string; brandId: string }
   if (!productId) return { productIds: named, chosen: {} };
   const [id] = await productChange(prisma, scope, [], [productId]);
   const productIds = [...new Set([...named, id!])];
-  if (productIds.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products.`, 400, "product.tooMany");
+  if (productIds.length > MAX_EDIT_PRODUCTS) throw new PublishingError(`A post links at most ${MAX_EDIT_PRODUCTS} products, and its pictures already name that many. Take the calendar filter's product off, or use fewer pictures.`, 400, "product.tooMany");
   return { productIds, chosen: { chosenProduct: id } };
 }
 
@@ -571,7 +571,7 @@ export async function createPost(input: { workspaceId: string; brandId: string; 
  * adds it later (decide and scheduling refuse a reel without one); ignored on any other channel, as `alsoFacebook` is:
  * the person means the Instagram reel for Facebook too, which addChannel makes.
  */
-export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; /** withChosen. */ productId?: string; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
+export type WrittenPost = { channel: WrittenPostChannel | typeof REEL_POST_CHANNEL | "FACEBOOK_REEL"; text: string; pinTitle?: string; pinLink?: string; videoKey?: string; alsoFacebook?: true; photoKeys: string[]; /** A copy keeps its first post's (addChannel); left out: the text's own title, the pictures' products, the offer the text states. */ title?: string; campaignId?: string | null; productIds?: string[]; /** withChosen. */ productId?: string; /** A copy's, from its first post's brief (addChannel): already in productIds, so not checked again. */ chosenProduct?: string; altText?: string; /** The posts made together (shared postGroup); one post per platform in it. */ group?: string; /** A pin's planned board, saved with it; left out, it is chosen when scheduling (setPlannedBoard changes it). */ board?: { id: string; name: string }; requestId?: string; scheduledFor?: Date };
 
 /**
  * A written post: the item and its first version (by the person) in one transaction, waiting for approval at once:
@@ -621,7 +621,7 @@ export async function createWrittenPost(input: { workspaceId: string; brandId: s
         workspaceId: input.workspaceId, brandId: input.brandId, title, channel: input.channel, status: "AWAITING_APPROVAL", productIds, campaignId, ownerId: input.userId,
         ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
         ...(pin && input.board ? { plannedBoardId: input.board.id, plannedBoardName: input.board.name } : {}),
-        brief: { written: true, ...chosen, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
+        brief: { written: true, ...(input.chosenProduct ? { chosenProduct: input.chosenProduct } : {}), ...chosen, ...(input.group ? { group: input.group } : {}), ...(reel ? HAND_REEL : {}), ...(input.channel === REEL_POST_CHANNEL && input.alsoFacebook ? { alsoFacebook: true } : {}), ...(input.requestId ? { requestId: input.requestId } : {}) },
       },
     });
     await tx.contentVersion.create({ data: { contentItemId: item.id, version: 1, body: { ...body, productIds, said } as Prisma.InputJsonValue, createdBy: input.userId } });
@@ -675,13 +675,15 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   const body = latest.body as { caption?: string; hashtags?: string[]; photoKeys?: string[]; altText?: string; needsConfirmation?: string[] };
   // Only the check shows the writer's claims to confirm, and the copy has none: the approval answers them first.
   if (status === "AWAITING_APPROVAL" && body.needsConfirmation?.length) throw new PublishingError("Approve this post first: it has claims to confirm.", 409);
+  // Kept by the copy as well, so one made from it still knows.
+  const chosenProduct = (item.brief as { chosenProduct?: string } | null)?.chosenProduct;
   if (asReel) {
     const { videoKey, videoCarried } = latest.body as { videoKey?: string; videoCarried?: boolean };
     // Nor does the copy ask whether a video the Creator carried over still fits (decide): the approval answers that first too.
     if (status === "AWAITING_APPROVAL" && videoCarried) throw new PublishingError("Approve this post first: its video is from an earlier draft.", 409);
     const fits = videoKey !== undefined && !(await clipProblem(prisma, scope, videoKey, "FACEBOOK_REEL"));
     const reel = await copyTo(group, to, {
-      ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, campaignId: item.campaignId, title: item.title,
+      ...scope, channel: "FACEBOOK_REEL", group, text: own.text ?? postText(body), photoKeys: [], productIds: item.productIds, chosenProduct, campaignId: item.campaignId, title: item.title,
       ...(fits ? { videoKey } : {}), ...laterDate(item),
     });
     return facebookReelMade(scope, item, latest.body, reel.id, reel.repeated);
@@ -691,14 +693,13 @@ export async function addChannel(scope: { workspaceId: string; brandId: string; 
   // Other pictures bring their own products, and those only the left-out pictures name go. One no picture names (an
   // agent's post, one linked by hand) stays, so its stock and price are still checked; so does the one chosen with the post.
   const firstKeys = body.photoKeys ?? [];
-  const chosen = (item.brief as { chosenProduct?: string } | null)?.chosenProduct;
   let productIds = item.productIds;
   if (photoKeys.join() !== firstKeys.join()) {
     const [named, before] = await Promise.all([photoKeys, firstKeys].map((keys) => productIdsForPhotos(scope.workspaceId, scope.brandId, keys)));
-    productIds = [...new Set([...named!, ...item.productIds.filter((id) => id === chosen || !before!.includes(id))])];
+    productIds = [...new Set([...named!, ...item.productIds.filter((id) => id === chosenProduct || !before!.includes(id))])];
   }
   return copyTo(group, to, {
-    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds,
+    ...scope, channel, group, text: own.text ?? postText(body), photoKeys, productIds, chosenProduct,
     // Whatever its words, as an edit keeps it: when the offer ends, both stop (owner, 2026-12-18).
     campaignId: item.campaignId,
     // A pin is named by its own title; alt text describes the first picture, so it goes with that one only.
