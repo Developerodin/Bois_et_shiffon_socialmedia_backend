@@ -68,10 +68,12 @@ const DECIDED: Record<ApprovalVerdict, "approved" | "changes" | "rejected"> = { 
  * can be scheduled, unless they are told of the approval anyway. An agent's draft without an owner: whoever started its
  * run. Called once auto-publish has had its turn, as the post's status says which of the two it is. `edit`: the changes
  * are the person's to make, no agent rewrites it. Never to clients: the note is the team's.
+ * `undone`: a send-back of an approved or scheduled post, so whoever approved and booked it hears it too, and when none of
+ * them is left, the publishers.
  */
 export const tellDecided = (
   scope: Scope,
-  decision: { id: string; contentItemId: string; contentVersionId: string; verdict: ApprovalVerdict; note: string | null; userId: string },
+  decision: { id: string; contentItemId: string; contentVersionId: string; verdict: ApprovalVerdict; note: string | null; userId: string; undone?: { approvedBy: string; bookedBy: string | null } | null },
   { edit = false } = {},
 ) =>
   safely(scope, async () => {
@@ -81,15 +83,17 @@ export const tellDecided = (
     });
     if (!item) return;
     const event = DECIDED[decision.verdict];
+    const undone = event === "changes" ? decision.undone : null;
     const version = item.versions[0];
     const byAgent = version?.createdBy === "agent";
     const starter = byAgent && !item.ownerId && version.agentRunId ? (await prisma.agentRun.findFirst({ where: { id: version.agentRunId }, select: { triggeredByUserId: true } }))?.triggeredByUserId : null;
     // A Studio reel is approved by sending it, so nobody is asked to schedule it.
     const ready = event === "approved" && item.status === "APPROVED" && !item.studio;
     const holding = (...keys: Parameters<typeof keyHolders>[3]) => keyHolders(prisma, scope.workspaceId, scope.brandId, keys, { clients: false, activeOnly: true });
-    const [readers, publishers] = await Promise.all([holding("brand.read"), ready ? holding("brand.read", "publish.execute") : []]);
+    const [readers, publishers] = await Promise.all([holding("brand.read"), ready || undone ? holding("brand.read", "publish.execute") : []]);
     const others = (ids: readonly (string | null | undefined)[]) => [...new Set(ids)].filter((id): id is string => !!id && id !== decision.userId && readers.includes(id));
-    const authors = others([byAgent ? starter : version?.createdBy, item.ownerId]);
+    const authors = others([byAgent ? starter : version?.createdBy, item.ownerId, undone?.approvedBy, undone?.bookedBy]);
+    if (undone && !authors.length) authors.push(...others(publishers));
     const state = ready ? "ready" : event === "approved" && item.status === "SCHEDULED" ? "scheduled" : event === "changes" && edit ? "edit" : null;
     const notice = (userId: string, of: string, data: Prisma.InputJsonObject) => ({
       userId, workspaceId: scope.workspaceId, brandId: scope.brandId, kind: "POST_NOTICE" as const, actorId: decision.userId,
@@ -98,8 +102,8 @@ export const tellDecided = (
     await prisma.notification.createMany({
       data: [
         // An approval's note is why it was approved anyway: it stays with the post.
-        ...authors.map((id) => notice(id, event, { text: event === "approved" ? "" : cut(decision.note), ...(state ? { state } : {}) })),
-        ...others(publishers).filter((id) => !authors.includes(id)).map((id) => notice(id, "ready", {})),
+        ...authors.map((id) => notice(id, event, { text: event === "approved" ? "" : cut(decision.note), ...(state ? { state } : {}), ...(undone?.bookedBy ? { wasScheduled: true } : {}) })),
+        ...(ready ? others(publishers) : []).filter((id) => !authors.includes(id)).map((id) => notice(id, "ready", {})),
       ],
       skipDuplicates: true,
     });
