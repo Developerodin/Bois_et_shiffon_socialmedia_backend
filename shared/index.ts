@@ -25,6 +25,7 @@ export * from "./context-docs";
 export * from "./tasks";
 export * from "./needs-action";
 export * from "./api/tasks";
+export * from "./api/post-messages";
 export * from "./notification-meta";
 export * from "./data-sources";
 export * from "./digest";
